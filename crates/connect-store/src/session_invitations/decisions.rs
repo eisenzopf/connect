@@ -229,6 +229,7 @@ impl Store {
             metadata.invitation_id == claim.source.source
                 && metadata.target_participant_id == claim.source.participant
                 && metadata.target_membership_epoch == claim.source.epoch,
+            Some(&claim.source.source),
         )?;
         let resolved_at = crate::now();
         tx.execute(

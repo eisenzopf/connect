@@ -64,7 +64,12 @@ impl Session {
                         && target.conversation_id == issue.offer.conversation_id
                         && member.identity == target.identity_id
                         && member.epoch == target.membership_epoch
-                        && member.pending_id() == Some(issue.source.as_str())
+                        && member.pending.as_ref().is_some_and(|p| {
+                            p.source == issue.source
+                                && p.issuer == issue.actor
+                                && p.issuer_participant == issue.offer.from_participant_id
+                                && p.issuer_epoch == issue.epoch
+                        })
                 })
         })
     }

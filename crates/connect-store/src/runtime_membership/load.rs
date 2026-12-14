@@ -17,12 +17,8 @@ fn active(tail: &str) -> String {
           WHERE n.session_id=s.id AND n.observed_runtime_id=?1
             AND n.state IN ('ready','active','held')
             AND n.participant_id=a.participant_id AND n.membership_epoch=a.membership_epoch),
-       CASE WHEN sp.state='invited' THEN
-         (SELECT t.source_id FROM session_invitation_targets t
-          WHERE t.session_id=sp.session_id AND t.participant_id=sp.participant_id
-            AND t.membership_epoch=sp.membership_epoch
-          ORDER BY t.invitation_k DESC LIMIT 1)
-       END,sp.state NOT IN ('left','removed')
+       target.source_id,sp.state NOT IN ('left','removed'),
+       target.invitation_k,issue.owner_id,issue.from_participant_id,issue.from_epoch
 FROM sessions s
 LEFT JOIN session_reconnect_boundaries b ON b.session_id=s.id
 JOIN conversations room ON room.id=s.conversation_id
@@ -35,6 +31,14 @@ LEFT JOIN participants p ON p.participant_id=a.participant_id AND p.conversation
 LEFT JOIN identities i ON i.id=p.identity_id AND i.tenant_id=room.tenant_id
 LEFT JOIN session_participants sp ON sp.session_id=s.id AND sp.participant_id=p.participant_id
      AND sp.membership_epoch=a.membership_epoch AND sp.conversation_id=room.id AND sp.tenant_id=room.tenant_id
+LEFT JOIN session_invitation_targets target ON target.invitation_k=(
+    SELECT t.invitation_k FROM session_invitation_targets t
+    WHERE sp.state='invited' AND t.session_id=sp.session_id AND t.participant_id=sp.participant_id
+      AND t.membership_epoch=sp.membership_epoch
+    ORDER BY t.invitation_k DESC LIMIT 1)
+LEFT JOIN session_invitation_sources issue ON issue.id=target.source_id
+    AND issue.session_id=s.id AND issue.conversation_id=room.id AND issue.tenant_id=room.tenant_id
+    AND target.identity_id=i.id
 LEFT JOIN session_presence_capabilities cap ON cap.session_id=sp.session_id
      AND cap.participant_id=sp.participant_id AND cap.membership_epoch=sp.membership_epoch
 WHERE s.state NOT IN ('ended','rejected','cancelled','failed') {tail}")
@@ -71,13 +75,22 @@ fn member(session: &mut Session, row: &Row<'_>) -> rusqlite::Result<()> {
     };
     let member = Member {
         presence: OnceLock::new(),
-        pending: row.get::<_, Option<String>>(29)?.map(invitations::Pending::new),
+        pending: match row.get::<_, Option<String>>(29)? {
+            Some(id) => Some(invitations::Pending::new(
+                id,
+                row.get(31)?,
+                row.get(32)?,
+                row.get(33)?,
+                row.get(34)?,
+            )),
+            None => None,
+        },
         identity: identity.clone(),
         epoch: row.get(21)?,
         enrolled: row.get(28)?,
         active: row.get::<_, Option<bool>>(22)?.unwrap_or(false),
         present_role: row.get(23)?,
-        affected_by_end: row.get::<_,Option<bool>>(30)?.unwrap_or(false),
+        affected_by_end: row.get::<_, Option<bool>>(30)?.unwrap_or(false),
         kind: serde_json::from_value(serde_json::Value::String(row.get(24)?))
             .map_err(|_| rusqlite::Error::InvalidQuery)?,
         role: row.get(25)?,

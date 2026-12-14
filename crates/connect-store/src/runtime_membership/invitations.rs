@@ -24,15 +24,29 @@ impl Signal {
 
 pub(super) struct Pending {
     source: String,
+    target_key: i64,
+    issuer: String,
+    issuer_participant: String,
+    issuer_epoch: u64,
     origin: OnceLock<Arc<issue::Origin>>,
     // Only a live delivery needs a notification. Never an IO grant.
     resolved: OnceLock<Arc<Signal>>,
 }
 
 impl Pending {
-    pub(super) fn new(source: String) -> Box<Self> {
+    pub(super) fn new(
+        source: String,
+        target_key: i64,
+        issuer: String,
+        issuer_participant: String,
+        issuer_epoch: u64,
+    ) -> Box<Self> {
         Box::new(Self {
             source,
+            target_key,
+            issuer,
+            issuer_participant,
+            issuer_epoch,
             origin: OnceLock::new(),
             resolved: OnceLock::new(),
         })
@@ -97,7 +111,8 @@ impl Session {
                         && m.epoch == member.epoch
                         && m.pending_id() == member.pending_id()
                 })
-                .and_then(|m| m.pending.as_ref());
+                .and_then(|m| m.pending.as_ref())
+                .filter(|pending| pending.target_key == previous.target_key);
             if let Some(pending) = same {
                 // The replacement is still under the directory write lock.
                 // No listener can see it before this transfer.

@@ -56,17 +56,32 @@ impl Store {
                 {
                     return Err(Error::forbidden());
                 }
-                let Some(invitation) = member.pending_id() else {
+                let Some(pending) = &member.pending else {
                     return Ok(None);
                 };
-                let mut targets = vec![original.clone(), actor.identity_id.clone()];
+                let issuer = session
+                    .original
+                    .get(&pending.issuer_participant)
+                    .ok_or_else(Error::forbidden)?;
+                if !issuer.active
+                    || issuer.identity != pending.issuer
+                    || issuer.epoch != pending.issuer_epoch
+                    || !actor.permits_recipient(&issuer.identity)
+                {
+                    return Err(Error::forbidden());
+                }
+                let mut targets = vec![
+                    original.clone(),
+                    issuer.identity.clone(),
+                    actor.identity_id.clone(),
+                ];
                 targets.sort_unstable();
                 targets.dedup();
                 Ok(Some(ReplyScope {
                     targets,
                     participant: pid.clone(),
                     epoch: member.epoch,
-                    invitation: invitation.to_owned(),
+                    invitation: pending.source.clone(),
                     view: session.view.clone(),
                     generation: session.generation.clone(),
                 }))

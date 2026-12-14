@@ -155,6 +155,11 @@ pub(crate) fn admit(
                 });
             }
         }
+        Action::Accept { .. } | Action::Reject { .. } => {
+            if let Some(original) = reply::original(c, actor, r, &own)? {
+                identities.insert(original.issuer);
+            }
+        }
         // A current Session Participant with the named session.end permission
         // can clear the whole Session. Presence supplies no management rights.
         Action::End { .. } => {
@@ -298,6 +303,7 @@ pub(crate) fn apply(
             &scope.participant,
             scope.epoch,
             scope.generation.current() && !scope.invitation.is_empty(),
+            Some(&scope.invitation),
         )?;
         return complete(c, actor, r, store, false);
     }
@@ -348,14 +354,18 @@ fn apply_checked(
             *publication = invite::apply(c, actor, r, store, &own, old.as_ref(), targets)?;
         }
         Action::Accept { .. } | Action::Reject { .. } => {
-            let invited = appearance(c, r, &own.participant_id, own.membership_epoch)?;
+            let issue = reply::original(c, actor, r, &own)?;
+            let invited = issue.is_some()
+                || appearance(c, r, &own.participant_id, own.membership_epoch)?.as_deref()
+                    == Some("invited");
             reply::Response::command(r)?.apply(
                 c,
                 actor,
                 old.as_ref().ok_or_else(unsupported)?,
                 &own.participant_id,
                 own.membership_epoch,
-                invited.as_deref() == Some("invited"),
+                invited,
+                issue.as_ref().map(|original| original.source.as_str()),
             )?;
         }
         Action::Cancel { reason, .. } => {
