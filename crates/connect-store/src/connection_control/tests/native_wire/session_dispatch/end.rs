@@ -4,6 +4,40 @@ use crate::{AuthorityWait, PeerCommand, RuntimeConnectionCommand, RuntimeOffer};
 use connect_protocol::native_streams::{Command, Intent};
 use std::time::Duration;
 
+fn enrolled(f: &Fixture, actor: &str, scope: Scope, id: &str) -> String {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    let credential = f.store.issue(actor, scope, crate::now() + 600).unwrap().id;
+    let key = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
+    let key = Ed25519KeyPair::from_pkcs8(key.as_ref()).unwrap();
+    f.store
+        .execute_provisioning(
+            &f.admin,
+            ProvisioningCommand::SigningKey {
+                operation_id: format!("issue-{id}"),
+                identity_id: actor.into(),
+                credential_id: credential.clone(),
+                device_id: "device-1".into(),
+                key_id: id.into(),
+                algorithm: SigningAlgorithm::EdDSA,
+                public_key: URL_SAFE_NO_PAD.encode(key.public_key().as_ref()),
+                not_before: crate::now() - 1,
+                expires_at: crate::now() + 600,
+                expected_revision: None,
+            },
+        )
+        .unwrap();
+    let tenant = f.store.credential_metadata(&credential).unwrap().tenant_id;
+    assert_eq!(
+        f.store
+            .resolve_peer_signing_key(&credential, &tenant, id, "EdDSA")
+            .unwrap()
+            .identity_id,
+        actor
+    );
+    credential
+}
+
 fn grant(
     f: &Fixture,
     request: &crate::PeerAuthorityRequest,
@@ -36,17 +70,11 @@ async fn end_requires_the_original_active_route_then_replays_only_the_exact_inte
         .id;
     let mut metadata = scope.clone();
     metadata.operations = vec!["connection.end".into()];
-    let renewed = f
-        .store
-        .issue(&actor, metadata.clone(), crate::now() + 600)
-        .unwrap()
-        .id;
+    let renewed = enrolled(&f, &actor, metadata.clone(), "renewed");
     metadata.recipients = vec![actor.clone()];
-    let narrowed = f
-        .store
-        .issue(&actor, metadata, crate::now() + 600)
-        .unwrap()
-        .id;
+    let narrowed = enrolled(&f, &actor, metadata, "narrowed");
+    scope.operations.retain(|s| s != "connection.end");
+    let no_end = enrolled(&f, &actor, scope, "no-end");
     let db = open(&f);
     let _watcher = f.store.start_media_authorization_watcher().unwrap();
     f.store.bind_session_writer(&db).unwrap();
@@ -81,6 +109,7 @@ async fn end_requires_the_original_active_route_then_replays_only_the_exact_inte
     signed.command = PeerCommand::NativeStream(wire.clone());
     let mut alternate = signed.clone();
     alternate.credentials = vec![renewed];
+    alternate.key_id = "renewed".into();
     assert!(
         grant(&f, &alternate, None).is_err(),
         "metadata permission cannot dispatch physical End"
@@ -271,14 +300,19 @@ async fn end_requires_the_original_active_route_then_replays_only_the_exact_inte
     alternate.credentials = vec![narrowed];
     assert!(
         grant(&f, &alternate, Some(&original)).is_err(),
+        "a credential cannot borrow the original signing key"
+    );
+    alternate.key_id = "narrowed".into();
+    assert!(
+        grant(&f, &alternate, Some(&original)).is_err(),
         "original recipients are still required"
     );
     assert!(matches!(grant(&f,&changed,Some(&original)),Err(e) if e.code=="conflict"));
     original.command = RuntimeConnectionCommand::Offer;
     assert!(grant(&f, &signed, Some(&original)).is_err());
     original.command = RuntimeConnectionCommand::End(prepared.audience().request_digest());
-    scope.operations.retain(|s| s != "connection.end");
-    signed.credentials[0] = f.store.issue(&actor, scope, crate::now() + 600).unwrap().id;
+    signed.credentials[0] = no_end;
+    signed.key_id = "no-end".into();
     assert!(grant(&f, &signed, Some(&original)).is_err());
     drop(db);
 }
