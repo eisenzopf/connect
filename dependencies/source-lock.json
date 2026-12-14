@@ -4070,6 +4070,12 @@
       "path": "patches/rvoip/connect-core-dtmf-session-retirement.patch",
       "sha256": "09c5eaca143dd57590b709f15dcf227b55cad2c82c46d0b35c96e7d89ef03619",
       "source": "Retire only the ending Session’s DTMF bindings and update reverse memberships under the same epoch guard through managed handoffs."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-native-lifecycle-adoption-test.patch",
+      "sha256": "a1d7aa9c16de70ebda6e4e3763397c26f47eae1f40abb19285abd388bfb59d34",
+      "source": "Test host signals both original lifecycle registrations after changing policy, preserving the signed private epoch, ordinary adoption, timestamp, ordering and no-reoffer checks."
     }
   ]
 }

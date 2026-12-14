@@ -1,0 +1,41 @@
+diff --git a/crates/uctp/rvoip-uctp/tests/support/canonical_media/native_offers.rs b/crates/uctp/rvoip-uctp/tests/support/canonical_media/native_offers.rs
+--- a/crates/uctp/rvoip-uctp/tests/support/canonical_media/native_offers.rs
++++ b/crates/uctp/rvoip-uctp/tests/support/canonical_media/native_offers.rs
+@@ -493,6 +493,9 @@
+     media: Mutex<Option<Arc<NativePeerMedia>>>,
+     lifecycle: AtomicBool,
+     receiver_epochs_only: AtomicBool,
++    private_registrations: Mutex<Vec<std::sync::Weak<
++        rvoip_uctp::v2::native_lifecycle::NativeLifecycleRegistration,
++    >>>,
+     bootstrap: AtomicBool,
+     server_requests: AtomicBool,
+     future_subscriptions: Mutex<Option<Arc<future_subscriptions::Policy>>>,
+@@ -857,6 +860,9 @@
+                     }),
+                 )
+                 .map_err(|_| DispatchError::Authority)?;
++            if self.record.receiver_epochs_only.load(Ordering::Acquire) {
++                self.record.private_registrations.lock().unwrap().push(Arc::downgrade(&registration));
++            }
+             self.events.register(id, registration)?;
+         }
+         a.finish_answered_offer()
+diff --git a/crates/uctp/rvoip-uctp/tests/support/canonical_media/native_offers/video_epochs.rs b/crates/uctp/rvoip-uctp/tests/support/canonical_media/native_offers/video_epochs.rs
+--- a/crates/uctp/rvoip-uctp/tests/support/canonical_media/native_offers/video_epochs.rs
++++ b/crates/uctp/rvoip-uctp/tests/support/canonical_media/native_offers/video_epochs.rs
+@@ -495,7 +495,14 @@
+     // that, neither public Ready/open nor publisher metadata may be announced.
+     no_event(&mut s.wire).await; no_event(&mut other).await;
+     assert_eq!(s.record.event_approvals.load(Ordering::Acquire),1);
++    // The fixture owns this policy transition. Signal both original registrations
++    // just as the host does on adoption, with no new offer or media packet.
++    let registrations = std::mem::take(&mut *s.record.private_registrations.lock().unwrap());
++    assert_eq!(registrations.len(), 2);
+     s.record.receiver_epochs_only.store(false,Ordering::Release);
++    for registration in registrations {
++        registration.upgrade().expect("original receiver policy").policy_changed();
++    }
+     let publisher=epoch(&s.f,&mut s.wire).await;
+     assert_eq!(publisher["payload"]["direction"],"publisher");
+     assert_eq!(publisher["payload"]["first_timestamp"],6000);
