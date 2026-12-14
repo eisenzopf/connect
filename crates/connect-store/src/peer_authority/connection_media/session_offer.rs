@@ -18,6 +18,7 @@ pub(super) struct Active {
     endpoint: Arc<VerifiedEndpoint>,
     credentials: RuntimeCredentialWitness,
     generation: crate::runtime_membership::Generation,
+    presence: Arc<crate::runtime_membership::Presence>,
     scopes: Arc<[AuthorityScope]>,
     until: i64,
     phase: AtomicU8,
@@ -51,7 +52,8 @@ impl Active {
             return Err(Error::forbidden());
         }
         let mut view = self.view.clone();
-        view.session_lifetime = SessionLifetime(Some(Arc::downgrade(self)));
+        let role = self.presence.project(&mut view)?;
+        view.session_lifetime = SessionLifetime(Some(Arc::downgrade(self)), Some(role));
         if self.phase.load(Ordering::Acquire) == READY {
             view.connection.state = "ready".into();
             view.connection.revision = 1;
@@ -227,7 +229,8 @@ impl Store {
             view: view.clone(),
             endpoint: plan.endpoint.clone(),
             credentials: plan.credentials.clone(),
-            generation: plan.generation.clone(),
+            generation: plan.presence.life.clone(),
+            presence: plan.presence.clone(),
             scopes: scopes.into(),
             until: signal.expires_at() / 1000,
             phase: AtomicU8::new(PENDING),
@@ -281,7 +284,7 @@ impl NativeMediaOrigin {
         self.session_active().map(|a| a.current())
     }
     pub(super) fn session_lifetime(&self) -> SessionLifetime {
-        SessionLifetime(self.session_active().map(Arc::downgrade))
+        SessionLifetime(self.session_active().map(Arc::downgrade), None)
     }
     pub(super) fn session_offer_current(&self) -> bool {
         match &self.attempt {

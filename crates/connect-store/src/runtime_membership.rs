@@ -3,7 +3,9 @@
 mod load;
 mod offer;
 pub(crate) use offer::NativeMember;
+mod presence;
 mod writer;
+pub(crate) use presence::Presence;
 
 use crate::media_authorization::established::Key;
 use crate::{Actor, RuntimeReplacement, Store};
@@ -14,6 +16,7 @@ mod generation;
 pub(crate) use generation::{Generation, Withdrawals};
 
 struct Member {
+    presence: OnceLock<Arc<Presence>>,
     identity: String,
     epoch: u64,
     active: bool,
@@ -27,7 +30,7 @@ struct Member {
 
 struct Session {
     id: Arc<str>,
-    view: Box<crate::session_control::SessionProjection>,
+    view: Arc<crate::session_control::SessionProjection>,
     tenant: String,
     source: Option<String>,
     reconnect_deadline: Option<i64>,
