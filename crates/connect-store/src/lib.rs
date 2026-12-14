@@ -159,6 +159,8 @@ pub use peer_authority::{
     SipAudienceOrigin, SipAudienceRead,
 };
 pub use peer_authority::{ControlSlot, NativeSessionOwner, NativeSessionReservation, PreparedControl, RuntimeCandidate, SessionOfferLease};
+mod control_origin;
+pub use control_origin::ControlOrigin;
 pub use peer_authority::{
     RuntimeController, RuntimeControllerMembership, RuntimeCredentialWitness, RuntimeOperationGuard,
     RuntimeConnectionCommand, RuntimeOffer, RuntimeReplacement, RuntimeSessionWitness, RuntimeTarget,
