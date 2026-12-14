@@ -8,7 +8,13 @@ pub(super) async fn load(path: Option<&Path>) -> Result<RuntimeModel> {
     let Some(path) = path else {
         return Ok(RuntimeModel::compiled());
     };
-    let file = tokio::fs::File::open(path)
+    let mut options = tokio::fs::OpenOptions::new();
+    options.read(true);
+    // A FIFO must not block startup before we can inspect the opened handle.
+    #[cfg(unix)]
+    options.custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32);
+    let file = options
+        .open(path)
         .await
         .context("Open configured orchestration model")?;
     anyhow::ensure!(
@@ -27,6 +33,22 @@ pub(super) async fn load(path: Option<&Path>) -> Result<RuntimeModel> {
 mod tests {
     use super::*;
     use crate::canonical::{CanonicalServerConfig, RunningCanonicalServer};
+
+    #[tokio::test]
+    async fn a_fifo_is_refused_without_waiting_for_a_writer() {
+        let temp = tempfile::tempdir().unwrap();
+        let fifo = temp.path().join("connect.yaml");
+        rustix::fs::mkfifoat(
+            rustix::fs::CWD,
+            &fifo,
+            rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+        )
+        .unwrap();
+        let error = load(Some(&fifo)).await.unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("regular orchestration model file"));
+    }
 
     #[tokio::test]
     async fn changed_model_is_refused_before_recovery_even_when_the_database_is_missing() {
