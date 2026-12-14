@@ -101,3 +101,44 @@ async fn a_session_only_list_cannot_hide_a_new_legacy_activation() {
     let _held = f.store.connection().unwrap();
     assert!(role(only).unwrap().current());
 }
+
+#[tokio::test]
+async fn first_session_publication_invalidates_an_already_held_legacy_role_read() {
+    let (f, writer, guest, primary, mut request) = prepared().await;
+    let legacy =
+        crate::connection_control::tests::consultation_reads::ready_request(&f, 1, request.clone());
+    primary.retire();
+    assert!(f
+        .store
+        .session_origins(&f.cid, "session")
+        .unwrap()
+        .is_empty());
+    let read = || {
+        f.store.try_session_role_media_read(
+            std::slice::from_ref(&legacy),
+            &[],
+            &f.cid,
+            "session",
+            legacy.participant_id(),
+            legacy.membership_epoch(),
+        )
+    };
+    let earlier = read().unwrap();
+    let before = read().unwrap();
+    assert!(before.current());
+    drop(earlier);
+    request.command = crate::PeerCommand::NativeConnectionOffer(f.request(1, "newest").intent);
+    let activated = activate_request(&f, &writer, guest, 1, &request).await;
+    assert!(activated.current());
+    assert!(
+        !before.current(),
+        "a legacy-only role read survived a first active Session origin"
+    );
+    assert!(read().is_err());
+    activated.retire();
+    assert!(
+        !before.current(),
+        "an old roster cannot revive when the other attachment ends"
+    );
+    assert!(read().unwrap().current());
+}
