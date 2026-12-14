@@ -111,7 +111,27 @@ async fn acceptance_requires_history_and_both_operation_events_before_dispatch()
                     expected_revision: Some(1),
                     authority: Some(d::OperationAuthority::SessionEnd(issuer)),
                 };
-                tx.accept_with_source(input, Some(&source))
+                let accepted = tx.accept_with_source(input, Some(&source))?;
+                let issuer = source.session_end().unwrap();
+                let row = crate::RuntimeJournalEntry::operation(
+                    "rt-history-end".into(),
+                    issuer.initiator_identity.clone(),
+                    source.conversation_id.clone(),
+                    "operation_accepted".into(),
+                    json!({"operation_id":"history-end","command_type":"session.end",
+                        "record_id":"rt-history","state":"accepted","accepted_revision":1})
+                    .to_string(),
+                    1,
+                    Some((issuer.actor_participant_id.clone(), issuer.actor_epoch)),
+                );
+                let (result, cost) =
+                    d::statement_probe::count_here(|| tx.append_transition_journal(&[row]));
+                result?;
+                assert_eq!(
+                    cost.statements, 1,
+                    "the accepted event must not repeat quota queries"
+                );
+                Ok(accepted)
             })
             .await;
         let held = crate::session_control::ending::budget::pending(&f.store.connection().unwrap());

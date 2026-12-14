@@ -164,6 +164,13 @@ impl State {
             return true;
         }
         let slot = &mut *slot;
+        // The next ordered writer must see this commit's journal and all
+        // changes to the tasks and authority rows that own legacy promises.
+        // SQLite still holds the writer lock. A failed commit only forces
+        // a fresh read, never publication of the uncommitted lower total.
+        if let Some(owner) = &slot.owner {
+            owner.facts().session_budget().invalidate();
+        }
         if slot.state_change.is_none() {
             // Before the new state can be seen, not after.
             slot.state_change = Some(crate::authority_facts::Change::begin(

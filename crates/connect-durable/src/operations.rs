@@ -408,7 +408,7 @@ impl Tx<'_> {
             self.keys.op = op;
             self.tenant_add(intent.owner.tenant, 1, 0);
             self.bytes += 80 + intent.operation_id.len() + source_bytes;
-            self.reserve_terminal(intent.command, op, source)?;
+            self.reserve_terminal(intent, op, source)?;
             return Ok(Accept::New(Accepted {
                 issuance: self.issue(),
                 device: crate::offer_dispatch::Original::capture(intent, source),
@@ -462,7 +462,7 @@ impl Tx<'_> {
                 |r| r.get(0),
             )
             .map_err(storage)?;
-        self.reserve_terminal(intent.command, existing.op.0, source)?;
+        self.reserve_terminal(intent, existing.op.0, source)?;
         Ok(Accept::New(Accepted {
             issuance: self.issue(),
             device: crate::offer_dispatch::Original::capture(intent, source),

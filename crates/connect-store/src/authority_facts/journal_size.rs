@@ -64,10 +64,28 @@ pub(crate) fn fits(
         .prepare_cached(COUNT)
         .and_then(|mut statement| statement.query_row([], |row| row.get(0)))
         .map_err(|_| Error::storage())?;
-    if let Some(owner) = &owner {
+    if let Some(owner) = owner.as_ref().filter(|_| may_publish(connection)) {
         *owner.facts().2 .0.lock().map_err(|_| Error::storage())? = Some(now(owner, events));
     }
     enough(events)
+}
+
+// A retention delete can be rolled back after an exact count. Only seed
+// the bound before this Unit writes anything, under SQLite's writer lock.
+// Counts after a mutation still answer their own caller in this transaction.
+fn may_publish(c: &Connection) -> bool {
+    let tag = c as *const _ as usize;
+    c.transaction_state(Some(rusqlite::DatabaseName::Main))
+        .is_ok_and(|state| state == rusqlite::TransactionState::Write)
+        && ACTIVE
+            .try_with(|active| {
+                active
+                    .borrow()
+                    .iter()
+                    .filter(|e| e.connection == tag)
+                    .all(|entry| entry.written == c.total_changes())
+            })
+            .unwrap_or(false)
 }
 
 /// Only inside a Unit: its end is what reports the rows it changed.
