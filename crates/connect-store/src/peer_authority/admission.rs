@@ -381,9 +381,10 @@ impl Store {
                 Some(runtime_replacement::Subject::Control(origin)) => {
                     Some(OfferAccess::Fresh(origin.clone()))
                 }
-                Some(runtime_replacement::Subject::ControlConflict(_)) => {
-                    Some(OfferAccess::Conflict)
-                }
+                Some(
+                    runtime_replacement::Subject::ControlConflict(_)
+                    | runtime_replacement::Subject::EndConflict(_),
+                ) => Some(OfferAccess::Conflict),
                 Some(runtime_replacement::Subject::Offer(o)) => Some(OfferAccess::Receipt {
                     record: o.record.clone(),
                     audience: match &request.command {

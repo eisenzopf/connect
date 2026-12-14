@@ -176,6 +176,9 @@ impl Store {
         credential: &str,
         operation: &connect_protocol::Operation,
     ) -> Result<()> {
+        if proof.rejected_session_control() {
+            return Err(Error::forbidden());
+        }
         if let connect_protocol::Operation::ConnectionPrepare { request } = operation {
             self.require_peer_source(c, proof, credential)?;
             if !matches!(&proof.request.command,PeerCommand::NativeConnectionOffer(expected) if expected==&request.intent)

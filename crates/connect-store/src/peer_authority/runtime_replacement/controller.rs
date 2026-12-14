@@ -109,6 +109,7 @@ pub(in crate::peer_authority) enum Subject<'a> {
     Original(&'a RuntimeReplacement),
     Offer(&'a RuntimeOffer),
     SessionEnd(&'a RuntimeEndRecord),
+    EndConflict(&'a RuntimeEndRecord),
     ControlConflict(&'a RuntimeOffer),
     Control(&'a std::sync::Arc<crate::NativeMediaOrigin>),
     Controller(&'a RuntimeController),
@@ -118,9 +119,12 @@ impl<'a> Subject<'a> {
     pub(in crate::peer_authority) fn original(self) -> Option<&'a RuntimeReplacement> {
         match self {
             Self::Original(value) => Some(value),
-            Self::SessionEnd(_) | Self::Controller(_) | Self::Offer(_) | Self::ControlConflict(_) | Self::Control(_) => {
-                None
-            }
+            Self::SessionEnd(_)
+            | Self::EndConflict(_)
+            | Self::Controller(_)
+            | Self::Offer(_)
+            | Self::ControlConflict(_)
+            | Self::Control(_) => None,
         }
     }
     pub(in crate::peer_authority) fn peer(
@@ -134,6 +138,7 @@ impl<'a> Subject<'a> {
         match self {
             Self::Original(original) => original.peer(store, c, meta, req, sources),
             Self::SessionEnd(original) => original.peer(c, meta, req),
+            Self::EndConflict(original) => original.conflict(c, meta, req),
             Self::Offer(offer) => offer.peer(store, c, meta, req),
             Self::ControlConflict(offer) => offer.conflict(store, c, meta, req),
             Self::Control(origin) => origin.control_grant(store, meta, req),

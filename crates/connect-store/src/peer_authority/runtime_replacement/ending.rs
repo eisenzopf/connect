@@ -89,6 +89,34 @@ impl RuntimeEndRecord {
         Ok(())
     }
 
+    /// Bind only a denial to the authorized original. Never turn a different
+    /// resource, a missing scope or an invalid command into a receipt oracle.
+    pub(super) fn conflict(
+        &self,
+        c: &Connection,
+        meta: &CredentialMetadata,
+        request: &PeerAuthorityRequest,
+    ) -> Result<(Vec<AuthorityScope>, i64, Option<Generation>)> {
+        let PeerCommand::SessionControl(command) = &request.command else {
+            return Err(Error::forbidden());
+        };
+        self.check(c, meta)?;
+        meta.actor.require(command.action.required_scope())?;
+        if !matches!(command.action, Action::End { .. })
+            || command.operation_id != self.operation
+            || command.conversation_id != self.conversation
+            || command.session_id != self.session
+            || command
+                .by_participant
+                .as_ref()
+                .is_some_and(|p| p != &self.participant)
+            || !matches!(self.retry(command), Err(error) if error.code == "conflict")
+        {
+            return Err(Error::forbidden());
+        }
+        Ok((self.scopes()?, meta.actor.expires_at, None))
+    }
+
     pub(super) fn peer(
         &self,
         c: &Connection,
@@ -109,6 +137,20 @@ impl RuntimeEndRecord {
 }
 
 impl Store {
+    pub fn admit_runtime_end_conflict(
+        &self,
+        request: &PeerAuthorityRequest,
+        wait: &AuthorityWait,
+        original: &RuntimeEndRecord,
+    ) -> Result<PeerAuthorityGuard> {
+        self.admit_peer_scoped(
+            request,
+            wait,
+            PeerAdmissionMode::Read,
+            Some(Subject::EndConflict(original)),
+        )
+    }
+
     pub fn admit_runtime_end_operation(
         &self,
         credential: &str,

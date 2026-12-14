@@ -90,7 +90,16 @@ async fn signed_end_recovers_one_original_receipt_and_one_event_through_http_and
         .end(200, "other".into(), prior.topology_revision, mutation(ID))
         .await;
     assert!(
-        matches!(changed, Err(e) if e.certainty == sdk::Certainty::Refused && e.kind == sdk::ErrorKind::Conflict)
+        matches!(&changed, Err(e) if e.certainty == sdk::Certainty::Refused && e.kind == sdk::ErrorKind::Conflict),
+        "changed retry must be refused as a conflict, got {:?}",
+        changed
+            .as_ref()
+            .err()
+            .map(|err| (&err.kind, &err.certainty))
+    );
+    assert_eq!(
+        client.session_command(original.clone()).await.unwrap(),
+        replay
     );
     let owner = resume(&f, &guest_config.credential, &cid, &cursor).await;
     let terminal = only_end(

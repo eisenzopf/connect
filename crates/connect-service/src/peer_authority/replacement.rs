@@ -22,7 +22,11 @@ impl Grant {
     ) -> Result<(PeerAuthorityRequest, Option<&crate::session_runtime::ending::Observation>)> {
         if self.request.credentials.last().map(String::as_str) != Some(credential)
             || !matches!(&self.request.command, PeerCommand::SessionControl(held) if held == request)
-            || !matches!(request.action, connect_protocol::session_control::Action::End { .. })
+            || !matches!(
+                request.action,
+                connect_protocol::session_control::Action::End { .. }
+            )
+            || self.proof.rejected_session_control()
             || !self.proof.current()
         {
             return Err(Error::forbidden());
@@ -166,7 +170,15 @@ pub(super) fn admit(
                 store.admit_peer_authority(request, wait)
             })? {
                 Input::Replay(end) => {
-                    let proof = store.admit_runtime_end_peer(request, wait, &end.scope)?;
+                    let proof = match store.admit_runtime_end_peer(request, wait, &end.scope) {
+                        Ok(proof) => proof,
+                        Err(error) if error.code == "conflict" => {
+                            let denial =
+                                store.admit_runtime_end_conflict(request, wait, &end.scope)?;
+                            return Ok((denial, None));
+                        }
+                        Err(error) => return Err(error),
+                    };
                     let original = RuntimeObservation::SessionEnd(end);
                     return Ok((proof, Some(Box::new(CommandSource::Status(original)))));
                 }
