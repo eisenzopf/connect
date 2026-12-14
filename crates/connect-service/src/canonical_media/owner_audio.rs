@@ -5,33 +5,14 @@ use crate::{
     canonical_runtime::{Physical, Runtime},
     session_runtime::{
         replace::audio::AudioOwner,
-        replace_participant_control::{
-            ControllerHost, OwnerEventPump, RvoipParticipantControl, Staged,
-        },
-        replace_preparation::{self, PreparationHandle},
+        replace_participant_control::{ControllerHost, RvoipParticipantControl, Staged},
+        replace_preparation::Pending,
     },
 };
-use connect_media::replace::{OwnerEvent, OwnerEvents};
+use connect_media::replace::OwnerEvent;
 use connect_protocol::{Error, Result};
-use connect_session_runtime::SlotRef;
+
 use rvoip_core::staged_streams::{audience::AudioAudienceCommit, StreamController};
-use std::sync::OnceLock;
-
-struct Signals {
-    slot: SlotRef,
-    input: OnceLock<PreparationHandle>,
-}
-
-impl OwnerEvents for Signals {
-    fn deliver(&self, slot: SlotRef, event: OwnerEvent) {
-        if self.slot == slot {
-            if let Some(input) = self.input.get() {
-                input.event(event);
-            }
-        }
-    }
-}
-
 // Do not retain the service or the public transport through a dormant leg.
 struct Host(Weak<Runtime>);
 impl ControllerHost for Host {
@@ -55,14 +36,11 @@ impl NativeMove {
         let started = self.started.get().ok_or_else(Error::forbidden)?;
         let allocated = self.allocated.get().ok_or_else(Error::forbidden)?;
         let handle = self.prepared.get().ok_or_else(Error::forbidden)?;
-        let signals = Arc::new(Signals {
-            slot: self.slot,
-            input: OnceLock::new(),
-        });
+        let pending = Pending::new(self.slot);
         let runtime_handle = tokio::runtime::Handle::current();
         let control = Arc::new(RvoipParticipantControl::new(
             runtime_handle.clone(),
-            OwnerEventPump::start(signals.clone()),
+            pending.events.clone(),
         ));
         let original = self.original.as_str();
         let id = self.candidate.as_str();
@@ -87,11 +65,7 @@ impl NativeMove {
             .map_err(|_| Error::forbidden())?;
         self.current()?;
         let live = AudioOwner::new(self, owner);
-        let (input, mut worker) = replace_preparation::spawn(original, id, control, live.clone());
-        signals
-            .input
-            .set(input.clone())
-            .map_err(|_| Error::forbidden())?;
+        let (input, mut worker) = pending.start(original, id, control, live.clone());
         let stopped = self.cancel.clone();
         let candidate = handle.cancellation();
         let closed = physical.lifetime.clone();

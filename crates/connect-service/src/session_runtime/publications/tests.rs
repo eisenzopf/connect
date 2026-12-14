@@ -1,0 +1,89 @@
+#![allow(clippy::unwrap_used)]
+use super::*;
+use crate::session_runtime::{session_key, ShadowCarriers};
+use connect_session_runtime::ParticipantId;
+use tokio_util::sync::CancellationToken;
+
+fn setup() -> (Arc<SessionRuntime>, SlotRef, Observation) {
+    let owner = SessionRuntime::start(
+        1,
+        64,
+        Arc::new(ShadowCarriers::default()),
+        CancellationToken::new(),
+    );
+    let key = session_key(Some("installation"), "session").unwrap();
+    let id = ConnectionId::new("runtime").unwrap();
+    let slot = owner
+        .project_attach(
+            key,
+            id.clone(),
+            ParticipantId::new("party").unwrap(),
+            7,
+            "room",
+            16,
+        )
+        .unwrap();
+    let generation = owner
+        .read(slot, |s| s.attachment(&id).unwrap().generation)
+        .unwrap();
+    let cut = Observation {
+        topology: 16,
+        runtime: id,
+        generation,
+        identity: "owner".into(),
+        origin: Weak::new(),
+        target: ConnectionState {
+            connection_id: "public".into(),
+            session_id: "session".into(),
+            participant_id: "party".into(),
+            membership_epoch: 7,
+            endpoint_id: "endpoint".into(),
+            device_id: "device".into(),
+            generation: 2,
+            revision: 2,
+            stream_revision: Some(4),
+            state: "ready".into(),
+            replaces: Some("first".into()),
+        },
+    };
+    (owner, slot, cut)
+}
+
+#[tokio::test]
+async fn a_slow_finish_has_no_early_or_misattributed_snapshot_and_disposal_needs_its_own_ack() {
+    let (owner, slot, cut) = setup();
+    let index = &owner.publications;
+    let snapshot = || index.live(&owner, 12, "room", "session");
+    assert!(snapshot().unwrap().is_none());
+    assert!(index.stage(slot, 12, "room", "exact", cut.clone()));
+    assert!(!index.stage(slot, 12, "room", "duplicate", cut.clone()));
+    assert!(snapshot().is_err());
+    index.committed("other-session", "exact");
+    index.committed("session", "other");
+    assert!(snapshot().is_err());
+    owner.close(slot).unwrap();
+    assert!(
+        snapshot().is_err(),
+        "closed while the outcome is still in flight"
+    );
+    index.committed("session", "exact");
+    assert!(snapshot().unwrap().is_none());
+    assert!(index.0.lock().unwrap().slots.is_empty());
+    assert!(index.0.lock().unwrap().sessions.is_empty());
+}
+
+#[tokio::test]
+async fn a_missing_physical_origin_cannot_be_replaced_by_a_matching_public_name() {
+    let (owner, slot, cut) = setup();
+    let index = &owner.publications;
+    assert!(index.stage(slot, 12, "room", "first", cut));
+    index.committed("session", "first");
+    assert!(index.live(&owner, 12, "other", "session").is_err());
+    assert!(index.live(&owner, 25, "room", "session").is_err());
+    let first = index.live(&owner, 12, "room", "session").unwrap().unwrap();
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].topology_revision, 16);
+    assert!(first[0].current_identity.is_none());
+    owner.close(slot).unwrap();
+    assert!(index.live(&owner, 12, "room", "session").unwrap().is_none());
+}

@@ -17,6 +17,7 @@ struct Completion {
 
 impl Drop for Completion {
     fn drop(&mut self) {
+        self.root.watch.finish();
         if self.answered {
             return;
         }

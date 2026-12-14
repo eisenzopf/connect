@@ -150,6 +150,7 @@ pub(crate) struct SessionRuntime {
     /// with the attachment so a switched command authorizes from memory, and
     /// the public connection ID each runtime attachment answers to.
     owners: std::sync::Mutex<Projections>,
+    publications: publications::Publications,
 }
 
 /// One attachment as the registry projects it, native or phone: the
@@ -170,6 +171,7 @@ pub(crate) struct Attachment<'a> {
 
 mod attachments;
 mod projections;
+pub(crate) mod publications;
 mod terminal;
 use projections::Projections;
 
@@ -220,6 +222,7 @@ impl SessionRuntime {
             agreement: Default::default(),
             status: Default::default(),
             owners: Default::default(),
+            publications: Default::default(),
             workers: std::sync::Mutex::new(Vec::new()),
         });
         let mut handles = Vec::with_capacity(4 + this.runtime.shard_count());
@@ -450,6 +453,7 @@ impl SessionRuntime {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .release_slot(slot);
+        self.publications.close(slot);
         if changed {
             self.deadlines.wake(slot.shard());
         }

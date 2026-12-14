@@ -2,19 +2,15 @@
 //! for one replace: snapshot reads and live progress on the owner lane, Core
 //! calls on the media lane, results and owner events fed back.
 //!
-//! The run waits only on its input channel. Core calls go to the blocking
-//! pool and report back through the same channel, so neither the owner nor
-//! the media lane waits on the other; owner events arrive through
-//! [`PreparationHandle::event`] (the media path's `ReplaceMedia::event`
-//! routes them here). There is no timer anywhere in the run: a busy Core
-//! waits for `CoreAvailable`, the duplex wait for `EndpointMedia`, and the
-//! owner's `Deadline` ends every wait.
-// Wired when the replace media path is assembled (RvoipReplaceMedia).
-#![cfg_attr(not(test), allow(dead_code))]
+//! Register the one bounded event queue before attaching Core watchers.
+//! A Core result has its own join handle, so callback pressure cannot lose
+//! the completion of an in-flight call, including during cancellation.
+use super::replace_participant_control::{EventReceiver, OwnerEventPump};
 use connect_media::replace::preparation::{Action, Capture, Phase, Preparation, Report};
 use connect_media::replace::{
     Lease, LiveRefusal, MediaEffect, OwnerEvent, ParticipantControl, Plan, ReplaceLive,
 };
+use connect_session_runtime::SlotRef;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
@@ -65,50 +61,63 @@ pub(crate) enum Settled {
     Failed(LiveRefusal),
 }
 
-enum Input {
-    Report(Report),
-    Event(OwnerEvent),
+pub(crate) struct Pending {
+    slot: SlotRef,
+    pub(crate) events: OwnerEventPump,
+    rx: EventReceiver,
 }
 
-/// Feeds a running preparation. Never blocks.
+impl Pending {
+    pub(crate) fn new(slot: SlotRef) -> Self {
+        let (events, rx) = OwnerEventPump::channel();
+        Self { slot, events, rx }
+    }
+
+    pub(crate) fn start<M: PreparationMedia, O: PreparationOwner>(
+        self,
+        original: &str,
+        connection: &str,
+        media: Arc<M>,
+        owner: Arc<O>,
+    ) -> (PreparationHandle, tokio::task::JoinHandle<Settled>) {
+        let handle = PreparationHandle {
+            slot: self.slot,
+            events: self.events,
+        };
+        let run = Run {
+            original: original.to_owned(),
+            connection: connection.to_owned(),
+            slot: self.slot,
+            media,
+            owner,
+            calls: tokio::task::JoinSet::new(),
+            overflow: handle.events.overflow.clone(),
+            plan: None,
+        };
+        (handle, tokio::spawn(run.run(self.rx)))
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct PreparationHandle {
-    tx: tokio::sync::mpsc::UnboundedSender<Input>,
+    slot: SlotRef,
+    events: OwnerEventPump,
 }
 
 impl PreparationHandle {
     pub(crate) fn event(&self, event: OwnerEvent) {
-        let _ = self.tx.send(Input::Event(event));
+        self.events.send(self.slot, event);
     }
-}
-
-/// Starts the preparation of `original` on `connection`.
-pub(crate) fn spawn<M: PreparationMedia, O: PreparationOwner>(
-    original: &str,
-    connection: &str,
-    media: Arc<M>,
-    owner: Arc<O>,
-) -> (PreparationHandle, tokio::task::JoinHandle<Settled>) {
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    let handle = PreparationHandle { tx: tx.clone() };
-    let run = Run {
-        original: original.to_owned(),
-        connection: connection.to_owned(),
-        media,
-        owner,
-        tx,
-        plan: None,
-    };
-    (handle, tokio::spawn(run.run(rx)))
 }
 
 struct Run<M, O> {
     original: String,
     connection: String,
+    slot: SlotRef,
     media: Arc<M>,
     owner: Arc<O>,
-    tx: tokio::sync::mpsc::UnboundedSender<Input>,
-    /// The plan of the last `Planned`, for `CoreActivate`.
+    calls: tokio::task::JoinSet<Report>,
+    overflow: tokio_util::sync::CancellationToken,
     plan: Option<Plan>,
 }
 
@@ -126,33 +135,70 @@ fn begun_phase(effect: &MediaEffect) -> Option<Phase> {
 }
 
 impl<M: PreparationMedia, O: PreparationOwner> Run<M, O> {
-    async fn run(mut self, mut rx: tokio::sync::mpsc::UnboundedReceiver<Input>) -> Settled {
+    async fn run(mut self, mut rx: EventReceiver) -> Settled {
         let mut prep = Preparation::new(self.original.clone());
         let mut queue: VecDeque<Action> = prep.start().into();
-        let settled = loop {
+        let settled = 'prepare: loop {
+            if self.overflow.is_cancelled() {
+                break Settled::Failed(LiveRefusal::Busy);
+            }
+            // A loss of readiness already queued behind a Core response
+            // must take effect before the next action can consume it.
+            while let Ok((slot, event)) = rx.try_recv() {
+                if self.overflow.is_cancelled() {
+                    break 'prepare Settled::Failed(LiveRefusal::Busy);
+                }
+                self.signal(&mut prep, &mut queue, slot, event);
+            }
             if let Some(settled) = self.perform(&mut prep, &mut queue) {
                 break settled;
             }
-            match rx.recv().await {
-                Some(Input::Report(report)) => {
-                    if let Report::Planned(Ok(plan)) = &report {
-                        self.plan = Some(*plan);
-                    }
+            tokio::select! {
+                biased;
+                _ = self.overflow.cancelled() => break Settled::Failed(LiveRefusal::Busy),
+                result = self.calls.join_next(), if !self.calls.is_empty() => {
+                    let Some(Ok(report)) = result else {
+                        break Settled::Failed(LiveRefusal::Missing("Core completion"));
+                    };
+                    if let Report::Planned(Ok(plan)) = &report { self.plan = Some(*plan); }
                     queue.extend(prep.on(report));
                 }
-                Some(Input::Event(event)) => {
-                    if matches!(&event, OwnerEvent::Deadline { original } if *original == self.original)
-                    {
-                        self.media.interrupt(&self.original);
-                    }
-                    queue.extend(prep.event(&event));
+                signal = rx.recv() => {
+                    let Some((slot, event)) = signal else {
+                        break Settled::Failed(LiveRefusal::Missing("preparation input"));
+                    };
+                    self.signal(&mut prep, &mut queue, slot, event);
                 }
-                None => break Settled::Failed(LiveRefusal::Missing("preparation input")),
             }
         };
+        rx.close();
+        if !self.calls.is_empty() {
+            self.media.interrupt(&self.original);
+            while self.calls.join_next().await.is_some() {}
+        }
         // Never leave the probe running past the preparation.
         self.media.probe(&self.original, &self.connection, false);
         settled
+    }
+
+    fn signal(
+        &self,
+        prep: &mut Preparation,
+        queue: &mut VecDeque<Action>,
+        slot: SlotRef,
+        event: OwnerEvent,
+    ) {
+        if slot != self.slot || event.original() != self.original {
+            return;
+        }
+        if matches!(event, OwnerEvent::Deadline { .. }) {
+            self.media.interrupt(&self.original);
+        }
+        let next = prep.event(&event);
+        if next.iter().any(|a| matches!(a, Action::Fail(_))) {
+            queue.clear();
+        }
+        queue.extend(next);
     }
 
     /// Performs queued actions until one needs an outside result.
@@ -188,27 +234,24 @@ impl<M: PreparationMedia, O: PreparationOwner> Run<M, O> {
     }
 
     /// One Core call on the blocking pool; its report comes back as input.
-    fn media_call(&self, action: Action) {
-        let (media, owner, tx) = (self.media.clone(), self.owner.clone(), self.tx.clone());
+    fn media_call(&mut self, action: Action) {
+        let (media, owner) = (self.media.clone(), self.owner.clone());
         let (o, c, plan) = (self.original.clone(), self.connection.clone(), self.plan);
-        tokio::task::spawn_blocking(move || {
-            let report = match action {
-                Action::CoreAttach => Report::CoreAttached(media.attach(&o, &c)),
-                Action::PlanActivation => Report::Planned(media.plan(&o, &c)),
-                Action::CoreActivate => match plan {
-                    Some(plan) => Report::CoreActivated(media.activate(&o, &c, plan)),
-                    None => Report::RevisionsUnreadable,
-                },
-                Action::PrepareEndpoint => Report::Prerolled(
-                    media
-                        .preroll(&o, &c)
-                        .and_then(|()| owner.preparation_lease(&o)),
-                ),
-                Action::StartEndpoint => Report::Prepared(media.start_endpoint(&o, &c)),
-                Action::CoreObserve => Report::Observed(media.observe(&o, &c)),
-                _ => return,
-            };
-            let _ = tx.send(Input::Report(report));
+        self.calls.spawn_blocking(move || match action {
+            Action::CoreAttach => Report::CoreAttached(media.attach(&o, &c)),
+            Action::PlanActivation => Report::Planned(media.plan(&o, &c)),
+            Action::CoreActivate => match plan {
+                Some(plan) => Report::CoreActivated(media.activate(&o, &c, plan)),
+                None => Report::RevisionsUnreadable,
+            },
+            Action::PrepareEndpoint => Report::Prerolled(
+                media
+                    .preroll(&o, &c)
+                    .and_then(|()| owner.preparation_lease(&o)),
+            ),
+            Action::StartEndpoint => Report::Prepared(media.start_endpoint(&o, &c)),
+            Action::CoreObserve => Report::Observed(media.observe(&o, &c)),
+            _ => unreachable!("only Core actions enter the media lane"),
         });
     }
 }

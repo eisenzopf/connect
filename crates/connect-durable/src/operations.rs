@@ -155,9 +155,58 @@ fn keyed_outcome(r: &Row<'_>) -> rusqlite::Result<OperationRecord> {
     with_outcome(r, (r.get(27)?, r.get(28)?))
 }
 
+/// Visit the completed replacement receipts for one authorized Session
+/// in an existing snapshot transaction. Only the operation writer knows
+/// this schema. Stream one result at a time, and refuse overflow instead
+/// of projecting a truncated chain as the current topology.
+pub fn visit_published_replacements_in(
+    c: &Connection,
+    conversation_key: i64,
+    session: &str,
+    limit: usize,
+    mut visit: impl FnMut(OperationRecord) -> Result<()>,
+) -> Result<()> {
+    check::id(session, "session_id")?;
+    if conversation_key <= 0 || limit == 0 {
+        return Err(Error::Invalid("invalid replacement history scope"));
+    }
+    let mut statement = c
+        .prepare_cached(&format!(
+            "SELECT {CORE},{STATUS},{OUTCOME},{KEY} FROM durable_operations o
+         INDEXED BY durable_operations_published
+         WHERE session_id IS NOT NULL AND state=3 AND command=2 AND journal_conversation_k=?1 AND session_id=?2
+         ORDER BY expected_revision"
+        ))
+        .map_err(storage)?;
+    let mut rows = statement
+        .query(params![conversation_key, session])
+        .map_err(storage)?;
+    let mut count = 0;
+    while let Some(row) = rows.next().map_err(storage)? {
+        if count == limit {
+            return Err(Error::Invalid(
+                "replacement history exceeds snapshot budget",
+            ));
+        }
+        let record = keyed_outcome(row).map_err(storage)?;
+        if record.command != Command::ConnectionReplace
+            || record.status()? != Status::Succeeded
+            || record.finished_at.is_none()
+            || record.outcome.is_none()
+        {
+            return Err(Error::Invalid("malformed replacement history"));
+        }
+        visit(record)?;
+        count += 1;
+    }
+    Ok(())
+}
+
+// The schema and the typed keys are both non-null. IS preserves index
+// equality here and avoids two redundant NULL branches on every replay.
 fn read(c: &Connection, owner: i64, operation_id: &[u8]) -> Result<Option<OperationRecord>> {
     c.prepare_cached(&format!(
-        "SELECT {CORE},{STATUS},{OUTCOME} FROM durable_operations o WHERE o.owner_k=?1 AND o.operation_id=?2"
+        "SELECT {CORE},{STATUS},{OUTCOME} FROM durable_operations o WHERE o.owner_k IS ?1 AND o.operation_id IS ?2"
     ))
     .map_err(storage)?
     .query_row(params![owner, operation_id], |row|with_outcome(row,(owner,operation_id.to_vec())))

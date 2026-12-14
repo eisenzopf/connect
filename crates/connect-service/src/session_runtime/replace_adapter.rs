@@ -142,6 +142,8 @@ impl ServiceMedia {
                 }) {
                     entry.revision += 1;
                     entry.prepared = true;
+                    drop(index);
+                    plan.watch_authority();
                     return;
                 }
             }

@@ -376,7 +376,7 @@ impl Runtime {
         store.register_runtime_retirement(&retirement)?;
         let media_authorization_watcher = store.start_media_authorization_watcher()?;
         store.load_runtime_memberships()?;
-        Ok(Arc::new(Self {
+        let runtime = Arc::new(Self {
             model,
             endpoints: store.endpoint_directory()?,
             durable,
@@ -427,7 +427,9 @@ impl Runtime {
             consultation_initializer: std::sync::OnceLock::new(),
             session_initializers: Mutex::new(Default::default()),
             consultation_audiences: Mutex::new(Default::default()),
-        }))
+        });
+        crate::session_runtime::publications::install(&runtime, &store)?;
+        Ok(runtime)
     }
 }
 pub(crate) struct Physical {

@@ -129,6 +129,9 @@ impl Policy {
         original: bool,
         phases: &mut [Option<Arc<PublicationProgress>>; 2],
     ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
+        if let Some(staged) = self.staged_targets.get(scope.connection)? {
+            return staged.lease(scope, None, matches!(scope.purpose, MediaPurpose::Receive { .. }));
+        }
         // Registry leaves load immutable Published maps. They cannot report
         // mutex NotReady; preserve downstream semantic refusal/retry handling.
         if let Some(target) = self.initial_target(scope.connection)? {

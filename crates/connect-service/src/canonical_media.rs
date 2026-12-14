@@ -25,6 +25,7 @@ mod publication_fixture;
 pub(crate) mod reconciliation;
 pub(crate) mod replacement;
 pub(crate) mod owner_move;
+mod owner_revocation;
 mod owner_allocation;
 mod owner_projection;
 mod owner_start;
@@ -40,6 +41,7 @@ mod owner_program;
 mod owner_audio;
 mod owner_routes;
 mod owner_packets;
+mod owner_targets;
 mod owner_ready;
 #[cfg(feature = "test-support")]
 pub(crate) mod route_enrollment_fixture;
@@ -129,6 +131,7 @@ pub(crate) struct Policy {
     entries: Published<BTreeMap<ConnectionId, Arc<Connection>>>,
     credential_rtp: Published<BTreeMap<ConnectionId, Arc<credential_refresh::RtpCredentialOwner>>>,
     private_rtp: established_native::private_rtp::Groups,
+    staged_targets: owner_targets::Targets,
     replacement_targets: Published<
         BTreeMap<
             ConnectionId,
@@ -957,6 +960,7 @@ impl Policy {
             entries: Published::new(BTreeMap::new()),
             credential_rtp: Published::default(),
             private_rtp: established_native::private_rtp::Groups::new(capacity),
+            staged_targets: Default::default(),
             replacement_targets: Published::new(BTreeMap::new()),
             telephone_targets: Published::new(BTreeMap::new()),
             initial_targets: Published::new(BTreeMap::new()),
@@ -1487,6 +1491,11 @@ impl MediaPolicy for Policy {
         transport: Transport,
         binding: &rvoip_core::stream_lifecycle::ReadyMediaBinding,
     ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
+        match self.staged_targets.get(scope.connection) {
+            Ok(Some(staged)) => return staged.routes.admit(scope, transport, binding),
+            Err(error) => return Some(Err(error)),
+            Ok(None) => {}
+        }
         if let Ok(target) = self.entry(scope.connection) {
             if let Some(result) = target.routes.admit(scope, transport, binding) {
                 return Some(result);
@@ -1611,6 +1620,9 @@ impl MediaPolicy for Policy {
         scope: &MediaScope<'_>,
         purpose: &rvoip_core::staged_streams::local_audio::LocalAudioPurpose,
     ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
+        if let Some(staged) = self.staged_targets.get(scope.connection)? {
+            return staged.lease(scope, Some(purpose), false);
+        }
         if let Some(target) = self.telephone_target(scope.connection)? {
             return target.current_audio_preparation(scope, purpose);
         }
@@ -1624,6 +1636,9 @@ impl MediaPolicy for Policy {
         scope: &MediaScope<'_>,
         purpose: &rvoip_core::staged_streams::local_audio::LocalAudioPurpose,
     ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
+        if let Some(staged) = self.staged_targets.get(scope.connection)? {
+            return staged.lease(scope, Some(purpose), true);
+        }
         if let Some(target) = self.telephone_target(scope.connection)? {
             return target.current_local_audio(scope, purpose);
         }

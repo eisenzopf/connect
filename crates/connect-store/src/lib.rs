@@ -26,7 +26,7 @@ mod conversations;
 mod cursor;
 mod events;
 mod external_effects;
-pub use events::{SessionObservationActivity, SessionObservationSource};
+pub use events::{RuntimePublication, SessionObservationActivity, SessionObservationSource};
 mod credential_issuance;
 mod enrollment;
 pub use enrollment::{EnrollmentCredentialBinding, OwnedEnrollment};

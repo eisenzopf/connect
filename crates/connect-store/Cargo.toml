@@ -13,8 +13,11 @@ test-support = []
 
 [dependencies]
 arc-swap.workspace = true
+event-listener.workspace = true
 ring.workspace = true
 connect-connector-api.workspace = true
+# Only the typed cold receipt visitor, within the authorized snapshot.
+connect-durable = { path = "../connect-durable" }
 connect-orchestration = { path = "../connect-orchestration" }
 connect-protocol.workspace = true
 rusqlite = { workspace = true, features = ["blob", "trace"] }
@@ -41,8 +44,6 @@ rustix = { workspace = true, features = ["process"] }
 [dev-dependencies]
 # Enable the same isolated writer fixtures when running this crate alone.
 connect-store = { path = ".", features = ["test-support"] }
-# The shared-file check: connect-durable tables live beside the Store tables.
-connect-durable = { path = "../connect-durable" }
 # Actual Core PCM conformance only; no shipping dependency or public fixture API.
 async-trait.workspace = true
 # RT-6 parity: the Session owner plans against real Store scene fixtures.

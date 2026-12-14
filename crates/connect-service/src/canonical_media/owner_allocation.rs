@@ -307,6 +307,7 @@ impl NativeMove {
         };
         if observed.replacement_live && observed.same_credential {
             self.allocated.set(saved).map_err(|_| Error::forbidden())?;
+            self.watch.allocated();
         }
         Ok(observed)
     }

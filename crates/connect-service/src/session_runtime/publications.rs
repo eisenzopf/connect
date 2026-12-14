@@ -1,0 +1,260 @@
+//! Public observations are separate from private preparation, transport
+//! grants and the Session's attachment generations. Readers use the exact
+//! signed live source until terminal release, then the committed outcome.
+mod history;
+use super::{ConnectionId, Session, SessionRuntime, SlotRef};
+use connect_protocol::{events::ConnectionState, Error, Result};
+use connect_store::{NativeMediaOrigin, PeerConnectionProjection, RuntimePublication};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, Weak};
+
+pub(crate) use history::install;
+
+#[derive(Clone)]
+struct Observation {
+    topology: u64,
+    target: ConnectionState,
+    runtime: ConnectionId,
+    generation: u64,
+    identity: Arc<str>,
+    origin: Weak<NativeMediaOrigin>,
+}
+
+struct Series {
+    slot: SlotRef,
+    key: i64,
+    conversation: String,
+    cuts: Vec<Observation>,
+    pending: HashSet<String>,
+    closed: bool,
+}
+
+#[derive(Default)]
+struct Published {
+    sessions: HashMap<String, Series>,
+    slots: HashMap<SlotRef, String>,
+}
+
+#[derive(Default)]
+pub(super) struct Publications(Mutex<Published>);
+
+impl Publications {
+    fn stage(
+        &self,
+        slot: SlotRef,
+        key: i64,
+        cid: &str,
+        record: &str,
+        observation: Observation,
+    ) -> bool {
+        let sid = &observation.target.session_id;
+        let Ok(mut published) = self.0.lock() else {
+            return false;
+        };
+        if published
+            .slots
+            .get(&slot)
+            .is_some_and(|session| session != sid)
+        {
+            return false;
+        }
+        let series = published
+            .sessions
+            .entry(sid.clone())
+            .or_insert_with(|| Series {
+                slot,
+                key,
+                conversation: cid.into(),
+                cuts: Vec::new(),
+                pending: HashSet::new(),
+                closed: false,
+            });
+        if series.closed
+            || series.slot != slot
+            || series.key != key
+            || series.conversation != cid
+            || series
+                .cuts
+                .last()
+                .is_some_and(|last| last.topology >= observation.topology)
+            || !series.pending.insert(record.into())
+        {
+            return false;
+        }
+        published.slots.entry(slot).or_insert_with(|| sid.clone());
+        let Some(series) = published.sessions.get_mut(sid) else {
+            return false;
+        };
+        series.cuts.push(observation);
+        true
+    }
+
+    /// Releasing the owner must not open a gap between observing the cut
+    /// and committing its outcome. A pending record keeps only its index.
+    pub(super) fn close(&self, slot: SlotRef) {
+        let mut published = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(sid) = published.slots.remove(&slot) else {
+            return;
+        };
+        let Some(series) = published.sessions.get_mut(&sid) else {
+            return;
+        };
+        series.closed = true;
+        series.cuts.clear();
+        if series.pending.is_empty() {
+            published.sessions.remove(&sid);
+        }
+    }
+
+    pub(super) fn committed(&self, sid: &str, record: &str) {
+        let mut published = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(series) = published.sessions.get_mut(sid) else {
+            return;
+        };
+        if series.pending.remove(record) && series.pending.is_empty() && series.closed {
+            published.sessions.remove(sid);
+        }
+    }
+
+    fn live(
+        &self,
+        owner: &SessionRuntime,
+        key: i64,
+        cid: &str,
+        sid: &str,
+    ) -> Result<Option<Vec<RuntimePublication>>> {
+        let (slot, cuts) = {
+            let published = self.0.lock().map_err(|_| Error::storage())?;
+            let Some(series) = published.sessions.get(sid) else {
+                return Ok(None);
+            };
+            if series.key != key || series.conversation != cid {
+                return Err(Error::forbidden());
+            }
+            if !series.pending.is_empty() || series.closed {
+                return Err(Error::new(
+                    "unavailable",
+                    "Session publication has not committed",
+                ));
+            }
+            (series.slot, series.cuts.clone())
+        };
+        let observations = owner
+            .read(slot, |s| {
+                cuts.into_iter()
+                    .map(|cut| {
+                        let current = s.attachment(&cut.runtime).is_some_and(|a| {
+                            a.generation == cut.generation
+                                && a.membership_epoch == cut.target.membership_epoch
+                                && a.participant.as_str() == cut.target.participant_id
+                                && matches!(
+                                    a.state,
+                                    connect_session_runtime::AttachmentState::Active
+                                )
+                        }) && cut
+                            .origin
+                            .upgrade()
+                            .is_some_and(|o| o.runtime_successor_current() == Some(true));
+                        RuntimePublication {
+                            topology_revision: cut.topology,
+                            target: cut.target,
+                            current_identity: current.then(|| cut.identity.to_string()),
+                        }
+                    })
+                    .collect()
+            })
+            .map_err(|_| Error::new("unavailable", "Session incarnation changed"))?;
+        Ok(Some(observations))
+    }
+}
+
+impl SessionRuntime {
+    /// Called under the publishing shard after the observed activation has
+    /// acquired this exact public ID and origin. No lookups leave memory.
+    pub(crate) fn project_publication(
+        &self,
+        slot: SlotRef,
+        s: &Session,
+        old: &PeerConnectionProjection,
+        ready: &PeerConnectionProjection,
+        origin: Arc<NativeMediaOrigin>,
+        stream_revision: u64,
+    ) -> bool {
+        let c = &ready.connection;
+        let p = &old.connection;
+        let v = &ready.session;
+        let Some(bound) = self.attached(&c.connection_id) else {
+            return false;
+        };
+        let Some(a) = s.attachment(&bound.runtime) else {
+            return false;
+        };
+        if bound.slot != slot
+            || bound.conversation.as_ref() != c.conversation_id
+            || bound.conversation_k != Some(v.conversation_k)
+            || bound.identity.as_ref() != v.actor.identity_id
+            || bound.membership_epoch != Some(c.membership_epoch)
+            || bound.runtime.as_str() != ready.runtime_connection_id
+            || !origin.runtime_successor_endpoint(
+                &v.actor.identity_id,
+                &c.endpoint_id,
+                &ready.device_id,
+            )
+            || origin.runtime_successor_current() != Some(true)
+            || origin.connection_id() != c.connection_id
+            || origin.runtime_connection_id() != ready.runtime_connection_id
+            || origin.session_id() != c.session_id
+            || origin.conversation_id() != c.conversation_id
+            || origin.participant_id() != c.participant_id
+            || origin.membership_epoch() != c.membership_epoch
+            || origin.generation() != c.generation
+            || origin.offer_record_id().is_empty()
+            || c.state != "ready"
+            || c.revision != 2
+            || c.connection_id == p.connection_id
+            || c.session_id != p.session_id
+            || c.conversation_id != p.conversation_id
+            || c.participant_id != p.participant_id
+            || c.membership_epoch != p.membership_epoch
+            || p.generation.checked_add(1) != Some(c.generation)
+            || a.participant.as_str() != c.participant_id
+            || a.membership_epoch != c.membership_epoch
+            || !matches!(a.state, connect_session_runtime::AttachmentState::Active)
+            || s.conversation() != Some(c.conversation_id.as_str())
+            || s.topology_revision() != v.session.topology_revision
+            || !(1..=9_007_199_254_740_991).contains(&stream_revision)
+        {
+            return false;
+        }
+        let target = ConnectionState {
+            connection_id: c.connection_id.clone(),
+            session_id: c.session_id.clone(),
+            participant_id: c.participant_id.clone(),
+            membership_epoch: c.membership_epoch,
+            endpoint_id: c.endpoint_id.clone(),
+            device_id: ready.device_id.clone(),
+            generation: c.generation,
+            revision: c.revision,
+            stream_revision: Some(stream_revision),
+            state: c.state.clone(),
+            replaces: Some(p.connection_id.clone()),
+        };
+        self.publications.stage(
+            slot,
+            v.conversation_k,
+            &c.conversation_id,
+            origin.offer_record_id(),
+            Observation {
+                topology: s.topology_revision(),
+                target,
+                runtime: bound.runtime,
+                generation: a.generation,
+                identity: bound.identity,
+                origin: Arc::downgrade(&origin),
+            },
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests;

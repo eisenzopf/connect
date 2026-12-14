@@ -22,6 +22,7 @@ use tokio_util::sync::CancellationToken;
 pub(crate) struct NativeMove {
     pub(super) runtime: Weak<Runtime>,
     pub(super) retiring: AtomicBool,
+    pub(super) watch: super::owner_revocation::Watch,
     pub(crate) source: Arc<Connection>,
     pub(crate) retained: Arc<Connection>,
     pub(crate) endpoint: Arc<VerifiedEndpoint>,
@@ -126,6 +127,7 @@ impl NativeMove {
         let plan = Arc::new(Self {
             runtime: Arc::downgrade(runtime),
             retiring: AtomicBool::new(false),
+            watch: Default::default(),
             source,
             retained,
             endpoint,

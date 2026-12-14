@@ -39,6 +39,18 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
             })
             .collect();
         let written = self.sink.finish(&accepted, &outcome, &journal);
+        if let Ok(record) = &written {
+            if record.state == DurableState::Completed && record.accepted == accepted {
+                if let (Some(owner), Some(sid)) = (
+                    self.owner.get().and_then(Weak::upgrade),
+                    record.session_id.as_deref(),
+                ) {
+                    owner
+                        .publications
+                        .committed(sid, &record.accepted.record_id);
+                }
+            }
+        }
         let mut live = self.lock();
         let entry = live.get_mut(original);
         match written {

@@ -95,6 +95,28 @@ impl StoreCredentialBinding {
         Ok(())
     }
 
+    /// Run afresh for each HTTP check. A single steady credential read
+    /// includes the current Actor, installation, issuance and delegation.
+    /// Granular permissions may change without changing the protocol scopes.
+    pub(crate) fn revalidate_http(
+        &self,
+        store: &Store,
+        principal: &AuthenticatedPrincipal,
+    ) -> Result<String> {
+        let meta = store.credential_metadata(&self.credential_id)?;
+        if self.actor.credential_id != meta.actor.credential_id
+            || self.actor.identity_id != meta.actor.identity_id
+            || self.issued_at != meta.issued_at
+            || self.tenant_id != meta.tenant_id
+            || self.actor.scope.operations != meta.actor.scope.operations
+            || self.actor.scope.recipients != meta.actor.scope.recipients
+        {
+            return Err(Error::forbidden());
+        }
+        Self::check_principal(&meta, principal)?;
+        Ok(meta.actor.credential_id)
+    }
+
     /// Metadata must be borrowed from the current peer guard. The canonical
     /// floor and the validated bearer's narrower permissions still apply.
     pub(crate) fn authorize_held(
@@ -222,6 +244,8 @@ mod replace_grant_tests {
     }
 }
 
+#[cfg(test)]
+mod http_tests;
 #[cfg(test)]
 mod tests;
 mod witness;
