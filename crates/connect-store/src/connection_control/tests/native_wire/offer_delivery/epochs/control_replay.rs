@@ -112,6 +112,8 @@ fn cold_selection_reads_and_events_require_all_original_epoch_pairs() {
     for (record, roster) in [
         ("empty", Value::Null),
         ("swapped", json!(swapped)),
+        ("malformed", json!(["not a pair", epochs[1]])),
+        ("zero-epoch", json!([(&epochs[0].0, 0), epochs[1]])),
         ("missing", json!([epochs[0]])),
         ("duplicate", json!([epochs[0], epochs[0]])),
     ] {
