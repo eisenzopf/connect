@@ -4064,6 +4064,12 @@
       "path": "patches/rvoip/connect-core-fanout-read-only.patch",
       "sha256": "4afe8139c359d6d96bafe2f5e7d84f1f8579fc4c9976cbd6b98128243cf1ab44",
       "source": "Keep missing and retired Session fanout, unsubscribe and stream cleanup from creating empty subscription tables."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-core-fanout-route-ownership.patch",
+      "sha256": "c0c471b30547cea9bbd35fedf588a0724102f30b9eb4415001fe9a0da304229f",
+      "source": "Bind media fanout and cached streams to exact subscription lifetimes, preserving listener budgets across removal and public ID reuse."
     }
   ]
 }
