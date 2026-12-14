@@ -132,7 +132,7 @@ impl Runtime {
                 .await?,
         });
 
-        *stage = "configure";
+        *stage = "data-observer";
         let scope = StagedRtpScope {
             session: sid.clone(),
             connection: id.clone(),
@@ -151,6 +151,7 @@ impl Runtime {
             })
             .await?,
         );
+        *stage = "configure";
         let controller = native
             .configure_negotiated_media_with_held(
                 &id,
@@ -164,6 +165,7 @@ impl Runtime {
                 invocation.as_ref(),
             )
             .map_err(denied)?;
+        *stage = "native-activation";
         let activation = native.native_media_activation(&id, &a).map_err(denied)?;
         entry
             .set_activation(Arc::new(crate::canonical_replacement::Activation::Native(

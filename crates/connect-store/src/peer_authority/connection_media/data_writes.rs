@@ -3,10 +3,33 @@ use super::*;
 use connect_protocol::native_data::{WriteDisposition, WriteObservation, WriteProvenance};
 use rusqlite::TransactionBehavior;
 
+// Attribution must not keep an active Session credential or media lease alive.
+// A Session receipt cannot satisfy any legacy data reservation or observation.
+enum Target {
+    Session { record: String },
+    Ledger(NativeMediaAdmission),
+}
+
+impl Target {
+    fn record_id(&self) -> &str {
+        match self {
+            Self::Session { record } => record,
+            Self::Ledger(attempt) => attempt.record_id(),
+        }
+    }
+
+    fn ledger(&self) -> Result<&NativeMediaAdmission> {
+        match self {
+            Self::Session { .. } => Err(Error::forbidden()),
+            Self::Ledger(attempt) => Ok(attempt),
+        }
+    }
+}
+
 /// Issued only for an actual native offer attempt. No credential, idle reader,
 /// or strong installation ownership is retained by this token.
 pub struct NativeDataWriter {
-    attempt: super::NativeMediaAdmission,
+    attempt: Target,
     owner: Weak<InstallationOwnership>,
     conversation: String,
     session: String,
@@ -24,7 +47,12 @@ impl std::fmt::Debug for NativeDataWriter {
 impl NativeDataWriter {
     pub(super) fn from_origin(origin: &NativeMediaOrigin) -> Self {
         Self {
-            attempt: origin.attempt.clone(),
+            attempt: match &origin.attempt {
+                NativeMediaAdmission::Session(active) => Target::Session {
+                    record: active.record.clone(),
+                },
+                other => Target::Ledger(other.clone()),
+            },
             owner: origin.owner.clone(),
             conversation: origin.conversation_id().into(),
             session: origin.session_id().into(),
@@ -58,7 +86,7 @@ impl NativeDataWriter {
         message: &str,
         source: &str,
     ) -> Result<(String, bool)> {
-        self.attempt.historical(c, store)?;
+        self.attempt.ledger()?.historical(c, store)?;
         let record: Option<(String,bool)> = c.query_row("SELECT o.record_id,EXISTS(SELECT 1 FROM native_data_recipients r WHERE r.operation_record_id=o.record_id AND r.participant_id=?9 AND r.membership_epoch=?10) FROM operations o JOIN native_stream_operations n ON n.operation_record_id=o.record_id JOIN native_data_messages d ON d.operation_record_id=o.record_id JOIN operation_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id JOIN connection_offers m ON m.connection_id=o.connection_id JOIN native_admission_sources target ON target.record_id=?1 JOIN native_admission_sources t ON t.operation_record_id=target.record_id WHERE o.operation_id=?2 AND d.message_id=?3 AND m.runtime_connection_id=?4 AND o.conversation_id=?5 AND o.session_id=?6 AND n.effect_started=1 AND n.attempt_runtime=?7 AND e.state IN ('submitting','confirmed','unknown') AND o.state IN ('preparing','committing','completed','unknown') AND target.conversation_id=o.conversation_id AND target.session_id=o.session_id AND target.connection_id=?8 AND t.participant_id=?9 AND t.membership_epoch=?10 AND t.generation=?11 AND t.attempt_runtime=n.attempt_runtime", params![self.attempt.record_id(),operation,message,source,self.conversation,self.session,store.runtime_epoch(),self.connection,self.participant,self.epoch,self.generation], |r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|Error::storage())?;
         record.ok_or_else(Error::forbidden)
     }
@@ -147,8 +175,12 @@ fn finish(
 impl Store {
     pub fn native_data_writer(&self, origin: &NativeMediaOrigin) -> Result<NativeDataWriter> {
         current_owner(self, origin)?;
-        let c = self.try_connection()?;
-        origin.attempt.current(&c, self)?;
+        // The signed Session attempt has already been checked by current_owner.
+        // Only an original ledger admission has a SQL lifetime to validate.
+        if origin.session_active().is_none() {
+            let c = self.try_connection()?;
+            origin.attempt.current(&c, self)?;
+        }
         Ok(NativeDataWriter::from_origin(origin))
     }
     /// Trusted delivery-policy boundary, after fresh source/target/message
@@ -162,6 +194,7 @@ impl Store {
         source: &str,
     ) -> Result<()> {
         let owner = writer.owner(self)?;
+        writer.attempt.ledger()?;
         let mut c = self.try_connection()?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -170,7 +203,7 @@ impl Store {
         if !addressed {
             return Err(Error::forbidden());
         }
-        writer.attempt.current(&tx, self)?;
+        writer.attempt.ledger()?.current(&tx, self)?;
         let live: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM operations o JOIN native_stream_operations n ON n.operation_record_id=o.record_id JOIN connections c ON c.id=?2 JOIN native_connection_lifetimes life ON life.operation_record_id=?3 WHERE o.record_id=?1 AND o.cancel_requested=0 AND o.expires_at>?4 AND o.state IN ('preparing','committing','completed') AND c.generation=?5 AND c.observed_runtime_id=?6 AND c.state IN ('ready','active') AND life.retired=0)", params![record,writer.connection,writer.attempt.record_id(),crate::now(),writer.generation,self.runtime_epoch()], |r|r.get(0)).map_err(|_|Error::storage())?;
         if !live {
             return Err(Error::forbidden());
@@ -198,6 +231,7 @@ impl Store {
         disposition: WriteDisposition,
     ) -> Result<()> {
         let owner = writer.owner(self)?;
+        writer.attempt.ledger()?;
         if target != writer.runtime_connection {
             return Err(Error::forbidden());
         }
