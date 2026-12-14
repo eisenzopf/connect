@@ -42,7 +42,10 @@ impl StoreCredentialBinding {
         // identity Read prevents the protected credential from changing.
         Self::from_metadata(&proof.metadata, credential)
     }
-    fn from_metadata(meta: &CredentialMetadata, credential: &ValidatedBearer) -> Result<Self> {
+    pub(crate) fn from_metadata(
+        meta: &CredentialMetadata,
+        credential: &ValidatedBearer,
+    ) -> Result<Self> {
         let id = credential
             .token_id
             .as_deref()

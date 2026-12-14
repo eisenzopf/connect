@@ -1860,3 +1860,6 @@ async fn target_resolves_the_accepted_record_only_during_its_live_window() {
     );
     r.stop.cancel();
 }
+
+#[path = "replace_peer_tests.rs"]
+mod peer_resources;

@@ -33,7 +33,7 @@ impl DerefMut for OperationSql<'_> {
     }
 }
 impl<'a> OperationSql<'a> {
-    pub(super) fn snapshot(store: &'a Store, wait: Option<&AuthorityWait>) -> Result<Self> {
+    pub(crate) fn snapshot(store: &'a Store, wait: Option<&AuthorityWait>) -> Result<Self> {
         let owner = store.runtime_ownership.permit(&store.path)?;
         let connection = store.snapshot_reader.take(wait)?;
         if let Some(owner) = &owner {

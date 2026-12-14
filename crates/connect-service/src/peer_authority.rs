@@ -68,6 +68,7 @@ pub(crate) struct Grant {
 mod credential_refresh;
 mod invitations;
 mod lifetime;
+mod replacement;
 mod unavailable;
 pub(crate) use unavailable::observe as observe_unavailable;
 mod native_data;
@@ -507,6 +508,10 @@ impl StorePeerAuthority {
         let wait =
             AuthorityWait::new(deadline.saturating_duration_since(tokio::time::Instant::now()));
         let _cancel = wait.cancel_on_drop();
+        let replacer = self
+            .runtime
+            .upgrade()
+            .and_then(|r| r.replacer.get().cloned());
         let read_trace = lifetime::read_admission_trace(command);
         let lease = tokio::task::spawn_blocking(move || {
             let read_span = read_trace.map(|(observation, queued)| {
@@ -524,17 +529,18 @@ impl StorePeerAuthority {
             // Test-only SQL accounting, named by the closed static wire kind.
             #[cfg(feature = "test-support")]
             let _sql = connect_store::native_handoff_pilot_for_test::enter(command);
-            let mut proof = store
-                .admit_peer_authority(&request, &wait)
-                .map_err(|error| {
-                    observe_unavailable("peer-policy", command, "store-admit", &error);
-                    store_error(error)
-                })?;
+            let mut proof =
+                replacement::admit(&store, replacer.as_deref(), &request, &credentials, &wait)
+                    .map_err(|error| {
+                        observe_unavailable("peer-policy", command, "store-admit", &error);
+                        store_error(error)
+                    })?;
             let mut bindings = credentials
                 .iter()
                 .map(|c| {
                     let binding = if credentials.len() == 1
-                        && matches!(command, "operation.get" | "auth.keepalive")
+                        && (proof.replacement_record().is_some()
+                            || matches!(command, "operation.get" | "auth.keepalive"))
                     {
                         StoreCredentialBinding::from_peer_read(&proof, c)
                     } else {

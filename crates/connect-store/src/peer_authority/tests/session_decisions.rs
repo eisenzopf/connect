@@ -1,7 +1,7 @@
 use super::*;
 use connect_protocol::session_decisions::{Decision, Request};
 
-fn invitation(f: &Fixture, logical: &str) -> (String, String, String) {
+pub(super) fn invitation(f: &Fixture, logical: &str) -> (String, String, String) {
     let peer = f.store.create_identity(logical).unwrap().id;
     let Outcome::Conversation(c) = f
         .store

@@ -33,6 +33,8 @@ pub(crate) fn native_offer_activation_scopes(
 }
 pub(crate) mod native_data;
 mod native_endpoint;
+mod runtime_replacement;
+pub use runtime_replacement::{RuntimeOperationGuard, RuntimeReplacement, RuntimeTarget};
 mod native_streams;
 #[cfg(feature = "test-support")]
 pub(crate) mod read_wait;
@@ -211,6 +213,7 @@ pub struct PeerAuthorityGuard {
     expires_at: i64,
     pub(crate) request: PeerAuthorityRequest,
     pub(crate) creation_id: Option<String>,
+    replacement_record: Option<String>,
     native_member: Option<(String, u64)>,
 }
 impl PeerAuthorityGuard {
@@ -222,6 +225,11 @@ impl PeerAuthorityGuard {
     pub fn retained_custody_probe_for_test(&self) -> impl Fn() -> bool + Send + Sync + 'static {
         let original = Arc::downgrade(&self._scopes);
         move || original.strong_count() != 0
+    }
+    /// Only runtime admissions bind this record. Ordinary grants cannot be
+    /// used to cancel or return a later runtime operation with the same name.
+    pub fn replacement_record(&self) -> Option<&str> {
+        self.replacement_record.as_deref()
     }
     pub fn key_id(&self) -> &str {
         &self.request.key_id
@@ -289,13 +297,14 @@ pub(crate) fn checked(
     c: &Connection,
     req: &PeerAuthorityRequest,
 ) -> Result<(CredentialMetadata, PeerSigningKey, Vec<AuthorityScope>, i64)> {
-    checked_for_admission(store, c, req, false)
+    checked_for_admission(store, c, req, false, None)
 }
 fn checked_for_admission(
     store: &Store,
     c: &Connection,
     req: &PeerAuthorityRequest,
     recover_due: bool,
+    replacement: Option<&RuntimeReplacement>,
 ) -> Result<(CredentialMetadata, PeerSigningKey, Vec<AuthorityScope>, i64)> {
     if req.credentials.is_empty() || req.credentials.len() > 2 {
         return Err(Error::forbidden());
@@ -340,6 +349,13 @@ fn checked_for_admission(
             AuthorityMode::Read,
         )?];
         match &req.command {
+            _ if replacement.is_some() => {
+                let (extra, deadline) = replacement
+                    .ok_or_else(Error::forbidden)?
+                    .peer(c, &meta, req)?;
+                scopes.extend(extra);
+                expires_at = expires_at.min(deadline);
+            }
             PeerCommand::Binding => (),
             PeerCommand::SessionParticipantFactRead {
                 conversation_id,
@@ -682,7 +698,7 @@ impl Store {
         let PeerCommand::Operation(claim) = &proof.request.command else {
             return Err(Error::forbidden());
         };
-        if &claim.action != action {
+        if proof.replacement_record.is_some() || &claim.action != action {
             return Err(Error::forbidden());
         }
         let (_, _, scopes, _) = checked(self, c, &proof.request)?;
@@ -892,7 +908,17 @@ impl Store {
         wait: &AuthorityWait,
         mode: PeerAdmissionMode,
     ) -> Result<PeerAuthorityGuard> {
-        let replacement_resource = matches!(&request.command, PeerCommand::NativeConnectionOffer(intent)
+        self.admit_peer_scoped(request, wait, mode, None)
+    }
+    fn admit_peer_scoped(
+        &self,
+        request: &PeerAuthorityRequest,
+        wait: &AuthorityWait,
+        mode: PeerAdmissionMode,
+        replacement: Option<&RuntimeReplacement>,
+    ) -> Result<PeerAuthorityGuard> {
+        let replacement_resource = replacement.is_none()
+            && matches!(&request.command, PeerCommand::NativeConnectionOffer(intent)
             if matches!(intent.offer["replacement_preparation"]["profile"].as_str(),
                 Some("connect-replacement-preparation-v1" | "connect-replacement-media-v1" | "connect-replacement-ready-v1" | "connect-replacement-public-video-ready-v1" | "connect-replacement-public-video-bridge-ready-v1")));
         #[cfg(feature = "test-support")]
@@ -901,7 +927,7 @@ impl Store {
         let wait = &observed_wait;
         let current = |c: &Connection| -> Result<_> {
             let (metadata, key, mut scopes, expires_at) =
-                checked_for_admission(self, c, request, true)?;
+                checked_for_admission(self, c, request, true, replacement)?;
             if replacement_resource {
                 let PeerCommand::NativeConnectionOffer(intent) = &request.command else {
                     return Err(Error::forbidden());
@@ -964,6 +990,7 @@ impl Store {
         };
         let owner = self.require_runtime_owner()?;
         let bounded_read = match (&mode, &request.command) {
+            _ if replacement.is_some() => Some("runtime-replacement"),
             (
                 PeerAdmissionMode::NativeOfferPreflightRefusal,
                 PeerCommand::NativeConnectionOffer(_),
@@ -979,6 +1006,9 @@ impl Store {
             _ => None,
         };
         let read_sql = || {
+            if replacement.is_some() {
+                return crate::transitions::OperationSql::snapshot(self, Some(wait));
+            }
             if let (
                 Some("operation.get"),
                 PeerCommand::Operation(crate::PeerOperationClaim {
@@ -1083,6 +1113,7 @@ impl Store {
                 continue;
             };
             let proof = PeerAuthorityGuard {
+                replacement_record: replacement.map(|r| r.record.clone()),
                 native_member,
                 _owner: owner,
                 _scopes: guard,
