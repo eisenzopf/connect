@@ -83,6 +83,13 @@ impl Completion {
             self.answered = true;
             return;
         };
+        if let Some(video) = root.video.as_ref().filter(|v| v.requires_public()) {
+            // After physical publication this cannot be retried as a new
+            // cut. The same verified release remains in the durable receipt.
+            if video.publish_release(root, &external.id).is_err() {
+                runtime.retirement_failed.store(true, Ordering::Release);
+            }
+        }
         let mut retire = false;
         let installed = self
             .owner

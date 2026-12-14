@@ -193,3 +193,43 @@ fn held_transport_revocation_and_target_loss_fence_the_packet_witness() {
     assert!(!inward.current());
     assert!(s.directed_audio_witness(&r, &a).is_none());
 }
+
+#[test]
+fn video_and_audio_witnesses_end_independently_in_each_direction() {
+    let mut s = session();
+    let old = c("a");
+    let peer = c("r");
+    let audio = TrackId::new("audio").unwrap();
+    let video = TrackId::new("video").unwrap();
+    let edge = |source: &str, receiver: &str, track: &TrackId| Edge {
+        source: c(source),
+        receiver: c(receiver),
+        track: track.clone(),
+    };
+    let inbound = edge("r", "a", &video);
+    for item in [
+        inbound.clone(),
+        edge("r", "a", &audio),
+        edge("a", "r", &audio),
+        edge("a", "r", &video),
+    ] {
+        s.subscribe(item).unwrap();
+    }
+    let retired = s.directed_witness(&peer, &old, &video).unwrap();
+    let a = s.directed_audio_witness(&peer, &old).unwrap();
+    let b = s.directed_audio_witness(&old, &peer).unwrap();
+    let v = s.directed_witness(&old, &peer, &video).unwrap();
+    s.set_programme(&old, &[(peer.clone(), audio.clone())])
+        .unwrap();
+    assert!(!retired.current());
+    assert!(a.current() && b.current() && v.current());
+    s.subscribe(inbound).unwrap();
+    let current = s.directed_witness(&peer, &old, &video).unwrap();
+    assert_ne!(current.generation(), retired.generation());
+    assert!(!retired.current());
+    s.withdraw(&p("customer"), Withdrawal::Receive, 1);
+    assert!(!b.current() && !v.current());
+    assert!(current.current() && a.current());
+    s.detach(&peer);
+    assert!(!current.current() && !a.current());
+}

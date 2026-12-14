@@ -104,9 +104,16 @@ use connect_media::replace::OwnerEvents;
 pub(crate) enum HeldPhase {
     Attach,
     Activate(AudioAudiencePlan),
+    WarmVideo(rvoip_core::orchestrator::participant_control::ManagedAudioDeviceReplacementPlan),
+    FreezeVideo(rvoip_core::orchestrator::participant_control::ManagedAudioDeviceReplacementPlan),
     Commit(rvoip_core::orchestrator::participant_control::ManagedAudioDeviceReplacementPlan),
     /// The private audio preroll, at the replacement controller's revision.
     AudioPreroll {
+        expected_revision: u64,
+    },
+    ReserveVideo,
+    VideoPreroll {
+        request: rvoip_core::staged_streams::device_replacement::ReplacementVideoRequest,
         expected_revision: u64,
     },
     Signal,
@@ -116,6 +123,7 @@ pub(crate) enum HeldPhase {
 /// accepts for one phase. Implemented by the owner side (A6); a refusal
 /// means nothing is sent to Core.
 pub(crate) trait HeldAuthority: Send + Sync + 'static {
+    fn video(&self, worker: &tokio::runtime::Handle) -> Result<Option<()>, LiveRefusal>;
     fn held(&self, phase: HeldPhase) -> Result<Box<dyn Any + Send + Sync>, LiveRefusal>;
 }
 
@@ -696,6 +704,7 @@ impl ParticipantControl for RvoipParticipantControl {
                 return Err(LiveRefusal::Forbidden);
             }
         }
+        self.on_release_retry(&entry, || s.authority.video(&self.runtime))?;
         let audio = self.on_release_retry(&entry, || {
             let held = self.held(
                 &entry,

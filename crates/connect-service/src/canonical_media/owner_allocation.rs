@@ -100,7 +100,10 @@ impl NativeMove {
         let marker = intent.offer["replacement_preparation"]["operation_record_id"]
             .as_str()
             .ok_or_else(Error::forbidden)?;
-        if proof.replacement_record() != Some(marker)
+        if self.allocated.get().is_some_and(|allocation| {
+            allocation.webrtc.is_some()
+                && !super::owner_video::same_offer(&allocation.intent, &intent)
+        }) || proof.replacement_record() != Some(marker)
             || self.endpoint.device != proof.key.device_id
             || !runtime
                 .replacer

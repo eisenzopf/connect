@@ -668,7 +668,7 @@ impl Invocation {
         Ok(Box::new(Held { owner, ..held }))
     }
 }
-pub(super) fn same_public_video_source(a: &MediaSource, b: &MediaSource) -> bool {
+pub(crate) fn same_public_video_source(a: &MediaSource, b: &MediaSource) -> bool {
     a.conversation == b.conversation
         && a.session == b.session
         && a.connection == b.connection

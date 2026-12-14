@@ -4,7 +4,7 @@
 //! authorize media on the newly selected ports.
 use super::{owner_continuation::Invocation, *};
 use connect_session_runtime::{
-    ConnectionId as AttachmentId, CutAttempt, DirectedAudioWitness, RouteView, Session, TrackId,
+    ConnectionId as AttachmentId, CutAttempt, DirectedEdgeWitness, RouteView, Session, TrackId,
 };
 use rvoip_core::{
     orchestrator::participant_control::PeerCutPublication,
@@ -28,7 +28,7 @@ impl Slots {
     fn visible(&self) -> Option<&Arc<Program>> {
         self.prepared
             .as_ref()
-            .filter(|p| p.epoch.publication.is_published())
+            .filter(|p| p.epoch.audio.publication.is_published())
             .or(self.active.as_ref())
     }
 }
@@ -39,8 +39,24 @@ struct Program {
     peer: MediaOwner,
     incoming: Vec<SelectedRtpEdge>,
     outgoing: Vec<SelectedRtpPort>,
-    epoch: Arc<Direction>,
-    send: OnceLock<Arc<Direction>>,
+    epoch: Tracks,
+    send: OnceLock<Tracks>,
+}
+
+#[derive(Clone)]
+struct Tracks {
+    audio: Arc<Direction>,
+    video: Option<Arc<Direction>>,
+}
+
+impl Tracks {
+    fn for_port(&self, medium: Medium) -> ControlResult<&Arc<Direction>> {
+        match medium {
+            Medium::Audio => Ok(&self.audio),
+            Medium::Video => self.video.as_ref().ok_or(StreamControlError::Authority),
+            _ => Err(StreamControlError::Authority),
+        }
+    }
 }
 
 struct Direction {
@@ -49,8 +65,8 @@ struct Direction {
     view: Arc<RouteView>,
     from: AttachmentId,
     to: AttachmentId,
-    audio: TrackId,
-    granted: OnceLock<DirectedAudioWitness>,
+    track: TrackId,
+    granted: OnceLock<DirectedEdgeWitness>,
     retained: Weak<Connection>,
     physical: Weak<crate::canonical_runtime::Physical>,
     successor: Arc<NativeMediaOrigin>,
@@ -82,11 +98,11 @@ impl Direction {
 
     fn selected(&self) -> bool {
         if let Some(edge) = self.granted.get() {
-            return edge.current() && self.view.admits(&self.from, &self.to, &self.audio);
+            return edge.current() && self.view.admits(&self.from, &self.to, &self.track);
         }
         self.view
             .pending(&self.attempt)
-            .is_some_and(|routes| routes.admits(&self.from, &self.to, &self.audio))
+            .is_some_and(|routes| routes.admits(&self.from, &self.to, &self.track))
     }
 }
 
@@ -108,7 +124,8 @@ impl Program {
             self.send.get().ok_or(StreamControlError::Authority)?
         } else {
             &self.epoch
-        };
+        }
+        .for_port(binding.negotiated.requested.medium)?;
         let matching = match scope.purpose {
             MediaPurpose::Publish => self.outgoing.iter().any(|p| p.matches(transport, binding)),
             MediaPurpose::Receive { source } => {
@@ -178,7 +195,7 @@ impl Routes {
         if slots
             .prepared
             .as_ref()
-            .is_some_and(|p| !p.epoch.publication.is_published())
+            .is_some_and(|p| !p.epoch.audio.publication.is_published())
         {
             return Err(StreamControlError::Authority);
         }
@@ -269,28 +286,53 @@ impl Pair {
                         })
                 })
                 .collect();
-            let epoch = Arc::new(Direction {
-                publication: pair.publication.clone(),
-                attempt: attempt.clone(),
-                view: view.clone(),
-                from: AttachmentId::new(peer.as_str()).map_err(|_| denied())?,
-                to: AttachmentId::new(this.as_str()).map_err(|_| denied())?,
-                audio: TrackId::new("audio").map_err(|_| denied())?,
-                granted: OnceLock::new(),
-                retained: Arc::downgrade(&root.retained),
-                successor: successor.clone(),
-                physical: allocation.physical.clone(),
-                expires,
-            });
-            if incoming.is_empty()
-                || outgoing.is_empty()
-                || !epoch.selected()
-                || !epoch.authorized()
+            let direction = |track: &str| -> ControlResult<Arc<Direction>> {
+                let epoch = Arc::new(Direction {
+                    publication: pair.publication.clone(),
+                    attempt: attempt.clone(),
+                    view: view.clone(),
+                    from: AttachmentId::new(peer.as_str()).map_err(|_| denied())?,
+                    to: AttachmentId::new(this.as_str()).map_err(|_| denied())?,
+                    track: TrackId::new(track).map_err(|_| denied())?,
+                    granted: OnceLock::new(),
+                    retained: Arc::downgrade(&root.retained),
+                    successor: successor.clone(),
+                    physical: allocation.physical.clone(),
+                    expires,
+                });
+                if !epoch.selected() || !epoch.authorized() {
+                    return Err(denied());
+                }
+                Ok(epoch)
+            };
+            let needs_video = if this == target {
+                root.receives_video()
+            } else {
+                root.publishes_video()
+            };
+            if !incoming
+                .iter()
+                .any(|e| e.source.binding.negotiated.requested.medium == Medium::Audio)
+                || !outgoing
+                    .iter()
+                    .any(|p| p.binding.negotiated.requested.medium == Medium::Audio)
+                || !incoming.iter().all(|edge| root.selected_ports(edge))
+                || needs_video
+                    != incoming
+                        .iter()
+                        .any(|e| e.source.binding.negotiated.requested.medium == Medium::Video)
+                || (needs_video
+                    && (!owner.receive_media.contains(&Medium::Video)
+                        || !other.send_media.contains(&Medium::Video)))
                 || !owner.send_media.contains(&Medium::Audio)
                 || !owner.receive_media.contains(&Medium::Audio)
             {
                 return Err(denied());
             }
+            let epoch = Tracks {
+                audio: direction("audio")?,
+                video: needs_video.then(|| direction("video")).transpose()?,
+            };
             owner.may_route_source = true;
             let program = Arc::new(Program {
                 principal: principal.clone(),
@@ -322,10 +364,52 @@ impl Pair {
     pub(super) fn seal(&self, session: &Session) -> bool {
         self.publication.is_published()
             && self.programs.iter().all(|(_, p)| {
-                let epoch = &p.epoch;
-                session
-                    .directed_audio_witness(&epoch.from, &epoch.to)
-                    .is_some_and(|w| epoch.granted.set(w).is_ok())
+                std::iter::once(&p.epoch.audio)
+                    .chain(p.epoch.video.iter())
+                    .all(|epoch| {
+                        session
+                            .directed_witness(&epoch.from, &epoch.to, &epoch.track)
+                            .is_some_and(|w| epoch.granted.set(w).is_ok())
+                    })
             })
+    }
+}
+
+impl Routes {
+    /// Select from the programme Core actually published. The warm ports
+    /// belong to this conversation but cannot authorize release themselves.
+    pub(super) fn released_video(
+        &self,
+        target: &rvoip_core::staged_streams::direct_subscriptions::PublicVideoWarmTarget,
+        source: &MediaSource,
+    ) -> ControlResult<(
+        ReadyMediaBinding,
+        Arc<dyn PacketEpoch>,
+        chrono::DateTime<chrono::Utc>,
+    )> {
+        let deny = || StreamControlError::Authority;
+        let slots = self.0.snapshot().map_err(|_| deny())?;
+        let program = slots.visible().ok_or_else(deny)?;
+        let epoch = program
+            .epoch
+            .video
+            .as_ref()
+            .filter(|p| p.current())
+            .ok_or_else(deny)?;
+        let mut matches = program.incoming.iter().filter(|edge| {
+            let b = &edge.target.binding;
+            edge.target.transport == Transport::WebRtc
+                && edge.source.matches_source(source)
+                && b.negotiated.requested.medium == Medium::Video
+                && b.negotiated.requested.logical_id == target.logical_id
+                && b.transport_id == target.transport_id
+                && b.generation == target.stream_generation
+                && b.connection_generation == target.connection_generation
+        });
+        let binding = matches.next().ok_or_else(deny)?.target.binding.clone();
+        if matches.next().is_some() {
+            return Err(deny());
+        }
+        Ok((binding, epoch.clone(), epoch.expires))
     }
 }

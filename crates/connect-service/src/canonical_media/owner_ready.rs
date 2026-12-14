@@ -91,7 +91,7 @@ impl Runtime {
             observation: &arrival.intent.offer["replacement_preparation"]["readiness"],
             facts,
             audio: audio.as_ref().map(|a| a as &dyn Preroll),
-            video: None,
+            video: root.video.as_ref().map(|v| v as &dyn Preroll),
             now: arrival.now,
         };
         owner

@@ -104,7 +104,7 @@ impl NativeMove {
             "stream_revision": revision,
             "participant_revision": actual.revision,
         });
-        Ok(json!({
+        let mut result = json!({
             "activation_state":"ready",
             "retained_connection_ids":[self.retained.origin.connection_id()],
             "admitted_connection_ids":[connection.connection_id],
@@ -116,8 +116,13 @@ impl NativeMove {
             "membership_epoch":actual.membership_epoch, "endpoint_id":connection.endpoint_id,
             "device_id":start.target.device_id, "readiness":readiness,
             "physical_readiness":readiness, "native_activation":proof,
-        })
-        .to_string())
+        });
+        if let Some(video) = self.video.as_ref().filter(|v| v.requires_public()) {
+            result["webrtc_public_video_phase"] =
+                serde_json::to_value(video.observation(self, true)?)
+                    .map_err(|_| Error::storage())?;
+        }
+        Ok(result.to_string())
     }
 }
 

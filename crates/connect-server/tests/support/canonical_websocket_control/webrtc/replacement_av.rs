@@ -3,6 +3,10 @@
 use super::*;
 #[path = "replacement_av/established.rs"]
 mod established;
+#[path = "replacement_av/pair.rs"]
+mod pair;
+#[path = "replacement_av/owner.rs"]
+mod owner;
 #[path = "replacement_av/private_marker.rs"]
 mod private_marker;
 #[cfg(feature = "test-support")]
@@ -552,117 +556,11 @@ async fn full_replacement_case(
     negative: Option<&str>,
     contention: Option<&str>,
 ) {
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
-        )
-        .try_init();
-    let fixtures = PathBuf::from(
-        std::env::var("CONNECT_GATE6_AV_FIXTURE_DIR").expect("explicit synthetic AV fixtures"),
-    );
-    let red = std::fs::read(fixtures.join("red.vp8")).unwrap();
-    let blue = std::fs::read(fixtures.join("blue.vp8")).unwrap();
-    assert_eq!((red.len(), blue.len()), (64, 64));
-    assert_eq!(red[0] & 1, 0);
-    assert_eq!(blue[0] & 1, 0);
-    let green = if delay_after_admit {
-        let encoded = std::fs::read(fixtures.join("green.vp8")).unwrap();
-        assert!(!encoded.is_empty() && encoded.len() < 1200 && encoded[0] & 1 == 0);
-        assert_ne!(encoded, red);
-        assert_ne!(encoded, blue);
-        Some(encoded)
-    } else {
-        None
-    };
-    let directory = fixtures.join(format!("replacement-{algorithm}-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir(&directory).unwrap();
-    tracing::debug!(
-        target: "connect_server::gate6_rtc_receiver_trace",
-        algorithm,
-        fixture_directory = %directory.display(),
-        "Original synthetic RTC AV fixture created"
-    );
-    let f = configured_end_scope(algorithm, 8, None, true).await;
-    let host = SignalingHost::new(config(), 3).unwrap();
-    f.server
-        .service
-        .install_canonical_webrtc(host.clone())
-        .unwrap();
-    let other = canonical_webtransport_media::other(&f);
-    provision_media_config(&f, &f.client, 0, &["audio", "video"]).await;
-    provision_media_config(&f, &other, 1, &["audio", "video"]).await;
-    let (cid, initiator, recipient) = canonical_webtransport_media::accepted_caps(
-        &f,
-        &other,
-        "voice+video",
-        json!({"audio":["opus"],"video":["vp8"]}),
-    )
-    .await;
-    let mut first = Peer::open(&f).await;
-    let mut second = Peer::open_config(&f, &other).await;
-    let mut peers = vec![];
-    let mut senders = vec![];
-    let mut retained_marker = None;
-    let mut established_markers = Vec::new();
     let check_established = contention == Some(established::CASE);
-    for (i, ws, credential) in [(0, &mut first, &f.client), (1, &mut second, &other)] {
-        let peer = RvoipPeerConnection::new(&config(), PeerRole::Offerer)
-            .await
-            .unwrap();
-        peer.add_local_audio_track().await.unwrap();
-        peer.add_local_video_track().await.unwrap();
-        let sdp = peer.create_offer_and_gather().await.unwrap();
-        let offer = request(&cid, i, &sdp);
-        let id = ws.send(offer, true).await;
-        let answer = ws.read().await;
-        assert_eq!(
-            answer.kind(),
-            "connection.answer",
-            "{:?}",
-            answer.original()
-        );
-        assert_eq!(answer.original()["in_reply_to"], id);
-        peer.set_remote_answer(
-            answer.original()["payload"]["substrate_setup"]["sdp"]
-                .as_str()
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-        peer.wait_connected(Duration::from_secs(5)).await.unwrap();
-        if check_established {
-            let (frequency, frame) = if i == 0 {
-                (440.0, &red)
-            } else {
-                (880.0, &blue)
-            };
-            let (original, marker) = private_marker::producers(&peer, frequency, frame.clone());
-            senders.extend(original);
-            established_markers.push(marker);
-        } else if i == 1 && delay_after_admit {
-            let (original, marker) = private_marker::producers(&peer, 880.0, blue.clone());
-            senders.extend(original);
-            retained_marker = Some(marker);
-        } else {
-            senders.push(opus::producer(&peer, if i == 0 { 440.0 } else { 880.0 }));
-            senders.push(video_producer(
-                &peer,
-                if i == 0 { red.clone() } else { blue.clone() },
-            ));
-        }
-        completed(&f, credential, &format!("rtc-offer-{i}")).await;
-        peers.push(peer);
-    }
-    for (i, ws, credential, participant) in [
-        (0, &mut first, &f.client, &recipient),
-        (1, &mut second, &other, &initiator),
-    ] {
-        command(ws,scoped(&cid,i,"stream.subscribe",&format!("rtc-av-select-{i}"),1,json!({"subscriptions":[{"from_participant":participant,"kinds":["audio"]},{"strm_id":format!("rtc-video-{}",1-i)}]}))).await;
-        completed(&f, credential, &format!("rtc-av-select-{i}")).await;
-    }
-    let mut a = receive(&peers[0], 0).await;
-    let mut b = receive(&peers[1], 1).await;
-    original_av(&mut a, &mut b, &red, &blue, &directory, "before").await;
+    let pair::Pair {
+        f, host, cid, initiator, mut first, mut second, peers, mut senders,
+        red, blue, green, directory, mut a, mut b, retained_marker, established_markers,
+    } = pair::connected(algorithm, delay_after_admit, check_established).await;
     if check_established {
         let result = established::verify(
             &f,

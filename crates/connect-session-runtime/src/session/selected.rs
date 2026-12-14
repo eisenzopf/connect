@@ -23,11 +23,11 @@ fn active(pair: &Pair) -> bool {
     })
 }
 
-/// An observation of a particular upstream-to-downstream audio selection.
+/// An observation of a particular upstream-to-downstream track selection.
 /// No lock, owner or authorization reader is retained. The witness may only
 /// veto a packet. It cannot grant a route or a credential.
 #[derive(Clone)]
-pub struct DirectedAudioWitness(Arc<Observed>);
+pub struct DirectedEdgeWitness(Arc<Observed>);
 
 struct Observed {
     live: AtomicBool,
@@ -35,7 +35,7 @@ struct Observed {
     physical: Option<Pair>,
 }
 
-impl DirectedAudioWitness {
+impl DirectedEdgeWitness {
     pub fn generation(&self) -> u64 {
         self.0.generation
     }
@@ -116,15 +116,27 @@ impl Session {
         source: &ConnectionId,
         receiver: &ConnectionId,
     ) -> Option<u64> {
-        self.audio_version(source, receiver).map(|v| v.number)
+        self.edge_version(source, receiver, &TrackId::new("audio").ok()?)
+            .map(|v| v.number)
     }
 
     pub fn directed_audio_witness(
         &self,
         source: &ConnectionId,
         receiver: &ConnectionId,
-    ) -> Option<DirectedAudioWitness> {
-        let version = self.audio_version(source, receiver)?;
+    ) -> Option<DirectedEdgeWitness> {
+        self.directed_witness(source, receiver, &TrackId::new("audio").ok()?)
+    }
+
+    /// Capture one exact media selection. Separate tracks can be withdrawn
+    /// independently, even when both endpoints are the same.
+    pub fn directed_witness(
+        &self,
+        source: &ConnectionId,
+        receiver: &ConnectionId,
+        track: &TrackId,
+    ) -> Option<DirectedEdgeWitness> {
+        let version = self.edge_version(source, receiver, track)?;
         let observed = version.observed.get_or_init(|| {
             Arc::new(Observed {
                 generation: version.number,
@@ -132,13 +144,14 @@ impl Session {
                 live: AtomicBool::new(true),
             })
         });
-        Some(DirectedAudioWitness(observed.clone()))
+        Some(DirectedEdgeWitness(observed.clone()))
     }
 
-    fn audio_version(
+    fn edge_version(
         &self,
         source: &ConnectionId,
         receiver: &ConnectionId,
+        track: &TrackId,
     ) -> Option<&EdgeVersion> {
         if self.ended
             || self.pending_detach.contains(source)
@@ -151,7 +164,7 @@ impl Session {
         let edge = Edge {
             source: source.clone(),
             receiver: receiver.clone(),
-            track: TrackId::new("audio").ok()?,
+            track: track.clone(),
         };
         self.edges.get(&edge).filter(|v| v.current())
     }
@@ -160,8 +173,9 @@ impl Session {
     /// its topology yet. Retire the old witness before yielding the turn.
     pub(super) fn retire_blocked_witnesses(&mut self, connection: &ConnectionId) {
         for edge in self.edges_of(connection) {
-            if edge.track.as_str() != "audio"
-                || self.audio_version(&edge.source, &edge.receiver).is_some()
+            if self
+                .edge_version(&edge.source, &edge.receiver, &edge.track)
+                .is_some()
             {
                 continue;
             }

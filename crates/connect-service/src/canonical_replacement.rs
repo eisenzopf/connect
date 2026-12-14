@@ -18,6 +18,7 @@ mod preflight;
 mod preparation;
 mod projection;
 mod public_video;
+pub(crate) use public_video::receipt_track_digest;
 mod readiness;
 mod start;
 mod webrtc;

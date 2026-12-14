@@ -44,7 +44,7 @@ pub use routes::{RouteTable, RouteView};
 #[cfg(any(test, feature = "store-projection"))]
 pub use session::ProjectedEdge;
 pub use session::{
-    AdmitOutcome, Attachment, AttachmentState, DirectedAudioWitness, Direction, Edge, Effect,
+    AdmitOutcome, Attachment, AttachmentState, DirectedEdgeWitness, Direction, Edge, Effect,
     Floor, MoveError, Negotiation, Permit, ProjectionEpoch, Session, SessionWork, TrackKey,
     Withdrawal,
 };

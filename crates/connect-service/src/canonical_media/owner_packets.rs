@@ -57,8 +57,8 @@ impl NativeMove {
     }
 }
 
-impl PacketEpoch for PrivateAudio {
-    fn current(&self) -> bool {
+impl PrivateAudio {
+    fn common_current(&self) -> bool {
         let Some(root) = self.root.upgrade() else {
             return false;
         };
@@ -67,7 +67,6 @@ impl PacketEpoch for PrivateAudio {
             && tokio::time::Instant::now() < root.deadline
             && root.controller.current()
             && !root.endpoint.withdrawn()
-            && root.edges.remote_current()
             && root.allocated.get().is_some_and(|grant| {
                 grant.session.current()
                     && grant.credentials.current()
@@ -79,21 +78,46 @@ impl PacketEpoch for PrivateAudio {
             && root.prepared.get().is_some_and(|p| !p.is_committed())
             && !root.source.physical_retirement.peer_ended()
             && !root.retained.physical_retirement.peer_ended()
+    }
+}
+impl PacketEpoch for PrivateAudio {
+    fn current(&self) -> bool {
+        self.common_current()
+            && self
+                .root
+                .upgrade()
+                .is_some_and(|root| root.edges.remote_current())
             && self.route.upgrade().is_some_and(|route| route.is_current())
     }
 }
 
-struct AudioLease {
-    owner: MediaOwner,
-    epoch: Arc<PrivateAudio>,
+struct PrivateVideo(Arc<PrivateAudio>);
+impl PacketEpoch for PrivateVideo {
+    fn current(&self) -> bool {
+        self.0.common_current()
+            && self.0.root.upgrade().is_some_and(|root| {
+                root.edges.video_from_remote()
+                    && root
+                        .video
+                        .as_ref()
+                        .and_then(|v| v.preview())
+                        .is_some_and(|route| route.is_current())
+            })
+    }
 }
 
-impl MediaAuthorityLease for AudioLease {
+struct PrivateLease {
+    owner: MediaOwner,
+    epoch: Arc<dyn PacketEpoch>,
+    until: chrono::DateTime<chrono::Utc>,
+}
+
+impl MediaAuthorityLease for PrivateLease {
     fn authority(&self) -> &MediaOwner {
         &self.owner
     }
     fn expires_at(&self) -> Option<chrono::DateTime<chrono::Utc>> {
-        Some(self.epoch.until)
+        Some(self.until)
     }
     fn packet_epoch(&self) -> Option<Arc<dyn PacketEpoch>> {
         Some(self.epoch.clone())
@@ -112,10 +136,10 @@ impl Start {
             || scope.session != self.pending.appearance().session()
             || scope.conversation.as_str() != self.target.session.session.conversation_id
             || !same_credential(scope.principal, &self.principal)
-            || !grant.current()
         {
             return Err(StreamControlError::Authority);
         }
+        let mut epoch: Arc<dyn PacketEpoch> = grant.clone();
         match (purpose, &scope.purpose) {
             (
                 Some(LocalAudioPurpose::EndpointPreparation { operation_id }),
@@ -130,22 +154,37 @@ impl Start {
                     || source.participant.as_str() != remote.origin.participant_id()
                     || source.membership_epoch != remote.origin.membership_epoch()
                     || source.connection_generation != remote.origin.generation()
-                    || !grant
-                        .route
-                        .upgrade()
-                        .is_some_and(|route| route.permits(source))
                 {
                     return Err(StreamControlError::Authority);
+                }
+                if !grant
+                    .route
+                    .upgrade()
+                    .is_some_and(|route| route.permits(source))
+                {
+                    if !root
+                        .video
+                        .as_ref()
+                        .and_then(|v| v.preview())
+                        .is_some_and(|route| route.permits(source))
+                    {
+                        return Err(StreamControlError::Authority);
+                    }
+                    epoch = Arc::new(PrivateVideo(grant.clone()));
                 }
             }
             (None, MediaPurpose::Control) => {}
             _ => return Err(StreamControlError::Authority),
         }
+        if !epoch.current() {
+            return Err(StreamControlError::Authority);
+        }
         let mut owner = grant.owner.clone();
         owner.may_route_source = output;
-        Ok(Box::new(AudioLease {
+        Ok(Box::new(PrivateLease {
             owner,
-            epoch: grant.clone(),
+            epoch,
+            until: grant.until,
         }))
     }
 }

@@ -154,10 +154,21 @@ impl Service {
                 } else {
                     None
                 };
+                use connect_protocol::transitions::OperationState;
+                let phase=if intent.is_none() {
+                    None
+                } else if record.state==OperationState::Completed {
+                    record.result.as_ref().and_then(|v|v.get("webrtc_public_video_phase"))
+                        .map(|p| serde_json::from_value(p.clone())).transpose().map_err(|_|Error::storage())?
+                } else if matches!(record.state,OperationState::Preparing|OperationState::Ready|OperationState::Committing) {
+                    self.canonical_runtime.get().and_then(|r|r.replacer.get()).and_then(|r|r.native_plan(id))
+                        .map(|p|p.video_phase()).transpose()?.flatten()
+                } else {None};
+                if !current(){return Err(Error::forbidden());}
                 return Ok(OperationObservation {
                     record,
                     intent,
-                    phase: None,
+                    phase,
                     bridge: None,
                 });
             }

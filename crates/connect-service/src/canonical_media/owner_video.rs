@@ -1,5 +1,13 @@
 //! Immutable target video mapping. A WebRTC preview A and public B belong
 //! to the original accepted command. An offer can only echo that setup.
+mod frozen;
+pub(super) use frozen::same_offer;
+mod phase;
+mod preroll;
+mod public;
+mod ready;
+mod release;
+mod warm;
 use super::owner_move::NativeMove;
 use crate::{
     canonical_runtime::Runtime, canonical_webrtc::ReservedReplacementVideo,
@@ -25,6 +33,8 @@ use std::sync::Arc;
 pub(super) struct Video {
     pub(super) mapping: ReplacementVideoRequest,
     reserved: Option<Arc<VideoReservation>>,
+    resources: preroll::Resources,
+    public: public::Public,
 }
 
 fn mapping(stream: &ReplacementVideoStream) -> Mapping {
@@ -49,6 +59,10 @@ pub(crate) fn wire(reservation: &VideoReservation) -> Intent {
 }
 
 impl Video {
+    pub(super) fn requires_public(&self) -> bool {
+        self.reserved.is_some()
+    }
+
     pub(super) fn capture(
         runtime: &Runtime,
         submit: &mut ReplaceSubmit,
@@ -121,6 +135,8 @@ impl Video {
                 receivers: video.receivers.iter().map(mapping).collect(),
             },
             reserved,
+            resources: Default::default(),
+            public: Default::default(),
         })
     }
 

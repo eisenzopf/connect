@@ -80,7 +80,7 @@ impl AudioOwner {
 
     /// Confirmed decoder readiness alone must not publish the new device.
     /// C1 also waits for actual duplex IO, remote delivery and confirmation.
-    pub(crate) fn complete(&self, result: &Settled) -> bool {
+    pub(crate) async fn complete(&self, result: &Settled) -> bool {
         let Some((root, owner)) = self.resolve() else {
             return false;
         };
@@ -93,6 +93,17 @@ impl AudioOwner {
         };
         if lease.kind != LeaseKind::Preparation
             || lease.original != root.original.as_str()
+            || !owner
+                .carriers
+                .leases
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .current(lease)
+        {
+            return false;
+        }
+        if root.before_video_switch().await.is_err()
+            || self.resolve().is_none()
             || !owner
                 .carriers
                 .leases
