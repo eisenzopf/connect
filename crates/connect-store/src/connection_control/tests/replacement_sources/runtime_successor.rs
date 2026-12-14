@@ -18,6 +18,10 @@ struct Scene {
 
 impl Scene {
     fn new() -> Self {
+        Self::with_scope(Scope::collaboration(vec!["*".into()]))
+    }
+
+    fn with_scope(scope: Scope) -> Self {
         use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
         use ring::signature::{Ed25519KeyPair, KeyPair};
         let (f, controller, endpoint, command, origins) = fixture_with_sources();
@@ -30,7 +34,7 @@ impl Scene {
             .store
             .issue(
                 &owner,
-                Scope::collaboration(vec!["*".into()]),
+                scope,
                 crate::now() + 600,
             )
             .unwrap();
@@ -326,3 +330,5 @@ fn an_installed_origin_tracks_session_endpoint_key_and_installation_retirement()
         );
     }
 }
+
+mod controller;

@@ -38,7 +38,8 @@ pub(crate) mod native_data;
 mod native_endpoint;
 mod runtime_replacement;
 pub use runtime_replacement::{
-    RuntimeOperationGuard, RuntimeReplacement, RuntimeSessionWitness, RuntimeTarget,
+    RuntimeController, RuntimeControllerMembership, RuntimeOperationGuard,
+    RuntimeReplacement, RuntimeSessionWitness, RuntimeTarget,
 };
 mod native_streams;
 #[cfg(feature = "test-support")]
@@ -333,7 +334,7 @@ fn checked_for_admission(
     c: &Connection,
     req: &PeerAuthorityRequest,
     recover_due: bool,
-    replacement: Option<&RuntimeReplacement>,
+    replacement: Option<runtime_replacement::Subject<'_>>,
 ) -> Result<Checked> {
     let mut membership = None;
     let mut credential_sources = credential_witness::Sources::default();
@@ -380,7 +381,9 @@ fn checked_for_admission(
             AuthorityMode::Read,
         )?];
         if credential_witness::controller(&req.command)
-            || replacement.is_some_and(|r| r.target.is_some())
+            || replacement
+                .and_then(|r| r.original())
+                .is_some_and(|r| r.target.is_some())
         {
             credential_sources.signed(&meta, req);
         }
@@ -759,7 +762,10 @@ impl Store {
         command: &connect_protocol::transitions::TransitionCommand,
     ) -> Result<()> {
         self.require_peer_source(c, proof, credential)?;
-        if !matches!(&proof.request.command, PeerCommand::Transition(bound) if bound == command) {
+        if proof.replacement_record.is_some()
+            || proof.membership.is_some()
+            || !matches!(&proof.request.command, PeerCommand::Transition(bound) if bound == command)
+        {
             return Err(Error::forbidden());
         }
         let (_, _, scopes, _) = checked(self, c, &proof.request)?;
@@ -959,7 +965,7 @@ impl Store {
         request: &PeerAuthorityRequest,
         wait: &AuthorityWait,
         mode: PeerAdmissionMode,
-        replacement: Option<&RuntimeReplacement>,
+        replacement: Option<runtime_replacement::Subject<'_>>,
     ) -> Result<PeerAuthorityGuard> {
         let replacement_resource = replacement.is_none()
             && matches!(&request.command, PeerCommand::NativeConnectionOffer(intent)
@@ -1157,7 +1163,9 @@ impl Store {
                     PeerCommand::NativeStream(intent) => Some(&intent.conversation_id),
                     _ => None,
                 };
-                let native_member = if let (Some(original), Some(_)) = (replacement, native_cid) {
+                let native_member = if let (Some(original), Some(_)) =
+                    (replacement.and_then(|r| r.original()), native_cid)
+                {
                     // The signed target proved this exact epoch above.
                     Some((original.participant.clone(), original.epoch))
                 } else if let Some(cid) = native_cid {
@@ -1190,6 +1198,7 @@ impl Store {
                 drop(guard);
                 continue;
             };
+            let replacement = replacement.and_then(|r| r.original());
             let successor = connection_media::SignedSuccessor::capture(
                 replacement,
                 request,

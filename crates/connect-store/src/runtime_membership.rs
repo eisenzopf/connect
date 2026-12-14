@@ -96,21 +96,64 @@ impl Index {
         actor: &Actor,
         original: &RuntimeReplacement,
     ) -> Result<Option<Generation>> {
+        self.resolve(&original.session, |session| {
+            session.permits(actor, original)
+        })
+    }
+
+    /// A new move needs two distinct, present original members. The owner
+    /// supplies the two sealed media origins, not participant names asserted by
+    /// the wire command. Historical Session grants cannot start a new move.
+    pub(crate) fn controller(
+        &self,
+        actor: &Actor,
+        pair: &crate::RuntimeController,
+    ) -> Result<Generation> {
+        self.resolve(pair.source.session_id(), |session| {
+            let present = |origin: &crate::NativeMediaOrigin, identity: &str| {
+                session
+                    .original
+                    .get(origin.participant_id())
+                    .is_some_and(|member| {
+                        member.active
+                            && member.present_role.is_some()
+                            && member.identity == identity
+                            && member.epoch == origin.membership_epoch()
+                    })
+            };
+            session.tenant == pair.tenant
+                && session.conversation == pair.source.conversation_id()
+                && session.initiator == pair.initiator
+                && session
+                    .source
+                    .as_deref()
+                    .is_some_and(|id| actor.permits_recipient(id))
+                && present(&pair.source, &actor.identity_id)
+                && present(&pair.retained, &pair.retained_owner)
+        })?
+        .ok_or_else(Error::forbidden)
+    }
+
+    fn resolve(
+        &self,
+        session_id: &str,
+        permitted: impl FnOnce(&Session) -> bool,
+    ) -> Result<Option<Generation>> {
         let index = self
             .0
             .get()
             .ok_or_else(|| Error::new("authority-busy", "Session membership has not loaded"))?;
         let directory = index.directory.read().map_err(|_| Error::storage())?;
-        if directory.suspended.contains_key(&original.session) {
+        if directory.suspended.contains_key(session_id) {
             return Err(Error::new(
                 "authority-busy",
                 "Session membership is changing",
             ));
         }
-        let Some(session) = directory.sessions.get(original.session.as_str()) else {
+        let Some(session) = directory.sessions.get(session_id) else {
             return Ok(None);
         };
-        if !session.permits(actor, original) || !session.generation.current() {
+        if !permitted(session) || !session.generation.current() {
             return Err(Error::forbidden());
         }
         Ok(Some(session.generation.clone()))
