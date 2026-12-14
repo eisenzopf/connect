@@ -96,6 +96,7 @@ impl SessionMembership {
         let invitations = Box::new(self.cancelled_invitations(actor, &request)?);
         let (ending, effects, releases) = self.finish(session, EndKind::Cancelled, request.reason);
         Ok(self.commit(
+            session,
             original,
             None,
             Fact::Cancelled {
@@ -125,7 +126,7 @@ impl SessionMembership {
             };
             let pending = match presence.state {
                 PresenceState::Invited => {
-                    Some(check_invitation(presence, self.revision, authorized)?)
+                    Some(check_invitation(presence, self.revision(), authorized)?)
                 }
                 _ => None,
             };

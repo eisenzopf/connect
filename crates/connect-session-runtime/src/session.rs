@@ -250,7 +250,6 @@ pub struct Session {
     epochs: HashMap<ParticipantId, u64>,
     route_generation: u64,
     conversation: Option<Box<str>>,
-    topology_revision: u64,
     next_generation: u64,
     next_cut: u64,
     // Moves editing opposite ends of one edge wait on each other's
@@ -314,7 +313,6 @@ impl Session {
             epochs: HashMap::new(),
             route_generation: 0,
             conversation: None,
-            topology_revision: 1,
             next_generation: 0,
             next_cut: 0,
             publishing: BTreeSet::new(),
@@ -327,7 +325,7 @@ impl Session {
             work: SessionWork::default(),
             scheduled: Vec::new(),
             pending_detach: BTreeSet::new(),
-            view: Default::default(),
+            view: crate::RouteView::for_session().into(),
             permits: HashMap::new(),
             withdrawn: HashMap::new(),
             floors: HashMap::new(),
@@ -352,16 +350,16 @@ impl Session {
             || !self.projected.is_empty()
             || !self.permits.is_empty()
             || self.next_cut != 0
-            || self
-                .conversation()
-                .is_some_and(|current| current != conversation || self.topology_revision != revision)
+            || self.conversation().is_some_and(|current| {
+                current != conversation || self.topology_revision() != revision
+            })
         {
             return false;
         }
         // The first topology belongs to this roster even before its first
         // attachment. Never inherit a grant from the transition projection.
         self.conversation.get_or_insert_with(|| conversation.into());
-        self.topology_revision = revision;
+        self.view.set_revision(revision);
         self.membership_claimed = true;
         true
     }

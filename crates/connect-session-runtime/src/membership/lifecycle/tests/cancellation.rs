@@ -99,6 +99,7 @@ fn reinvitation_replaces_only_the_named_slots_even_after_original_replay_evictio
         ..a("zoe")
     };
     applied(m.invite(
+        &mut s,
         &orig("second"),
         &manager,
         Some(3),

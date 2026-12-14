@@ -48,7 +48,7 @@ impl Session {
                 return Err(CutRefusal::NotReady);
             }
         }
-        if self.topology_revision >= 9_007_199_254_740_990 {
+        if self.topology_revision() >= 9_007_199_254_740_990 {
             return Err(CutRefusal::Changed);
         }
         let expired = guards.prepare_expired(Event::MovePreparationExpired);

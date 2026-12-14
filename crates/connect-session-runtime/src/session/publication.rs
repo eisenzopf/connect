@@ -78,9 +78,10 @@ impl Session {
         // The physical publication changes topology exactly once, even if a
         // subsequent withdrawal prevents the successor from serving.
         let revision = if m.projected_cut {
-            self.topology_revision.max(m.request.expected_revision + 1)
+            self.topology_revision()
+                .max(m.request.expected_revision + 1)
         } else {
-            self.topology_revision + 1
+            self.topology_revision() + 1
         };
         let mut effects = match step.effects {
             [Command::AuthorityFenceCandidate, Command::JournalSettleOriginal] => {

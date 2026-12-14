@@ -25,11 +25,13 @@ impl SessionMembership {
     /// A manager invites more participants into an existing Session.
     pub fn invite(
         &mut self,
+        session: &mut Session,
         original: &Original,
         actor: &Actor,
         expected: Option<u64>,
         invited: Vec<Grant>,
     ) -> Result<Answer, Refusal> {
+        self.require_routes(session)?;
         if let Some(revision) = self.begin(original, expected, false)? {
             return Ok(Answer::Replay { revision });
         }
@@ -53,8 +55,9 @@ impl SessionMembership {
             .iter()
             .map(|g| (g.participant.clone(), g.epoch))
             .collect();
-        self.insert_invited(invited, original, &actor.identity, self.revision + 1);
+        self.insert_invited(invited, original, &actor.identity, self.revision() + 1);
         Ok(self.commit(
+            session,
             original,
             None,
             Fact::ParticipantsInvited { invited: ids },
@@ -86,6 +89,7 @@ impl SessionMembership {
         // Acceptance can make the creator permitted too (Invited -> Accepted).
         let effects = self.publish_all(session);
         Ok(self.commit(
+            session,
             original,
             None,
             Fact::InvitationAccepted {
@@ -137,6 +141,7 @@ impl SessionMembership {
         };
         let epoch = self.presence[&participant].epoch;
         Ok(self.commit(
+            session,
             original,
             Some(&participant),
             Fact::InvitationRejected {

@@ -33,6 +33,7 @@ impl SessionMembership {
         let ending = None;
         let epoch = self.presence[target].epoch;
         Ok(self.commit(
+            session,
             original,
             Some(target),
             Fact::ParticipantLeft {
@@ -78,6 +79,7 @@ impl SessionMembership {
         // Demotion fences sending now; promotion reopens it now.
         let effects = self.publish(session, target);
         Ok(self.commit(
+            session,
             original,
             None,
             Fact::SessionRoleChanged {
@@ -114,7 +116,7 @@ impl SessionMembership {
             || revocation.epoch <= self.closed_epoch(participant)
         {
             return Decision {
-                revision: self.revision,
+                revision: self.revision(),
                 ..Decision::default()
             };
         }
@@ -125,7 +127,7 @@ impl SessionMembership {
             .is_some_and(|p| p.state.live() && p.epoch <= revocation.epoch);
         if !affected {
             return Decision {
-                revision: self.revision,
+                revision: self.revision(),
                 ..Decision::default()
             };
         }
@@ -135,13 +137,13 @@ impl SessionMembership {
             p.registered = false;
         }
         let had_public_flow = session.public_participants() > 0;
-        let effects = self.fence(session, participant);
+        let mut effects = self.fence(session, participant);
         if self.live == 0 || (had_public_flow && session.public_participants() == 0) {
             self.lost_last(session);
         }
         let ending = None;
         let releases = Vec::new();
-        self.revision += 1;
+        self.advance(session, &mut effects);
         let epoch = self.presence[participant].epoch;
         let intent = self.intent(
             &revocation.original,
@@ -153,7 +155,7 @@ impl SessionMembership {
             },
         );
         Decision {
-            revision: self.revision,
+            revision: self.revision(),
             intent: Some(intent),
             effects,
             revocations: Vec::new(),

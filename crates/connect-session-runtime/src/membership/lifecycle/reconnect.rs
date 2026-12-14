@@ -160,9 +160,9 @@ impl SessionMembership {
             return Err(Refusal::WrongState);
         }
         let recipients = self.end_recipients();
-        let (ending, effects, releases) =
+        let (ending, mut effects, releases) =
             self.finish(session, EndKind::Ended, "reconnect-grace-expired");
-        self.revision += 1;
+        self.advance(session, &mut effects);
         let intent = self.intent(
             original,
             None,

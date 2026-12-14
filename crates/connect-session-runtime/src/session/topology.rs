@@ -11,7 +11,7 @@ impl Session {
     /// Public Session topology revision. Independent of the private attachment
     /// generation and the adapter's route generation.
     pub fn topology_revision(&self) -> u64 {
-        self.topology_revision
+        self.view.revision()
     }
 
     /// Project an authoritative topology change into this owner turn. A
@@ -25,16 +25,18 @@ impl Session {
         if conversation.is_empty() || conversation.len() > crate::ids::MAX_ID_BYTES {
             return Err(MoveError::InvalidRequest);
         }
-        if self
-            .conversation()
-            .is_some_and(|current| current != conversation)
+        if self.membership_claimed
+            || self
+                .conversation()
+                .is_some_and(|current| current != conversation)
         {
             return Err(MoveError::NotPermitted);
         }
         if revision >= 9_007_199_254_740_991 {
             return Err(MoveError::InvalidRequest);
         }
-        if revision < self.topology_revision && (self.conversation.is_some() || self.next_cut != 0)
+        if revision < self.topology_revision()
+            && (self.conversation.is_some() || self.next_cut != 0)
         {
             return Err(MoveError::StaleRevision);
         }
@@ -45,11 +47,11 @@ impl Session {
     /// A caller's precondition lives through preparation. Once it becomes
     /// stale, settle the old original in this turn. Already-issued cuts
     /// must still learn their physical outcome and cannot be resubmitted.
-    pub(super) fn install_topology_revision(&mut self, revision: u64) -> Vec<Effect> {
-        if self.topology_revision == revision {
+    pub(crate) fn install_topology_revision(&mut self, revision: u64) -> Vec<Effect> {
+        if self.topology_revision() == revision {
             return Vec::new();
         }
-        self.topology_revision = revision;
+        self.view.set_revision(revision);
         let stale: BTreeSet<_> = self
             .busy
             .values()

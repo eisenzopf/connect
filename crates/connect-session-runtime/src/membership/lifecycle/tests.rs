@@ -307,10 +307,22 @@ fn revocation_removes_and_fences_at_once_and_closes_the_epoch() {
     );
     let rev = m.revision();
     assert_eq!(
-        m.invite(&orig("re"), &a("alice"), Some(rev), vec![grant("bob", 1)]),
+        m.invite(
+            &mut s,
+            &orig("re"),
+            &a("alice"),
+            Some(rev),
+            vec![grant("bob", 1)]
+        ),
         Err(Refusal::StaleEpoch)
     );
-    applied(m.invite(&orig("re2"), &a("alice"), Some(rev), vec![grant("bob", 2)]));
+    applied(m.invite(
+        &mut s,
+        &orig("re2"),
+        &a("alice"),
+        Some(rev),
+        vec![grant("bob", 2)],
+    ));
 }
 
 #[test]

@@ -116,20 +116,26 @@ impl SessionMembership {
         }
         match expected {
             None if optional => Ok(None),
-            Some(v) if v == self.revision => Ok(None),
+            Some(v) if v == self.revision() => Ok(None),
             _ => Err(Refusal::StaleRevision),
         }
     }
 
+    pub(super) fn advance(&mut self, session: &mut Session, effects: &mut Vec<Effect>) {
+        self.revision = session.topology_revision() + 1;
+        effects.extend(session.install_topology_revision(self.revision));
+    }
+
     pub(super) fn commit(
         &mut self,
+        session: &mut Session,
         original: &Original,
         extra: Option<&ParticipantId>,
         fact: Fact,
-        effects: Vec<Effect>,
+        mut effects: Vec<Effect>,
         releases: Vec<Release>,
     ) -> Answer {
-        self.revision += 1;
+        self.advance(session, &mut effects);
         self.originals
             .record(&original.id, &original.digest, self.revision);
         let intent = self.intent(&original.id, extra, fact);

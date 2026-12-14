@@ -52,13 +52,24 @@ fn a_late_invitation_cannot_be_accepted_through_a_projected_permit() {
     let guest = grant("later");
     let actor = Actor::member(grant("host").identity);
     owner
-        .invite(&original("invite"), &actor, Some(0), vec![guest.clone()])
+        .invite(
+            &mut routes,
+            &original("invite"),
+            &actor,
+            Some(0),
+            vec![guest.clone()],
+        )
         .unwrap();
     assert_eq!(
         routes.project_permit(&guest.participant, 1),
         Err(MoveError::NotPermitted)
     );
     assert!(routes.permit_of(&guest.participant).is_none());
+    assert_eq!(routes.topology_revision(), 1);
+    assert_eq!(
+        routes.project_topology("room", 7),
+        Err(MoveError::NotPermitted)
+    );
     owner
         .accept(
             &mut routes,
