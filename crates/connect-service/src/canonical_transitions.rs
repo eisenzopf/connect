@@ -234,21 +234,16 @@ impl Service {
             .replacement_id()
             .ok_or_else(|| Error::new("invalid-request", "Invalid operation ID"))?;
         let slot = admission.slot;
-        let status = replacer
+        replacer
             .submit(slot, &admission.grant, admission.submit)
             .map_err(submit::refusal)?;
-        let view = match replacer.accepted(slot, &original).await {
-            Ok(view) => view,
+        let (view, status) = match replacer.accepted_status(slot, &original).await {
+            Ok(pair) => pair,
             Err(refused) => {
                 return Err(submit::refusal(
                     replacer.accept_refused(&original).unwrap_or(refused),
                 ))
             }
-        };
-        let status = match status {
-            // The accepted record answers; read the status it now has.
-            crate::session_runtime::replace::ReplaceStatus::Finished(_) => status,
-            _ => replacer.status(slot, &original),
         };
         guard.check(peer)?;
         self.notify_changed();

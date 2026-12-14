@@ -13,6 +13,7 @@
 mod admission;
 mod dispatch;
 mod effects;
+pub(crate) mod observation;
 mod operations;
 mod retention;
 mod settlement;

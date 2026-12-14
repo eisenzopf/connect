@@ -48,36 +48,49 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
 
     /// The public record also requires a successful view of the same original.
     pub(crate) fn status(&self, slot: SlotRef, original: &OriginalId) -> ReplaceStatus {
-        self.progress(slot, original, |entry, state| {
-            if let Some(done) = entry.finished.as_ref().or(entry.replayed.as_ref()) {
-                return if done.state.is_final() {
-                    ReplaceStatus::Finished(done.clone())
-                } else if done.state == DurableState::Committing {
-                    ReplaceStatus::Committing
-                } else {
-                    ReplaceStatus::Accepted
-                };
-            }
-            if entry.cancel_requested {
-                return ReplaceStatus::CancelRequested;
-            }
-            match state {
-                OperationState::Committing => ReplaceStatus::Committing,
-                OperationState::Preparing => ReplaceStatus::Preparing,
-                _ => ReplaceStatus::Accepted,
-            }
-        })
-        .unwrap_or(ReplaceStatus::Accepted)
+        self.progress(slot, original, Self::status_of)
+            .unwrap_or(ReplaceStatus::Accepted)
     }
 
-    /// Wait for the accepted record of a submitted replace: woken by the
-    /// durable worker when the write ends. The replayed record of a command
-    /// accepted before (for example before a restart) answers as accepted.
+    fn status_of(entry: &Live, state: OperationState) -> ReplaceStatus {
+        if let Some(done) = entry.finished.as_ref().or(entry.replayed.as_ref()) {
+            return if done.state.is_final() {
+                ReplaceStatus::Finished(done.clone())
+            } else if done.state == DurableState::Committing {
+                ReplaceStatus::Committing
+            } else {
+                ReplaceStatus::Accepted
+            };
+        }
+        if entry.cancel_requested {
+            return ReplaceStatus::CancelRequested;
+        }
+        match state {
+            OperationState::Committing => ReplaceStatus::Committing,
+            OperationState::Preparing => ReplaceStatus::Preparing,
+            _ => ReplaceStatus::Accepted,
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) async fn accepted(
         &self,
         slot: SlotRef,
         original: &OriginalId,
     ) -> Result<AcceptView, ReplaceRefusal> {
+        self.accepted_status(slot, original)
+            .await
+            .map(|(view, _)| view)
+    }
+
+    /// Wait for the accepted record of a submitted replace: woken by the
+    /// durable worker when the write ends. The replayed record of a command
+    /// accepted before (for example before a restart) answers as accepted.
+    pub(crate) async fn accepted_status(
+        &self,
+        slot: SlotRef,
+        original: &OriginalId,
+    ) -> Result<(AcceptView, ReplaceStatus), ReplaceRefusal> {
         let waiting = {
             let mut live = self.carriers.lock();
             let entry = live.get_mut(original).ok_or(ReplaceRefusal::Stopped)?;
@@ -95,22 +108,36 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                 _ => return Err(ReplaceRefusal::Stopped),
             }
         }
-        self.view(slot, original).ok_or(ReplaceRefusal::Stopped)
+        self.view_status(slot, original)
+            .ok_or(ReplaceRefusal::Stopped)
     }
 
     /// The record view of an accepted live replace, if it is accepted.
     pub(crate) fn view(&self, slot: SlotRef, original: &OriginalId) -> Option<AcceptView> {
+        self.view_status(slot, original).map(|(view, _)| view)
+    }
+
+    /// The record ID and the reported status must be from the same
+    /// original, even if a later completion evicts it during this request.
+    pub(super) fn view_status(
+        &self,
+        slot: SlotRef,
+        original: &OriginalId,
+    ) -> Option<(AcceptView, ReplaceStatus)> {
         self.progress(slot, original, |entry, underlying| {
             let accepted = entry
                 .accepted
                 .as_ref()
                 .or_else(|| entry.replayed.as_ref().map(|r| &r.accepted))?;
-            Some(AcceptView {
-                record_id: accepted.record_id.clone(),
-                created_at: entry.created_at,
-                expires_at: entry.record.expires_at.map(|ms| ms / 1000),
-                underlying,
-            })
+            Some((
+                AcceptView {
+                    record_id: accepted.record_id.clone(),
+                    created_at: entry.created_at,
+                    expires_at: entry.record.expires_at.map(|ms| ms / 1000),
+                    underlying,
+                },
+                Self::status_of(entry, underlying),
+            ))
         })?
     }
 

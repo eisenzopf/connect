@@ -99,22 +99,40 @@ impl Service {
         // The signed path already holds the exact resource fence. HTTP
         // obtains the same grant here and retains it through serialization.
         if let Some(caller) = &caller {
-            let peer = authority
+            use crate::canonical_transitions::CommandSource;
+            let grant = authority
                 .as_ref()
-                .map(|a| a.peer_guard().ok_or_else(Error::forbidden))
+                .map(|a| {
+                    a.guard::<std::sync::Arc<crate::peer_authority::Grant>>()
+                        .ok_or_else(Error::forbidden)
+                })
                 .transpose()?;
+            let peer = grant.map(|g| &g.proof);
+            let mut http_observation = None;
             if peer.is_none() {
                 if let Some(runtime) = self.canonical_runtime.get() {
                     let binding = caller.binding.as_ref().ok_or_else(Error::forbidden)?;
-                    *http_guard = runtime
+                    if let Some((guard, observation)) = runtime
                         .authorize_replacement_operation(binding, &claim)
-                        .await?;
+                        .await?
+                    {
+                        *http_guard = Some(guard);
+                        http_observation = Some(observation);
+                    }
                 }
             }
+            let observation = match grant.and_then(|g| g.replacement.as_deref()) {
+                Some(CommandSource::Status(observation)) => Some(observation),
+                Some(_) => return Err(Error::forbidden()),
+                None => http_observation.as_ref(),
+            };
             let permitted = peer
                 .and_then(|p| p.replacement_record())
                 .or_else(|| http_guard.as_ref().map(|guard| guard.replacement_record()));
-            if let Some(id) = permitted {
+            if permitted.is_some() != observation.is_some() {
+                return Err(Error::forbidden());
+            }
+            if let (Some(id), Some(observation)) = (permitted, observation) {
                 let current = || {
                     peer.is_none_or(|p| p.current())
                         && http_guard.as_ref().is_none_or(|g| g.current())
@@ -122,10 +140,7 @@ impl Service {
                 if !current() {
                     return Err(Error::forbidden());
                 }
-                let record = self
-                    .replace_operation(caller, &claim, id)
-                    .await?
-                    .ok_or_else(Error::forbidden)?;
+                let record = self.replace_operation(caller, &claim, id, observation)?;
                 if !current() {
                     return Err(Error::forbidden());
                 }
@@ -201,15 +216,15 @@ impl Service {
 }
 
 impl Service {
-    /// Get or cancel of a `connection.replace` operation: `Replacer::status`
-    /// or `Replacer::cancel` while live, else the stored durable record.
-    /// None when the operation is not a replace this caller owns.
-    async fn replace_operation(
+    /// Both transports carry the exact observation their current grant
+    /// authorized. A live original may progress while the grant is acquired.
+    fn replace_operation(
         &self,
         caller: &crate::session_runtime::replace_submit::Caller,
         claim: &connect_store::PeerOperationClaim,
         permitted_record: &str,
-    ) -> Result<Option<OperationRecord>> {
+        observation: &crate::session_runtime::replace::observation::ReplacementObservation,
+    ) -> Result<OperationRecord> {
         use crate::session_runtime::replace_submit as submit;
         let (target, cancel) = match &claim.action {
             OperationAction::Get { operation_id } => (operation_id, None),
@@ -218,68 +233,30 @@ impl Service {
                 target_operation_id,
                 ..
             } => (target_operation_id, Some(operation_id)),
-            OperationAction::Reconcile { .. } => return Ok(None),
+            OperationAction::Reconcile { .. } => return Err(Error::forbidden()),
         };
-        let Some(replacer) = self
+        let replacer = self
             .canonical_runtime
             .get()
-            .and_then(|runtime| runtime.replacer.get())
-            .cloned()
-        else {
-            return Ok(None);
-        };
-        let Ok(key) = caller.key(target) else {
-            return Ok(None);
-        };
-        if let Some((original, slot, named)) = replacer.find(&key) {
-            caller.authorize_status(claim, &named)?;
-            let Some(view) = replacer.view(slot, &original) else {
-                return Err(Error::new(
-                    "authority-busy",
-                    "Replacement admission is pending",
-                ));
-            };
-            if view.record_id != permitted_record {
-                return Err(Error::forbidden());
-            }
-            let status = match cancel {
-                Some(_) => replacer.cancel(slot, &original),
-                None => replacer.status(slot, &original),
-            };
-            let record = submit::live_record(target, &named, &view, &status);
-            return Ok(Some(match cancel {
-                Some(cancel) => {
-                    submit::cancel_reply(cancel, &record, chrono::Utc::now().timestamp())
-                }
-                None => record,
-            }));
-        }
-        let stored = tokio::task::spawn_blocking(move || replacer.stored(&key))
-            .await
-            .map_err(|_| Error::storage())?
-            .map_err(|_| Error::storage())?;
-        let Some(stored) = stored else {
-            return Ok(None);
-        };
-        if stored.accepted.record_id != permitted_record {
-            return Err(Error::forbidden());
-        }
-        let record = submit::stored_record(target, &stored);
+            .and_then(|r| r.replacer.get())
+            .ok_or_else(Error::forbidden)?;
+        let key = caller.key(target)?;
+        let scope = &observation.scope;
         caller.authorize_status(
             claim,
             &submit::Named {
-                conversation_id: record.conversation_id.clone(),
-                session_id: record.session_id.clone(),
-                connection_id: record.connection_id.clone(),
-                expected_revision: record.expected_revision,
+                conversation_id: Some(scope.conversation.clone()),
+                session_id: Some(scope.session.clone()),
+                connection_id: Some(scope.source.clone()),
+                expected_revision: None,
             },
         )?;
-        Ok(Some(match cancel {
-            // Not live: nothing is left to cancel; the stored finish is
-            // the outcome. The reply still only says requested.
+        let record =
+            replacer.observed_record(observation, &key, permitted_record, cancel.is_some())?;
+        Ok(match cancel {
             Some(cancel) => submit::cancel_reply(cancel, &record, chrono::Utc::now().timestamp()),
             None => record,
-        }))
+        })
     }
 }
 
@@ -336,7 +313,7 @@ impl Service {
         let admission = claim.clone();
         let _cancel = wait.cancel_on_drop();
         let guard = tokio::task::spawn_blocking(move || {
-            let Some(original) = replacer.operation_resources(&key)? else {
+            let Some(original) = replacer.observe_operation(&key)? else {
                 return Ok(None);
             };
             store
@@ -344,20 +321,24 @@ impl Service {
                     &meta.actor.credential_id,
                     meta.actor.expires_at,
                     &admission,
-                    &original,
+                    &original.scope,
                     &wait,
                 )
-                .map(Some)
+                .map(|guard| Some((guard, original)))
         })
         .await
         .map_err(|_| Error::storage())??;
-        let Some(guard) = guard else { return Ok(None) };
-        let record = self
-            .replace_operation(&caller, &claim, guard.replacement_record())
-            .await?;
+        let Some((guard, observation)) = guard else {
+            return Ok(None);
+        };
         if !guard.current() {
             return Err(Error::forbidden());
         }
-        Ok(record)
+        let record =
+            self.replace_operation(&caller, &claim, guard.replacement_record(), &observation)?;
+        if !guard.current() {
+            return Err(Error::forbidden());
+        }
+        Ok(Some(record))
     }
 }

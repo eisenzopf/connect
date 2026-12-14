@@ -27,6 +27,7 @@ fn audio(direction: Direction) -> TrackKey {
 #[derive(Default)]
 struct Sink {
     memory: MemorySink,
+    reads: std::sync::atomic::AtomicU32,
     hold_finish: Mutex<bool>,
     released: Condvar,
     /// The next this many finishes fail as if the writer were down.
@@ -56,6 +57,7 @@ impl Sink {
 }
 impl DurableSink for Sink {
     fn stored(&self, key: &OperationKey) -> Result<Option<DurableRecord>, DurableError> {
+        self.reads.fetch_add(1, Ordering::Relaxed);
         self.memory.stored(key)
     }
     fn accept(&self, record: &AcceptRecord) -> Result<Accept, DurableError> {

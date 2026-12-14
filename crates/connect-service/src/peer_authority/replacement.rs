@@ -3,19 +3,20 @@
 use super::*;
 use crate::canonical_runtime::Runtime;
 use crate::canonical_transitions::{controller, CommandSource};
+use crate::session_runtime::replace::observation::ReplacementObservation;
 use crate::session_runtime::{
     replace_submit::{Caller, Named},
     replace_wiring::ServiceReplacer,
 };
 use connect_protocol::transitions::TransitionIntent;
 use connect_protocol::{transitions::OperationAction, Error, Result};
-use connect_store::{RuntimeOperationGuard, RuntimeReplacement};
+use connect_store::RuntimeOperationGuard;
 
 fn status(
     replacer: &ServiceReplacer,
     binding: &StoreCredentialBinding,
     claim: &PeerOperationClaim,
-) -> Result<Option<RuntimeReplacement>> {
+) -> Result<Option<ReplacementObservation>> {
     let operation = match &claim.action {
         OperationAction::Get { operation_id } => operation_id,
         OperationAction::Cancel {
@@ -28,9 +29,10 @@ fn status(
     if caller.keys.is_none() {
         return Ok(None);
     }
-    let Some(resources) = replacer.operation_resources(&caller.key(operation)?)? else {
+    let Some(observation) = replacer.observe_operation(&caller.key(operation)?)? else {
         return Ok(None);
     };
+    let resources = &observation.scope;
     caller.authorize_status(
         claim,
         &Named {
@@ -40,7 +42,7 @@ fn status(
             expected_revision: None,
         },
     )?;
-    Ok(Some(resources))
+    Ok(Some(observation))
 }
 
 pub(super) fn admit(
@@ -64,7 +66,11 @@ pub(super) fn admit(
         (PeerCommand::Operation(claim), Some(replacer))
             if !matches!(claim.action, OperationAction::Reconcile { .. }) =>
         {
-            status(replacer, &binding()?, claim)?
+            if let Some(observation) = status(replacer, &binding()?, claim)? {
+                let proof = store.admit_runtime_peer(request, wait, &observation.scope)?;
+                return Ok((proof, Some(Box::new(CommandSource::Status(observation)))));
+            }
+            None
         }
         (PeerCommand::Transition(command), Some(replacer))
             if matches!(command.intent, TransitionIntent::Replace { .. }) =>
@@ -118,7 +124,7 @@ impl crate::canonical_runtime::Runtime {
         &self,
         binding: &StoreCredentialBinding,
         claim: &PeerOperationClaim,
-    ) -> Result<Option<RuntimeOperationGuard>> {
+    ) -> Result<Option<(RuntimeOperationGuard, ReplacementObservation)>> {
         let Some(replacer) = self.replacer.get().cloned() else {
             return Ok(None);
         };
@@ -137,8 +143,14 @@ impl crate::canonical_runtime::Runtime {
                 .ok_or_else(Error::forbidden)?
                 .timestamp();
             store
-                .admit_runtime_operation(binding.credential_id(), until, &claim, &original, &wait)
-                .map(Some)
+                .admit_runtime_operation(
+                    binding.credential_id(),
+                    until,
+                    &claim,
+                    &original.scope,
+                    &wait,
+                )
+                .map(|guard| Some((guard, original)))
         })
         .await
         .map_err(|_| Error::storage())?
