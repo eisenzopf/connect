@@ -18,7 +18,7 @@ pub(super) enum Status {
     Stored(Box<OperationRecord>),
 }
 
-pub(super) fn failure(code: durable::FailureCode) -> &'static str {
+pub(in crate::session_runtime) fn failure(code: durable::FailureCode) -> &'static str {
     use durable::FailureCode as C;
     match code {
         C::Interrupted => "interrupted",

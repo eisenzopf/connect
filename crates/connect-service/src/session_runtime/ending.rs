@@ -1,0 +1,144 @@
+//! Session termination lives in the same issuer-scoped operation namespace
+//! as other runtime commands. It never acquires a Connection's authority.
+use super::durable_binding::JournalWriter;
+use connect_durable as durable;
+use connect_protocol::session_control::{Action, Request};
+use std::sync::Arc;
+
+mod journal;
+pub(super) use journal::terminal;
+
+pub(super) fn source(
+    row: &durable::OperationRecord,
+) -> durable::Result<(&durable::OperationSource, &durable::OfferAuthority)> {
+    let scope = row
+        .source
+        .as_deref()
+        .filter(|s| {
+            row.command == durable::Command::SessionEnd
+                && s.connection_id.is_none()
+                && s.expected_revision.is_some()
+                && row.expires_at.is_some()
+                && row.journal.is_some()
+        })
+        .ok_or(durable::Error::Invalid("missing Session end scope"))?;
+    Ok((
+        scope,
+        scope
+            .session_end()
+            .ok_or(durable::Error::Invalid("missing Session issuer"))?,
+    ))
+}
+
+pub(crate) enum Reservation {
+    New(durable::Accepted),
+    Replay(durable::OperationRecord),
+}
+
+/// Created under the issuer and Session fences. Only immutable subjects
+/// travel to the writer. The physical owner rechecks its grant at dispatch.
+pub(crate) struct Admission {
+    owner: durable::PrincipalKey,
+    operation: String,
+    digest: [u8; 32],
+    scope: durable::OperationSource,
+    subjects: Vec<String>,
+    conversation: i64,
+    until: i64,
+}
+
+impl Admission {
+    pub(crate) fn new(
+        owner: durable::PrincipalKey,
+        issuer: durable::OfferAuthority,
+        mut request: Request,
+        subjects: Vec<String>,
+        conversation: i64,
+        until: i64,
+    ) -> durable::Result<Self> {
+        use sha2::{Digest, Sha256};
+        request
+            .normalize()
+            .map_err(|_| durable::Error::Invalid("Session end input"))?;
+        if !matches!(request.action, Action::End { .. })
+            || request
+                .by_participant
+                .as_ref()
+                .is_some_and(|id| id != &issuer.actor_participant_id)
+            || request
+                .expected_revision
+                .is_none_or(|v| v >= 9_007_199_254_740_991)
+            || subjects.is_empty()
+            || subjects.len() > 256
+            || subjects.iter().any(|id| id.is_empty() || id.len() > 256)
+            || !subjects.windows(2).all(|w| w[0] < w[1])
+            || subjects.binary_search(&issuer.initiator_identity).is_err()
+        {
+            return Err(durable::Error::Invalid("invalid Session end or audience"));
+        }
+        let mut digest = Sha256::new();
+        digest.update(b"connect:session.end:v1\0");
+        digest.update(
+            serde_json::to_vec(&request)
+                .map_err(|_| durable::Error::Invalid("Session end digest"))?,
+        );
+        Ok(Self {
+            owner,
+            operation: request.operation_id,
+            digest: digest.finalize().into(),
+            scope: durable::OperationSource {
+                conversation_id: request.conversation_id,
+                session_id: request.session_id,
+                connection_id: None,
+                expected_revision: request.expected_revision,
+                authority: Some(durable::OperationAuthority::SessionEnd(issuer)),
+            },
+            subjects,
+            conversation,
+            until,
+        })
+    }
+
+    pub(crate) async fn reserve(
+        self: Arc<Self>,
+        writer: &durable::Durable,
+        journal: Arc<dyn JournalWriter>,
+    ) -> durable::Result<Reservation> {
+        let ids = writer.ids().clone();
+        let mut unit = journal.unit(1).map_err(|_| durable::Error::Storage)?;
+        let original = writer
+            .write(move |tx| {
+                if self.until <= chrono::Utc::now().timestamp_millis() {
+                    return Err(durable::Error::Forbidden("expired Session end"));
+                }
+                let input = durable::AcceptIntent {
+                    owner: self.owner,
+                    command: durable::Command::SessionEnd,
+                    operation_id: self.operation.as_bytes(),
+                    digest: &self.digest,
+                    session: None,
+                    terminal_reserve: None,
+                    expires_at: Some(self.until),
+                    journal: Some(self.conversation),
+                };
+                let admission = match tx.accept_with_source(input, Some(&self.scope))? {
+                    durable::Accept::Replay(saved) => Reservation::Replay(saved),
+                    durable::Accept::New(handle) => {
+                        let event =
+                            journal::accepted(&self, &ids.encode(handle.op()), handle.revision())?;
+                        journal.append_in(tx, &[event])?;
+                        if let Some(unit) = unit.as_mut() {
+                            unit.appended(1);
+                        }
+                        Reservation::New(handle)
+                    }
+                };
+                Ok((admission, unit))
+            })
+            .await?;
+        Ok(original.value.0)
+    }
+}
+
+#[cfg(test)]
+mod tests;

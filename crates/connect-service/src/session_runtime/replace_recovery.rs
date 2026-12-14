@@ -10,7 +10,7 @@
 #[path = "replace_recovery_journal.rs"]
 mod closeouts;
 use super::durable_binding::JournalWriter;
-use super::durable_sink::{offer_id, replacement_id};
+use super::durable_sink::{offer_id, replacement_id, session_end_id};
 use connect_durable as durable;
 use connect_session_runtime::recovery::{
     self, EffectPhase, OperationClose, OperationPhase, Reach, RecoveryInput, RecoveryPlan, Rehold,
@@ -126,6 +126,10 @@ async fn recover_with_cost(
             let mut inputs = Vec::with_capacity(operations.len());
             for record in &operations {
                 let key = match record.command {
+                    durable::Command::SessionEnd => {
+                        super::ending::source(record)?;
+                        session_end_id
+                    }
                     durable::Command::ConnectionReplace => {
                         super::durable_binding::replacement_source(record)?;
                         replacement_id
