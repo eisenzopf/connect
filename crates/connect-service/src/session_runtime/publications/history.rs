@@ -8,24 +8,26 @@ use connect_protocol::replacement_activation::{
 };
 
 pub(crate) fn install(runtime: &Arc<Runtime>, store: &connect_store::Store) -> Result<()> {
-    let runtime = Arc::downgrade(runtime);
-    let limit = usize::try_from(store.limits().operation_receipts).unwrap_or(usize::MAX);
-    store.install_runtime_publications(move |c, key, cid, sid| {
-        let runtime = runtime.upgrade().ok_or_else(Error::storage)?;
-        if let Some(owner) = runtime.session_owner.get() {
-            if let Some(live) = owner.publications.live(owner, key, cid, sid)? {
-                return Ok(live);
-            }
-        }
-        let mut history = Vec::new();
-        durable::operations::visit_published_replacements_in(c, key, sid, limit, |record| {
-            let id = runtime.durable.ids().encode(record.op);
-            history.push(decode(&record, &id, cid, sid)?);
-            Ok(())
-        })
-        .map_err(|_| Error::storage())?;
-        Ok(history)
-    })
+    bind(
+        Arc::downgrade(runtime),
+        runtime.durable.ids().clone(),
+        store,
+    )
+}
+
+fn bind(runtime: Weak<Runtime>, ids: durable::IdCodec, store: &connect_store::Store) -> Result<()> {
+    store.install_runtime_publications(
+        move |key, cid, sid| {
+            let Some(owner) = runtime
+                .upgrade()
+                .and_then(|runtime| runtime.session_owner.get().cloned())
+            else {
+                return Ok(None);
+            };
+            owner.publications.live(&owner, key, cid, sid)
+        },
+        move |record, cid, sid| decode(record, &ids.encode(record.op), cid, sid),
+    )
 }
 
 #[derive(serde::Deserialize)]
@@ -101,3 +103,7 @@ fn decode(
         },
     })
 }
+
+#[cfg(test)]
+#[path = "history_tests.rs"]
+mod tests;

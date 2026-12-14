@@ -2098,3 +2098,5 @@ fn an_unchanged_topology_is_captured_once_and_a_commit_captures_it_again() {
     };
     assert!(!shows(&old) && shows(&new));
 }
+
+mod publications;

@@ -255,3 +255,6 @@ impl SessionRuntime {
         )
     }
 }
+
+#[cfg(test)]
+mod tests;

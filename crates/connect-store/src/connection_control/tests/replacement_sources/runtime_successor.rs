@@ -275,6 +275,12 @@ fn only_the_exact_signed_admission_can_project_the_owner_successor_without_sql()
     assert_eq!(next.generation(), c.generation);
     assert_eq!(next.runtime_successor_current(), Some(true));
     assert_eq!(scene.source.runtime_successor_current(), None);
+    let target = scene.original.target.as_ref().unwrap();
+    let owner = &scene.original.initiator;
+    assert!(next.runtime_successor_endpoint(owner, &c.endpoint_id, &target.device));
+    assert!(!next.runtime_successor_endpoint("other", &c.endpoint_id, &target.device));
+    assert!(!next.runtime_successor_endpoint(owner, "other", &target.device));
+    assert!(!next.runtime_successor_endpoint(owner, &c.endpoint_id, "other"));
     drop(held);
     assert_eq!(count(), before);
     // Both are required before publication. Existing activated media

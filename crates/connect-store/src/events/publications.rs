@@ -14,19 +14,62 @@ pub struct RuntimePublication {
     pub current_identity: Option<String>,
 }
 
-type Read = dyn Fn(&Connection, i64, &str, &str) -> Result<Vec<RuntimePublication>> + Send + Sync;
+type Live = dyn Fn(i64, &str, &str) -> Result<Option<Vec<RuntimePublication>>> + Send + Sync;
+type Decode = dyn Fn(&connect_durable::OperationRecord, &str, &str) -> connect_durable::Result<RuntimePublication>
+    + Send
+    + Sync;
+
+struct Observer {
+    live: Box<Live>,
+    decode: Box<Decode>,
+    limit: usize,
+}
+
+impl Observer {
+    fn read(
+        &self,
+        c: &Connection,
+        key: i64,
+        cid: &str,
+        sid: &str,
+    ) -> Result<Vec<RuntimePublication>> {
+        if let Some(cuts) = (self.live)(key, cid, sid)? {
+            return Ok(cuts);
+        }
+        let mut history = Vec::new();
+        connect_durable::operations::visit_published_replacements_in(
+            c,
+            key,
+            sid,
+            self.limit,
+            |record| {
+                history.push((self.decode)(&record, cid, sid)?);
+                Ok(())
+            },
+        )
+        .map_err(|_| Error::storage())?;
+        Ok(history)
+    }
+}
 
 #[derive(Default)]
-pub(super) struct Reader(OnceLock<Box<Read>>);
+pub(super) struct Reader(OnceLock<Observer>);
 
 impl Store {
-    /// Bind the trusted service adapter once, before serving snapshots.
-    /// The cold reader runs in the caller's existing transaction so a
-    /// subscription resync cannot wait for a second writer. Its only SQL
-    /// belongs to the durable operation reader.
+    /// Bind the owner and receipt decoder once, before serving snapshots.
+    /// Neither sees the connection. The typed cold visitor uses this same
+    /// transaction so a subscription resync never waits for another writer.
     pub fn install_runtime_publications(
         &self,
-        read: impl Fn(&Connection, i64, &str, &str) -> Result<Vec<RuntimePublication>>
+        live: impl Fn(i64, &str, &str) -> Result<Option<Vec<RuntimePublication>>>
+            + Send
+            + Sync
+            + 'static,
+        decode: impl Fn(
+                &connect_durable::OperationRecord,
+                &str,
+                &str,
+            ) -> connect_durable::Result<RuntimePublication>
             + Send
             + Sync
             + 'static,
@@ -34,7 +77,13 @@ impl Store {
         self.events
             .publications
             .0
-            .set(Box::new(read))
+            .set(Observer {
+                live: Box::new(live),
+                decode: Box::new(decode),
+                limit: usize::try_from(self.limits().operation_receipts)
+                    .unwrap_or(usize::MAX)
+                    .max(1),
+            })
             .map_err(|_| Error::storage())
     }
 }
@@ -109,7 +158,7 @@ impl Reader {
                 continue;
             };
             let mut previous = 0;
-            for mut cut in read(c, key, cid, &s.id)? {
+            for mut cut in read.read(c, key, cid, &s.id)? {
                 if cut.target.session_id != s.id || cut.topology_revision <= previous {
                     return Err(Error::storage());
                 }
