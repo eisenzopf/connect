@@ -152,6 +152,7 @@ fn restart_does_not_redeliver_end_and_reholds_the_same_unconfirmed_stream_origin
 
 fn request(f: &readiness::Fixture) -> Admission {
     let mut input = f.request.clone();
+    input.parent = Some(end_binding(&input));
     input.operation = "end-1".into();
     input.ready = None;
     input.source.authority = Some(OperationAuthority::End(
@@ -241,15 +242,18 @@ fn current_control_answer_must_agree_with_exact_command_origin_revision_and_gene
         json!({"connection_id":"connection-1","ended":true,"streams":[]}),
     ] {
         record.outcome = Some(serde_json::to_vec(&payload).unwrap());
-        assert!(control::details(&record, &source).is_err());
+        assert!(control::details(&record, &source, Some(1)).is_err());
     }
     record.outcome = Some(serde_json::to_vec(&valid).unwrap());
-    assert_eq!(control::details(&record, &source).unwrap(), valid);
+    assert_eq!(control::details(&record, &source, Some(1)).unwrap(), valid);
     record.command = Command::StreamSubscribe;
     source.expected_revision = Some(1);
     let selected = json!({"connection_id":"connection-1","command_type":"stream.subscribe","connection_generation":1,"expected_revision":1,"stream_revision":2,"resources_changed":true,"stream_bindings":null});
     record.outcome = Some(serde_json::to_vec(&selected).unwrap());
-    assert_eq!(control::details(&record, &source).unwrap(), selected);
+    assert_eq!(
+        control::details(&record, &source, Some(1)).unwrap(),
+        selected
+    );
     for (key, wrong) in [
         ("connection_id", json!("other")),
         ("command_type", json!("stream.unsubscribe")),
@@ -261,6 +265,9 @@ fn current_control_answer_must_agree_with_exact_command_origin_revision_and_gene
         let mut altered = selected.clone();
         altered[key] = wrong;
         record.outcome = Some(serde_json::to_vec(&altered).unwrap());
-        assert!(control::details(&record, &source).is_err(), "{key}");
+        assert!(
+            control::details(&record, &source, Some(1)).is_err(),
+            "{key}"
+        );
     }
 }

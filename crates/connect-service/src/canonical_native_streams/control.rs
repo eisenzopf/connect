@@ -235,6 +235,13 @@ impl Runtime {
                 prepared.check(store, proof)?;
                 let observation =
                     Observation::stored(&key, self.durable.ids().encode(row.op), row)?;
+                if observation
+                    .scope
+                    .observed_generation
+                    .is_some_and(|g| g != prepared.origin().generation())
+                {
+                    return Err(Error::forbidden());
+                }
                 return Ok(Start::Reply(reply(
                     observation.respond(&query(&wire.operation_id))?,
                 )));

@@ -41,6 +41,15 @@ impl Observation {
         record_id: String,
         record: durable::OperationRecord,
     ) -> Result<Self> {
+        Self::projected(key, record_id, record, None)
+    }
+
+    pub(super) fn projected(
+        key: &OperationKey,
+        record_id: String,
+        record: durable::OperationRecord,
+        generation: Option<u64>,
+    ) -> Result<Self> {
         use durable::Status as S;
         use OperationState as P;
         let (original, actor) = source(&record).map_err(|_| Error::storage())?;
@@ -56,7 +65,8 @@ impl Observation {
         {
             return Err(Error::forbidden());
         }
-        let scope = RuntimeOffer {
+        let mut scope = RuntimeOffer {
+            observed_generation: None,
             command: super::control::kind(record.command, record.digest)
                 .map_err(|_| Error::forbidden())?,
             tenant: key.tenant.clone(),
@@ -77,12 +87,15 @@ impl Observation {
             S::Committing => (P::Committing, None),
             S::Succeeded => (
                 P::Completed,
-                Some(super::control::details(&record, original)?),
+                Some(super::control::details(&record, original, generation)?),
             ),
             S::Cancelled => (P::Cancelled, None),
             S::Failed(_) | S::Expired | S::Interrupted => (P::Failed, None),
             S::Unknown => (P::Unknown, None),
         };
+        scope.observed_generation = result
+            .as_ref()
+            .and_then(|details| details["connection_generation"].as_u64());
         let projection = OperationRecord {
             operation_id: key.operation.clone(),
             record_id,

@@ -143,8 +143,12 @@ impl Registered {
         if self.inner.committed.get() != Some(&committed) {
             return Err(Error::forbidden());
         }
-        let observation =
-            Observation::stored(&self.key, self.inner.scope.record.clone(), committed)?;
+        let observation = Observation::projected(
+            &self.key,
+            self.inner.scope.record.clone(),
+            committed,
+            self.inner.scope.observed_generation,
+        )?;
         let Status::Stored(done) = observation.status else {
             return Err(Error::storage());
         };
@@ -205,9 +209,14 @@ impl Operations {
             return Err(Error::forbidden());
         }
         let writer = open.writer.upgrade().ok_or_else(Error::storage)?;
+        let digest = if request.audience.is_some() {
+            request.digest
+        } else {
+            request.record_digest().map_err(|_| Error::forbidden())?
+        };
         let scope = RuntimeOffer {
-            command: super::control::kind(command, request.digest)
-                .map_err(|_| Error::forbidden())?,
+            observed_generation: request.parent.as_ref().map(|p| p.origin.generation),
+            command: super::control::kind(command, digest).map_err(|_| Error::forbidden())?,
             tenant: key.tenant.clone(),
             owner: key.owner.clone(),
             operation: key.operation.clone(),
