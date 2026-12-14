@@ -54,6 +54,8 @@ struct Facts {
     expires_at: i64,
     claimed: AtomicBool,
     closed: AtomicBool,
+    result: std::sync::Mutex<Option<Box<crate::OperationRecord>>>,
+    confirmed: AtomicBool,
 }
 
 impl Original {
@@ -74,6 +76,8 @@ impl Original {
             expires_at: input.expires_at?,
             claimed: AtomicBool::new(false),
             closed: AtomicBool::new(false),
+            result: Default::default(),
+            confirmed: AtomicBool::new(false),
         })))
     }
 }
@@ -81,7 +85,7 @@ impl Original {
 /// One successful begin of the original device signal. Its immutable IDs
 /// remain meaningful even when another installation uses the same counters.
 pub struct OfferDispatch<'a> {
-    original: &'a Facts,
+    original: &'a Arc<Facts>,
     handle: &'a Accepted,
     writer: &'a Durable,
 }
@@ -119,7 +123,27 @@ impl Durable {
     }
 }
 
+/// The writer fills this one-use receipt only after both terminal writes
+/// committed in one job. Never authorize activation from a mutable row alone.
+pub struct OfferPublication(Arc<Facts>);
+impl OfferPublication {
+    pub fn consume(&self, observed: &crate::OperationRecord) -> bool {
+        let Ok(mut guard) = self.0.result.lock() else {
+            return false;
+        };
+        if guard.as_deref() != Some(observed) {
+            return false;
+        }
+        guard.take();
+        true
+    }
+}
+
 impl OfferDispatch<'_> {
+    pub fn publication(&self) -> OfferPublication {
+        OfferPublication(self.original.clone())
+    }
+
     pub fn op(&self) -> crate::OpKey {
         self.handle.op()
     }
@@ -160,7 +184,7 @@ pub(crate) struct Signals(
 );
 pub(crate) enum Change {
     Begin(crate::OpKey, EffectKey, Original),
-    End(crate::OpKey, EffectKey),
+    End(crate::OpKey, EffectKey, bool),
 }
 impl Signals {
     fn closing(
@@ -174,7 +198,7 @@ impl Signals {
         changes
             .iter()
             .filter_map(|change| match change {
-                Change::End(op, key) if self.0.get(op).is_some_and(|e| e.0 == *key) => Some(*op),
+                Change::End(op, key, _) if self.0.get(op).is_some_and(|e| e.0 == *key) => Some(*op),
                 _ => None,
             })
             .chain(
@@ -214,6 +238,34 @@ impl Signals {
                     if let Some(old) = prior.upgrade() {
                         old.closed.store(true, Ordering::Release);
                     }
+                }
+            }
+        }
+        // Only the exact first device signal can confirm this admission.
+        // The map is private to the worker. At the end of this job every
+        // matched signal is removed, including settlements without a result.
+        for change in changes {
+            if let Change::End(op, key, true) = change {
+                if let Some((id, weak)) = self.0.get(op) {
+                    if id == key {
+                        if let Some(facts) = weak.upgrade() {
+                            facts.confirmed.store(true, Ordering::Relaxed);
+                        }
+                    }
+                }
+            }
+        }
+        for row in finished {
+            if row.command != Command::ConnectionOffer
+                || row.state != crate::OperationState::Succeeded
+            {
+                continue;
+            }
+            if let Some(facts) = self.0.get(&row.op).and_then(|(_, weak)| weak.upgrade()) {
+                if facts.confirmed.load(Ordering::Relaxed) && facts.claimed.load(Ordering::Acquire)
+                {
+                    *facts.result.lock().unwrap_or_else(|e| e.into_inner()) =
+                        Some(Box::new(row.clone()));
                 }
             }
         }

@@ -209,8 +209,11 @@ impl Tx<'_> {
         }
         self.bytes += 24 + provider_ref.map_or(0, str::len);
         if settled.provider == Provider::DeviceSignal {
-            self.offer_changes
-                .push(crate::offer_dispatch::Change::End(settled.op, effect));
+            self.offer_changes.push(crate::offer_dispatch::Change::End(
+                settled.op,
+                effect,
+                state == EffectState::Confirmed,
+            ));
         }
         Ok(settled)
     }
@@ -247,7 +250,7 @@ impl Tx<'_> {
         self.bytes += 8;
         if closed.provider == Provider::DeviceSignal {
             self.offer_changes
-                .push(crate::offer_dispatch::Change::End(closed.op, effect));
+                .push(crate::offer_dispatch::Change::End(closed.op, effect, false));
         }
         Ok(closed)
     }
