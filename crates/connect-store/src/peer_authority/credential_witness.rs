@@ -125,6 +125,17 @@ impl PeerAuthorityGuard {
         (self.current() && witness.current()).then_some(witness)
     }
 
+    /// Captured by the accepting transaction, before the signed grant is
+    /// released. A replacement or a cleanup cannot issue an ordinary offer.
+    pub(crate) fn runtime_offer_witness(&self) -> Option<RuntimeCredentialWitness> {
+        if self.replacement_record().is_some()
+            || !matches!(&self.request.command, PeerCommand::NativeConnectionOffer(_))
+        {
+            return None;
+        }
+        self.witness()
+    }
+
     /// The original signed controller was checked under this exact grant.
     pub fn runtime_controller_witness(&self) -> Option<RuntimeCredentialWitness> {
         if !controller(&self.request.command) {

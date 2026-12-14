@@ -1081,6 +1081,11 @@ fn native_cleanup_preserves_successor_generation_and_rolls_back_old_attempt_meta
     ).unwrap()
     };
     let after = snapshot();
+    let problem: Option<String> = f.store.connection().unwrap().query_row(
+        "SELECT json_extract(problem_json,'$.code') FROM operations WHERE record_id=?1",
+        [lease.record_id()], |r| r.get(0)
+    ).unwrap();
+    assert_eq!(problem.as_deref(), None);
     assert_eq!(
         (&after.0, &after.1, &after.2),
         (
@@ -1258,6 +1263,11 @@ fn controlled_native_successor_cleanup_rejects_wrong_observation_and_rolls_back_
         1
     );
     let after = snapshot();
+    let problem: Option<String> = store.connection().unwrap().query_row(
+        "SELECT json_extract(problem_json,'$.code') FROM operations WHERE record_id=?1",
+        [lease.record_id()], |r| r.get(0)
+    ).unwrap();
+    assert_eq!(problem.as_deref(), Some("interrupted"));
     assert_eq!(
         (&after.0, &after.1, &after.2),
         (

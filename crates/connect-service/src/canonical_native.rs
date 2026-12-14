@@ -2,6 +2,7 @@
 mod custody;
 mod refusal;
 mod retirement;
+mod transport;
 pub(crate) mod workers;
 use crate::{
     canonical_media::{Invocation, PhysicalRetirement},
@@ -228,6 +229,7 @@ impl NativeOfferRuntimeObservation for Absent {
     }
 }
 struct OfferCustody {
+    transport: Option<transport::Transport>,
     lease: Arc<NativeOfferLease>,
     retirement: Option<Arc<PhysicalRetirement>>,
 }
@@ -403,7 +405,7 @@ impl Runtime {
         let succeeded = outcome.is_ok();
         let _ = tx.send(outcome);
         // No idle original command/reader survives negotiation or durable commit.
-        let Some(OfferCustody { lease, retirement: retirement_notice }) = lease else {
+        let Some(OfferCustody { lease, retirement: retirement_notice, transport }) = lease else {
             return Ok(());
         };
         let id = ConnectionId::from_string(lease.runtime_connection_id().to_owned());
@@ -523,6 +525,9 @@ impl Runtime {
             // Runtime shutdown still owes this original durable retirement.
             // Its tracked drain bounds and joins the custodian, or reports failure.
             tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        if let Some(offer) = transport {
+            offer.released(&self);
         }
         if let Some(ours) = retirement_notice {
             self.media.remove_physical(&id, &ours);
@@ -665,6 +670,7 @@ impl Runtime {
             });
         };
         let custody = lease_slot.insert(OfferCustody {
+            transport: None,
             lease: Arc::new(lease),
             retirement: None,
         });
@@ -702,6 +708,8 @@ impl Runtime {
         // different incarnation after the public ID has been reused.
         custody.retirement = Some(entry.physical_retirement.clone());
         entry.physical_retirement.bind(&physical.lifetime);
+        *stage = "session-offer";
+        custody.transport = transport::Transport::start(self, &entry, lease, &physical, deadline)?;
         let sid = SessionId::from_string(entry.origin.session_id().to_owned());
         let id = ConnectionId::from_string(entry.origin.runtime_connection_id().to_owned());
         let owner = entry
@@ -916,6 +924,10 @@ impl Runtime {
             prepared.activate(invocation.clone()).await
         }
         .map_err(denied)?;
+        if let Some(offer) = &custody.transport {
+            *stage = "session-answer";
+            offer.answered(self, &outcome.bindings)?;
+        }
         // This private revision is computed at admission, not held across the
         // remote exchange. A conflicting concurrent admission can retry only
         // before the controller records/commits this stable mutation ID.
@@ -1006,6 +1018,11 @@ impl Runtime {
             },
         };
 
+        if let Some(offer) = &custody.transport {
+            *stage = "session-readiness";
+            self.native_preflight(&a, deadline, || evidence.observe()).await?;
+            offer.ready(&evidence)?;
+        }
         *stage = "ready-commit";
         let record = loop {
             match self.media.store.complete_native_offer_with_peer(

@@ -382,6 +382,7 @@ fn checked_for_admission(
             AuthorityMode::Read,
         )?];
         if credential_witness::controller(&req.command)
+            || matches!(&req.command, PeerCommand::NativeConnectionOffer(_))
             || replacement
                 .and_then(|r| r.original())
                 .is_some_and(|r| r.target.is_some())

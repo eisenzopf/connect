@@ -224,6 +224,13 @@ impl<B> ConnectionBook<B> {
         }
     }
 
+    pub(crate) fn owns(&self, id: &ConnectionId, ticket: &Reservation) -> bool {
+        self.entries
+            .get(id)
+            .and_then(|e| e.offer.as_ref())
+            .is_some_and(|o| &o.reservation == ticket)
+    }
+
     pub fn stats(&self) -> BookStats {
         BookStats {
             resident: self.entries.len(),

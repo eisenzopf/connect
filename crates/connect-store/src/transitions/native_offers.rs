@@ -17,6 +17,7 @@ const OFFER_TTL: i64 = 30;
 /// One server-issued attempt. Neither serialized nor constructed from wire data.
 /// Once this is issued, a missing observation means uncertainty, not safe retry.
 pub struct NativeOfferLease {
+    acceptance: Option<(String, crate::RuntimeCredentialWitness)>,
     record: String,
     attempt: String,
     effect: String,
@@ -93,6 +94,11 @@ fn offer_lease(state: Option<&str>, expires_at: i64, now: i64) -> Result<Option<
 }
 
 impl NativeOfferLease {
+    /// Only the original accepting invocation can dispatch. A recovery
+    /// lease is a cleanup capability and carries no admission digest.
+    pub fn acceptance(&self) -> Option<(&str, &crate::RuntimeCredentialWitness)> {
+        self.acceptance.as_ref().map(|(digest, pin)| (digest.as_str(), pin))
+    }
     pub(crate) fn source_expires_at(&self) -> i64 {
         self.source_expires_at
     }
@@ -453,6 +459,7 @@ impl Store {
         self.require_peer_source(&tx, proof, credential)?;
         let record = rows::view(&tx, &actor, rows::by_record(&tx, &row.record.record_id)?)?;
         let lease = NativeOfferLease {
+            acceptance: proof.runtime_offer_witness().map(|pin| (row.digest, pin)),
             record: row.record.record_id,
             attempt,
             effect,
