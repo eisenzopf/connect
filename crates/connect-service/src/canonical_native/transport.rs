@@ -1,0 +1,208 @@
+//! The Session's transport region controls dispatch and confirmation of
+//! ordinary native offers. The existing journal still owns acceptance,
+//! recipients and the final transaction until its writer switches.
+use super::*;
+use crate::canonical_media::Connection;
+use connect_session_runtime::{
+    connection as model, ConnectionId as PublicId, Negotiation, OriginalId,
+    ParticipantId as Member, SlotRef, TrackId,
+};
+use rvoip_core::stream_lifecycle::{NegotiatedStream, ReadyMediaBinding, StreamDirection};
+
+pub(super) struct Transport {
+    slot: SlotRef,
+    negotiation: Negotiation,
+}
+
+fn medium(medium: Medium) -> model::Medium {
+    match medium {
+        Medium::Audio => model::Medium::Audio,
+        Medium::Video => model::Medium::Video,
+        Medium::Screen => model::Medium::Screen,
+        Medium::Data => model::Medium::Data,
+    }
+}
+
+fn direction(direction: StreamDirection) -> model::StreamDirection {
+    match direction {
+        StreamDirection::Both => model::StreamDirection::SendRecv,
+        StreamDirection::Send => model::StreamDirection::SendOnly,
+        StreamDirection::Receive => model::StreamDirection::RecvOnly,
+    }
+}
+
+fn codec(stream: &NegotiatedStream) -> Result<Box<str>> {
+    // Keep the entire negotiated tuple including rate and parameters.
+    let wire = crate::peer_authority::native_stream_codec(&stream.format).map_err(denied)?;
+    Ok(serde_json::to_string(&wire)
+        .map_err(denied)?
+        .into_boxed_str())
+}
+
+fn negotiated(binding: &ReadyMediaBinding) -> Result<model::NegotiatedStream> {
+    let stream = &binding.negotiated;
+    Ok(model::NegotiatedStream {
+        id: TrackId::new(stream.requested.logical_id.as_str()).map_err(denied)?,
+        medium: medium(stream.requested.medium),
+        direction: direction(stream.requested.direction),
+        codec: codec(stream)?,
+        local_id: binding.stream_local_id,
+        stream_generation: binding.generation,
+        connection_generation: binding.connection_generation,
+    })
+}
+
+impl Transport {
+    pub(super) fn start(
+        runtime: &Runtime,
+        entry: &Arc<Connection>,
+        lease: &NativeOfferLease,
+        physical: &Physical,
+        deadline: Instant,
+    ) -> Result<Option<Self>> {
+        let view = &entry.original_view;
+        if view.private_consultation.is_some() || view.handoff_preparation {
+            // Their private floor and publication are owned by the
+            // consultation and handoff commands.
+            return Ok(None);
+        }
+        let (slot, generation) = entry.session_attachment().ok_or_else(Error::forbidden)?;
+        let sessions = runtime.session_owner.get().ok_or_else(Error::forbidden)?;
+        let (digest, credentials) = lease.acceptance().ok_or_else(Error::forbidden)?;
+        if !credentials.current_in(&runtime.media.store)
+            || lease.connection_id() != entry.origin.connection_id()
+            || lease.runtime_connection_id() != entry.origin.runtime_connection_id()
+            || lease.generation() != entry.origin.generation()
+            || lease.record_id() != entry.origin.offer_record_id()
+        {
+            return Err(Error::forbidden());
+        }
+        let connection = PublicId::new(lease.connection_id()).map_err(denied)?;
+        // The record is scoped to the authenticated principal and operation.
+        // Two participants may use the same wire operation ID.
+        let original = OriginalId::new(lease.record_id()).map_err(denied)?;
+        let streams = entry
+            .plan
+            .selected()
+            .iter()
+            .map(|stream| {
+                Ok(model::OfferedStream {
+                    id: TrackId::new(stream.requested.logical_id.as_str()).map_err(denied)?,
+                    medium: medium(stream.requested.medium),
+                    direction: direction(stream.requested.direction),
+                    codecs: vec![codec(stream)?],
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let spec = model::PrepareSpec {
+            connection: connection.clone(),
+            participant: Member::new(entry.origin.participant_id()).map_err(denied)?,
+            membership_epoch: entry.origin.membership_epoch(),
+            endpoint: model::EndpointId::new(&view.connection.endpoint_id).map_err(denied)?,
+            runtime_connection: model::RuntimeConnectionId::new(lease.runtime_connection_id())
+                .map_err(denied)?,
+            generation: lease.generation(),
+            replaces: None,
+            offer_original: original.clone(),
+            offer: model::Offer { streams },
+            // The current writer resolves its own immutable audience.
+            recipients: Default::default(),
+        };
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let request = model::OfferRequest {
+            original,
+            connection,
+            digest: digest.into(),
+            deadline: sessions.now().saturating_add(remaining.as_millis() as u64),
+        };
+        let credentials = credentials.clone();
+        let stop = physical.lifetime.clone();
+        // The legacy declaration is revision zero. R1 counts its
+        // preparing hint as the first revision on this physical binding.
+        let expected = view
+            .connection
+            .revision
+            .checked_add(1)
+            .ok_or_else(Error::forbidden)?;
+        let grant = Arc::new(move |revision: u64| model::OfferAuthority {
+            current: credentials.current(),
+            binding: !stop.is_cancelled(),
+            // The accepting lease includes the terminal reservation.
+            capacity: true,
+            expected_revision: Some(if revision == 0 { 0 } else { expected }),
+        });
+        let negotiation = sessions
+            .turn(slot, move |session| {
+                (
+                    session.accepted_offer(spec, request, generation, grant),
+                    Vec::new(),
+                )
+            })
+            .map_err(denied)?
+            .map_err(denied)?;
+        Ok(Some(Self { slot, negotiation }))
+    }
+
+    pub(super) fn answered(&self, runtime: &Runtime, bindings: &[ReadyMediaBinding]) -> Result<()> {
+        let answer = model::Answer {
+            streams: bindings.iter().map(negotiated).collect::<Result<_>>()?,
+        };
+        runtime
+            .session_owner
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .turn(self.slot, |session| {
+                (session.answer_offer(&self.negotiation, answer), Vec::new())
+            })
+            .map_err(denied)?
+            .map_err(denied)
+    }
+
+    pub(super) fn ready(&self, evidence: &Ready) -> Result<()> {
+        // Sample the actual active controller separately from the answer.
+        // The original activation proof and writer recheck the same revisions.
+        let bindings = evidence.controller.active_bindings();
+        let report = model::ReadyReport {
+            streams: bindings.iter().map(negotiated).collect::<Result<_>>()?,
+            stream_revision: evidence.controller.revision(),
+            participant_revision: evidence.expected.participant_revision,
+        };
+        if evidence.expected.stream_revision != report.stream_revision {
+            return Err(Error::forbidden());
+        }
+        let done = evidence
+            .runtime
+            .session_owner
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .turn(self.slot, |session| {
+                (session.ready_offer(&self.negotiation, report), Vec::new())
+            })
+            .map_err(denied)?
+            .map_err(denied)?;
+        match done {
+            model::Durable::Finished {
+                readiness: Some(ready),
+                fact,
+                ..
+            } if fact.generation == evidence.expected.generation
+                && ready.stream_revision == evidence.expected.stream_revision
+                && ready.participant_revision == evidence.expected.participant_revision =>
+            {
+                Ok(())
+            }
+            _ => Err(Error::forbidden()),
+        }
+    }
+
+    pub(super) fn released(self, runtime: &Runtime) {
+        if let Some(sessions) = runtime.session_owner.get() {
+            // Retirement can complete after Session close. An old slot then
+            // has no live state, and it cannot name a reopened Session.
+            let _ = sessions.turn(self.slot, |session| {
+                session.release_offer(&self.negotiation);
+                ((), Vec::new())
+            });
+        }
+    }
+}

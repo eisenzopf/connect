@@ -54,6 +54,9 @@ impl PhysicalRetirement {
 }
 
 impl Connection {
+    pub(crate) fn session_attachment(&self) -> Option<(connect_session_runtime::SlotRef, u64)> {
+        self.owner_attachment.get().copied()
+    }
     pub(crate) fn lifetime_changes(
         &self,
     ) -> Option<impl std::future::Future<Output = ()> + Send + 'static> {

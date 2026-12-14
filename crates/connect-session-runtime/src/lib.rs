@@ -20,8 +20,8 @@ pub mod connection;
 mod directory;
 pub mod handoff;
 mod host;
-mod ids;
 pub mod idle;
+mod ids;
 pub mod membership;
 mod model;
 mod moves;
@@ -45,5 +45,6 @@ pub use routes::{RouteTable, RouteView};
 pub use session::ProjectedEdge;
 pub use session::{
     AdmitOutcome, Attachment, AttachmentState, DirectedAudioWitness, Direction, Edge, Effect,
-    Floor, MoveError, Permit, ProjectionEpoch, Session, SessionWork, TrackKey, Withdrawal,
+    Floor, MoveError, Negotiation, Permit, ProjectionEpoch, Session, SessionWork, TrackKey,
+    Withdrawal,
 };

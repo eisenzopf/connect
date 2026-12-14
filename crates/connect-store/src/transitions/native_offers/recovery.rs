@@ -38,6 +38,7 @@ impl Store {
                     params![self.runtime_epoch(), self.limits().connections + 1],
                     |r| {
                         Ok(NativeOfferLease {
+                            acceptance: None,
                             record: r.get(0)?,
                             attempt: r.get(1)?,
                             effect: r.get(2)?,

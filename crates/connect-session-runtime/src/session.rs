@@ -5,6 +5,8 @@
 //! touches storage. Work is proportional to the named attachments and their
 //! edges, never to the size of the deployment.
 mod admission;
+mod offers;
+pub use offers::Negotiation;
 mod appearance;
 mod authority;
 mod cut;
@@ -237,6 +239,7 @@ pub struct SessionWork {
 
 pub struct Session {
     model: crate::RuntimeModel,
+    offers: Option<Box<crate::connection::ConnectionBook<offers::Authority>>>,
     attachments: HashMap<ConnectionId, Attachment>,
     appearances: appearance::Appearances,
     edges: BTreeMap<Edge, EdgeVersion>,
@@ -297,6 +300,7 @@ impl Session {
     pub(crate) fn with_model(model: crate::RuntimeModel, receipt_capacity: usize) -> Self {
         Self {
             model,
+            offers: None,
             attachments: HashMap::new(),
             appearances: Default::default(),
             edges: BTreeMap::new(),
