@@ -4016,6 +4016,12 @@
       "path": "patches/rvoip/connect-core-traits-cargo-lock.patch",
       "sha256": "30c3342e5df2ac481d973a169b4da4440f636f033c2f41a0d299892a653118ed",
       "source": "Include the existing dashmap dependency of rvoip-core-traits in the upstream workspace lock and restore Cargo ordering for arc-swap. All package versions stay pinned."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-native-lifecycle-wakes.patch",
+      "sha256": "cd86d339eef13c42e85efe12ff725414118a0bb1e3962567720f08c0b0c3bb37",
+      "source": "Wait on final invocation release, receipt completion, flow changes, actual quality cadence and retirement. Preserve guarded frame admission and retry a transient busy observation only after actual flow."
     }
   ]
 }
