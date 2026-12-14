@@ -34,8 +34,12 @@ impl<T> Index<T> {
         })
     }
 
-    pub(super) fn get(&self, connection: &str) -> Option<Arc<T>> {
-        self.0.lock().ok()?.get(connection)?.upgrade()
+    pub(super) fn get(&self, connection: &str) -> Option<T>
+    where
+        T: Clone,
+    {
+        let slot = self.0.lock().ok()?.get(connection)?.upgrade()?;
+        Some(slot.as_ref().clone())
     }
 
     /// Diagnostics only. Never walk peer origins on the scheduler.
@@ -81,7 +85,7 @@ mod tests {
         assert!(Arc::ptr_eq(&reading, &origin));
         drop(new);
         assert!(index.get("a").is_none());
-        assert_eq!(**index.get("b").unwrap(), 11);
+        assert_eq!(*index.get("b").unwrap(), 11);
         drop(unrelated);
         assert_eq!(index.counts(), Some((0, 0)));
         drop(reading);
@@ -93,7 +97,7 @@ mod tests {
         let index = Index::default();
         let old = index.register("a", 1).unwrap();
         let new = index.register("a", 2).unwrap();
-        assert_eq!(*index.get("a").unwrap(), 2);
+        assert_eq!(index.get("a").unwrap(), 2);
         drop(new);
         assert!(index.get("a").is_none());
         drop(old);

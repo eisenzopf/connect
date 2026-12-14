@@ -403,7 +403,6 @@ async fn execute(
             if !origin.current() {
                 return None;
             }
-            let origin = Arc::clone(origin.as_ref());
             let id = origin.request_scope(0).origin.media.connection.clone();
             let entry = host.media.entry(&id).ok()?;
             if entry.origin.connection_id() != target.connection_id
