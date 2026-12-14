@@ -4,6 +4,8 @@ use super::*;
 use connect_durable as durable;
 use std::sync::Arc;
 
+mod lifetime_wake;
+
 fn open(f: &Fixture) -> Arc<durable::Durable> {
     let config = durable::Config {
         meter: true,
