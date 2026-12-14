@@ -4,6 +4,7 @@ pub(crate) mod continuation_fixture;
 pub(crate) mod credential_refresh;
 pub(crate) mod data;
 pub(crate) mod data_writes;
+mod directory;
 mod established_native;
 pub(crate) use established_native::NativeQuicCut;
 pub(crate) mod handoff;
@@ -134,7 +135,7 @@ pub(crate) struct Connection {
 }
 pub(crate) struct Policy {
     pub store: Arc<Store>,
-    entries: Published<BTreeMap<ConnectionId, Arc<Connection>>>,
+    entries: Published<directory::Entries<Arc<Connection>>>,
     credential_rtp: Published<BTreeMap<ConnectionId, Arc<credential_refresh::RtpCredentialOwner>>>,
     private_rtp: established_native::private_rtp::Groups,
     staged_targets: owner_targets::Targets,
@@ -963,7 +964,7 @@ impl Policy {
     pub fn new(store: Arc<Store>, capacity: usize) -> Arc<Self> {
         Arc::new(Self {
             store,
-            entries: Published::new(BTreeMap::new()),
+            entries: directory::new(),
             credential_rtp: Published::default(),
             private_rtp: established_native::private_rtp::Groups::new(capacity),
             staged_targets: Default::default(),
