@@ -7,8 +7,7 @@ use rusqlite::params;
 
 fn fixture() -> (tempfile::TempDir, Store, String, String, String) {
     let dir = tempfile::tempdir().unwrap();
-    let store =
-        Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+    let store = Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
     let owner = store.create_identity("owner").unwrap().id;
     let peer = store.create_identity("peer").unwrap().id;
     let key = store
@@ -66,12 +65,7 @@ fn cursor(store: &Store, key: &str, cid: &str) -> String {
         .cursor
 }
 
-fn operation_events(
-    store: &Store,
-    key: &str,
-    cid: &str,
-    after: &str,
-) -> Vec<serde_json::Value> {
+fn operation_events(store: &Store, key: &str, cid: &str, after: &str) -> Vec<serde_json::Value> {
     store
         .conversation_events(
             key,
@@ -202,6 +196,13 @@ fn a_non_recipient_member_cannot_read_a_runtime_entry() {
 #[test]
 fn a_revoked_or_rejoined_recipient_cannot_read_a_runtime_entry() {
     let (_dir, store, owner, key, cid) = fixture();
+    let original = store
+        .membership_snapshot(&key, &cid)
+        .unwrap()
+        .participants
+        .into_iter()
+        .find(|m| m.identity_id == owner)
+        .unwrap();
     let second = store
         .issue(&owner, Scope::operator(), crate::now() + 3600)
         .unwrap()
@@ -256,6 +257,14 @@ fn a_revoked_or_rejoined_recipient_cannot_read_a_runtime_entry() {
         .unwrap_err();
     assert_eq!(seen.code, "forbidden", "old membership cursor refused");
     let next = cursor(&store, &key, &cid);
+    // A delayed finish carries the old frozen address even when this
+    // identity has since returned under a different membership epoch.
+    let mut delayed = entry("rt-rv-old", &owner, &cid);
+    delayed.membership = Some((original.participant_id, original.membership_epoch));
+    let rows = [delayed];
+    assert_eq!(store.append_runtime_journal(&rows).unwrap(), 1);
+    assert_eq!(store.append_runtime_journal(&rows).unwrap(), 0);
+    assert!(operation_events(&store, &key, &cid, &next).is_empty());
     store
         .append_runtime_journal(&[entry("rt-rv-1", &owner, &cid)])
         .unwrap();

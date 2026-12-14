@@ -53,7 +53,7 @@ fn large_room() -> (Fixture, Vec<(String, u64)>) {
         panic!("room")
     };
     let cid = conversation.id;
-    // The public snapshot is capped at 128. Keep each subsequent signed
+    // The public snapshot is capped at 128. Keep each subsequent
     // membership result and its revision for the next mutation.
     let mut roster = store.membership_snapshot(&key, &cid).unwrap();
     assert_eq!(roster.participants.len(), 128);
@@ -185,7 +185,7 @@ fn read(c: &Connection, before: i64) -> Vec<Vec<Value>> {
 }
 
 fn costs(c: &Connection, sql: &str) -> (i32, i32) {
-    let mut statement = c.prepare_cached(sql).unwrap();
+    let statement = c.prepare_cached(sql).unwrap();
     (
         statement.reset_status(StatementStatus::Run),
         statement.reset_status(StatementStatus::VmStep),
