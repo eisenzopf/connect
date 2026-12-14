@@ -169,7 +169,9 @@ impl State {
                 let native = action == rusqlite::hooks::Action::SQLITE_INSERT
                     && matches!(
                         table,
-                        "native_stream_operations" | "session_codec_batches" | "session_codec_targets"
+                        "native_stream_operations"
+                            | "session_codec_batches"
+                            | "session_codec_targets"
                     );
                 if records || native {
                     if let Ok(mut slot) = state.slot.lock() {
