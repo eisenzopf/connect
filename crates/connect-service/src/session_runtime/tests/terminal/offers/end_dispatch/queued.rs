@@ -37,9 +37,7 @@ async fn wait_for_fence(
         .unwrap();
     owner
         .turn(slot, |s| {
-            s.project_permit(&p("alice"), 1).unwrap();
-            s.project_permit(&p("bob"), 1).unwrap();
-            s.attach(c("laptop"), p("alice")).unwrap();
+            project_pair_with_laptop(s);
             ((), Vec::new())
         })
         .unwrap();

@@ -119,15 +119,19 @@ fn two_party(owner: &SessionRuntime) -> SlotRef {
     two_party_in(owner, "s1")
 }
 
+fn project_pair_with_laptop(s: &mut Session) {
+    // Simulate the registry projection after both participants have been
+    // authorized. Each fixture then adds just the attachments it exercises.
+    s.project_permit(&p("alice"), 1).unwrap();
+    s.project_permit(&p("bob"), 1).unwrap();
+    s.attach(c("laptop"), p("alice")).unwrap();
+}
+
 fn two_party_in(owner: &SessionRuntime, session: &str) -> SlotRef {
     let slot = owner.open(key(session)).unwrap();
     owner
         .turn(slot, |s| {
-            // As the registry projection does: the Store path authorized
-            // both participants, so their permits are projected first.
-            s.project_permit(&p("alice"), 1).unwrap();
-            s.project_permit(&p("bob"), 1).unwrap();
-            s.attach(c("laptop"), p("alice")).unwrap();
+            project_pair_with_laptop(s);
             s.attach(c("bob"), p("bob")).unwrap();
             s.attach(c("phone"), p("alice")).unwrap();
             for (a, b) in [("laptop", "bob"), ("bob", "laptop")] {
