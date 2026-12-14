@@ -1,5 +1,6 @@
 mod control_prepare;
 mod dormant_slots;
+mod lifetime_wakes;
 mod probe_metadata;
 use super::*;
 use crate::authority_fences::{AuthorityMode, AuthorityWait, Manager};

@@ -49,6 +49,12 @@ impl SnapshotFacts for LifetimeFacts {
     }
 }
 impl NativeConnectionLifetimeSnapshot {
+    /// Arm before the matching generation read. This future pins no grant,
+    /// publication or installation. A wake is only a request to recheck.
+    pub fn changes(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
+        self.handle.changes()
+    }
+
     /// Same original physical lineage may use a verified credential successor
     /// for lifetime only. This lends no queued frame, media or signal authority.
     pub fn observe_original(&self, original: &NativeMediaOrigin) -> Result<bool> {
