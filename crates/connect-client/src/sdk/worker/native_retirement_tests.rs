@@ -91,6 +91,7 @@ async fn completed_movement_fences_captured_pli_and_keeps_neighbor_on_wire() {
             stop: CancellationToken::new(),
             closed: Default::default(),
             slots: Arc::new(Semaphore::new(2)),
+            abandoned: Default::default(),
             native: Arc::new(std::sync::Mutex::new(cache)),
             media: inbox.clone(),
             data: Default::default(),
