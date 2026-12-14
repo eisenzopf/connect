@@ -15,7 +15,7 @@ fn count_inserts(sql: &str) {
 }
 
 fn large_room() -> (Fixture, Vec<(String, u64)>) {
-    use connect_protocol::membership::{MembershipAction, MembershipRequest};
+    use connect_protocol::membership::{MembershipAction, MembershipOutcome, MembershipRequest};
     let dir = tempfile::tempdir().unwrap();
     let store = Store::initialize(
         &dir.path().join("members.sqlite3"),
@@ -53,15 +53,22 @@ fn large_room() -> (Fixture, Vec<(String, u64)>) {
         panic!("room")
     };
     let cid = conversation.id;
+    // The public snapshot is capped at 128. Keep each subsequent signed
+    // membership result and its revision for the next mutation.
+    let mut roster = store.membership_snapshot(&key, &cid).unwrap();
+    assert_eq!(roster.participants.len(), 128);
     for (i, id) in ids[128..].iter().enumerate() {
-        let rev = store.membership_snapshot(&key, &cid).unwrap().revision;
-        store
+        let MembershipOutcome::Participant {
+            participant,
+            revision,
+            ..
+        } = store
             .execute_membership(
                 &key,
                 MembershipRequest {
                     operation_id: format!("add-{i}"),
                     conversation_id: cid.clone(),
-                    expected_revision: rev,
+                    expected_revision: roster.revision,
                     change: MembershipAction::Add {
                         identity_id: id.clone(),
                         kind: connect_protocol::provisioning::IdentityKind::Human,
@@ -69,9 +76,16 @@ fn large_room() -> (Fixture, Vec<(String, u64)>) {
                     },
                 },
             )
-            .unwrap();
+            .unwrap()
+        else {
+            panic!("expected membership")
+        };
+        assert_eq!(participant.identity_id, *id);
+        assert!(participant.active);
+        roster.revision = revision;
+        roster.participants.push(participant);
     }
-    let roster = store.membership_snapshot(&key, &cid).unwrap();
+    assert_eq!(roster.participants.len(), 256);
     let members = ids
         .iter()
         .map(|id| {
