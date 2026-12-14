@@ -157,3 +157,20 @@ async fn pending_deadline_is_replaced_only_by_a_real_ready_activation() {
         _=tokio::task::yield_now()=>{},
     }
 }
+
+#[tokio::test]
+async fn an_unobserved_other_device_preparation_cannot_revoke_a_pending_offer() {
+    let f = Fixture::new();
+    let writer = open(&f);
+    let (lease, _, _) = sign(&f, &writer).await;
+    let (_, wake) = lease.origin().session_offer_lifetime().unwrap();
+    f.apply(0, f.request(0, "other-preparation")).unwrap();
+    assert!(
+        lease.current(),
+        "a private preparation did not change the Session audience or publish an endpoint"
+    );
+    tokio::select! {biased;
+        _=wake=>panic!("no observed endpoint or role changed"),
+        _=tokio::task::yield_now()=>{},
+    }
+}
