@@ -62,17 +62,10 @@ impl CanonicalHandler {
         {
             return Err(Error::forbidden());
         }
-        if !authority.peer_guard().is_some_and(|proof| proof.current()) {
-            return Err(Error::forbidden());
-        }
-        let credential = self
-            .service
-            .authorize_local_principal(
-                authorized.principal(),
-                Some(authority.binding()),
-                Some(connect_protocol::REQUIRED_SCOPE),
-            )
-            .await?;
+        let proof = authority.peer_guard().ok_or_else(Error::forbidden)?;
+        let credential = authority
+            .binding()
+            .authorize_held(proof, authorized.principal())?;
         if scope_policy::required_scope(request.payload())
             .is_some_and(|scope| !authorized.principal().has_scope(scope))
         {

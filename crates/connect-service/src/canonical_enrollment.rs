@@ -14,27 +14,16 @@ pub(crate) async fn admit(
     let origin = physical.and_then(|p| p.browser_origin.clone());
     let owned = authority.retained();
     tokio::task::spawn_blocking(move || {
-        let proof = owned
-            .peer_guard()
-            .filter(|p| p.current())
-            .ok_or_else(Error::forbidden)?;
-        if proof.metadata.actor.credential_id != owned.binding().credential_id() {
-            return Err(Error::forbidden());
-        }
-        if let Some(binding) =
-            store.enrollment_credential_binding(owned.binding().credential_id())?
-        {
+        let proof = owned.peer_guard().ok_or_else(Error::forbidden)?;
+        // Installation file checks stay on the blocking worker. Enrollment
+        // was validated by the admitted credential lookup under this fence.
+        if let Some(binding) = store.held_peer_enrollment(proof, owned.binding().credential_id())? {
             let expected = match binding.transport {
                 EnrollmentTransport::Quic => Transport::Quic,
                 EnrollmentTransport::Webtransport => Transport::WebTransport,
                 EnrollmentTransport::WssWebrtc => Transport::WebSocket,
             };
-            if transport != Some(expected)
-                || origin != binding.browser_origin
-                || proof.key.identity_id != binding.identity_id
-                || proof.key.device_id != binding.device_id
-                || proof.key_id() != binding.key_id
-            {
+            if transport != Some(expected) || origin != binding.browser_origin {
                 return Err(Error::forbidden());
             }
         }

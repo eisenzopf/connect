@@ -10,6 +10,9 @@ pub struct CredentialMetadata {
     pub installation_id: String,
     pub issued_at: i64,
     pub user_authorization: Option<crate::UserAuthorization>,
+    /// Captured by the same credential lookup. Only reusable under a current
+    /// identity fence for the exact signed invocation.
+    pub(crate) enrollment: Option<Box<crate::EnrollmentCredentialBinding>>,
     /// connect-durable `(tenant_k, principal_k)` of the credential's
     /// identity, recorded at provisioning (migration 146); `None` until then.
     pub durable_keys: Option<(i64, i64)>,
@@ -114,7 +117,7 @@ pub(crate) fn credential_metadata(
     credential_id: &str,
 ) -> Result<CredentialMetadata> {
     let actor = actor_from_connection(c, credential_id)?;
-    crate::enrollment::credential_binding(c, credential_id)?;
+    let enrollment = crate::enrollment::credential_binding(c, credential_id)?;
     type Issue = (i64, String, String, Option<(i64, i64)>);
     let (issued_at, tenant_id, installation_id, durable_keys): Issue =
         crate::authority_facts::read(c, "credential-issue", &[credential_id], || {
@@ -130,6 +133,7 @@ pub(crate) fn credential_metadata(
         return Err(Error::unauthorized());
     }
     Ok(CredentialMetadata {
+        enrollment: enrollment.map(Box::new),
         user_authorization: crate::user_delegation::revalidate(c, &actor, now())?,
         actor,
         tenant_id,
