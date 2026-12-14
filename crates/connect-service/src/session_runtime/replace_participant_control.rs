@@ -27,8 +27,8 @@
 // Wired when the replace media path is assembled (RvoipReplaceMedia).
 #![cfg_attr(not(test), allow(dead_code))]
 use connect_media::replace::{
-    Confirmation, ControlError, EndpointSignal, LiveRefusal, OwnerEvent, OwnerEvents,
-    ParticipantControl, Plan, Revisions, SlotRef,
+    Confirmation, ControlError, EndpointSignal, LiveRefusal, OwnerEvent, ParticipantControl, Plan,
+    Revisions, SlotRef,
 };
 use connect_session_runtime::CutPlan;
 use rvoip_core::ids::{ConnectionId, SessionId};
@@ -53,30 +53,50 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
 
-/// Hands owner events to the owner on its own task. Callbacks only enqueue,
-/// so neither rvoip nor the media lane waits on the owner.
+/// Callbacks only enqueue. A full queue invalidates the entire preparation
+/// because an unobserved loss of permission or duplex cannot be ignored.
 #[derive(Clone)]
 pub(crate) struct OwnerEventPump {
-    tx: tokio::sync::mpsc::UnboundedSender<(SlotRef, OwnerEvent)>,
+    tx: tokio::sync::mpsc::Sender<(SlotRef, OwnerEvent)>,
+    pub(super) overflow: CancellationToken,
 }
 
+pub(super) type EventReceiver = tokio::sync::mpsc::Receiver<(SlotRef, OwnerEvent)>;
+
 impl OwnerEventPump {
-    /// Starts the pump on the current runtime. It ends when every pump
-    /// clone is dropped.
+    pub(super) fn channel() -> (Self, EventReceiver) {
+        let (tx, rx) = tokio::sync::mpsc::channel(128);
+        (
+            Self {
+                tx,
+                overflow: CancellationToken::new(),
+            },
+            rx,
+        )
+    }
+
+    #[cfg(test)]
     pub(crate) fn start(owner: Arc<dyn OwnerEvents>) -> Self {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(SlotRef, OwnerEvent)>();
+        let (pump, mut rx) = Self::channel();
         tokio::spawn(async move {
             while let Some((slot, event)) = rx.recv().await {
                 owner.deliver(slot, event);
             }
         });
-        Self { tx }
+        pump
     }
 
     pub(crate) fn send(&self, slot: SlotRef, event: OwnerEvent) {
-        let _ = self.tx.send((slot, event));
+        if let Err(tokio::sync::mpsc::error::TrySendError::Full(_)) =
+            self.tx.try_send((slot, event))
+        {
+            self.overflow.cancel();
+        }
     }
 }
+
+#[cfg(test)]
+use connect_media::replace::OwnerEvents;
 
 /// The preparation phase a held authority is built for (was the old
 /// `continuation::Phase` of the Store invocation).

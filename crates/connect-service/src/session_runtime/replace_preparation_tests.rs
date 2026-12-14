@@ -340,6 +340,10 @@ struct Rig {
 }
 
 fn rig(metadata: Arc<ReleaseMutex<()>>, callbacks: bool) -> Rig {
+    registered(metadata, callbacks, Pending::new(slot()))
+}
+
+fn registered(metadata: Arc<ReleaseMutex<()>>, callbacks: bool, pending: Pending) -> Rig {
     let route = Arc::new(Route::default());
     let events = OwnerEventPump::start(route.clone());
     let (tx, called) = tokio::sync::mpsc::unbounded_channel();
@@ -354,7 +358,7 @@ fn rig(metadata: Arc<ReleaseMutex<()>>, callbacks: bool) -> Rig {
         called: tx,
     });
     let owner = Arc::new(Owner::default());
-    let (handle, run) = spawn(OP, PHONE, media.clone(), owner.clone());
+    let (handle, run) = pending.start(OP, PHONE, media.clone(), owner.clone());
     route.0.set(handle).ok().expect("one run");
     Rig {
         media,
@@ -382,6 +386,42 @@ fn proceeded(settled: &Settled) -> bool {
             lease: Some(_),
         }
     )
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancellation_queued_before_the_worker_starts_prevents_private_attach() {
+    let pending = Pending::new(slot());
+    pending.events.send(
+        pending.slot,
+        OwnerEvent::Deadline {
+            original: OP.into(),
+        },
+    );
+    let mut rig = registered(Arc::new(ReleaseMutex::new(())), false, pending);
+    assert_eq!(
+        (&mut rig.run).await.unwrap(),
+        Settled::Failed(LiveRefusal::Expired)
+    );
+    assert!(rig.calls().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_full_callback_queue_cannot_turn_stale_readiness_into_a_switch() {
+    let pending = Pending::new(slot());
+    for _ in 0..129 {
+        pending.events.send(
+            pending.slot,
+            OwnerEvent::CoreAvailable {
+                original: OP.into(),
+            },
+        );
+    }
+    let mut rig = registered(Arc::new(ReleaseMutex::new(())), true, pending);
+    assert_eq!(
+        (&mut rig.run).await.unwrap(),
+        Settled::Failed(LiveRefusal::Busy)
+    );
+    assert!(rig.calls().is_empty());
 }
 
 /// Preparation settles from callbacks alone: the clock is paused and
