@@ -1,9 +1,10 @@
 //! Control-side enrollment of selected packet routes. A registration owns a
 //! refresh job, never a packet grant. Packets can only read published handles.
+mod owner;
 use super::sip_installed::Requested;
 use super::*;
-use rvoip_core::participant::ParticipantRole;
 use crate::canonical_runtime::Runtime;
+use rvoip_core::participant::ParticipantRole;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Owned by one physical endpoint. Credential successors start unenrolled.
@@ -88,6 +89,17 @@ impl Policy {
         target: &ConnectionId,
         source: Option<&ConnectionId>,
     ) -> ControlResult<()> {
+        self.enroll_selected(core, session, target, source, None)
+    }
+
+    fn enroll_selected(
+        &self,
+        core: &rvoip_core::Orchestrator,
+        session: &SessionId,
+        target: &ConnectionId,
+        source: Option<&ConnectionId>,
+        projection: Option<&mut owner::Selection>,
+    ) -> ControlResult<()> {
         use Endpoint::*;
         let target_id = target;
         let source_id = source;
@@ -135,12 +147,18 @@ impl Policy {
                 let edges = core
                     .try_selected_rtp_pair(session, target_id, &source_id)
                     .map_err(super::established_native::core_rtp_metadata_error)?;
-                let routes = edges.into_iter().map(|edge| (source.clone(), None, edge));
+                let routes = edges
+                    .iter()
+                    .cloned()
+                    .map(|edge| (source.clone(), None, edge));
                 if let Some(mut staged) = target
                     .stage_selected_rtp(&self.store, None, &[], routes)
                     .map_err(packet_authority_error)?
                 {
                     rvoip_core::staged_streams::StagedRtpAuthority::commit(&mut staged);
+                }
+                if let Some(project) = projection {
+                    project.pair(&source, &target, edges);
                 }
                 Ok(())
             }
@@ -239,6 +257,7 @@ impl Runtime {
         if observed != u64::MAX && completed.0.load(Ordering::Acquire) == observed {
             return Ok(());
         }
+        let mut projection = owner::Selection::begin(self, session, id, completed)?;
         let mut routes = self
             .core
             .staged_media_route_preparation_hints(session, id)
@@ -246,10 +265,13 @@ impl Runtime {
         routes.insert((id.clone(), None));
         let mut incomplete = None;
         for (target, source) in routes {
-            if let Err(error) =
-                self.media
-                    .enroll_selected_route(&self.core, session, &target, source.as_ref())
-            {
+            if let Err(error) = self.media.enroll_selected(
+                &self.core,
+                session,
+                &target,
+                source.as_ref(),
+                projection.as_mut(),
+            ) {
                 tracing::debug!(target:"connect_service::route_enrollment", ?error, receiving = source.is_some(), "Selected media registration refused");
                 let error = match error {
                     StreamControlError::NotReady | StreamControlError::MetadataBusy => {
@@ -264,6 +286,9 @@ impl Runtime {
                     incomplete = Some(error);
                 }
             }
+        }
+        if let Some(project) = projection {
+            project.finish(|| clock.generation() == observed)?;
         }
         if let Some(error) = incomplete {
             return Err(error);

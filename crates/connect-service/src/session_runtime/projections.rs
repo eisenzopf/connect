@@ -192,12 +192,18 @@ impl SessionRuntime {
             entry.slot
         };
         self.turn(slot, |s| {
-            if s.attachment(connection).is_none() {
-                return (false, Vec::new());
-            }
-            let Ok(effects) = s.project_topology(conversation, revision) else {
+            let Some(participant) = s.attachment(connection).map(|a| a.participant.clone()) else {
                 return (false, Vec::new());
             };
+            let Ok(mut effects) = s.project_topology(conversation, revision) else {
+                return (false, Vec::new());
+            };
+            if !connect_protocol::session_control::role_permits_rtp_source(role) {
+                match s.restrict_observer(&participant) {
+                    Ok(more) => effects.extend(more),
+                    Err(_) => return (false, effects),
+                }
+            }
             self.project_role(connection.clone(), role);
             (true, effects)
         })
