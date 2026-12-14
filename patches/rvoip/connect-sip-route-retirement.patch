@@ -1,0 +1,127 @@
+diff --git a/crates/sip/rvoip-sip/src/adapter/device_replacement.rs b/crates/sip/rvoip-sip/src/adapter/device_replacement.rs
+--- a/crates/sip/rvoip-sip/src/adapter/device_replacement.rs
++++ b/crates/sip/rvoip-sip/src/adapter/device_replacement.rs
+@@ -92,6 +92,42 @@
+     }
+ }
+ impl SipDeviceReplacementContext {
++    /// A revocation check on this exact admitted outbound route. This
++    /// cannot grant a send, establish media or attest successful cleanup.
++    pub fn route_attached(&self, connection: &ConnectionId, generation: u64) -> bool {
++        self.attached_route(connection, generation).is_some()
++    }
++
++    fn attached_route(
++        &self,
++        connection: &ConnectionId,
++        generation: u64,
++    ) -> Option<Arc<SipOutboundRoute>> {
++        let context = &self.inner;
++        let route = context.route.get()?.upgrade()?;
++        (context.pending.generation() == generation
++            && &context.pending.intent().replacement == connection
++            && &route.connection_id == connection
++            && route.replacement.get().is_some_and(|owner| Arc::ptr_eq(owner, context))
++            && replacement_lifetime_current(context)
++            && route.admitted_route_is_live())
++            .then_some(route)
++    }
++
++    /// Wake on withdrawal of the original Core reservation, or retirement
++    /// of this exact SIP route. An absent or mismatched route returns
++    /// immediately. No route or writer is kept alive by this waiter.
++    pub async fn route_retired(&self, connection: &ConnectionId, generation: u64) {
++        let Some(route) = self.attached_route(connection, generation) else { return };
++        let Some(lifetime) = self.inner.lifetime.get() else { return };
++        let mut cancelled = route.cancel.subscribe();
++        drop(route);
++        tokio::select! {
++            _ = lifetime.cancelled() => {}
++            _ = cancelled.wait_for(|gone| *gone) => {}
++        }
++    }
++
+     /// Hold the real signaling mapping writer for this physical context.
+     #[cfg(feature = "test-hooks")]
+     #[doc(hidden)]
+diff --git a/crates/sip/rvoip-sip/src/adapter/device_replacement/final_route/tests.rs b/crates/sip/rvoip-sip/src/adapter/device_replacement/final_route/tests.rs
+--- a/crates/sip/rvoip-sip/src/adapter/device_replacement/final_route/tests.rs
++++ b/crates/sip/rvoip-sip/src/adapter/device_replacement/final_route/tests.rs
+@@ -29,6 +29,77 @@
+     let intent=ParticipantReplacementMutation {operation_id:format!("original-plan-{name}"),correlation_id:format!("plan-correlation-{name}"),expected_revision:session.revision(),participant:a.participant().clone(),source:old,replacement:ConnectionId::from_string(format!("candidate-{name}")),retained,endpoint:e.endpoint().clone(),device:e.device().clone(),confirmation:EndpointConfirmationPolicy::MediaOnly};
+     (session.prepare_replacement(&a,&e,intent).unwrap(),p,e)
+ }
++// Pure route metadata. No coordinator, listener, INVITE or media tasks.
++fn local_route() -> (SipDeviceReplacementContext, Arc<SipOutboundRoute>) {
++    let (pending, principal, endpoint) = ticket("same-id");
++    let route = SipOutboundRoute::new(
++        pending.intent().replacement.clone(),
++        SessionId::from("same-id".to_owned()),
++        "sip:unit@example.test".into(),
++        Arc::new(SipOriginateContext::default()),
++        crate::media_stream::SipMediaStream::managed_final_bound_metadata_fixture(),
++    );
++    let (signals, receiver) = mpsc::channel(1);
++    let inner = Arc::new(Context {
++        adapter: Weak::new(),
++        core: Weak::new(),
++        preparation: Weak::new(),
++        pending,
++        endpoint,
++        principal,
++        originate: Arc::new(SipOriginateContext::default()),
++        claimed: AtomicBool::new(true),
++        lifetime: OnceLock::new(),
++        route: OnceLock::new(),
++        signals,
++        receiver: StdMutex::new(Some(receiver)),
++        conversation: OnceLock::new(),
++        media_started: AtomicBool::new(false),
++        media: OnceLock::new(),
++    });
++    inner.lifetime.set(CancellationToken::new()).unwrap();
++    inner.route.set(Arc::downgrade(&route)).unwrap();
++    assert!(route.replacement.set(inner.clone()).is_ok());
++    route.media_mapping_admitted.store(true, Ordering::Release);
++    (SipDeviceReplacementContext { inner }, route)
++}
++
++#[tokio::test]
++async fn only_the_exact_replacement_route_or_core_lifetime_retires_a_waiter() {
++    for withdraw_core in [false, true] {
++        let (context, route) = local_route();
++        let (foreign, other) = local_route();
++        let connection = &context.inner.pending.intent().replacement;
++        let generation = context.inner.pending.generation();
++        assert!(context.route_attached(connection, generation));
++        assert!(foreign.route_attached(connection, generation));
++        assert!(!context.route_attached(connection, generation + 1));
++        assert!(!context.route_attached(&context.inner.pending.intent().source, generation));
++        let wait = context.route_retired(connection, generation);
++        tokio::pin!(wait);
++        for first_poll in [true, false] {
++            tokio::select! { biased;
++                _ = &mut wait => panic!("foreign or premature withdrawal"),
++                _ = tokio::task::yield_now() => {}
++            }
++            if first_poll {
++                other.cancel_route();
++                foreign.inner.lifetime.get().unwrap().cancel();
++            }
++        }
++        assert!(context.route_attached(connection, generation));
++        if withdraw_core {
++            context.inner.lifetime.get().unwrap().cancel();
++        } else {
++            route.cancel_route();
++        }
++        tokio::time::timeout(Duration::from_secs(1), wait).await.unwrap();
++        assert!(!context.route_attached(connection, generation));
++        // Withdrawal before subscription must also be visible.
++        tokio::time::timeout(Duration::from_secs(1), context.route_retired(connection, generation)).await.unwrap();
++    }
++}
++
+ impl Fixture {
+     async fn new(name:&str)->Self {
+         let coordinator=UnifiedCoordinator::new(ApiConfig::local("managed-final-route-unit",0)).await.unwrap();
