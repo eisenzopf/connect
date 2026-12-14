@@ -142,6 +142,7 @@ fn floors_refuse_moves_except_the_consultations_own_transfer() {
     let k = o("k1");
     s.set_floor(&c("r"), Some(Floor::Held(k.clone())));
     let req = |variant, original: &str| MoveRequest {
+        expected_revision: 1,
         original: o(original),
         digest: "d".into(),
         variant,
@@ -202,6 +203,7 @@ fn a_move_cannot_make_an_unpermitted_participant_a_source() {
         scope: RoleScope::Session,
     };
     let request = MoveRequest {
+        expected_revision: 1,
         original: o("h1"),
         digest: "d".into(),
         variant: transfer,
@@ -246,6 +248,7 @@ fn transfer_cut_with(
         s.subscribe(e(src, rcv)).unwrap();
     }
     let request = MoveRequest {
+        expected_revision: 1,
         original: o("h1"),
         digest: "d".into(),
         variant: MoveVariant::TransferResponsibility {

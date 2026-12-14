@@ -124,6 +124,7 @@ fn applied(s: &mut Session, h: &mut Handoffs) -> OriginalId {
 
 fn handoff_request(original: &str, disposition: Disposition) -> HandoffRequest {
     HandoffRequest {
+        expected_revision: 1,
         original: o(original),
         digest: format!("d-{original}"),
         consultation: Some(o("k1")),
@@ -764,6 +765,7 @@ fn revocation_while_a_return_waits_drops_the_restored_route() {
     let mut h = Handoffs::new(16);
     applied(&mut s, &mut h);
     s.admit(MoveRequest {
+        expected_revision: 1,
         original: o("m1"),
         digest: "d-m1".into(),
         variant: MoveVariant::ReplaceAttachment {
@@ -917,6 +919,7 @@ fn an_automatic_return_blocked_by_a_cut_waits_for_that_cut() {
     let mut h = Handoffs::new(16);
     applied(&mut s, &mut h);
     s.admit(MoveRequest {
+        expected_revision: 1,
         original: o("m1"),
         digest: "d-m1".into(),
         variant: MoveVariant::ReplaceAttachment {
@@ -1166,6 +1169,7 @@ fn a_party_that_is_not_active_is_refused() {
     let mut s = fixture();
     s.attach(c("a2"), p("agent")).unwrap();
     s.admit(MoveRequest {
+        expected_revision: 1,
         original: o("m1"),
         digest: "d-m1".into(),
         variant: MoveVariant::ReplaceAttachment {
@@ -1241,6 +1245,7 @@ fn supervisor_cut_in_flight(s: &mut Session, original: &str, deadline: u64) -> C
         s.attach(c("x2"), p("supervisor")).unwrap();
     }
     s.admit(MoveRequest {
+        expected_revision: 1,
         original: o(original),
         digest: format!("d-{original}"),
         variant: MoveVariant::ReplaceAttachment {
@@ -1304,6 +1309,7 @@ fn an_original_the_executor_already_holds_cannot_be_reused() {
     s.admit_attachment(c("y"), p("other")).unwrap();
     s.admit_attachment(c("y2"), p("other")).unwrap();
     s.admit(MoveRequest {
+        expected_revision: 1,
         original: o("p1"),
         digest: "d-p1".into(),
         variant: MoveVariant::ReplaceAttachment {
@@ -1616,6 +1622,7 @@ fn return_blocked_by_a_cut_in_flight_waits_for_that_cut_not_a_poll() {
     applied(&mut s, &mut h);
     // The supervisor is moving to another device; its cut is in flight.
     let replace = MoveRequest {
+        expected_revision: 1,
         original: o("m1"),
         digest: "d-m1".into(),
         variant: MoveVariant::ReplaceAttachment {
@@ -1835,6 +1842,7 @@ fn random_histories_keep_the_private_floor_and_the_indexes() {
                     // the supervisor starts a device move.
                     if rng.below(3) == 0 {
                         let _ = s.admit(MoveRequest {
+                            expected_revision: 1,
                             original: o("m1"),
                             digest: "d-m1".into(),
                             variant: MoveVariant::ReplaceAttachment {

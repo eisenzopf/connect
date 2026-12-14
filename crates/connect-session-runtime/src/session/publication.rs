@@ -41,12 +41,13 @@ impl Session {
             Event::PhysicalPublicationNoDrain
         };
         let guards = GuardValues {
-            correlated: m.request.original == *original && plan.attempt == *attempt,
-            applied_witness: plan.attempt.route_generation == attempt.route_generation,
+            event_custody_matches_fact_custody: m.request.original == *original
+                && plan.attempt == *attempt,
+            event_applied_witness: plan.attempt.route_generation == attempt.route_generation,
             // Reconciliation binds the *issued cut*, not a later lease or
             // permission generation. A revoked binding still has to learn
             // whether the original physical cut was published.
-            current_binding: matches!(m.flow.phase(),
+            event_binding_matches_fact_binding: matches!(m.flow.phase(),
                 MovePhase::CutInFlight { route_generation: g } | MovePhase::Uncertain { route_generation: g }
                 if *g == plan.attempt.route_generation),
             ..GuardValues::default()
@@ -65,7 +66,7 @@ impl Session {
             }),
         };
         let m = self.moves.get_mut(original).expect("original held");
-        let correlated = guards.correlated;
+        let correlated = guards.event_custody_matches_fact_custody;
         let step = m.flow.advance(event, guards, data).map_err(|_| {
             if correlated {
                 MoveError::NotPreparing

@@ -1,5 +1,6 @@
 //! The guarded cut and its physical outcome, including reconciliation.
 use super::*;
+use connect_orchestration::typed::connection_selection::Guards;
 
 impl Session {
     /// Compare the move's recorded generations with the current ones and, if
@@ -20,31 +21,34 @@ impl Session {
                 .get(successor)
                 .is_some_and(|a| a.generation == m.readiness.generation());
         let guards = GuardValues {
-            correlated: m.request.original == *original,
-            current_binding: binding_current,
-            current_revision: m
-                .expected
-                .epochs
-                .iter()
-                .all(|(p, epoch)| self.epochs.get(p) == Some(epoch)),
-            allowed_overlap: self.connection_authorized(m.request.variant.incumbent())
+            event_custody_matches_fact_custody: m.request.original == *original,
+            event_revision: Some(m.request.expected_revision),
+            fact_revision: Some(self.topology_revision()),
+            event_binding_matches_fact_binding: binding_current
+                && m.expected
+                    .epochs
+                    .iter()
+                    .all(|(p, epoch)| self.epochs.get(p) == Some(epoch)),
+            fact_allowed_overlap: self.connection_authorized(m.request.variant.incumbent())
                 && self.connection_authorized(successor),
-            usable_tracks: m.readiness.ready(),
-            current_authority: self.may_send(successor)
+            fact_required_tracks_matches_event_ready_tracks: m.readiness.ready(),
+            fact_current_authority: self.may_send(successor)
                 && (m.request.successor_may_receive.is_empty() || self.may_receive(successor)),
-            prepare_in_time: self.now < m.request.deadline,
+            event_now: Some(self.now),
+            fact_prepare_deadline: Some(m.request.deadline),
             ..GuardValues::default()
         };
         if matches!(m.flow.phase(), MovePhase::Preparing)
             && !self.publishing.is_empty()
             && m.readiness.ready()
-            && self.now < m.request.deadline
+            && guards.prepare_in_time(Event::MovePublishRequest)
         {
             if let Some(blocker) = self.overlapping_cut(m.request.variant.incumbent()) {
                 self.cut_waiters.insert(original.clone(), blocker);
                 return Err(CutRefusal::NotReady);
             }
         }
+        let expired = guards.prepare_expired(Event::MovePreparationExpired);
         let route_generation = self
             .route_generation
             .checked_add(1)
@@ -63,7 +67,7 @@ impl Session {
             )
             .map_err(|why| match (why, m.flow.selection()) {
                 (_, Selection::PublishPending | Selection::Uncertain) => CutRefusal::InFlight,
-                (_, Selection::Preparing) if self.now >= m.request.deadline => CutRefusal::Expired,
+                (_, Selection::Preparing) if expired => CutRefusal::Expired,
                 (_, Selection::Preparing) if !m.readiness.ready() => CutRefusal::NotReady,
                 (Refusal::GuardRejected(_), _) => CutRefusal::Changed,
                 _ => CutRefusal::NotPreparing,
@@ -215,8 +219,8 @@ impl Session {
             .advance(
                 event,
                 GuardValues {
-                    correlated,
-                    not_applied: outcome == CutOutcome::Unpublished,
+                    event_custody_matches_fact_custody: correlated,
+                    event_definitely_not_applied: outcome == CutOutcome::Unpublished,
                     ..GuardValues::default()
                 },
                 data,

@@ -157,6 +157,7 @@ pub(crate) struct Attachment<'a> {
     pub(crate) membership_epoch: u64,
     pub(crate) public: &'a str,
     pub(crate) conversation: &'a str,
+    pub(crate) topology_revision: u64,
     pub(crate) identity: &'a str,
     pub(crate) role: &'a str,
 }
@@ -290,6 +291,8 @@ impl SessionRuntime {
         connection: ConnectionId,
         participant: ParticipantId,
         membership_epoch: u64,
+        conversation: &str,
+        topology_revision: u64,
     ) -> Result<SlotRef, ProjectError> {
         let slot = match self.runtime.resolve(&key) {
             Ok(slot) => slot,
@@ -301,6 +304,14 @@ impl SessionRuntime {
             Err(error) => return Err(error.into()),
         };
         self.turn(slot, |s| {
+            if let Err(error) = s.project_topology(conversation, topology_revision) {
+                return (Err(error), Vec::new());
+            }
+            if s.attachment(&connection)
+                .is_some_and(|a| a.participant != participant)
+            {
+                return (Err(MoveError::WrongParticipant), Vec::new());
+            }
             let effects = match s.project_permit(&participant, membership_epoch) {
                 Ok(effects) => effects,
                 Err(refused) => return (Err(refused), Vec::new()),
@@ -323,6 +334,8 @@ impl SessionRuntime {
             a.connection.clone(),
             a.participant,
             a.membership_epoch,
+            a.conversation,
+            a.topology_revision,
         )?;
         self.project_owner(
             a.connection.clone(),

@@ -111,6 +111,7 @@ fn host_with_call() -> (Host<Recorder>, SlotRef) {
 
 fn durable_replace() -> MoveRequest {
     MoveRequest {
+        expected_revision: 1,
         original: o("r1"),
         digest: "d1".into(),
         variant: MoveVariant::ReplaceAttachment {

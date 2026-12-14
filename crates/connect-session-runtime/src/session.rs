@@ -183,6 +183,7 @@ pub enum MoveError {
     UnknownOriginal,
     /// This result names a different attempt or version.
     StaleAttempt,
+    StaleRevision,
     NotPreparing,
     AlreadyPublished,
     /// The membership owner has not published a permit that covers this
@@ -234,6 +235,8 @@ pub struct Session {
     by_connection: HashMap<ConnectionId, BTreeSet<Edge>>,
     epochs: HashMap<ParticipantId, u64>,
     route_generation: u64,
+    conversation: Option<Box<str>>,
+    topology_revision: u64,
     next_generation: u64,
     next_cut: u64,
     // Moves editing opposite ends of one edge wait on each other's
@@ -290,6 +293,8 @@ impl Session {
             by_connection: HashMap::new(),
             epochs: HashMap::new(),
             route_generation: 0,
+            conversation: None,
+            topology_revision: 1,
             next_generation: 0,
             next_cut: 0,
             publishing: BTreeSet::new(),

@@ -2,6 +2,38 @@
 use super::*;
 
 impl Session {
+    /// The conversation is immutable for this Session incarnation.
+    pub fn conversation(&self) -> Option<&str> {
+        self.conversation.as_deref()
+    }
+
+    /// Public Session topology revision. Independent of the private attachment
+    /// generation and the adapter's route generation.
+    pub fn topology_revision(&self) -> u64 {
+        self.topology_revision
+    }
+
+    /// Project an authoritative topology change into this owner turn. A
+    /// delayed projection cannot rebind the Session or roll its revision back.
+    #[cfg(any(feature = "store-projection", test))]
+    pub fn project_topology(&mut self, conversation: &str, revision: u64) -> Result<(), MoveError> {
+        if conversation.is_empty() || conversation.len() > crate::ids::MAX_ID_BYTES {
+            return Err(MoveError::InvalidRequest);
+        }
+        if self
+            .conversation()
+            .is_some_and(|current| current != conversation)
+        {
+            return Err(MoveError::NotPermitted);
+        }
+        if revision < self.topology_revision {
+            return Err(MoveError::StaleRevision);
+        }
+        self.conversation.get_or_insert_with(|| conversation.into());
+        self.topology_revision = revision;
+        Ok(())
+    }
+
     /// Admit a device attachment for a permitted participant. Its sending is
     /// enabled only if the participant's permit allows sending.
     pub fn attach(

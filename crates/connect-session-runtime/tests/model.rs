@@ -56,6 +56,7 @@ fn fixture() -> (Session, MoveRequest) {
     s.attach(old.clone(), participant.clone()).unwrap();
     s.attach(new.clone(), participant.clone()).unwrap();
     let request = MoveRequest {
+        expected_revision: 1,
         variant: MoveVariant::ReplaceAttachment {
             participant,
             old,
@@ -290,4 +291,40 @@ fn every_stopped_preparation_releases_and_settles_exactly_once() {
         ReceiptState::Refused("reservation")
     );
     assert!(s.reserved(&id).is_empty());
+}
+
+#[test]
+fn projection_advances_exactly_one_session_and_invalidates_a_stale_cut() {
+    let (mut s, mut request) = fixture();
+    let id = request.original.clone();
+    let track = request.required[0].clone();
+    s.project_topology("consultation", 17).unwrap();
+    assert_eq!(
+        s.project_topology("other", 18),
+        Err(MoveError::NotPermitted)
+    );
+    assert_eq!(
+        s.project_topology("consultation", 16),
+        Err(MoveError::StaleRevision)
+    );
+    assert_eq!(s.conversation(), Some("consultation"));
+    assert_eq!(s.topology_revision(), 17);
+    for stale in [0, 1, 16, 18] {
+        request.expected_revision = stale;
+        assert_eq!(s.admit(request.clone()), Err(MoveError::StaleRevision));
+        assert_eq!(s.receipt_count(), 0);
+        assert!(!s.in_move(request.variant.successor()));
+    }
+    request.expected_revision = 17;
+    s.admit(request).unwrap();
+    let effects = s.reserved(&id);
+    let [Effect::Prepare { generation, .. }] = effects.as_slice() else {
+        panic!("{effects:?}")
+    };
+    s.observe_ready(&id, &track, *generation);
+    s.project_topology("consultation", 18).unwrap();
+    assert_eq!(s.begin_cut(&id, 2), Err(CutRefusal::Changed));
+    assert_eq!(s.work().cut_attempts, 0);
+    assert_eq!(s.issued_cut(&id), None);
+    assert_eq!(s.move_transition(&id), Some("ORCH-REPLACE/prepare"));
 }

@@ -1230,6 +1230,7 @@ mod tests {
         };
         let AdmitOutcome::Accepted(effects) = s
             .admit(MoveRequest {
+                expected_revision: 1,
                 original: orig("mv").id,
                 digest: "d".into(),
                 variant: MoveVariant::ReplaceAttachment {

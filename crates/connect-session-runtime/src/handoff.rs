@@ -99,6 +99,8 @@ pub struct ConsultRequest {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HandoffRequest {
+    /// Expected Session topology revision of the operation.
+    pub expected_revision: u64,
     pub original: OriginalId,
     pub digest: String,
     /// The applied consultation this handoff commits, if any. Without one this
@@ -967,6 +969,7 @@ impl Handoffs {
         let admitted = s
             .admit_move(
                 MoveRequest {
+                    expected_revision: request.expected_revision,
                     original: original.clone(),
                     digest: request.digest,
                     variant: MoveVariant::TransferResponsibility {

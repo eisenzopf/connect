@@ -1,11 +1,51 @@
 //! Move admission, reservation replies and evidence of track readiness.
 use super::*;
+use connect_orchestration::typed::connection_selection::Guards;
 
 impl Session {
     /// Reserve a move under its original and dispatch private preparation.
     /// The incumbent keeps serving.
     pub fn admit(&mut self, request: MoveRequest) -> Result<AdmitOutcome, MoveError> {
         self.admit_move(request, None)
+    }
+
+    /// Admit a device replacement, projecting its candidate only if needed.
+    /// The incumbent's authorized receive edges bound the successor's grant.
+    /// Replays use the retained receipt and never recreate a retired device.
+    pub fn admit_replacement(
+        &mut self,
+        mut request: MoveRequest,
+    ) -> Result<AdmitOutcome, MoveError> {
+        let MoveVariant::ReplaceAttachment {
+            participant,
+            old,
+            new,
+        } = &request.variant
+        else {
+            return Err(MoveError::InvalidRequest);
+        };
+        if self.receipts.get(&request.original).is_some() {
+            return self.admit(request);
+        }
+        let candidate = new.clone();
+        let inserted = !self.attachments.contains_key(new);
+        if inserted {
+            self.attach(new.clone(), participant.clone())?;
+        }
+        request.successor_may_receive = self
+            .by_connection
+            .get(old)
+            .into_iter()
+            .flatten()
+            .filter(|edge| &edge.receiver == old && &edge.source != new)
+            .map(|edge| edge.source.clone())
+            .collect();
+        let result = self.admit(request);
+        if result.is_err() && inserted {
+            // This attachment has never left this turn or acquired routes.
+            self.attachments.remove(&candidate);
+        }
+        result
     }
 
     /// A linked handoff comes with the consultation the handoff owner
@@ -93,25 +133,28 @@ impl Session {
             ..State::default()
         };
         let guards = GuardValues {
-            current_authority: self.may_send(&successor)
+            fact_current_authority: self.may_send(&successor)
                 && (request.successor_may_receive.is_empty() || self.may_receive(&successor)),
-            current_revision: inc.generation != 0 && suc.generation != 0,
-            allowed_overlap: self.connection_authorized(&incumbent)
+            event_revision: Some(request.expected_revision),
+            fact_revision: Some(self.topology_revision()),
+            fact_allowed_overlap: self.connection_authorized(&incumbent)
                 && self.connection_authorized(&successor),
             // The service has reserved tenant quota. Each attachment has
             // capacity for one original and its outstanding completion.
-            finite_capacity: !self.busy.contains_key(&incumbent)
+            fact_reserved_capacity: !self.busy.contains_key(&incumbent)
                 && !self.busy.contains_key(&successor),
-            prepare_in_time: self.now < request.deadline,
-            same_participant: inc.participant == suc.participant,
-            transfer_scope: inc.participant != suc.participant,
-            private_scope: linked,
+            event_now: Some(self.now),
+            fact_prepare_deadline: Some(request.deadline),
+            fact_same_participant: inc.participant == suc.participant,
+            fact_transfer_scope: inc.participant != suc.participant,
+            fact_private_scope: linked,
             ..GuardValues::default()
         };
         let (flow, step) = self
             .model
             .begin(state, event, &guards)
             .map_err(|why| match why {
+                Refusal::GuardRejected("currentRevision") => MoveError::StaleRevision,
                 Refusal::GuardRejected("finiteCapacity") => MoveError::Busy,
                 Refusal::GuardRejected("prepareInTime") => MoveError::InvalidRequest,
                 Refusal::GuardRejected("sameParticipant" | "transferScope") => {
@@ -201,24 +244,25 @@ impl Session {
         let target = m.request.variant.successor();
         let authorized = self.may_send(target)
             && (m.request.successor_may_receive.is_empty() || self.may_receive(target));
+        let guards = GuardValues {
+            event_custody_matches_fact_custody: m.request.original == *original,
+            event_applied_witness: m.flow.awaiting_reservation(),
+            event_now: Some(self.now),
+            fact_prepare_deadline: Some(m.request.deadline),
+            fact_target_authorized: authorized,
+            ..GuardValues::default()
+        };
         let mut effects = Vec::new();
         // A timed-out or revoked grant can race the writer completion.
         // Process the loss before applying the ordered writer's answer.
         if m.flow.selection() == Selection::Reserving {
-            if self.now >= m.request.deadline {
+            if guards.prepare_expired(Event::MoveReservationExpired) {
                 effects.extend(self.abandon(original, Event::MoveReservationExpired));
             } else if !authorized {
                 effects.extend(self.abandon(original, Event::MoveReservationWithdrawn));
             }
         }
         let m = self.moves.get_mut(original).expect("original held");
-        let guards = GuardValues {
-            correlated: m.request.original == *original,
-            applied_witness: m.flow.awaiting_reservation(),
-            prepare_in_time: self.now < m.request.deadline,
-            target_authorized: authorized,
-            ..GuardValues::default()
-        };
         let Ok(step) = m
             .flow
             .advance(Event::MoveReserved, guards, Witness::default())

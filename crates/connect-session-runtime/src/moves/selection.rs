@@ -84,7 +84,8 @@ impl Flow {
         if event == Event::MovePublishRequest {
             // Connection transport is an observation of the bound candidate,
             // never a default assumption about a newly attached device.
-            source.connection_transport = if guards.usable_tracks {
+            source.connection_transport = if guards.fact_required_tracks_matches_event_ready_tracks
+            {
                 chart::ConnectionTransport::Usable
             } else {
                 chart::ConnectionTransport::Preparing

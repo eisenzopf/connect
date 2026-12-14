@@ -77,6 +77,8 @@ pub struct DrainPolicy {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MoveRequest {
+    /// Expected Session topology revision of the operation.
+    pub expected_revision: u64,
     pub original: OriginalId,
     /// Canonical intent digest. A retry with another digest conflicts.
     pub digest: String,

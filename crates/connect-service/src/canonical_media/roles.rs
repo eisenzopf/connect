@@ -312,14 +312,6 @@ impl Runtime {
                 return false;
             }
             let facts = native_facts(read.target());
-            // The Session owner holds the authorized role too: a live
-            // replace's snapshot follows it (OwnerEvent::RoleChanged).
-            if let (Some(replacer), Ok(connection)) = (
-                self.replacer.get(),
-                connect_session_runtime::ConnectionId::new(id.as_str()),
-            ) {
-                replacer.role_changed(&connection, &facts.role);
-            }
             (serial, facts)
         } else {
             let Ok(Some(entry)) = self.media.telephone_target(id) else {
@@ -339,6 +331,19 @@ impl Runtime {
             }
             (serial, phone_facts(&read))
         };
+        // Native and telephone observations carry the same authoritative
+        // Session revision. Never substitute the Core route generation.
+        if let (Some(replacer), Ok(connection)) = (
+            self.replacer.get(),
+            connect_session_runtime::ConnectionId::new(id.as_str()),
+        ) {
+            replacer.role_changed(
+                &connection,
+                &probe.conversation,
+                probe.topology,
+                &probe.role,
+            );
+        }
         let sid = SessionId::from_string(probe.session.clone());
         let pid = ParticipantId::from_string(probe.participant.clone());
         let Ok((_, observed)) = self.core.try_participant_role_snapshot(&sid, &pid) else {

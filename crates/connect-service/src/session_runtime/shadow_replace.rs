@@ -180,7 +180,7 @@ impl ShadowReplace {
         };
         // Shadow grant: the incumbent's current sources. Per-pair permission
         // parity is covered by the Store fixture tests, not by this mode.
-        let grant: std::collections::BTreeSet<ConnectionId> = owner
+        let (grant, expected_revision) = owner
             .turn(slot, |s| {
                 // No grant here: the candidate attaches only under the
                 // participant's current permit (Store authorization or
@@ -195,10 +195,11 @@ impl ShadowReplace {
                     .filter(|e| e.receiver == old && e.source != new)
                     .map(|e| e.source.clone())
                     .collect();
-                (Ok(grant), Vec::new())
+                (Ok((grant, s.topology_revision())), Vec::new())
             })
             .map_err(|_| "stale-slot")??;
         let request = MoveRequest {
+            expected_revision,
             original: original.clone(),
             digest: match kind {
                 Kind::Replace => format!("shadow-replace:{old}:{new}"),
