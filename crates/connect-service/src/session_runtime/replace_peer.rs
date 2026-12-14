@@ -112,6 +112,11 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                 .map(|plan| plan.endpoint.clone()),
             transport: target.transport.clone(),
             controller: entry.credential.clone(),
+            controller_witness: entry
+                .scope
+                .native
+                .as_ref()
+                .and_then(|p| p.credential.controller.clone()),
             expires_at: entry.credential_expires_at.ok_or_else(Error::forbidden)?,
         });
         Ok(original)
