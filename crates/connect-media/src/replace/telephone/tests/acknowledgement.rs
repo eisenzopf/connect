@@ -77,10 +77,9 @@ fn a_dial_recorded_after_a_cancel_sends_nothing() {
     let mut leg = leg_until(Stage::Submission);
     leg.begin(&live(), &gate(), Stage::Submission).unwrap();
     let _ = leg.take_durable();
-    assert!(matches!(
-        leg.cancel(),
-        Ok(Progress::TelephoneAbandoned { .. })
-    ));
+    assert_eq!(leg.cancel(), Ok(Progress::Ended));
+    assert_eq!(leg.abandon(), Err(Refusal::Forbidden));
+    assert_eq!(leg.torn_down(true), Err(Refusal::Forbidden));
     let (dispatch, _) = leg.recorded(&dial("c1"), true).unwrap();
     assert_eq!(dispatch, Dispatch::Nothing);
     assert!(!leg.invite_sent());
@@ -101,7 +100,15 @@ fn no_cut_before_its_record_is_confirmed_and_none_after_it_failed() {
         leg.cut(published(CutRole::Observer)),
         Err(Refusal::Forbidden)
     );
-    let (dispatch, progress) = leg.recorded(&Begun::Cut { revision: 4 }, false).unwrap();
+    let (dispatch, progress) = leg
+        .recorded(
+            &Begun::Cut {
+                attempt: cut_attempt("op-1"),
+                revision: 4,
+            },
+            false,
+        )
+        .unwrap();
     assert_eq!(dispatch, Dispatch::Nothing);
     assert_eq!(
         progress,
@@ -128,11 +135,23 @@ fn no_cut_before_its_record_is_confirmed_and_none_after_it_failed() {
     leg.begin(&live(), &gate(), Stage::Commit).unwrap();
     leg.bind_cut(&live(), &cut_attempt("op-1")).unwrap();
     assert_eq!(
-        leg.recorded(&Begun::Cut { revision: 4 }, true),
+        leg.recorded(
+            &Begun::Cut {
+                attempt: cut_attempt("op-1"),
+                revision: 4
+            },
+            true
+        ),
         Ok((Dispatch::Cut, None))
     );
     assert_eq!(
-        leg.recorded(&Begun::Cut { revision: 4 }, true),
+        leg.recorded(
+            &Begun::Cut {
+                attempt: cut_attempt("op-1"),
+                revision: 4
+            },
+            true
+        ),
         Err(Refusal::Forbidden)
     );
 }
@@ -153,13 +172,22 @@ fn stale_or_unbound_acknowledgements_cannot_dispatch_either_external_effect() {
     dial_recorded(&mut dial);
     let mut cut = leg_until(Stage::Commit);
     cut.begin(&live(), &gate(), Stage::Commit).unwrap();
-    let current = Begun::Cut { revision: 4 };
+    let current = Begun::Cut {
+        attempt: cut_attempt("op-1"),
+        revision: 4,
+    };
     assert_eq!(cut.recorded(&current, true), Err(Refusal::Forbidden));
     cut.bind_cut(&live(), &cut_attempt("op-1")).unwrap();
     let before = cut.clone();
     for written in [true, false] {
         assert_eq!(
-            cut.recorded(&Begun::Cut { revision: 5 }, written),
+            cut.recorded(
+                &Begun::Cut {
+                    attempt: cut_attempt("op-1"),
+                    revision: 5
+                },
+                written
+            ),
             Err(Refusal::Forbidden)
         );
     }
@@ -167,4 +195,94 @@ fn stale_or_unbound_acknowledgements_cannot_dispatch_either_external_effect() {
     assert_eq!(cut.event(&live(), &premature), Ok(None));
     assert_eq!(cut, before);
     assert_eq!(cut.recorded(&current, true), Ok((Dispatch::Cut, None)));
+}
+
+#[test]
+fn independent_control_rechecks_route_scope() {
+    let mut current = route();
+    current.credential_scopes.clear();
+    assert_eq!(
+        control_authority(&current, &scope(), &facts(), &context(), &resolved()),
+        Err(Refusal::Forbidden)
+    );
+}
+
+#[test]
+fn independent_control_rechecks_source_identity() {
+    let mut f = facts();
+    f.source.identity_id = "peer".into();
+    assert_eq!(
+        control(&f, &scope(), &context(), &resolved()),
+        Err(Refusal::Forbidden)
+    );
+}
+
+#[test]
+fn independent_control_rechecks_context_epoch() {
+    let mut x = context();
+    x.membership_epoch += 1;
+    assert_eq!(
+        control(&facts(), &scope(), &x, &resolved()),
+        Err(Refusal::Forbidden)
+    );
+}
+
+#[test]
+fn independent_allocated_rechecks_recorded_participant() {
+    let mut saved = replacement(preparation(context()));
+    saved.target_member.participant_id = "p-other".into();
+    let x = ReplaceLive {
+        telephone_replacement: Some(Arc::new(saved)),
+        ..live()
+    };
+    assert_eq!(allocated(&x), Err(Refusal::Forbidden));
+}
+
+#[test]
+fn independent_cut_cannot_be_bound_to_an_unrelated_live_original() {
+    let mut leg = leg_until(Stage::Commit);
+    leg.begin(&live(), &gate(), Stage::Commit).unwrap();
+    let mut swapped = live();
+    swapped.original = "op-other".into();
+    assert_eq!(
+        leg.bind_cut(&swapped, &cut_attempt("op-other")),
+        Err(Refusal::Forbidden)
+    );
+}
+
+#[test]
+fn independent_published_callback_cannot_be_reversed_by_unpublished() {
+    let mut leg = committing();
+    leg.programme_staged().unwrap();
+    assert_eq!(
+        leg.event(&live(), &cut_result("op-1", CutOutcome::Published)),
+        Ok(None)
+    );
+    let before = leg.clone();
+    let _ = leg.event(&live(), &cut_result("op-1", CutOutcome::Unpublished));
+    assert_eq!(leg, before);
+}
+
+#[test]
+fn independent_submitted_is_not_cancelled_as_a_real_call_before_dispatch() {
+    let mut leg = leg_until(Stage::Submission);
+    leg.begin(&live(), &gate(), Stage::Submission).unwrap();
+    assert!(!leg.invite_sent());
+    assert!(!matches!(
+        leg.cancel(),
+        Ok(Progress::TelephoneAbandoned { .. })
+    ));
+}
+
+#[test]
+fn independent_foreign_movement_is_never_committed() {
+    let mut leg = committing();
+    leg.programme_staged().unwrap();
+    let mut movement = published(CutRole::Observer);
+    if let CutObservation::Published { movement: m, .. } = &mut movement {
+        m.session_id = "foreign-session".into();
+        m.generation = 99;
+    }
+    let outcome = leg.cut(movement);
+    assert_ne!(outcome, Ok(Progress::RoutePublicationPrepared));
 }
