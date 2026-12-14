@@ -4070,6 +4070,12 @@
       "path": "patches/rvoip/connect-core-fanout-route-ownership.patch",
       "sha256": "c0c471b30547cea9bbd35fedf588a0724102f30b9eb4415001fe9a0da304229f",
       "source": "Bind media fanout and cached streams to exact subscription lifetimes, preserving listener budgets across removal and public ID reuse."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-core-fanout-allocation.patch",
+      "sha256": "5c5f2c2c430e34d8e419a55a5e88e49083735cba4df99cc8a3850fd3f5216248",
+      "source": "Serialize cold stream allocation per physical subscription and retry cleanly after refusal or cancellation."
     }
   ]
 }

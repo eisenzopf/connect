@@ -1,0 +1,285 @@
+diff --git a/crates/foundation/rvoip-core/src/orchestrator.rs b/crates/foundation/rvoip-core/src/orchestrator.rs
+index f67809400c30738d89668ecbe1196e3801a71cc7..9d641c187a8ac12b3d4600bf47d02e34a49f126f 100644
+--- a/crates/foundation/rvoip-core/src/orchestrator.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator.rs
+@@ -7277,7 +7277,6 @@ impl Orchestrator {
+         strm_id: &StreamId,
+         frame: crate::stream::MediaFrame,
+     ) -> usize {
+-        use crate::subscriptions::delivery::State;
+         let Some(table) = self.subscriptions.existing(sid) else {
+             return 0;
+         };
+@@ -7288,56 +7287,27 @@ impl Orchestrator {
+             let Ok(adapter) = self.adapter_for(subscriber_connid) else {
+                 continue;
+             };
+-            // The original route owns its cache, even across concurrent
+-            // allocations. A later subscription never inherits this slot.
+-            let target_opt = match route.current() {
+-                State::Closed => continue,
+-                State::Cached(stream) => Some(stream),
+-                State::Vacant => None,
+-            };
+-            let target = if let Some(s) = target_opt {
+-                Some(s)
+-            } else {
+-                // (2) Try to allocate a fresh per-subscription stream.
+-                // Adapters that don't carry multi-party responsibility
+-                // (SIP, WebRTC) return NotImplemented; we fall through
+-                // to (3) for them.
+-                let codec = self
+-                    .publisher_registry
+-                    .get()
+-                    .and_then(|reg| reg.entry(sid, &strm_id.to_string()))
+-                    .and_then(|entry| entry.codec.clone())
+-                    .unwrap_or_else(crate::capability::default_audio_codec);
+-                match adapter
+-                    .allocate_subscriber_stream(subscriber_connid.clone(), frame.kind, codec)
+-                    .await
+-                {
+-                    Ok(stream) => route.install(stream),
+-                    Err(RvoipError::NotImplemented(_)) => {
+-                        // (3) Legacy fallback — pick first MediaStream
+-                        // by kind. Single-publisher rooms / non-UCTP
+-                        // substrates keep working unchanged.
+-                        adapter
+-                            .streams(subscriber_connid.clone())
+-                            .await
+-                            .ok()
+-                            .and_then(|streams| {
+-                                streams.into_iter().find(|s| s.kind() == frame.kind)
+-                            })
+-                    }
+-                    Err(e) => {
+-                        debug!(
+-                            error = %e,
+-                            ?subscriber_connid,
+-                            "fanout_frame: allocate_subscriber_stream failed"
+-                        );
+-                        None
+-                    }
++            let stream = match route
++                .resolve(adapter.as_ref(), frame.kind, || {
++                    self.publisher_registry
++                        .get()
++                        .and_then(|reg| reg.entry(sid, &strm_id.to_string()))
++                        .and_then(|entry| entry.codec.clone())
++                        .unwrap_or_else(crate::capability::default_audio_codec)
++                })
++                .await
++            {
++                Ok(Some(stream)) => stream,
++                Ok(None) => continue,
++                Err(e) => {
++                    debug!(
++                        error = %e,
++                        ?subscriber_connid,
++                        "fanout_frame: subscriber stream failed"
++                    );
++                    continue;
+                 }
+             };
+-            let Some(stream) = target else {
+-                continue;
+-            };
+             let Ok(tx) = stream.try_frames_out() else {
+                 metrics::counter!(
+                     "rvoip_fanout_drops_total",
+diff --git a/crates/foundation/rvoip-core/src/subscriptions/delivery.rs b/crates/foundation/rvoip-core/src/subscriptions/delivery.rs
+index 8d7b93944a9278a4eb4c6f6e34b961a6e941a445..7791e908b9199f4fce2246f158ee1e2cd5746223 100644
+--- a/crates/foundation/rvoip-core/src/subscriptions/delivery.rs
++++ b/crates/foundation/rvoip-core/src/subscriptions/delivery.rs
+@@ -2,7 +2,10 @@
+ //! allocation after unsubscribe, disconnect, or public ID reuse. It may
+ //! only cache and enqueue on the same still-open registration.
+ use super::*;
+-use crate::stream::{MediaFrame, MediaStream};
++use crate::adapter::ConnectionAdapter;
++use crate::capability::CodecInfo;
++use crate::error::RvoipError;
++use crate::stream::{MediaFrame, MediaStream, StreamKind};
+ use tokio::sync::mpsc::{error::TrySendError, Sender};
+ 
+ type Stream = Arc<dyn MediaStream>;
+@@ -11,7 +14,7 @@ type Stream = Arc<dyn MediaStream>;
+ pub(super) type Released = Vec<Stream>;
+ 
+ #[derive(Clone)]
+-pub(crate) enum State {
++enum State {
+     Vacant,
+     Cached(Stream),
+     Closed,
+@@ -19,30 +22,63 @@ pub(crate) enum State {
+ 
+ pub(crate) struct Delivery {
+     pub(crate) listener: ConnectionId,
++    allocation: tokio::sync::Mutex<()>,
+     state: Mutex<State>,
+ }
+ impl Delivery {
+     pub(super) fn new(listener: ConnectionId) -> Self {
+         Self {
+             listener,
++            allocation: tokio::sync::Mutex::new(()),
+             state: Mutex::new(State::Vacant),
+         }
+     }
+ 
+-    pub(crate) fn current(&self) -> State {
++    fn current(&self) -> State {
+         self.state.lock().expect("subscription poisoned").clone()
+     }
+ 
+-    pub(crate) fn install(&self, stream: Stream) -> Option<Stream> {
+-        let mut state = self.state.lock().expect("subscription poisoned");
+-        match &*state {
+-            State::Closed => None,
+-            State::Cached(original) => Some(original.clone()),
+-            State::Vacant => {
+-                *state = State::Cached(stream.clone());
+-                Some(stream)
++    // A cold route may have concurrent senders. Only the winner can ask
++    // the adapter to announce a stream. A failed or cancelled attempt makes
++    // the route immediately retryable. Retirement never waits on this gate.
++    pub(crate) async fn resolve(
++        &self,
++        adapter: &dyn ConnectionAdapter,
++        kind: StreamKind,
++        codec: impl FnOnce() -> CodecInfo,
++    ) -> crate::error::Result<Option<Stream>> {
++        match self.current() {
++            State::Closed => return Ok(None),
++            State::Cached(stream) => return Ok(Some(stream)),
++            State::Vacant => {}
++        }
++        let _allocation = self.allocation.lock().await;
++        match self.current() {
++            State::Closed => return Ok(None),
++            State::Cached(stream) => return Ok(Some(stream)),
++            State::Vacant => {}
++        }
++        let stream = match adapter
++            .allocate_subscriber_stream(self.listener.clone(), kind, codec())
++            .await
++        {
++            Ok(stream) => stream,
++            Err(RvoipError::NotImplemented(_)) => {
++                // SIP and WebRTC lend a stream. Never own or retire it.
++                return Ok(adapter
++                    .streams(self.listener.clone())
++                    .await?
++                    .into_iter()
++                    .find(|s| s.kind() == kind));
+             }
++            Err(error) => return Err(error),
++        };
++        let mut state = self.state.lock().expect("subscription poisoned");
++        if matches!(*state, State::Closed) {
++            return Ok(None);
+         }
++        *state = State::Cached(stream.clone());
++        Ok(Some(stream))
+     }
+ 
+     // The exact slot fences the nonblocking queue write. Adapter methods
+diff --git a/crates/foundation/rvoip-core/tests/fanout_frame.rs b/crates/foundation/rvoip-core/tests/fanout_frame.rs
+index 56d7ac8028f4d4c432425ff494986c029a61546a..ceca7a5b869d1d09f5df5bcd28a480b03f1ba391 100644
+--- a/crates/foundation/rvoip-core/tests/fanout_frame.rs
++++ b/crates/foundation/rvoip-core/tests/fanout_frame.rs
+@@ -89,6 +89,7 @@ impl MediaStream for StubMediaStream {
+ // ---------------------------------------------------------------- StubAdapter
+ 
+ struct StubAdapter {
++    refuse: std::sync::atomic::AtomicBool,
+     plans: retirement::Allocations,
+     streams: Arc<dashmap::DashMap<ConnectionId, Vec<Arc<dyn MediaStream>>>>,
+     inbound: StdMutex<Option<mpsc::Receiver<AdapterEvent>>>,
+@@ -98,6 +99,7 @@ impl StubAdapter {
+     fn new() -> (Arc<Self>, mpsc::Sender<AdapterEvent>) {
+         let (tx, rx) = mpsc::channel(64);
+         let adapter = Arc::new(Self {
++            refuse: Default::default(),
+             plans: Default::default(),
+             streams: Arc::new(dashmap::DashMap::new()),
+             inbound: StdMutex::new(Some(rx)),
+@@ -145,6 +147,9 @@ impl ConnectionAdapter for StubAdapter {
+         _: StreamKind,
+         _: CodecInfo,
+     ) -> Result<Arc<dyn MediaStream>> {
++        if self.refuse.swap(false, std::sync::atomic::Ordering::AcqRel) {
++            return Err(RvoipError::Adapter("refused allocation".into()));
++        }
+         self.plans
+             .take(&listener, false)
+             .await
+diff --git a/crates/foundation/rvoip-core/tests/fanout_frame/retirement.rs b/crates/foundation/rvoip-core/tests/fanout_frame/retirement.rs
+index 2e73585c95481e85f5a629ca1e5d72832488ec4d..ee00788117e12a9f2855d6aee2be52cfb837d1b0 100644
+--- a/crates/foundation/rvoip-core/tests/fanout_frame/retirement.rs
++++ b/crates/foundation/rvoip-core/tests/fanout_frame/retirement.rs
+@@ -193,3 +193,64 @@ async fn run(removal: Retire, fallback: bool) {
+     assert!(stable.is_closed());
+     assert_eq!(core.active_direct_listener_count(), 0);
+ }
++
++#[tokio::test]
++async fn concurrent_first_frames_share_one_stream_after_refusal_and_cancellation() {
++    let core = Orchestrator::new(Config::default());
++    let (adapter, events) = StubAdapter::new();
++    core.register(adapter.clone()).unwrap();
++    let sid = SessionId::new();
++    let id = listener(&core, &events).await;
++    let stream = StreamId::new();
++    let publisher = ConnectionId::new();
++    core.try_add_direct_subscriptions(&sid, &id, &[(publisher.clone(), stream.clone())])
++        .unwrap();
++    let send =
++        |body: &[u8]| core.fanout_frame(&sid, &publisher, &stream, frame(StreamKind::Audio, body));
++
++    let (borrowed, mut fallback) = StubMediaStream::new(StreamKind::Audio);
++    adapter.add_streams(id.clone(), vec![borrowed]);
++    adapter
++        .refuse
++        .store(true, std::sync::atomic::Ordering::Release);
++    assert_eq!(send(b"refused").await, 0);
++    assert!(fallback.try_recv().is_err());
++
++    let (entered, paused) = oneshot::channel();
++    let (_resume, released) = oneshot::channel();
++    let cancelled = adapter.plans.plan(&id, false, Some((entered, released)));
++    {
++        let first = send(b"cancel");
++        tokio::pin!(first);
++        tokio::select! {
++            result=timeout(LIMIT,paused)=>result.unwrap().unwrap(),
++            _=&mut first=>panic!("allocation should be suspended"),
++        }
++    }
++    assert!(cancelled.is_closed());
++
++    let (entered, paused) = oneshot::channel();
++    let (resume, released) = oneshot::channel();
++    let mut target = adapter.plans.plan(&id, false, Some((entered, released)));
++    let first = send(b"first");
++    tokio::pin!(first);
++    tokio::select! {
++        result=timeout(LIMIT,paused)=>result.unwrap().unwrap(),
++        _=&mut first=>panic!("allocation should be suspended"),
++    }
++    let second = send(b"second");
++    tokio::pin!(second);
++    std::future::poll_fn(|cx| {
++        assert!(std::future::Future::poll(second.as_mut(), cx).is_pending());
++        std::task::Poll::Ready(())
++    })
++    .await;
++    resume.send(()).unwrap();
++    assert_eq!(timeout(LIMIT, &mut first).await.unwrap(), 1);
++    assert_eq!(timeout(LIMIT, &mut second).await.unwrap(), 1);
++    assert_eq!(&target.try_recv().unwrap().payload[..], b"first");
++    assert_eq!(&target.try_recv().unwrap().payload[..], b"second");
++    assert!(fallback.try_recv().is_err());
++    core.drop_session_subscriptions(&sid);
++    assert!(target.is_closed() && !fallback.is_closed());
++}
