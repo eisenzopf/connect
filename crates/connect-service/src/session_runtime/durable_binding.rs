@@ -101,6 +101,7 @@ mod begin;
 use begin::Attempt;
 
 pub(crate) struct DurableBinding {
+    pub(crate) offers: super::offer_journal::Operations,
     durable: Arc<durable::Durable>,
     journal: Arc<dyn JournalWriter>,
     runtime: tokio::runtime::Handle,
@@ -115,6 +116,7 @@ impl DurableBinding {
         runtime: tokio::runtime::Handle,
     ) -> Self {
         Self {
+            offers: Default::default(),
             durable,
             journal,
             runtime,
@@ -201,17 +203,13 @@ impl DurableBinding {
         key: &OperationKey,
     ) -> Result<Option<durable::OperationRecord>, DurableError> {
         let (owner, operation) = (owner_key(key), key.operation.clone());
-        let found = self
-            .runtime
+        self.runtime
             .block_on(
                 self.durable
                     .read(move |r| r.operation(owner, operation.as_bytes())),
             )
             .map(|done| self.charge(done))
-            .map_err(error)?;
-        // Only replace records answer here; other commands' operations
-        // belong to their own owners.
-        Ok(found.filter(|record| record.command == durable::Command::ConnectionReplace))
+            .map_err(error)
     }
 }
 
@@ -220,6 +218,8 @@ mod admission;
 pub(crate) use admission::Reservation;
 #[path = "durable_journal.rs"]
 mod journal;
+#[path = "durable_lookup.rs"]
+mod lookup;
 #[path = "durable_mapping.rs"]
 mod mapping;
 pub(crate) use journal::closeout_entry;
@@ -230,6 +230,7 @@ pub(crate) use mapping::{digest_bytes, replacement_source};
 impl DurableSink for DurableBinding {
     fn stored(&self, key: &OperationKey) -> Result<Option<DurableRecord>, DurableError> {
         self.read_operation(key)?
+            .filter(|record| record.command == durable::Command::ConnectionReplace)
             .map(|record| record_of(&record, key, &self.record_id(record.op)))
             .transpose()
             .map_err(error)

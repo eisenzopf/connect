@@ -1,6 +1,7 @@
 //! Canonical recovery uses the same durable operation decisions as other facades.
 mod preparation;
 mod replacement;
+mod runtime;
 use crate::{Service, StoreInvocationAuthority};
 use connect_protocol::{
     transitions::{OperationAction, OperationRecord, ReconcileOutcome},
@@ -103,65 +104,11 @@ impl Service {
         claim: connect_store::PeerOperationClaim,
         authority: Option<StoreInvocationAuthority>,
     ) -> Result<OperationObservation> {
-        // The signed path already holds the exact resource fence. HTTP
-        // obtains the same grant here and retains it through serialization.
         if let Some(caller) = &caller {
-            use crate::canonical_transitions::CommandSource;
-            let grant = authority
-                .as_ref()
-                .map(|a| {
-                    a.guard::<std::sync::Arc<crate::peer_authority::Grant>>()
-                        .ok_or_else(Error::forbidden)
-                })
-                .transpose()?;
-            let peer = grant.map(|g| &g.proof);
-            let mut http_observation = None;
-            if peer.is_none() {
-                if let Some(runtime) = self.canonical_runtime.get() {
-                    let binding = caller.binding.as_ref().ok_or_else(Error::forbidden)?;
-                    if let Some((guard, observation)) = runtime
-                        .authorize_replacement_operation(binding, &claim)
-                        .await?
-                    {
-                        *http_guard = Some(guard);
-                        http_observation = Some(observation);
-                    }
-                }
-            }
-            let observation = match grant.and_then(|g| g.replacement.as_deref()) {
-                Some(CommandSource::Status(observation)) => Some(observation),
-                Some(_) => return Err(Error::forbidden()),
-                None => http_observation.as_ref(),
-            };
-            let permitted = peer
-                .and_then(|p| p.replacement_record())
-                .or_else(|| http_guard.as_ref().map(|guard| guard.replacement_record()));
-            if permitted.is_some() != observation.is_some() {
-                return Err(Error::forbidden());
-            }
-            if let (Some(id), Some(observation)) = (permitted, observation) {
-                let current = || {
-                    peer.is_none_or(|p| p.current())
-                        && http_guard.as_ref().is_none_or(|g| g.current())
-                };
-                if !current() {
-                    return Err(Error::forbidden());
-                }
-                let record = self.replace_operation(caller, &claim, id, observation)?;
-                if !current() {
-                    return Err(Error::forbidden());
-                }
-                if !matches!(claim.action, OperationAction::Get { .. }) {
-                    self.notify_changed();
-                }
-                let response = self.replacement_observation(
-                    record,
-                    observation,
-                    matches!(claim.action, OperationAction::Get { .. }),
-                )?;
-                if !current() {
-                    return Err(Error::forbidden());
-                }
+            if let Some(response) = self
+                .runtime_operation(caller, &claim, http_guard, authority.as_ref())
+                .await?
+            {
                 return Ok(response);
             }
         }
@@ -224,51 +171,6 @@ impl Service {
             self.notify_changed();
         }
         Ok(observation)
-    }
-}
-
-impl Service {
-    /// Both transports carry the exact observation their current grant
-    /// authorized. A live original may progress while the grant is acquired.
-    fn replace_operation(
-        &self,
-        caller: &crate::session_runtime::replace_submit::Caller,
-        claim: &connect_store::PeerOperationClaim,
-        permitted_record: &str,
-        observation: &crate::session_runtime::replace::observation::ReplacementObservation,
-    ) -> Result<OperationRecord> {
-        use crate::session_runtime::replace_submit as submit;
-        let (target, cancel) = match &claim.action {
-            OperationAction::Get { operation_id } => (operation_id, None),
-            OperationAction::Cancel {
-                operation_id,
-                target_operation_id,
-                ..
-            } => (target_operation_id, Some(operation_id)),
-            OperationAction::Reconcile { .. } => return Err(Error::forbidden()),
-        };
-        let replacer = self
-            .canonical_runtime
-            .get()
-            .and_then(|r| r.replacer.get())
-            .ok_or_else(Error::forbidden)?;
-        let key = caller.key(target)?;
-        let scope = &observation.scope;
-        caller.authorize_status(
-            claim,
-            &submit::Named {
-                conversation_id: Some(scope.conversation.clone()),
-                session_id: Some(scope.session.clone()),
-                connection_id: Some(scope.source.clone()),
-                expected_revision: None,
-            },
-        )?;
-        let record =
-            replacer.observed_record(observation, &key, permitted_record, cancel.is_some())?;
-        Ok(match cancel {
-            Some(cancel) => submit::cancel_reply(cancel, &record, chrono::Utc::now().timestamp()),
-            None => record,
-        })
     }
 }
 

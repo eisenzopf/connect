@@ -1,8 +1,27 @@
 //! Carry one exact original through classification, authorization and reply.
 use super::peer::{accepted, recovered};
 use super::*;
+use crate::session_runtime::{durable_binding::DurableBinding, offer_journal};
 use connect_protocol::{Error, Result};
 use connect_store::RuntimeReplacement;
+
+/// An operation ID is unique across commands for this durable principal.
+/// The variant selects the new grant to request, never permission itself.
+pub(crate) enum RuntimeObservation {
+    Replacement(ReplacementObservation),
+    Offer(offer_journal::Observation),
+}
+
+pub(crate) trait Lookup: DurableSink {
+    /// No live replacement. Check other owners before asking the journal.
+    fn lookup(&self, key: &OperationKey) -> Result<Option<RuntimeObservation>>;
+}
+
+impl<M: ReplaceMedia> Replacer<DurableBinding, M> {
+    pub(crate) fn offers(&self) -> &offer_journal::Operations {
+        &self.carriers.sink.offers
+    }
+}
 
 /// Classification is never permission. Keep this exact command observation
 /// beside the new grant until reply. A cold replay reads the durable record
@@ -23,14 +42,14 @@ enum ReplaySource {
     Stored(Box<DurableRecord>),
 }
 
-impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
+impl<S: Lookup, M: ReplaceMedia> Replacer<S, M> {
     /// One snapshot per request, always on a blocking lane. No durable
     /// read for a live original. A stored result travels with its scope
     /// through fresh authorization and is never reused across requests.
-    pub(crate) fn observe_operation(
+    pub(crate) fn classify_operation(
         &self,
         key: &OperationKey,
-    ) -> Result<Option<ReplacementObservation>> {
+    ) -> Result<Option<RuntimeObservation>> {
         let id = key.replacement_id().ok_or_else(Error::forbidden)?;
         {
             let live = self.carriers.lock();
@@ -48,31 +67,37 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                     Some(saved) => recovered(key, saved)?,
                     None => accepted(key, entry)?,
                 };
-                return Ok(Some(ReplacementObservation {
-                    scope,
-                    video: entry
-                        .replayed
-                        .as_ref()
-                        .or(entry.finished.as_ref())
-                        .map_or(entry.record.authority.as_ref(), |saved| {
-                            saved.authority.as_ref()
-                        })
-                        .and_then(|authority| authority.video.clone()),
-                    digest: entry.record.digest.clone(),
-                    source: ReplaySource::Live(entry.slot, id, entry.named.clone()),
-                }));
+                return Ok(Some(RuntimeObservation::Replacement(
+                    ReplacementObservation {
+                        scope,
+                        video: entry
+                            .replayed
+                            .as_ref()
+                            .or(entry.finished.as_ref())
+                            .map_or(entry.record.authority.as_ref(), |saved| {
+                                saved.authority.as_ref()
+                            })
+                            .and_then(|authority| authority.video.clone()),
+                        digest: entry.record.digest.clone(),
+                        source: ReplaySource::Live(entry.slot, id, entry.named.clone()),
+                    },
+                )));
             }
         }
-        let Some(record) = self.stored(key).map_err(|_| Error::storage())? else {
-            return Ok(None);
-        };
-        let scope = recovered(key, &record)?;
-        Ok(Some(ReplacementObservation {
-            scope,
-            video: record.authority.as_ref().and_then(|a| a.video.clone()),
-            digest: record.digest.clone(),
-            source: ReplaySource::Stored(Box::new(record)),
-        }))
+        self.carriers.sink.lookup(key)
+    }
+
+    pub(crate) fn observe_operation(
+        &self,
+        key: &OperationKey,
+    ) -> Result<Option<ReplacementObservation>> {
+        match self.classify_operation(key)? {
+            Some(RuntimeObservation::Replacement(original)) => Ok(Some(original)),
+            Some(RuntimeObservation::Offer(_)) => Err(
+                crate::session_runtime::replace_submit::refusal(ReplaceRefusal::Conflict),
+            ),
+            None => Ok(None),
+        }
     }
 
     /// Called on a blocking lane before resolving the source attachment. After
@@ -105,7 +130,9 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         }
         Ok(Some(observation))
     }
+}
 
+impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
     pub(crate) fn replay_record(
         &self,
         replay: &ReplacementObservation,
@@ -167,6 +194,15 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
 }
 
 impl ReplacementObservation {
+    pub(crate) fn stored(key: &OperationKey, record: DurableRecord) -> Result<Self> {
+        Ok(Self {
+            scope: recovered(key, &record)?,
+            video: record.authority.as_ref().and_then(|a| a.video.clone()),
+            digest: record.digest.clone(),
+            source: ReplaySource::Stored(Box::new(record)),
+        })
+    }
+
     fn check(&self, key: &OperationKey, permitted: &str) -> Result<()> {
         let scope = &self.scope;
         if scope.record != permitted

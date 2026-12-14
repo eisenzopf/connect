@@ -102,7 +102,10 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
     pub(crate) fn operation_resources(
         &self,
         key: &OperationKey,
-    ) -> Result<Option<RuntimeReplacement>> {
+    ) -> Result<Option<RuntimeReplacement>>
+    where
+        S: super::observation::Lookup,
+    {
         Ok(self
             .observe_operation(key)?
             .map(|observation| observation.scope))

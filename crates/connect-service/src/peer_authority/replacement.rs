@@ -3,7 +3,7 @@
 use super::*;
 use crate::canonical_runtime::Runtime;
 use crate::canonical_transitions::{controller, CommandSource};
-use crate::session_runtime::replace::observation::ReplacementObservation;
+use crate::session_runtime::replace::observation::RuntimeObservation;
 use crate::session_runtime::{
     replace_submit::{Caller, Named},
     replace_wiring::ServiceReplacer,
@@ -16,32 +16,44 @@ fn status(
     replacer: &ServiceReplacer,
     binding: &StoreCredentialBinding,
     claim: &PeerOperationClaim,
-) -> Result<Option<ReplacementObservation>> {
+) -> Result<Option<RuntimeObservation>> {
     let operation = match &claim.action {
         OperationAction::Get { operation_id } => operation_id,
         OperationAction::Cancel {
             target_operation_id,
             ..
         } => target_operation_id,
-        OperationAction::Reconcile { .. } => return Ok(None),
+        OperationAction::Reconcile {
+            target_operation_id,
+            ..
+        } => target_operation_id,
     };
     let caller = Caller::of(binding.credential_id(), binding);
     if caller.keys.is_none() {
         return Ok(None);
     }
-    let Some(observation) = replacer.observe_operation(&caller.key(operation)?)? else {
+    let Some(observation) = replacer.classify_operation(&caller.key(operation)?)? else {
         return Ok(None);
     };
-    let resources = &observation.scope;
-    caller.authorize_status(
-        claim,
-        &Named {
-            conversation_id: Some(resources.conversation.clone()),
-            session_id: Some(resources.session.clone()),
-            connection_id: Some(resources.source.clone()),
-            expected_revision: None,
-        },
-    )?;
+    // Neither runtime command supports manual reconciliation. In particular
+    // a colliding legacy name cannot grant access to this runtime original.
+    match &observation {
+        RuntimeObservation::Offer(offer) => {
+            offer.scope.operation(claim)?;
+        }
+        RuntimeObservation::Replacement(original) => {
+            let resources = &original.scope;
+            caller.authorize_status(
+                claim,
+                &Named {
+                    conversation_id: Some(resources.conversation.clone()),
+                    session_id: Some(resources.session.clone()),
+                    connection_id: Some(resources.source.clone()),
+                    expected_revision: None,
+                },
+            )?;
+        }
+    }
     Ok(Some(observation))
 }
 
@@ -63,11 +75,16 @@ pub(super) fn admit(
         StoreCredentialBinding::from_metadata(&meta, credential)
     };
     let source = match (&request.command, replacer) {
-        (PeerCommand::Operation(claim), Some(replacer))
-            if !matches!(claim.action, OperationAction::Reconcile { .. }) =>
-        {
+        (PeerCommand::Operation(claim), Some(replacer)) => {
             if let Some(observation) = status(replacer, &binding()?, claim)? {
-                let proof = store.admit_runtime_peer(request, wait, &observation.scope)?;
+                let proof = match &observation {
+                    RuntimeObservation::Offer(offer) => {
+                        store.admit_runtime_offer_peer(request, wait, &offer.scope)
+                    }
+                    RuntimeObservation::Replacement(original) => {
+                        store.admit_runtime_peer(request, wait, &original.scope)
+                    }
+                }?;
                 return Ok((proof, Some(Box::new(CommandSource::Status(observation)))));
             }
             None
@@ -105,7 +122,7 @@ pub(super) fn admit(
             Some(
                 replacer
                     .ok_or_else(Error::forbidden)?
-                    .signed_target_resources(record,intent)?,
+                    .signed_target_resources(record, intent)?,
             )
         }
         _ => None,
@@ -120,11 +137,11 @@ pub(super) fn admit(
 impl crate::canonical_runtime::Runtime {
     /// The HTTP dispatcher holds the returned guard through the operation,
     /// matches its record ID before acting and checks freshness before reply.
-    pub(crate) async fn authorize_replacement_operation(
+    pub(crate) async fn authorize_runtime_operation(
         &self,
         binding: &StoreCredentialBinding,
         claim: &PeerOperationClaim,
-    ) -> Result<Option<(RuntimeOperationGuard, ReplacementObservation)>> {
+    ) -> Result<Option<(RuntimeOperationGuard, RuntimeObservation)>> {
         let Some(replacer) = self.replacer.get().cloned() else {
             return Ok(None);
         };
@@ -142,15 +159,24 @@ impl crate::canonical_runtime::Runtime {
                 .expires_at
                 .ok_or_else(Error::forbidden)?
                 .timestamp();
-            store
-                .admit_runtime_operation(
-                    binding.credential_id(),
+            let credential = binding.credential_id();
+            let guard = match &original {
+                RuntimeObservation::Offer(offer) => store.admit_runtime_offer_operation(
+                    credential,
                     until,
                     &claim,
-                    &original.scope,
+                    &offer.scope,
                     &wait,
-                )
-                .map(|guard| Some((guard, original)))
+                ),
+                RuntimeObservation::Replacement(replacement) => store.admit_runtime_operation(
+                    credential,
+                    until,
+                    &claim,
+                    &replacement.scope,
+                    &wait,
+                ),
+            }?;
+            Ok(Some((guard, original)))
         })
         .await
         .map_err(|_| Error::storage())?
