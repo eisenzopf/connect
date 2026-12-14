@@ -254,7 +254,8 @@ impl Runtime {
         // Upgrade the original cut's selected grants to the established route.
         // Public completion follows enrollment of the enduring packet epochs.
         if !confirmed || !started.policy.physical_current() {
-            self.retire_telephone_connection(&origin, leg).await;
+            self.retire_telephone_connection(&origin, leg, &started.policy)
+                .await;
             return Err(Error::new(
                 "reconciliation-required",
                 "Known telephone movement lost target authority",
@@ -263,7 +264,8 @@ impl Runtime {
         if started.policy.establish(origin.clone(), owner).is_err()
             || leg.writer.established.set(origin.clone()).is_err()
         {
-            self.retire_telephone_connection(&origin, leg).await;
+            self.retire_telephone_connection(&origin, leg, &started.policy)
+                .await;
             return Err(Error::forbidden());
         }
         let session = SessionId::from_string(origin.snapshot().session_id.clone());
@@ -309,7 +311,8 @@ impl Runtime {
                     }
                 }
                 Err(error) => {
-                    self.retire_telephone_connection(&origin, leg).await;
+                    self.retire_telephone_connection(&origin, leg, &started.policy)
+                        .await;
                     return Err(error);
                 }
             }
@@ -444,12 +447,14 @@ impl Runtime {
             }
         }
         drop(received);
-        self.retire_telephone_connection(&origin, leg).await;
+        self.retire_telephone_connection(&origin, leg, &started.policy)
+            .await;
     }
     async fn retire_telephone_connection(
         &self,
         origin: &Arc<TelephoneMediaOrigin>,
         leg: &allocation::Allocated,
+        policy: &Arc<media::Policy>,
     ) {
         let id = ConnectionId::from_string(origin.snapshot().runtime_connection_id.clone());
         let Ok((adapter, _)) = self.telephone_route(&leg.route.policy.route_reference) else {
@@ -480,7 +485,7 @@ impl Runtime {
             }
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         }
-        self.media.remove_telephone_target(&id);
+        self.media.remove_telephone_target(&id, policy);
     }
 }
 struct Absent {

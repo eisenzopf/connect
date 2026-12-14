@@ -232,8 +232,9 @@ impl Policy {
             let entries = self
                 .telephone_targets
                 .lock()
-                .map_err(|_| connect_protocol::Error::storage())?;
-            for p in entries.values().filter_map(Weak::upgrade) {
+                .map_err(|_| connect_protocol::Error::storage())?
+                .session(&facts.session);
+            for p in entries.owners() {
                 if let Some(origin) = p.established_origin().filter(|o| {
                     let s = o.snapshot();
                     s.conversation_id == facts.conversation

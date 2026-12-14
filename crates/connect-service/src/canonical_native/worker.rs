@@ -60,6 +60,7 @@ impl Runtime {
         let mut lease = None;
         let mut stage = "source";
         let invocation_stop = a.invocation_cancellation();
+        let session = a.envelope().scope(Scope::Session).map(str::to_owned);
         // The controller may cancel just this invocation. Never propagate
         // that decision into a sibling worker with the same connection ID.
         let operation_stop = cancellation.as_ref().unwrap_or(&self.stop).child_token();
@@ -196,8 +197,11 @@ impl Runtime {
                     original.before_detach(&self.stop).await;
                     self.check_custodian_stop_deadline(&mut cleanup_cutoff)?;
                 }
-                if let Attempt::Private(private) = &lease {
-                    if let Some(projection) = self.media.pending_telephone_projection_for(private) {
+                if let (Attempt::Private(private), Some(session)) = (&lease, session.as_deref()) {
+                    if let Some(projection) = self
+                        .media
+                        .pending_telephone_projection_for(session, private)
+                    {
                         retirement::await_projection_or_stop(&projection, &self.stop).await;
                         self.check_custodian_stop_deadline(&mut cleanup_cutoff)?;
                     }

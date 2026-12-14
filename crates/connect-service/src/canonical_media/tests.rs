@@ -704,7 +704,7 @@ fn telephone_selected_lookup_uses_published_exact_key_under_writer_and_refuses_p
         .telephone_targets
         .lock()
         .unwrap()
-        .insert(selected.clone(), Weak::new());
+        .insert_expired(selected.clone());
     {
         let _writer = policy.telephone_targets.lock().unwrap();
         // Same accessor used by the actual replacement-source owner branch.

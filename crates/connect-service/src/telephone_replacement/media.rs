@@ -31,6 +31,7 @@ pub(crate) struct Started {
 }
 pub(crate) struct Policy {
     pub(crate) dtmf_registration: String,
+    pub(crate) registry: OnceLock<crate::canonical_media::TelephoneRegistration>,
     pub(super) runtime: crate::back_reference::BackRef<Runtime>,
     pub(super) root: crate::back_reference::BackRef<PreparedReplacement>,
     pub(super) leg: crate::back_reference::BackRef<allocation::Allocated>,
@@ -558,6 +559,7 @@ impl Runtime {
         }
         let policy = Arc::new(Policy {
             dtmf_registration: format!("dtmfsip_{}", uuid::Uuid::new_v4().simple()),
+            registry: OnceLock::new(),
             runtime: Arc::downgrade(self).into(),
             root: Arc::downgrade(root).into(),
             leg: Arc::downgrade(leg).into(),
@@ -575,7 +577,7 @@ impl Runtime {
             resources: OnceLock::new(),
         });
         self.media
-            .register_telephone_target(&policy)
+            .register_telephone_target(&policy, &read.source().context().session_id)
             .map_err(|_| Error::forbidden())?;
         let original_until = read.expires_at();
         drop(read);

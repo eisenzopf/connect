@@ -161,12 +161,13 @@ impl Policy {
         &self,
         target: &Connection,
     ) -> connect_protocol::Result<Vec<Arc<crate::initial_telephone::policy::Leg>>> {
-        Ok(self
+        let session = self
             .initial_targets
             .lock()
             .map_err(|_| connect_protocol::Error::storage())?
-            .values()
-            .filter_map(Weak::upgrade)
+            .session(target.origin.session_id());
+        Ok(session
+            .owners()
             .filter(|leg| {
                 leg.origin().is_ok_and(|o| {
                     o.source().conversation_id == target.origin.conversation_id()
@@ -181,12 +182,13 @@ impl Policy {
         &self,
         target: &Connection,
     ) -> connect_protocol::Result<Vec<Arc<crate::telephone_replacement::media::Policy>>> {
-        Ok(self
+        let session = self
             .telephone_targets
             .lock()
             .map_err(|_| connect_protocol::Error::storage())?
-            .values()
-            .filter_map(Weak::upgrade)
+            .session(target.origin.session_id());
+        Ok(session
+            .owners()
             .filter(|p| {
                 p.established_origin().is_some_and(|o| {
                     let s = o.snapshot();

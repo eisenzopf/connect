@@ -420,6 +420,7 @@ impl Runner {
         let leg = Arc::new_cyclic(|weak| policy::Leg {
             _packet_observers: packet_observers,
             self_ref: weak.clone(),
+            registry: OnceLock::new(),
             runtime: Arc::downgrade(&runtime).into(),
             signal: signal.clone(),
             target,
@@ -469,7 +470,7 @@ impl Runner {
             store.settle_initial_telephone_cleanup(&signal, &absent)
         })
         .await;
-        runtime.media.remove_initial_telephone(&leg.connection());
+        runtime.media.remove_initial_telephone(&leg);
         if cleanup.is_err() && !observer.confirmed_local_absence() {
             return Err(Error::new(
                 "reconciliation-required",

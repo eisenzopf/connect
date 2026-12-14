@@ -227,13 +227,7 @@ impl Policy {
         &self,
         id: &rvoip_core::ids::ConnectionId,
     ) -> ControlResult<Option<SipAudienceLeg>> {
-        if let Some(leg) = self
-            .initial_targets
-            .lock()
-            .map_err(denied)?
-            .get(id)
-            .and_then(std::sync::Weak::upgrade)
-        {
+        if let Some(leg) = self.initial_target(id)? {
             return Ok(Some(SipAudienceLeg::Initial(leg)));
         }
         Ok(self
@@ -324,23 +318,26 @@ impl Policy {
         &self,
         session: &str,
     ) -> ControlResult<Vec<connect_store::SipAudienceOrigin>> {
-        let mut origins = self
+        let initial = self
             .initial_targets
             .lock()
             .map_err(denied)?
-            .values()
-            .filter_map(std::sync::Weak::upgrade)
+            .session(session);
+        let mut origins = initial
+            .owners()
             .filter(|leg| !leg.cancel.is_cancelled())
             .filter_map(|leg| leg.media.get().cloned())
             .filter(|source| source.source().session_id == session)
             .map(connect_store::SipAudienceOrigin::Initial)
             .collect::<Vec<_>>();
+        let established = self
+            .telephone_targets
+            .lock()
+            .map_err(denied)?
+            .session(session);
         origins.extend(
-            self.telephone_targets
-                .lock()
-                .map_err(denied)?
-                .values()
-                .filter_map(std::sync::Weak::upgrade)
+            established
+                .owners()
                 .filter_map(|leg| leg.established_origin())
                 .filter(|source| source.snapshot().session_id == session)
                 .map(connect_store::SipAudienceOrigin::Established),

@@ -5,6 +5,9 @@ pub(crate) mod credential_refresh;
 pub(crate) mod data;
 pub(crate) mod data_writes;
 mod directory;
+mod telephone;
+mod telephone_directory;
+pub(crate) use telephone_directory::Registration as TelephoneRegistration;
 mod established_native;
 pub(crate) use established_native::NativeQuicCut;
 pub(crate) mod handoff;
@@ -145,9 +148,8 @@ pub(crate) struct Policy {
             crate::back_reference::BackRef<crate::canonical_replacement::TargetPolicy>,
         >,
     >,
-    telephone_targets:
-        Published<BTreeMap<ConnectionId, Weak<crate::telephone_replacement::media::Policy>>>,
-    initial_targets: Published<BTreeMap<ConnectionId, Weak<crate::initial_telephone::policy::Leg>>>,
+    telephone_targets: telephone_directory::Registry<crate::telephone_replacement::media::Policy>,
+    initial_targets: telephone_directory::Registry<crate::initial_telephone::policy::Leg>,
     capacity: usize,
     /// Wakes what would otherwise read current state on a timer.
     commits: crate::store_commits::StoreCommits,
@@ -788,134 +790,6 @@ impl Policy {
         hold();
         Ok(())
     }
-    pub(crate) fn register_initial_telephone(
-        &self,
-        leg: &Arc<crate::initial_telephone::policy::Leg>,
-    ) -> ControlResult<()> {
-        if !std::ptr::eq(self, Arc::as_ptr(&leg.runtime()?.media))
-            || self
-                .entries
-                .try_lock()
-                .map_err(denied)?
-                .contains_key(&leg.connection())
-            || self.telephone_target(&leg.connection())?.is_some()
-            || self.replacement_target(&leg.connection())?.is_some()
-        {
-            return Err(StreamControlError::Authority);
-        }
-        let mut targets = self.initial_targets.try_lock().map_err(denied)?;
-        targets.retain(|_, t| t.strong_count() > 0);
-        if targets.len() >= self.capacity || targets.contains_key(&leg.connection()) {
-            return Err(StreamControlError::Authority);
-        }
-        targets.insert(leg.connection(), Arc::downgrade(leg));
-        Ok(())
-    }
-    pub(crate) fn remove_initial_telephone(&self, id: &ConnectionId) {
-        if let Ok(mut targets) = self.initial_targets.lock() {
-            targets.remove(id);
-        }
-        self.remove_private_rtp_member(id);
-    }
-    pub(crate) fn initial_dtmf_targets(
-        &self,
-        source: &connect_store::NativeMediaOrigin,
-    ) -> ControlResult<Vec<Arc<crate::initial_telephone::policy::Leg>>> {
-        let mut targets = self.initial_targets.try_lock().map_err(denied)?;
-        targets.retain(|_, target| target.strong_count() > 0);
-        Ok(targets
-            .values()
-            .filter_map(Weak::upgrade)
-            .filter(|leg| {
-                let s = leg.signal.origin().source();
-                leg.dtmf_registration.get().is_some()
-                    && !leg.cancel.is_cancelled()
-                    && s.conversation_id == source.conversation_id()
-                    && s.session_id == source.session_id()
-                    && s.target.participant_id != source.participant_id()
-            })
-            .collect())
-    }
-    pub(crate) fn established_dtmf_targets(
-        &self,
-        source: &connect_store::NativeMediaOrigin,
-    ) -> ControlResult<Vec<Arc<crate::telephone_replacement::media::Policy>>> {
-        let mut targets = self.telephone_targets.try_lock().map_err(denied)?;
-        targets.retain(|_, target| target.strong_count() > 0);
-        Ok(targets
-            .values()
-            .filter_map(Weak::upgrade)
-            .filter(|policy| {
-                policy.established_signal_current()
-                    && policy.established_origin().is_some_and(|origin| {
-                        let s = origin.snapshot();
-                        s.conversation_id == source.conversation_id()
-                            && s.session_id == source.session_id()
-                            && s.participant_id != source.participant_id()
-                    })
-            })
-            .collect())
-    }
-    pub(super) fn initial_target(
-        &self,
-        id: &ConnectionId,
-    ) -> ControlResult<Option<Arc<crate::initial_telephone::policy::Leg>>> {
-        Ok(self
-            .initial_targets
-            .snapshot()
-            .map_err(denied)?
-            .get(id)
-            .and_then(Weak::upgrade))
-    }
-    pub(crate) fn pending_telephone_projection_for(
-        &self,
-        original: &connect_store::NativeOfferLease,
-    ) -> Option<tokio_util::sync::CancellationToken> {
-        self.telephone_targets
-            .snapshot()
-            .ok()?
-            .values()
-            .filter_map(Weak::upgrade)
-            .find_map(|target| target.incumbent_projection_for(original))
-    }
-    pub(crate) fn remove_telephone_target(&self, id: &ConnectionId) {
-        if let Ok(mut targets) = self.telephone_targets.lock() {
-            targets.remove(id);
-        }
-        self.remove_private_rtp_member(id);
-    }
-    pub(crate) fn register_telephone_target(
-        &self,
-        target: &Arc<crate::telephone_replacement::media::Policy>,
-    ) -> ControlResult<()> {
-        if !std::ptr::eq(self, Arc::as_ptr(&target.base()?)) {
-            return Err(StreamControlError::Authority);
-        }
-        let id = target.connection()?;
-        if self.entries.try_lock().map_err(denied)?.contains_key(&id)
-            || self.replacement_target(&id)?.is_some()
-        {
-            return Err(StreamControlError::Authority);
-        }
-        let mut targets = self.telephone_targets.try_lock().map_err(denied)?;
-        targets.retain(|_, t| t.strong_count() > 0);
-        if targets.len() >= self.capacity || targets.contains_key(&id) {
-            return Err(StreamControlError::Authority);
-        }
-        targets.insert(id, Arc::downgrade(target));
-        Ok(())
-    }
-    fn telephone_target(
-        &self,
-        id: &ConnectionId,
-    ) -> ControlResult<Option<Arc<crate::telephone_replacement::media::Policy>>> {
-        Ok(self
-            .telephone_targets
-            .snapshot()
-            .map_err(denied)?
-            .get(id)
-            .and_then(Weak::upgrade))
-    }
     pub(crate) fn register_replacement_target(
         &self,
         target: &Arc<crate::canonical_replacement::TargetPolicy>,
@@ -969,8 +843,8 @@ impl Policy {
             private_rtp: established_native::private_rtp::Groups::new(capacity),
             staged_targets: Default::default(),
             replacement_targets: Published::new(BTreeMap::new()),
-            telephone_targets: Published::new(BTreeMap::new()),
-            initial_targets: Published::new(BTreeMap::new()),
+            telephone_targets: telephone_directory::new(),
+            initial_targets: telephone_directory::new(),
             capacity,
             commits: Default::default(),
             session_owner: std::sync::OnceLock::new(),
@@ -1190,18 +1064,16 @@ impl Policy {
                 entries.values().filter(|p| p.strong_count() > 0).count(),
             )
         });
-        let telephone = self.telephone_targets.try_lock().ok().map(|entries| {
-            (
-                entries.len(),
-                entries.values().filter(|p| p.strong_count() > 0).count(),
-            )
-        });
-        let initial = self.initial_targets.try_lock().ok().map(|entries| {
-            (
-                entries.len(),
-                entries.values().filter(|p| p.strong_count() > 0).count(),
-            )
-        });
+        let telephone = self
+            .telephone_targets
+            .try_lock()
+            .ok()
+            .map(|entries| entries.counts());
+        let initial = self
+            .initial_targets
+            .try_lock()
+            .ok()
+            .map(|entries| entries.counts());
         serde_json::json!({"connection_strong_entries": entries,
             "replacement_weak_entries_and_with_strong_owner": replacement,
             "telephone_weak_entries_and_with_strong_owner": telephone,
