@@ -169,6 +169,11 @@ def sdk_scope(key, direct):
     return None,''
 
 
+@lru_cache(None)
+def contract_paths():
+    return frozenset(subprocess.check_output(['git','ls-files','contracts'],cwd=ROOT,text=True).splitlines())
+
+
 def graph():
     audit=read(DOC/'connect-runtime-contract-audit.json')
     routes=read(DOC/'connect-sdk-routes.json')
@@ -192,7 +197,7 @@ def graph():
     for key,row in methods.items():
         by_flow[wires[row['canonical_type']]['flow']].append(key)
     inventory={r['path']:r for r in previous['artifacts']}
-    files=subprocess.check_output(['git','ls-files','contracts'],cwd=ROOT,text=True).splitlines()
+    files=sorted(contract_paths())
     require(set(files)==inventory.keys(),'Review new or retired contract files')
     rows={}
     pinned=set(files)
@@ -259,8 +264,10 @@ def graph():
         ('Explicit Python HTTP',['sdk/python/connect_sdk/sdk_http.py:103'])]:
         add('Adapter/'+label,'SDK transport',label,refs[0],[],['transport'],'Boundary',
             'Check transport-specific support before using the signed native path as evidence.',refs)
+    expectations=read(EXPECTATIONS)['actions']
     for action in audit['actions']:
         name=action['object']+'.'+action['action']
+        require(action['wire']==expectations[name]['wire'], 'Review model wire set '+name)
         add('Action/'+name,'Action',name,'docs/developer/connect-voip3-uctp-design.html#verbs',action['methods'],
             action['flows'],'Scope',action['scope'],action['refs'])
     for key,title,groups,ids,owner,cost,*_ in mapping['tx']:
@@ -814,7 +821,7 @@ def transaction_data(review, audit, rows, mapping):
 def review_csv(review, rows):
     out = io.StringIO(newline='')
     writer = csv.writer(out, lineterminator='\n')
-    columns = 'type flow method id sites stage title disposition proposal potential_saving guard evidence model contract yaml current_owner current_sql target_owner target_budget gaps cost_area comparison_case source_estimate target_comparison supports'.split()
+    columns = 'type flow method id sites stage title disposition proposal potential_saving guard evidence model contract yaml current_owner current_sql target_owner target_budget gaps cost_area comparison_case source_estimate target_comparison supports journal_branches'.split()
     writer.writerow(columns)
 
     def emit(kind, flow, **fields):
@@ -832,7 +839,9 @@ def review_csv(review, rows):
              evidence=a['refs']+a['contracts']+g['refs'], model=a['model'], contract=a['contract'],
              yaml=a['yaml'], current_owner=g['runtime'], current_sql=g['writes'], target_owner=g['target'],
              target_budget=g['budget'], gaps=g['gaps'], cost_area=g['impact'], comparison_case=g['case'],
-             source_estimate=g['baseline'], target_comparison=g['comparison'], supports=g.get('supports',[]))
+             source_estimate=g['baseline'], target_comparison=g['comparison'], supports=g.get('supports',[]),
+             journal_branches=[f"{v['id']} ({v['scope']}) {v['count']} appends / {v['writes']} INSERTs"
+                               for v in review['journal'][key]['variants']])
         for method in tx['methods']:
             item = review['methods'][method]
             for n, site in enumerate(item['sites'],1):
@@ -850,6 +859,261 @@ def review_csv(review, rows):
     return out.getvalue()
 
 
+JOURNAL = DOC / 'connect-journal-checkpoints.json'
+TABLES = ['durable_journal_facts', 'durable_journal_deliveries']
+# These are descriptions of durable evidence, never a dispatch policy.
+PHASES = {'local':'Immediate', 'accept':'Admission', 'dispatch':'Admission + BatchAttempt',
+          'issue':'Attempt', 'observe':'Observation', 'settle':'Settlement (open)',
+          'complete':'Settlement (terminal)', 'final':'Final', 'unknown':'Unknown',
+          'repair':'New recovery evidence'}
+SCOPES = {'command':'Command', 'event':'Separate event', 'child':'Child operation',
+          'segment':'Partial route', 'profile':'Unbatched example'}
+
+
+def journal_costs(source, audit, paths):
+    """Derive SQL counts for named branches. Never accept editable totals or custom SQL."""
+    require(source['format']=='connect/journal-checkpoints/1' and source['product']==audit['product'],
+            'Checkpoint source version')
+    require(source['tables']==TABLES and source['max_writes_per_append']==2, 'Journal-only write budget')
+    flows=source['flows']
+    require(list(flows)==list(audit['transactions']), 'Review every transaction in order')
+    paths.add(str(JOURNAL.relative_to(ROOT)))
+    def evidence(refs):
+        require(refs, 'Missing checkpoint sources')
+        for ref in refs:
+            require(location(ref), 'Missing checkpoint line '+ref)
+            paths.add(ref.partition(':')[0])
+    evidence(source['refs'])
+    result={}
+    for key, group in flows.items():
+        evidence(group['refs'])
+        require(group['live'] and set(group['related'])<=flows.keys()-{key}, 'Check owner or children '+key)
+        variants={}
+        for branch in group['variants']:
+            code=branch['id']
+            name=key+'/'+code
+            require(re.fullmatch('[a-z-]+',code) and code not in variants, 'Duplicate branch '+name)
+            require(set(branch)=={'id','branch','scope','why','checkpoints'} and branch['branch'] and
+                    branch['scope'] in SCOPES and branch['why'], 'Incomplete branch '+name)
+            points=[]
+            for point in branch['checkpoints']:
+                require(set(point)=={'phase','addressed','fact'} and point['fact'].strip() and
+                        point['phase'] in PHASES and type(point['addressed']) is bool, 'Invalid batch '+name)
+                writes=1+int(point['addressed'])
+                points.append({**point,'label':PHASES[point['phase']], 'writes':writes})
+            sequence=' '.join(p['phase'] for p in points)
+            # The examples use a single chain of attempts. A partial route can start on an existing original.
+            valid={'','local','repair','accept final','dispatch complete','dispatch observe complete',
+                   'dispatch unknown complete','dispatch settle issue complete','accept issue observe complete'}
+            if sequence.startswith('issue '):
+                require(branch['scope']=='segment', 'Missing original '+name)
+                valid.update({'issue complete','issue settle final','issue settle issue settle'})
+            require(sequence in valid or re.fullmatch(r'accept (issue settle )*(issue complete|issue settle final)',sequence),
+                    'Inconsistent journal evidence '+name)
+            require((key not in {'read','history','transport','notice'} or not points), 'Write on read-only path '+name)
+            variants[code]={**branch,'checkpoints':points,'id':name,'scope':SCOPES[branch['scope']],
+                            'count':len(points),'writes':sum(p['writes'] for p in points)}
+        require(variants and next(iter(variants.values()))['scope']=='Command', 'Missing main case '+key)
+        counts=[v['count'] for v in variants.values()]
+        category=('No append' if not max(counts) else 'One at most' if max(counts)==1 else
+                  'Multiple' if min(counts)>1 else 'Depends on branch')
+        result[key]={**group,'category':category,'variants':list(variants.values())}
+    # Critical counterexamples to over-batching or reintroducing per-phase writes.
+    checks={'offer/signed':[2,2], 'offer/queued':[2,1,2], 'replace/reserved':[1,1,2],
+            'replace/ready':[1,2], 'repair/restart':[1,1,2], 'end/teardown':[1,2],
+            'external/unknown':[1,1,2], 'external/private-result':[1,1], 'history/page':[]}
+    found={v['id']:[p['writes'] for p in v['checkpoints']] for g in result.values() for v in g['variants']}
+    require(len(found)==65 and all(found.get(k)==v for k,v in checks.items()), 'Checkpoint scenarios changed')
+    return result
+
+
+def journal_controls(source,audit):
+    def case(data,key):
+        return data['flows'][key]['variants'][0]['checkpoints']
+    for mutate in [lambda x:x['flows'].pop('admin'),
+                   lambda x:x['tables'].append('durable_operations'),
+                   lambda x:x.update(max_writes_per_append=3),
+                   lambda x:case(x,'invite')[0].update(extra_sql='UPDATE'),
+                   lambda x:case(x,'read').extend(case(x,'invite')),
+                   lambda x:case(x,'control').pop(0),
+                   lambda x:case(x,'offer')[0].update(addressed=False),
+                   lambda x:x['flows']['repair']['variants'][1]['checkpoints'].pop(1)]:
+        altered=json.loads(json.dumps(source))
+        mutate(altered)
+        try:
+            journal_costs(altered,audit,set())
+        except ValueError:
+            continue
+        raise ValueError('Invalid checkpoint map accepted')
+    print('Eight checkpoint controls caught scope, table, ceiling, extra SQL, read, attempt, delivery and custody errors.')
+
+
+def journal_csv(review,rows):
+    out=io.StringIO(newline='')
+    writer=csv.writer(out,lineterminator='\n')
+    writer.writerow(['transaction','branch_id','scope','branch','checkpoint','phase','evidence_to_commit',
+                     'fact_inserts','delivery_inserts','writes_here','branch_appends','branch_writes',
+                     'why','rust_state','related_flows','transaction_sdk_methods','authority','open_items'])
+    for key, g in review['journal'].items():
+        tx=rows['TX/'+key]
+        for branch in g['variants']:
+            for n,point in enumerate(branch['checkpoints'] or [None],1):
+                values=[tx['title'],branch['id'],branch['scope'],branch['branch'],n if point else 0,
+                        point['label'] if point else 'No append',point['fact'] if point else '',
+                        int(bool(point)),int(bool(point and point['addressed'])),point['writes'] if point else 0,
+                        branch['count'],branch['writes'],branch['why'],g['live'],' | '.join(g['related']),
+                        ' | '.join(tx['methods']),' | '.join(g['refs']),' | '.join(review['groups'][key]['gaps'])]
+                writer.writerow(["'"+v if isinstance(v,str) and v.startswith(('=','+','-','@')) else v for v in values])
+    return out.getvalue()
+
+
+
+EXPECTATIONS = DOC / 'connect-action-expectations.json'
+
+
+def fingerprint(data):
+    return hashlib.sha256(json.dumps(data,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+
+
+def verify_actions(expected, rows, mapping, journal, paths):
+    """Review inputs are independent of --write. Stable associations alone cannot prove runtime behavior."""
+    plan_path='docs/developer/connect-journal-validation-plan.md'
+    paths.add(plan_path)
+    plan=(ROOT/plan_path).read_text()
+    sections=re.split(r'^## [1-6]\. (\w+)\b',plan,flags=re.M)
+    require(tuple(sections[1::2])==LAYERS, 'Plan must follow the authority order')
+    assigned=[(code,layer) for layer,body in zip(sections[1::2],sections[2::2])
+              for code in re.findall(r'ALIGN-\d+',body)]
+    require(Counter(assigned)==Counter((r['id'],r['first']) for r in rows.values() if r['kind']=='Gap'),
+            'Assign each gap to its first review layer exactly once')
+    for ref,anchor in re.findall(r'\]\(([^)#]+)(?:#([^)]*))?\)',plan):
+        require((DOC/ref).is_file(),'Missing plan link '+ref)
+        resolved=(DOC/ref).resolve().relative_to(ROOT).as_posix()
+        if re.fullmatch(r'L\d+',anchor):
+            location(resolved+':'+anchor[1:])
+        elif anchor:
+            page=ROOT/'scripts/contract-master-template.html' if ref=='connect-contract-master.html' else DOC/ref
+            require(f'id="{anchor}"' in page.read_text(),'Missing plan anchor '+ref+'#'+anchor)
+        if resolved.startswith('contracts/'):
+            require(resolved in expected['sources'], 'Unreviewed plan source '+ref)
+    design='docs/developer/connect-voip3-uctp-design.html'
+    require(digest(design)==expected['model_sha256'],'Review changed VoIP 3 design and action promises')
+    model=(ROOT/design).read_text().split('id="verbs"',1)[1].split('</table>',1)[0]
+    names=[obj+'.'+verb for obj,verbs in re.findall(r'<tr><td>(\w+): ([^<]+)</td>',model)
+           for verb in verbs.replace(' (slides)','').split(', ')]
+    actions=expected['actions']
+    require(names==list(actions) and len(names)==21 and fingerprint(model)==expected['model_table_sha256'],
+            'Review the VoIP 3 action vocabulary and scope')
+    paths.update([design,str(EXPECTATIONS.relative_to(ROOT))])
+    sdk=read(FROZEN)
+    require(sdk['revision']==expected['sdk_revision'], 'Review frozen SDK revision')
+    require(expected['sources'].keys()==contract_paths(),'Check complete contract inventory')
+    for path,signature in expected['sources'].items():
+        require(path.startswith('contracts/') and digest(path)==signature, 'Review changed contract '+path)
+        paths.add(path)
+    chart=read('orchestration/connect.yaml')
+    require(chart['model_version']==3 and fingerprint(chart)==expected['yaml_sha256'],
+            'Review v3 inputs, guards, ordering, effect and transition changes')
+    require(fingerprint(journal)==expected['journal_sha256'], 'Review changed checkpoint plan')
+    public=set()
+    direct=set()
+    for name, intent in actions.items():
+        row=rows['Action/'+name]
+        require(intent['must'] and intent['reject'] and intent['boundary'] and intent['contract'],name)
+        require(all(intent[k]==row[k] for k in ['methods','flows']), 'Check action route '+name)
+        require(intent['wire'] and all('UCTP/'+v in rows for v in intent['wire']), 'Unknown wire '+name)
+        for ref in intent['contract']:
+            require(ref.partition(':')[0] in expected['sources'] and location(ref),ref)
+        require(bool(intent['rules'])==(name not in ('Conversation.continue','Conversation.resume','Stream.flow')),
+                'Check composition and observation scope '+name)
+        require(all(i in rows and rows[i]['kind']=='YAML v3' for i in intent['rules']),name)
+        associated={flow for rule in intent['rules'] for flow in rows[rule]['flows']}-set(intent['flows'])
+        require(associated==set(expected['related_rule_flows'].get(name,[])), 'Wrong rule owner '+name)
+        public.update(row['methods'])
+        direct.update(row['flows'])
+    require(set(journal['flows'])-direct==set(expected['supporting_flows']), 'Unclassified supporting flow')
+    methods=expected['methods']
+    require(set(methods)-public==set(expected['shared_methods']) and public<=methods.keys() and
+            methods.keys()=={m['id'] for m in sdk['methods']},'Unclassified or missing SDK method')
+    for method in sdk['methods']:
+        k=method['id']
+        spec=methods[k]
+        require(spec['wire']==method['canonical_type'] and spec['result']==method['result'] and
+                spec['logical_id']==method['logical_operation_id_required'], 'Review SDK scope and result '+k)
+        require(rows['SDK/'+k]['flows']==[spec['flow']] and k in rows['TX/'+spec['flow']]['methods']
+                and k in rows['UCTP/'+spec['wire']]['methods'], 'Wrong wire or owner '+k)
+    ledger_data=read(DOC/'connect-orchestration-state-machine-plan.json')
+    ledger=ledger_data['verification']['requirements']
+    requirements={r['id']:r for r in ledger}
+    mapped=set()
+    for key, _, _, numbers, _, cost, *_ in mapping['tx']:
+        tx=rows['TX/'+key]
+        require(any(ref.startswith('crates/') for ref in tx['refs']), 'No product source '+key)
+        maximum=max(len(v['checkpoints']) for v in journal['flows'][key]['variants'])
+        if maximum>1:
+            wanted='E'
+        elif maximum:
+            wanted='P' if key in {'identity','admin'} else 'A'
+        else:
+            wanted='R' if key=='history' else 'Z'
+        require(cost==wanted, 'Stale transaction budget '+key)
+        for number in numbers.split():
+            rid='CO-R'+number.zfill(3)
+            mapped.add(rid)
+            require(key in rows[rid]['flows'], 'Missing requirement edge '+rid)
+    require(set(requirements)-mapped==set(expected['shared_requirements']), 'Review cross-cutting requirements')
+    for rid,r in requirements.items():
+        require({case['kind'] for case in r['test_cases']}=={'positive','counterexample'},rid)
+    require(fingerprint(mapping['tx'])==expected['transactions_sha256'], 'Review transaction labels and budgets')
+    require(fingerprint(expected)==ledger_data['runtime_contract_review']['validation_requirements_sha256'],
+            'Review changed top-down links against the authorities before updating the ledger fingerprint')
+    return requirements
+
+
+def action_controls(expected,rows,mapping,journal):
+    for mutate in [lambda p:p['actions'].pop('Stream.pause'),
+                   lambda p:p['actions']['Message.receive'].update(reject=''),
+                   lambda p:p['actions']['Session.end'].update(rules=['ORCH-END/missing']),
+                   lambda p:p['actions']['Session.end'].update(rules=['ORCH-CREATE/request']),
+                   lambda p:p['sources'].pop('contracts/device-replacement.md'),
+                   lambda p:p['actions']['Conversation.open'].update(flows=['invite']),
+                   lambda p:p['methods']['events'].update(wire='session.invite'),
+                   lambda p:p['methods']['session.end'].update(result='Conversation'),
+                   lambda p:p['supporting_flows'].pop('identity'),
+                   lambda p:p.update(journal_sha256='wrong')]:
+        altered=json.loads(json.dumps(expected))
+        mutate(altered)
+        try:
+            verify_actions(altered,rows,mapping,journal,set())
+        except ValueError:
+            continue
+        raise ValueError('Incorrect top-down mapping accepted')
+    for column,value in [(5,'P'),(7,'Three writes')]:
+        altered=json.loads(json.dumps(mapping))
+        altered['tx'][0][column]=value
+        try:
+            verify_actions(expected,rows,altered,journal,set())
+        except ValueError:
+            continue
+        raise ValueError('Incorrect transaction budget accepted')
+    print('Twelve top-down controls caught action, case, rule, source, route, scope and budget drift.')
+
+
+def action_view(expected,rows,requirements):
+    for name, intent in expected['actions'].items():
+        row=rows['Action/'+name]
+        reqs=[k for k in requirements if set(row['flows']).intersection(rows[k]['flows'])]
+        row.update(**{k:intent[k] for k in ('must','reject','boundary','contract','rules','wire')},
+                   requirements=reqs, refs=list(dict.fromkeys(row['refs']+intent['contract'])))
+    cases=[c for r in requirements.values() for c in r['test_cases']]
+    return dict(cases=len(cases),unbound=sum(c['binding'] is None for c in cases),
+                evidence={k:[{'id':c['id'],'bound':bool(c['binding'])} for c in r['test_cases']]
+                          for k,r in requirements.items()},
+                shared=expected['shared_requirements'],supporting=expected['supporting_flows'],
+                helpers=expected['shared_methods'])
+
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--write',action='store_true',help='Render reviewed inputs, including their source fingerprints')
@@ -860,17 +1124,25 @@ def main():
     review=read(REVIEW)
     verify_review(review,audit,rows,paths)
     counts=verify(rows)
+    journal=read(JOURNAL)
+    expected=read(EXPECTATIONS)
+    requirements=verify_actions(expected,rows,mapping,journal,paths)
+    review['journal']=journal_costs(journal,audit,paths)
     if args.self_test:
+        action_controls(expected,rows,mapping,journal)
+        journal_controls(journal,audit)
         negative_checks(rows)
         review_controls(review,audit,rows)
     transaction_data(review,audit,rows,mapping)
+    review['validation']=action_view(expected,rows,requirements)
     payload={'review':review,'product':audit['product'],'date':audit['date'],'sources':{p:digest(p) for p in sorted(paths)},
              'rows':list(rows.values())}
     template=(ROOT/'scripts/contract-master-template.html').read_text()
     encoded=json.dumps(payload,ensure_ascii=False,separators=(',',':')).replace('<',r'\u003c')
     page=template.replace('@@DATA@@',encoded)
     for target,text in [(BASE.with_suffix('.html'),page), (BASE.with_suffix('.csv'),csv_table(rows)),
-                        (REVIEW.with_suffix('.csv'),review_csv(review,rows))]:
+                        (REVIEW.with_suffix('.csv'),review_csv(review,rows)),
+                        (JOURNAL.with_suffix('.csv'),journal_csv(review,rows))]:
         if args.write:
             target.write_text(text)
         require(target.read_text()==text,'Stale '+target.name+'. Review changed links and sources before --write.')
@@ -878,8 +1150,8 @@ def main():
     print(f'{len(rows)} rows including {calls} route steps, {len(paths)} fingerprinted sources. Reference checks only.')
     if args.strict:
         unresolved=Counter(x['kind'] for x in rows.values() if x['status'] in ('Conflict','Partial','Open'))
-        if unresolved or any(not x['implementation_qualified'] for x in read(FROZEN)['methods']):
-            raise SystemExit(f'Not qualified. Review unresolved links {dict(unresolved)} and frozen method evidence.')
+        if unresolved or review['validation']['unbound'] or any(not x['implementation_qualified'] for x in read(FROZEN)['methods']):
+            raise SystemExit(f'Not qualified. Review unresolved links {dict(unresolved)} and frozen method evidence. {review["validation"]["unbound"]} unbound ledger cases.')
 
 
 if __name__=='__main__':

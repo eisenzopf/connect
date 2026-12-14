@@ -216,13 +216,13 @@ def generate():
         'Partial means an incomplete cutover or missing proof. Neither label counts failing tests. '
         'The intended owner and cost come from the <a href="session-runtime-transactions.html">migration map</a>. '
         'Coverage links use the existing <a href="connect-orchestration-verification.html#requirements">CO-R requirements and proof cases</a>.'))
-    costs={'A':'One local append','E':'External phases','P':'Private change','R':'Cold or recovery read','Z':'No new durable writes'}
+    costs={'A':'At most one append per decision','E':'Multiple checkpoints on some paths','P':'Private change','R':'Cold or recovery read','Z':'No new durable writes'}
     for idx,(key,title,groups,req,owner,cost,goal,budget,_) in enumerate(source['tx'],1):
         row=tx[key]
         req_ids = ['CO-R'+n.zfill(3) for n in req.split()]
         cases = [c['id'] for rid in req_ids for c in reqs[rid]['test_cases']]
         add(f'<article id="{key}" class="{row["status"]}"><span class="tag">{row["status"]}</span>'
-            f'<h3>{idx:02d} &nbsp; {escape(title)}</h3><p class="small">{escape(owner)} · {costs[cost]}</p>')
+            f'<h3>{idx:02d} &nbsp; {escape(title)}</h3><p class="small">{escape(owner)} · {costs[cost]} · <a href="connect-contract-master.html#review={key}">Journal-only target</a></p>')
         add(para('<strong>'+escape(row['finding'])+'</strong>'))
         add('<div class="pair">'+para('<b>Rust and service path</b><br>'+escape(row['runtime']))+
             para('<b>SQLite path</b><br>'+escape(row['writes']))+'</div>')

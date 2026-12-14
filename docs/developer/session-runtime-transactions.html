@@ -16,8 +16,8 @@ section{margin:20px 0}table{width:100%;font-size:14px;border-collapse:collapse;t
 a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.link small{display:block}.split{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.section-title{margin-top:27px}
 @media(max-width:760px){.grid,.split{grid-template-columns:1fr}.grid{gap:8px}article{padding:14px}article strong{font-size:23px;margin:2px 0}header{padding:15px 0}button{font-size:14px}nav{gap:11px}.wrap{width:94vw}}
 </style>
-<header><div class="wrap"><nav><a href="session-runtime-migration-status.html">Migration status</a><a href="connect-session-runtime-proposal.md">Rust structures</a><a href="connect-durable-schema.md">SQLite design</a><a href="../../crates/connect-durable/migrations/013_session_journal.sql">DDL</a><a href="connect-orchestration-state-machine-plan.json">Evidence ledger</a></nav>
-<p class="label">Connect / Runtime v3 / December 14, 2026</p><h1>Session transactions</h1><p>Follow each SDK call to its server handler and the YAML transitions behind it. The explorer shows the intended Rust owner and SQLite budget for each transaction. The measurements below cover specific implementations.</p></div></header>
+<header><div class="wrap"><nav><a href="connect-contract-master.html#checkpoints">Journal checkpoints</a><a href="session-runtime-migration-status.html">Migration status</a><a href="connect-session-runtime-proposal.md">Rust structures</a><a href="connect-durable-schema.md">SQLite design</a><a href="../../crates/connect-durable/migrations/013_session_journal.sql">DDL</a><a href="connect-orchestration-state-machine-plan.json">Evidence ledger</a></nav>
+<p class="label">Connect / Runtime v3 / December 14, 2026</p><h1>Session transactions</h1><p>Follow each SDK call to its server handler and the YAML transitions behind it. Rust owns live state. Each journal batch uses one fact INSERT and at most one delivery INSERT. Select a transaction to see which branches need more than one batch. The measurements below cover specific implementations.</p></div></header>
 <main class="wrap"><h2 class="section-title">One Session, one reinvitation</h2>
 <div class="grid"><article><b>Historical Store trace</b><strong>31 reads · 12 writes</strong><small>The complete Store request recorded 7,588 SQLite progress callbacks. One of three invited guests accepted, left and was invited back. <a href="../../crates/connect-store/src/session_control_tests/invitation_plan.rs">Store fixture</a></small></article>
 <article><b>Rust membership decision</b><strong>0 SQL</strong><small>The in-memory roster handles the reinvitation, replays the original, refuses the stale answer and accepts the new one. This test stops at the library boundary. <a href="../../crates/connect-session-runtime/tests/membership_owner.rs">Library test</a></small></article>
@@ -70,7 +70,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "SessionMembership.reply / cancel",
    "A",
    "Match the captured pending source, issuer and target. Stage one resolution. Install permits only after a successful acceptance.",
-   "Decision, resulting audience, revision and any Session start in one batch.",
+   "One reply decision. A later physical start or terminal join requires its own evidence.",
    "Cancel racing acceptance has one winner. Replay returns the original result."
   ],
   [
@@ -79,7 +79,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "SESSION-UPDATE PRESENCE",
    "7 8 10 24 26 29 37",
    "SessionMembership.leave / set_role / revoke",
-   "A",
+   "E",
    "Fence removed rights immediately. Recompute only affected appearances and permitted edges.",
    "Role, appearance or capability delta with original audience. A separate negotiation uses the offer path.",
    "A revoked sender must stop before any later packet, even with a blocked writer."
@@ -90,9 +90,9 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "END",
    "7 24 26 33 34 35 37 47",
    "SessionMembership.begin_end / end_joined · ConnectionBook.retire",
-   "A",
+   "E",
    "For a Session, fence all routes, cancel pending work and release adapters concurrently. For a connection, retire only its scoped transport and resources.",
-   "Terminal result, reason, affected epochs and record obligation. Track independent provider attempts separately.",
+   "One append for a proved release. Issue an independent physical teardown before dispatch and settle after the join.",
    "An uncertain teardown cannot be reported as clean. A duplicate cannot fence a new incarnation."
   ],
   [
@@ -103,7 +103,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "ConnectionBook.prepare · Session.ready_offer",
    "E",
    "Reserve the original and candidate generation. Accept only the matching answer and observed tracks.",
-   "Original offer, attempt and address, then the ready or refused result. A private provisional answer alone does not establish readiness.",
+   "Record original and attempt together only when dispatch-ready. Preserve separate acceptance when queued. Settle from actual evidence.",
    "Late answers cannot attach after release or supersede another generation."
   ],
   [
@@ -112,9 +112,9 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "RENEGOTIATE",
    "9 10 26 29 39 41",
    "ConnectionBook · Session.permits",
-   "A",
+   "E",
    "Compare the current physical connection, role and negotiated capability set. Fence loss immediately.",
-   "Confirmed logical control or capability change. A new wire negotiation has its own attempt boundary.",
+   "One local catalog decision. A device change needs a committed attempt followed by the correlated result.",
    "A failed negotiation leaves the previous usable profile intact."
   ],
   [
@@ -123,9 +123,9 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "REPAIR",
    "9 13 25 27 28 30 51",
    "Session.attachments · adapter",
-   "Z",
+   "E",
    "Preserve the logical ID. Bind candidate and path observations to the exact active generation.",
-   "No fact for probes or candidates. A new logical connection enters the offer transaction.",
+   "No fact for transient transport activity. Explicit ICE restart needs baseline, private answer custody and confirmed settlement.",
    "A repair cannot create a new public sender or revive an old path."
   ],
   [
@@ -134,9 +134,9 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "STREAM-INTENT",
    "10 24 25 29 30 36 39",
    "SessionMembership.subscribe · RouteView",
-   "A",
+   "E",
    "Resolve the current publisher set and exact receiver. Apply a whole authorized programme or refuse.",
-   "Committed selector, revision and audience. Reconciliation that needs a reoffer also follows negotiation.",
+   "Local selector only when no device work is required. A real programme change needs prior custody and confirmed outcome.",
    "Refuse a missing source and any stale selector. An unchanged projection does no work."
   ],
   [
@@ -147,7 +147,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "Session.admit / begin_cut / complete_cut",
    "E",
    "Keep the incumbent live. Match every required candidate track. Compare the last authority stamp at the actual cut. Fence the old sender and drain only the old receiver.",
-   "Reserve before possible submission. Append the exact cut witness, successor generation, disposition and audience together. Additional external attempts are explicit.",
+   "Reserve original, bind issued attempts and persist actual cut and disposition. Count additional prerequisites and separately required captures by profile.",
    "Resolve a lost publication reply under its original ID. Never repeat a possible cut."
   ],
   [
@@ -158,7 +158,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "Session.floors · handoff",
    "E",
    "Isolate the private leg, hold the retained party and restore exactly the authorized programme.",
-   "Original leg and endpoints, private audience, result and return witness. A return is a new decision.",
+   "Reserve before private preparation. Record the authorized switch attempt and witnessed result. Return has an independent original.",
    "Private audio and notes never enter the public projection. Preserve uncertainty on lost return."
   ],
   [
@@ -169,7 +169,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "Session.moves · handoff.transfer",
    "E",
    "Transfer the assigned role under the original participants, incumbent and generation. Consume exact readiness and the publication witness.",
-   "Attempt then final ownership, generation and audience. Renderer observations cannot authorize a move.",
+   "Reserve before preparing the target. Record the issued switch, then the verified transfer and authorized audiences.",
    "A stale acknowledgment cannot retire the current receiver. Check the actual media gap."
   ],
   [
@@ -178,9 +178,9 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "CREATE CLOSE",
    "5 7 8 24 26 38",
    "Conversation · directory",
-   "A",
+   "E",
    "Allocate a stable room identity or fence new admissions and queue dependent Session ends.",
-   "Open or close, immutable reason, policy version and original audience. Child Sessions have their own terminal facts.",
+   "Commit local lifecycle changes once. A close awaiting children persists its obligation before dispatch and closes after confirmed joins.",
    "Repeated close cannot change the original reason. A new member cannot see an old closure."
   ],
   [
@@ -233,9 +233,9 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "FILE-CHUNK",
    "18 19 20 21 22",
    "Bulk worker and reservation",
-   "Z",
+   "A",
    "Validate offset, generation, size and authority. Write bytes to owned staging storage outside the Session.",
-   "Zero Session SQL. Reconstruct progress from the owned staging object. Finish publishes a fact.",
+   "Recover bytes and offsets from staging. Only a separately promised command receipt needs a journal append.",
    "A retry must match the original bytes at the same offset. A stale upload cannot replace a new one."
   ],
   [
@@ -244,9 +244,9 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "OPERATION",
    "3 11 23 33 34 35 46 47 53 57",
    "ReceiptIndex · recovery",
-   "A",
+   "E",
    "Admit a separate decision ID and correlate its target. Resolve only from attributable evidence.",
-   "Decision receipt plus target disposition if proven. A request to cancel does not establish a completed cancellation.",
+   "Link decision and proved target outcome atomically. Issue a distinct attempt before any independent external cancellation.",
    "After a possible provider submission retain the original attempt until definitive evidence."
   ],
   [
@@ -268,7 +268,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "Resident owner · ReceiptIndex",
    "Z",
    "Return the exact currently authorized view from a resident owner. Join any in-flight identical request.",
-   "No live SQL. A cold receipt lookup or first activation uses the indexed read path.",
+   "No resident SQL. Bounded cold lookup only. Record new resolutions separately under recovery.",
    "No access from a stale grant, missing owner or unsupported assertion."
   ],
   [
@@ -323,7 +323,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "Adapter · original attempt and recovery",
    "E",
    "Hold exact endpoint, consent, original party, admission and current permission. Keep provider IO outside the owner.",
-   "Persist an attempt before sending, then settle with the exact answer, uncertainty or call outcome.",
+   "Record admission and attempt together when ready, separately if queued. Settle against actual evidence. Retain uncertainty until reconciliation.",
    "A removed assistant cannot rejoin on an old accept. Restart must never issue a second possible call."
   ],
   [
@@ -343,7 +343,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "",
    "24 33 34 35 36 37 46 47 53 60",
    "recovery.recover · generation directory",
-   "R",
+   "A",
    "Verify the installation, replay the suffix and rebuild obligations. Read a cold conversation once. No media revival.",
    "Ordered recovery reads. Each newly proved outcome uses its own bounded append.",
    "Hold unknown attempts and their capacity. No new provider IO until the original is resolved."
@@ -9116,7 +9116,7 @@ const el=id=>document.getElementById(id),data=JSON.parse(el("map").textContent),
 const esc=s=>String(s??"").replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;");
 const link=(p,n,l)=>'<a class="link" href="../../'+esc(p)+(l?'#L'+l:'')+'">'+esc(n)+'</a>';
 const ref=x=>Array.isArray(x)?x.map(v=>typeof v==="string"?esc(v):link(v.path,v.symbol||v.id||v.path,v.line)).join(' · '):esc(x).replace(/((?:crates|sdk|contracts|orchestration)\/[\w.\/-]+)(?::(\d+))?/g,(_,p,l)=>link(p,p.split('/').slice(-2).join('/')+(l?'#'+l:''),l));
-const cost={A:"1–2 writes · local commit",Z:"0 writes · live",R:"0 writes · indexed read",E:"1–2 writes per commit · external",P:"1 private write · 2 if addressed"};
+const cost={A:"At most one append per decision",Z:"0 writes · live",R:"0 writes · indexed read",E:"Multiple checkpoints on some paths",P:"One append · private or addressed"};
 const tx=data.tx, verbs=data.wire, routes=data.http, ops=routes.flatMap(r=>r.operations.flatMap(o=>[o,...(o.actions||[])].map(a=>({...a,r}))));
 const ruleInfo=new Map(data.rules.map(([family,id],i)=>[id,{
  line:data.ruleLines[i],flow:tx.find(row=>row[2].split(" ").includes(family))[0]
@@ -9142,7 +9142,7 @@ function sub(k,x){return '<button data-filter="'+k+'" data-id="'+x+'">'+headers[
 function render(x,show){
  if(view===0){let [id,name,f,req,rust,c,live,store,fault]=x;
  const ids=req.split(" ").map(n=>"CO-R"+n.padStart(3,"0")).join(" · ");
- return details(tag(id)+esc(name),'<dl>'+field('Rust owner',esc(rust))+field('Live transaction',esc(live))+field('Durable transaction',esc(store))+field('Failure or replay',esc(fault))+field('Requirements',esc(ids))+field('YAML families',esc(f.split(' ').filter(Boolean).map(x=>'ORCH-'+x).join(' · ')))+'</dl><div class="bar">'+[1,2,3].filter(k=>sets[k].some(v=>associated(k,v).includes(id))).map(k=>sub(k,id)).join('')+'</div>',show)}
+ return details(tag(id)+esc(name),'<dl>'+field('Rust owner',esc(rust))+field('Live transaction',esc(live))+field('Durable transaction',esc(store)+' <a href="connect-contract-master.html#review='+id+'">Inspect checkpoints</a>')+field('Failure or replay',esc(fault))+field('Requirements',esc(ids))+field('YAML families',esc(f.split(' ').filter(Boolean).map(x=>'ORCH-'+x).join(' · ')))+'</dl><div class="bar">'+[1,2,3].filter(k=>sets[k].some(v=>associated(k,v).includes(id))).map(k=>sub(k,id)).join('')+'</div>',show)}
  if(view===1){
   const ids=associated(1,x),mixed=ids.length>1;
   const name=mixed?"Varies by selector":by.get(x.flow)[1];

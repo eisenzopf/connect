@@ -104,7 +104,7 @@
       "crates/connect-store/src/sessions.rs:342"
     ],
     "first": "Model",
-    "alignment": "Settle explicit close with active children separately from idle expiry. Encode ordering, blocked joins and refusal through v3, service and SDK."
+    "alignment": "Clarify that authorized explicit close fences new work and requests owned Session shutdown, then awaits the joined witness. Use the existing v3 empty-child precondition only for idle expiry. Check HTTP, peer and SDK results."
   },
   {
     "id": "ALIGN-005",
@@ -350,7 +350,7 @@
       "crates/connect-client/src/sdk/raw.rs:149"
     ],
     "first": "Model",
-    "alignment": "Decide which actions require shared typed handles. Update the public surface and each supported transport without inventing wire commands."
+    "alignment": "Propose typed Conversation.close, Conversation.history and Conversation.report_read over existing commands. Keep Client.close for transport shutdown. Decide the common SDK scope and result types before changing the frozen file."
   },
   {
     "id": "ALIGN-014",
@@ -452,16 +452,17 @@
     "id": "ALIGN-018",
     "priority": 2,
     "category": "Rule ownership",
-    "title": "Solo Session open needs an explicit v3 trace",
+    "title": "Solo invitation must preserve accepted intent without activation",
     "flows": [
       "invite"
     ],
     "methods": [
       "session.invite"
     ],
-    "observation": "The targeted reinvitation tests pass. The zero-target branch chooses Accepted locally. No direct open-solo selector was located there. Acceptance and observed Session start are separate. The server must demonstrate which rule owns that branch.",
-    "review": "Exercise an empty invitation and a multi-target reinvitation on each allowed transport. Trace the selected rows. Replay the prior invitation after a new grant and verify no extra append.",
+    "observation": "The HTTP contract requires an accepted empty-target invitation without a readiness claim. Rust chooses Accepted locally. The distinct session.open:solo chart row sets active directly. Its existence does not prove the public handler selects it. A traced v3 path for the public case remains missing.",
+    "review": "Admit an initial empty target set. Assert one present issuer, no outbound invitation and no active claim. Refuse an empty reinvitation. Replay the original after a later join. Only actual public readiness may cause start.",
     "refs": [
+      "contracts/openapi-canonical-http.json:627",
       "orchestration/connect.yaml:8336",
       "crates/connect-session-runtime/src/membership/lifecycle/invitations.rs:48",
       "contracts/connect-uctp.md:11",
@@ -469,7 +470,7 @@
       "crates/connect-service/src/canonical_sessions.rs:618"
     ],
     "first": "YAML",
-    "alignment": "Resolve the solo branch against the model. Trace the selected rule through the real handler and client or add the missing transition."
+    "alignment": "Keep the public invitation contract. Bind the accepted-only branch explicitly in v3 and prove which selector runs. Do not alias it to the current activating open-solo rule."
   },
   {
     "id": "ALIGN-019",
@@ -1308,5 +1309,73 @@
     ],
     "first": "Server",
     "alignment": "Keep the capacity guarantee. Give one Rust owner responsibility for reservations, releases and recovery across task and media writers. Retire per-request SQL counts only after every writer participates. A cache of earlier query results cannot enforce this invariant."
+  },
+  {
+    "id": "ALIGN-051",
+    "priority": 1,
+    "category": "Storage contract",
+    "first": "Contract",
+    "title": "Named custody tables and the journal-only target disagree",
+    "flows": [
+      "repair",
+      "replace",
+      "consult",
+      "handoff",
+      "external",
+      "control",
+      "select"
+    ],
+    "methods": [
+      "connection.replace",
+      "session.consult",
+      "session.handoff",
+      "connection.update",
+      "stream.subscribe",
+      "stream.unsubscribe"
+    ],
+    "observation": "The ICE contract calls for private tables. Device and provider profiles describe persisted attempts, observations and reservations. The earlier D4 plan treats several captures as transient. A private payload in general intent or a dropped attempt would lose the required custody.",
+    "alignment": "Specify immutable evidence, protected references, monotonic recovery and conditional coalescing per profile. Distinguish required observations from physical storage format. Bind the agreed rules to v3 before migrating the writers.",
+    "review": "Crash before and after issue, answer capture, cut and adoption. Check exact evidence and audience after restart, with no second physical submission or general exposure of private bytes.",
+    "refs": [
+      "contracts/webrtc-ice-restart.md:132",
+      "contracts/device-replacement.md:216",
+      "contracts/device-replacement.md:460",
+      "contracts/device-replacement.md:507",
+      "contracts/connect-transitions.md:215",
+      "contracts/connect-operations.md:74"
+    ]
+  },
+  {
+    "id": "ALIGN-052",
+    "priority": 2,
+    "category": "Runtime storage",
+    "first": "Server",
+    "title": "The Session fold and inbox do not cover all journal subjects",
+    "flows": [
+      "recovery",
+      "history",
+      "identity",
+      "external",
+      "offer",
+      "control",
+      "replace",
+      "decision",
+      "read"
+    ],
+    "methods": [
+      "events",
+      "operation.status",
+      "operation.cancel",
+      "operation.reconcile"
+    ],
+    "observation": "The existing membership catalog and delivery reader specialize in Session bodies and epoch-bound projections. General operation attempts, credential-only events and additional subject families need typed replay and delivery routing before they can share this journal safely.",
+    "alignment": "Install subject and version dispatch before enabling new writers. Restore original indexes, every pending effect, grant epochs and authorized projections from one ordered history. Fail closed on unsupported evidence.",
+    "review": "Replay mixed subjects with duplicate originals, a terminal result, a sibling unknown attempt, credentials and epochs. Corrupt a version and omit a delivery. Require refusal before serving, without a duplicate effect or an unauthorized page.",
+    "refs": [
+      "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:72",
+      "crates/connect-service/src/session_runtime/membership_journal/recovery.rs:158",
+      "crates/connect-store/src/events/session_inbox.rs:54",
+      "crates/connect-durable/src/session_journal.rs:275"
+    ]
   }
 ]

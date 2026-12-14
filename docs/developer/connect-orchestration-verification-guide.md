@@ -312,8 +312,7 @@ The ledger records the owner’s decision and the independent review of its spec
 
 ## Contract investigation and detailed implementation
 
-The [bidirectional register](connect-contract-master.html) opens at the review
-queue. Use the [SDK paths](connect-sdk-routes.json) and
+The [bidirectional register](connect-contract-master.html) opens at the [action view](connect-contract-master.html#actions). Use the [SDK paths](connect-sdk-routes.json) and
 [findings](connect-contract-gaps.json) as the structured inputs for this checkpoint.
 The [CSV](connect-contract-master.csv) has the same identifiers as the page.
 A call row identifies a source location on a traced route. Its position is a
@@ -321,6 +320,16 @@ review sequence, including conditional branches, setup and response paths.
 The reverse view groups by function label and module. Scope associations are
 candidates, including SQL references in shared helper bodies. A missing static
 reference cannot establish that a table is unused.
+
+Follow the [top-down plan](connect-journal-validation-plan.md). The
+[action expectations](connect-action-expectations.json) pin model scope,
+reviewed contract files, SDK command and result shapes, chart and checkpoint
+signatures. Review the affected promises before changing any fingerprint.
+The [journal map](connect-journal-checkpoints.json) is checked against all
+27 groups. The [checkpoint CSV](connect-journal-checkpoints.csv) lists each
+point once. For a branch sum `writes_here`, not the repeated branch totals.
+A no-append branch has one zero row. Never total alternative branches or mix
+an example with its component steps.
 
 The [transaction review](connect-contract-master.html#transactions) groups SDK
 source sites by stage and separates setup, alternate branches and effects. The
@@ -358,15 +367,21 @@ python3 -B scripts/check-contract-master.py --strict
 python3 -B scripts/probe-contract-alignment.py
 ```
 
-The first check validates coverage, source fingerprints, JSON pointers, and thirteen deliberately broken associations or review inputs in memory. The strict check
+The first check validates coverage, source fingerprints, JSON pointers, and 33 deliberately broken associations or review inputs in memory. The strict check
 also rejects unresolved findings and missing qualification. The final probe uses
 the Gate 6 verification environment with jsonschema. It compares current source
 payloads and the HTTP request schema with their consumers. Exit 1 reports
 disagreements. Exit 2 requires a probe update. The strict check and probe remain
 red at this checkpoint. Review affected references, case IDs, counter-tests and
 scope before using `--write` on the mapping checker. This refreshes the HTML
-and both CSV files together. Keep this historical checkpoint distinct from future gate
+and all three CSV files together. Keep this historical checkpoint distinct from future gate
 acceptance.
+
+The ledger pins the validation manifest, which covers every tracked contract,
+action link, chart and transaction budget. Review a proposed change at its
+origin and compare the affected cases before updating that fingerprint.
+`--strict` reports the open baseline. Resolving it requires an evidence review
+and updating the recorded findings. Regeneration never promotes a finding.
 
 The [December 14 runtime audit](connect-runtime-contract-audit.html) compares
 product `950e310f6` with the current contracts, v3, scoped model actions and the

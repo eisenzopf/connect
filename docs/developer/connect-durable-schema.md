@@ -20,6 +20,14 @@
 
 One append means one atomic fact batch with its complete recipient set. Commands may emit multiple batches. The two-write budget excludes transaction control and covers trigger writes. No full command budget has been demonstrated for this build.
 
+## Journal-only target for all transaction families
+
+The table above describes the current Session cutover. The [top-down plan](connect-journal-validation-plan.md) and [checkpoint map](connect-contract-master.html#checkpoints) define the target for all 27 families. The only SQLite write destinations are the two journal tables below. Build operation, attempt, outcome, revision, grant, quota, receipt and cursor indexes in Rust by folding evidence in sequence. Issue no mutable SQL or trigger writes. A projection for a new subject needs a reviewed decoder and recovery proof before enabling its writer.
+
+Count a checkpoint as one atomic append. A direct result with no durable recipient projection costs one INSERT. Any number of distinct delivery rows in the same bounded batch adds one INSERT. Count command totals separately. A dispatch-ready signed offer with an owner event on each of two appends uses four INSERTs. A queued offer with an intervening private issue uses five. A private provider attempt with an addressed result uses three. A previously reserved replacement cut and its result exclude the earlier reservation. The unbatched signed native example illustrates the cost of recording each milestone separately. It is not a required minimum.
+
+A phase name alone never mandates a commit. Preserve the distinction between an unissued job, an attempt that may have run and a confirmed outcome. Require an earlier commit when the next action consumes a recorded witness. An indeterminate result stays held until actual new evidence arrives. Keep independent proof facts, even when they share a batch.
+
 ## What a transaction buys
 
 | Boundary | Inputs and output | SQL in the target |

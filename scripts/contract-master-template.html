@@ -41,6 +41,10 @@ footer{padding:20px 0 55px;color:var(--sub)}.hint{max-width:100ch}#table{margin-
 .metrics{background:white}.metrics td{min-width:0}.metrics tr{display:table-row}.metrics tbody{display:table-row-group}.metrics td{display:table-cell}.metrics td:before{display:none}.metrics thead{display:table-header-group}
 #help .metrics{min-width:780px}nav a:focus-visible,summary:focus-visible{outline:2px solid var(--blue);outline-offset:-2px}
 @media(min-width:701px){.walks:has(.walk:only-child) .walk{columns:2;column-gap:24px}.walk details{break-inside:avoid}.walk>div{column-span:all}}
+.batch{padding-left:20px;margin:8px 0 0}.batch li{padding:0 0 10px 2px}.batch li::marker{color:var(--teal);font-weight:700}.batch li div{margin-top:4px}
+.choice summary .tag{margin:0 4px 4px 0}.choice{padding:6px 0;border-bottom:1px solid var(--line)}.choice:first-child{padding-top:0;margin-top:0}
+.plan[open]{border-left:2px solid #75b6ac;padding:8px 12px;background:#f7fbfb}.plan>.choice{margin:4px 0}
+#help .plan[open]{max-width:105ch}#help .plan summary{font-size:14px}
 </style>
 </head>
 <body>
@@ -53,7 +57,20 @@ footer{padding:20px 0 55px;color:var(--sub)}.hint{max-width:100ch}#table{margin-
 <div class="stats" id="stats"></div>
 </div></header>
 <main>
-<nav id="nav" aria-label="Mapping views"></nav>
+<nav id="nav" aria-label="Mapping views">
+<a id="actions" href="#actions">Top-down</a>
+<a id="checkpoints" href="#checkpoints">Checkpoints</a>
+<a id="transactions" href="#transactions">Transactions</a>
+<a id="savings" href="#savings">Savings</a>
+<a id="gaps" href="#gaps">Gaps</a>
+<a id="sdk" href="#sdk">SDK matrix</a>
+<a id="contracts" href="#contracts">Contract items</a>
+<a id="functions" href="#functions">Functions</a>
+<a id="storage" href="#storage">SQL tables</a>
+<a id="yaml" href="#yaml">YAML v3</a>
+<a id="wire" href="#wire">Wire and HTTP</a>
+<a id="all" href="#all">All rows</a>
+</nav>
 <div id="help"></div>
 <div class="tools">
 <input id="filter" type="search" aria-label="Search this view" placeholder="Filter by ID, name, source path, requirement or table">
@@ -99,9 +116,8 @@ const L=(src,label='')=>{
 const site=src=>'<span class="ref">'+L(src)+' '+jump('ref',src,'↩')+'</span>';
 const refs=(arr,n=3)=>arr.slice(0,n).map(site).join('')+(arr.length>n?'<details><summary>All '+arr.length+' references</summary>'+arr.map(s=>'<p>'+site(s)+'</p>').join('')+'</details>':'');
 const tag=(v,style='')=>'<span class="tag '+style+'">'+E(v)+'</span>';
-const cat=r=>r.category||r.kind;
-const views={transactions:'Transactions',savings:'Savings',gaps:'Gaps',actions:'Model actions',sdk:'SDK matrix',contracts:'Contract items',functions:'Functions',storage:'SQL tables',yaml:'YAML v3',wire:'Wire and HTTP',all:'All rows'};
-const labels={savings:'Cost comparisons by transaction',transactions:'27 transactions · where work can be reduced',actions:'VoIP 3 actions and their transaction paths',gaps:'Review before finalizing',sdk:'25 public method paths',contracts:'Contract inventory',functions:'Functions and callers',storage:'Storage dependencies',yaml:'Model version 3',wire:'Server and transport inventory',all:'Master register'};
+const cat=r=>r.kind==='Action'?r.title.split('.')[0]:r.category||r.kind;
+const labels={checkpoints:'Journal checkpoints · all 27 transactions',savings:'Cost comparisons by transaction',transactions:'27 transactions · where work can be reduced',actions:'VoIP 3 actions and their transaction paths',gaps:'Review before finalizing',sdk:'25 public method paths',contracts:'Contract inventory',functions:'Functions and callers',storage:'Storage dependencies',yaml:'Model version 3',wire:'Server and transport inventory',all:'Master register'};
 const reverse=new Map();
 for(const r of rows)for(const ref of unique([r.source,...r.refs])){if(!reverse.has(ref))reverse.set(ref,[]);reverse.get(ref).push(r)}
 const functions=new Map();
@@ -122,13 +138,13 @@ const kinds={merge:'Combine',remove:'Remove if proven',conditional:'Run only if 
 const reviewLink=key=>jump('review',key,'Review '+key+' →');
 const gapLinks=g=>g.gaps.map(id=>jump('item',id)).join('');
 const flowPath=g=>'<ol class="path">'+g.path.map(v=>'<li>'+E(v)+'</li>').join('')+'</ol>';
-const budgetNote='<b>Append ceiling</b> &nbsp; One fact INSERT and at most one batched delivery INSERT per journal append. Count all appends, other writes, transaction controls, reads, trigger work, VM steps and elapsed time across the whole command. A source location is a review reference. Only a measured trace establishes runtime cost.';
-const savingsNote='<p><strong>Source estimates</strong> apply only to the named branch. Count data statements attempted separately from rows changed, trigger work, reads and COMMITs. Shared code appears under several transactions. Never add overlapping estimates.</p><p>'+budgetNote+'</p><p>Write candidates appear first. Compare identical inputs before and after a change. Record recipient count, cold or warm owner, success, refusal and replay. Check recovery and authorization before accepting a reduction. '+L('docs/developer/connect-runtime-contract-audit.html#cost','Measured fixture')+'</p>'+metricTable();
+const budgetNote='<b>Journal-only target</b> &nbsp; One batched fact INSERT plus at most one batched delivery INSERT. Zero other SQLite writes. Measure each append and the whole command, including controls, reads, trigger work, VM steps and elapsed time. A source location is a review reference. Only a measured trace establishes runtime cost.';
+const savingsNote='<p>'+jump('checkpoints','','Journal-only targets')+' <strong>Source estimates</strong> apply only to the named branch. Count data statements attempted separately from rows changed, trigger work, reads and COMMITs. Shared code appears under several transactions. Never add overlapping estimates.</p><p>'+budgetNote+'</p><p>Write candidates appear first. Compare identical inputs before and after a change. Record recipient count, cold or warm owner, success, refusal and replay. Check recovery and authorization before accepting a reduction. '+L('docs/developer/connect-runtime-contract-audit.html#cost','Measured fixture')+'</p>'+metricTable();
 function savingsCells(r){
  const g=review.groups[r.flows[0]];
  return ['<b>'+E(r.title)+'</b><p>'+reviewLink(r.flows[0])+'</p>'+tag(g.impact),E(g.case)+'<details><summary>Preserve</summary>'+E(g.guard)+'</details>',
          E(g.baseline)+'<details><summary>Current route and sources</summary>'+E(g.writes)+'<p>'+refs(g.refs,2)+'</p></details>',
-         E(g.comparison)+'<details><summary>Target owner and budget</summary><b>'+E(g.target)+'</b><p>'+E(g.budget)+'</p></details>'];
+         E(g.comparison)+journalSummary(r.flows[0])+'<details><summary>Target owner and budget</summary><b>'+E(g.target)+'</b><p>'+E(g.budget)+'</p></details>'];
 }
 const firstLayers=['Model','Contract','YAML','Server','SDK','Evidence'];
 $('layer').innerHTML='<option value="">All starting points</option>'+firstLayers.map(name=>'<option value="'+name+'">'+name+' · '+gaps.filter(r=>r.first===name).length+'</option>').join('');
@@ -136,14 +152,56 @@ const flowRows=tx.map(t=>{
  const key=t.flows[0],g=review.groups[key],a=g.authority;
  return {...t,category:g.impact,decision:kinds[g.kind],path:g.path,proposal:g.action,saving:g.saving,guard:g.guard,
   model:a.model,contract:a.contract,yaml:a.yaml,scenario:g.case,baseline:g.baseline,comparison:g.comparison,target:g.target,budget:g.budget,sql:g.writes,gaps:g.gaps,
-  refs:unique([...g.refs,...a.refs,...a.contracts,...t.refs])};
+  refs:unique([...g.refs,...a.refs,...a.contracts,...t.refs,...review.journal[key].refs])};
 });
+const cpLink=jump('checkpoints','','Journal checkpoints');
+const plans=review.journal;
+const journalRows=flowRows.map(row=>{
+ const f=plans[row.flows[0]];
+ const max=Math.max(...f.variants.map(v=>v.count));
+ return {...row,category:max>1?'Multiple on some paths':max?'One at most':'No append',live:f.live,
+  branches:f.variants.map(v=>[v.id,v.branch,v.scope,v.why,...v.checkpoints.map(p=>p.fact)].join(' ')),
+  refs:unique([...f.refs,...row.refs]),journal:f.variants};
+}).sort((a,b)=>Number(b.journal[0].count>1)-Number(a.journal[0].count>1));
+const appendBadge=v=>tag(v.count+' append'+(v.count===1?'':'s')+' · '+v.writes+' INSERT'+(v.writes===1?'':'s'),v.count>1?'p2':'');
+function batchList(v){
+ if(!v.count)return '<p class="small">No new durable fact</p>';
+ return '<ol class="batch">'+v.checkpoints.map(p=>'<li><b>'+E(p.label)+'</b> '+tag(p.writes===2?'2 · addressed':'1 · private')+'<div>'+E(p.fact)+'</div></li>').join('')+'</ol>';
+}
+function batchDetails(v){
+ return '<details class="choice"><summary>'+appendBadge(v)+' '+E(v.branch)+'</summary><p>'+tag(v.scope)+' <code>'+E(v.id)+'</code></p>'+batchList(v)+'<p>'+E(v.why)+'</p></details>';
+}
+function journalCells(r){
+ const key=r.flows[0],f=plans[key],g=review.groups[key],[v,...others]=f.variants;
+ return ['<b>'+E(r.title)+'</b><p>'+reviewLink(key)+'</p>'+tag(r.category)+
+  '<details><summary>Rust owner</summary>'+E(f.live)+'</details><details><summary>Sources and gaps</summary>'+refs(f.refs,2)+'<p>'+gapLinks(g)+'</p></details>',
+  appendBadge(v)+'<p>'+E(v.branch)+'</p>'+batchList(v),
+  E(v.why)+'<details><summary>Counter-test</summary>'+E(g.guard)+'</details>',
+  others.map(batchDetails).join('')+(f.related.length?'<p class="small">Related work</p>'+f.related.map(reviewLink).join(''):'')];
+}
+function journalSummary(key,open=false){
+ const f=plans[key];
+ return '<details class="plan"'+(open?' open':'')+'><summary>Journal-only target · '+f.variants.length+' branch'+(f.variants.length===1?'':'es')+'</summary>'+
+ '<p><b>Rust owner</b> '+E(f.live)+'</p>'+f.variants.map(batchDetails).join('')+
+ '<p class="small">Each numbered point is one fact batch plus an optional delivery batch. Totals apply to that branch alone. Check for a shared parent before counting a child.</p>'+
+ cpLink+refs(f.refs,2)+'</details>';
+}
+function checkpointIntro(){
+ const counts=unique(journalRows.map(x=>x.category)).map(k=>tag(journalRows.filter(x=>x.category===k).length+' · '+k)).join(' ');
+ return '<p>'+counts+'</p><p><b>One checkpoint is one atomic append.</b> The writer inserts all facts together and adds one delivery INSERT only for a nonempty audience. Rust owns every live index. No other SQLite data writes or trigger writes are budgeted.</p>'+
+ '<p>Each row shows one path. Expand other branches for the exact order and reason. A child, partial route or unbatched example has its own scope. The counts describe the design. Current implementation costs remain in '+jump('savings','','Savings')+'</p>'+
+ '<p>'+L('docs/developer/connect-journal-checkpoints.csv','Checkpoint CSV')+' · '+L('docs/developer/connect-journal-checkpoints.json','Review input')+' · '+L('docs/developer/connect-durable-schema.md','Journal design')+'</p>'+
+ '<details><summary>What forces another checkpoint?</summary><p>Keep evidence together when it is known and authorized at the same instant. Split where a crash must distinguish accepted work from a later issue, an attempt from its result, or an unresolved outcome from later proof. A new signed request, a required prior receipt or a separate observed release may create another boundary.</p>'+
+ '<p>Private here means no delivery rows. Even one owner event is addressed. A direct response alone creates no delivery. Keep distinct audiences and event types in separate facts in one batch. No append on authorized exact replay, ordinary refusal before admission or duplicate notification. A promised refusal receipt is a durable result.</p>'+
+ '<p>Do not split an atomic decision on overflow. Count actual controls, reads, rows, trigger activity, VM steps and latency independently. The budget applies per append even if the writer groups jobs. Exact scenarios exclude unlisted dependent effects.</p></details>'+metricTable();
+}
+
 function metricTable(){
  const body=review.metrics.map(m=>'<tr>'+[m.recipients,m.writes,m.controls,m.reads,m.triggers,m.bodies,m.vm,m.median_us,m.worker_us].map(v=>'<td>'+E(v)+'</td>').join('')+'</tr>').join('');
  return '<details><summary>Measured append costs by recipient count</summary><p>Each call submits one immediate fact for one Session. The direct WAL fixture reports nine samples per size. The ordered worker reports one separate elapsed sample. These exclude the server, authorization and media.</p><div class="scroll"><table class="metrics"><thead><tr>'+
  ['Recipients','Writes','Controls','Reads','Triggers','Bodies','VM steps','Median µs','Worker µs'].map(v=>'<th>'+v+'</th>').join('')+'</tr></thead><tbody>'+body+'</tbody></table></div></details>';
 }
-const reviewIntro='<p>Follow the VoIP 3 action through contracts and YAML v3 to server ownership and the SDK. Select a transaction for its sources, conditions, proposed changes and counter-tests. Filter by the main cost affected.</p><p>'+budgetNote+'</p>'+
+const reviewIntro='<p>'+cpLink+' Follow the VoIP 3 action through contracts and YAML v3 to server ownership and the SDK. Select a transaction for its sources, conditions, proposed changes and counter-tests. Filter by the main cost affected.</p><p>'+budgetNote+'</p>'+
  '<p>'+jump('savings','','Compare savings')+' <strong>Proposals only.</strong> Each reduction needs a same-input comparison, including retries and failure paths. '+L('docs/developer/connect-transaction-review.csv','Download the review CSV')+' · '+L('docs/developer/connect-transaction-review.json','Structured review')+'</p>'+metricTable();
 function methodWalk(key){
  const m=review.methods[key];
@@ -200,8 +258,8 @@ for(const r of [...flowRows,...proposals.filter(r=>r.sites.length)]){
 function reviewHeader(key){
  const g=review.groups[key],s=byId.get('TX/'+key);
  const related=g.gaps.map(id=>byId.get(id));
- return jump('transactions','','All transactions')+jump('tx',key,'Evidence')+L(s.source,'Audit')+
- flowPath(g)+'<p><b>Current SQLite work</b> '+E(g.writes)+'</p><p><b>Proposed savings</b> '+E(g.saving)+'</p>'+
+ return jump('actions','','Top-down')+jump('transactions','','All transactions')+jump('tx',key,'Evidence')+L(s.source,'Audit')+
+ flowPath(g)+journalSummary(key,true)+'<p><b>Current SQLite work</b> '+E(g.writes)+'</p><p><b>Proposed savings</b> '+E(g.saving)+'</p>'+
  '<details><summary>Cost comparison for this branch</summary><p><b>'+E(g.case)+'</b></p><p>'+E(g.baseline)+'</p><p>'+E(g.comparison)+'</p>'+jump('savings','','Compare all transactions')+'</details>'+
  guidance(key)+
  '<details><summary>'+related.length+' open alignment items</summary>'+related.map(r=>'<p>'+jump('item',r.id)+' '+tag('P'+r.priority,'p'+r.priority)+' '+E(r.title)+'<br><b>'+E(r.first)+'</b> · '+E(r.alignment)+'</p>').join('')+'</details>'+
@@ -212,7 +270,7 @@ function reviewHeader(key){
 function transactionCells(r){
  const g=review.groups[r.flows[0]],key=r.flows[0];
  return ['<b>'+E(r.title)+'</b><p>'+reviewLink(key)+'</p>'+tag(g.impact)+'<p class="small">'+(r.methods.map(E).join(' · ')||'No dedicated SDK method')+'</p>',
- flowPath(g)+'<details><summary>Current SQLite work</summary>'+E(g.writes)+'</details>',
+ flowPath(g)+journalSummary(key)+'<details><summary>Current SQLite work</summary>'+E(g.writes)+'</details>',
  tag(kinds[g.kind])+'<p>'+E(g.action)+'</p><p><b>Potential saving</b> '+E(g.saving)+'</p>',
  E(g.guard)+'<details><summary>'+g.gaps.length+' open items</summary>'+gapLinks(g)+'</details>'+L(r.source,'Audit and sources')];
 }
@@ -221,16 +279,45 @@ function proposalCells(r){
  return [tag(r.category)+src+'<small>'+E(r.id)+'</small>',E(r.note)+(r.saving?'<p><b>Potential saving</b> '+E(r.saving)+'</p>':''),E(r.guard),refs(r.refs,2)];
 }
 
+function requirementLinks(ids){
+ return ids.map(id=>jump('item',id)).join('');
+}
+function actionCells(r){
+ const checks=r.requirements.flatMap(id=>review.validation.evidence[id]);
+ const controls=checks.map(t=>tag(t.id+' · '+(t.bound?'bound':'unbound'),t.bound?'':'p2')).join(' ');
+ const ruleLinks=r.rules.map(id=>jump('item',id)).join('')||'<small>No dedicated mutation row</small>';
+ const contractLinks=r.contract.map(site).join('<br>');
+ return ['<b>'+E(r.title)+'</b><p>'+E(r.must)+'</p>'+L(r.source,'Model scope'),
+  contractLinks+'<details><summary>YAML v3 · '+r.rules.length+' related rules</summary>'+ruleLinks+'</details>'+E(r.boundary),
+  r.flows.map(reviewLink).join('')+'<p>'+(r.methods.map(k=>jump('route',k)).join('')||tag('No frozen method','p1'))+'</p>'+
+  (r.support.length?'<p>Supporting work</p>'+r.support.map(reviewLink).join(''):'')+
+  '<details><summary>Wire commands and events</summary>'+r.wire.map(v=>jump('item','UCTP/'+v,v)).join('')+'</details>',
+  E(r.reject)+'<details><summary>Related evidence · '+checks.filter(c=>!c.bound).length+' unbound</summary>'+
+  requirementLinks(r.requirements)+'<p>'+controls+'</p></details>'];
+}
+function validationIntro(){
+ const v=review.validation;
+ return '<p>'+L('docs/developer/connect-journal-validation-plan.md','Read the change plan')+' · '+L('docs/developer/connect-action-expectations.json','Expected behavior and references')+' · '+cpLink+jump('gaps','','Findings')+'</p>'+
+ '<p>Start with an action and its counterexample. Follow its contract and related rules to a transaction for Rust ownership and journal batches, or to a method for the current SDK and server call sites. The rule links are review targets. Only a trace can show which rule actually ran.</p>'+
+ '<p><strong>'+v.unbound+' of '+v.cases+' planned cases have no test binding.</strong> Related requirements are shared across actions. A bound case still needs verified behavior.</p>'+
+ '<details><summary>Shared methods, supporting transactions and system-wide requirements</summary>'+v.helpers.map(k=>jump('route',k)).join('')+
+ '<p>'+Object.entries(v.supporting).map(([k,title])=>jump('review',k,title)).join('')+'</p>'+requirementLinks(v.shared)+'</details>';
+}
 function navigate(){
- const [v,k]=location.hash.slice(1).split('=',2);view=v||'gaps';arg=decodeURIComponent(k||'');
+ const [v,k]=location.hash.slice(1).split('=',2);view=v||'actions';arg=decodeURIComponent(k||'');
  let title=labels[view],note='';
- $('nav').innerHTML=Object.entries(views).map(([key,name])=>'<a href="#'+key+'" class="'+((view===key||view==='review'&&key==='transactions'||view==='route'&&key==='sdk')?'active':'')+'">'+name+'</a>').join('');
- if(view==='transactions'){list=flowRows;note=reviewIntro}
+ const active=view==='review'?'transactions':view==='route'?'sdk':view;
+ for(const link of $('nav').querySelectorAll('a')){
+  link.classList.toggle('active',link.id===active);
+  if(link.id===active)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current');
+ }
+ if(view==='checkpoints'){list=journalRows;note=checkpointIntro()}
+ else if(view==='transactions'){list=flowRows;note=reviewIntro}
  else if(view==='savings'){
   list=[...flowRows].sort((a,b)=>Number(b.category==='SQLite writes')-Number(a.category==='SQLite writes'));
   note=savingsNote
  }
- else if(view==='actions'){list=rows.filter(r=>r.kind==='Action');note='Start at '+L('docs/developer/connect-voip3-uctp-design.html#verbs','the model actions')+'. A model verb can span multiple transactions or reuse another command. Select a transaction to check contracts, YAML v3 and owners.'}
+ else if(view==='actions'){list=rows.filter(r=>r.kind==='Action');note=validationIntro()}
  else if(view==='review'&&byId.has('TX/'+arg)){title=E(byId.get('TX/'+arg).title);list=proposals.filter(r=>r.flows.includes(arg)).sort((a,b)=>Number(a.sites.length>0)-Number(b.sites.length>0)||Number(a.category===kinds.keep)-Number(b.category===kinds.keep));note=reviewHeader(arg)}
  else if(view==='family'&&arg.startsWith('ORCH-')){title=E(arg);list=rows.filter(r=>r.kind==='YAML v3'&&r.id.startsWith(arg+'/'));note='Scope associations require a real trace to verify dispatch. '+jump('transactions','','Review transactions')}
  else if(view==='gaps'){list=gaps;note='<p>'+jump('transactions','','Review all transactions')+' Follow the model → contracts → YAML v3 → server → SDK. Filter by the earliest layer that needs review. Evidence items need a new check or trace.</p>P1 affects durable identity, recovery, public behavior or data custody. P2 covers remaining migration work, specification questions and evidence. <strong>These are review items, not a count of failed tests.</strong> Each has a stable ID and a proposed check.<p>Four source and schema comparisons reproduced mismatches in '+jump('item','ALIGN-001','cancellation replies')+jump('item','ALIGN-042','departure reason')+jump('item','ALIGN-044','HTTP invitation scope')+'</p>'}
@@ -250,7 +337,7 @@ function navigate(){
  else if(view==='yaml'){list=rows.filter(r=>r.kind==='YAML v3');note='Family links identify the affected transaction. They cannot establish that a real request selected a row. '+L('docs/developer/connect-runtime-contract-audit.html#rules','Inspect chart evidence')}
  else if(view==='wire'){list=rows.filter(r=>['Wire','HTTP variant','OpenAPI operation','SDK transport'].includes(r.kind));note='25 frozen method IDs and 70 envelopes have different scopes. Profile-specific notifications and intentional refusals have separate boundaries.'}
  else if(view==='item'&&byId.has(arg)){const s=byId.get(arg);title=E(s.id);list=[s];note=jump('gaps','','Review register')+jump('all','','Master register')+
-  (s.kind==='YAML v3'?flowRows.filter(t=>review.groups[t.flows[0]].rules.some(token=>arg===token||arg.startsWith(token+'/'))).map(t=>reviewLink(t.flows[0])).join(''):'')}
+  (s.kind==='YAML v3'?rows.filter(r=>r.kind==='Action'&&r.rules.includes(arg)).map(r=>jump('item',r.id,r.title)).join('')+flowRows.filter(t=>review.groups[t.flows[0]].rules.some(token=>arg===token||arg.startsWith(token+'/'))).map(t=>reviewLink(t.flows[0])).join(''):'')}
  else{list=rows;title=labels.all;note='Search across every ID, function, source, contract note and assessment.'}
  $('help').innerHTML='<h3>'+title+'</h3><div>'+note+'</div>';
  $('kind').innerHTML=options('All categories',unique(list.map(cat)).sort());
@@ -267,10 +354,12 @@ function filter(){
  render();
 }
 function render(){
- const type=view==='gaps'||view==='issues'||(view==='item'&&list[0]?.kind==='Gap')?'gaps':view;
- const heads=type==='savings'?['Transaction','Compare this branch','Current work · source estimate','Target to verify']:type==='transactions'?['Transaction','Logical stages','What could change','What must hold']:type==='review'?['Scope and sites','Proposed treatment','Guard or counter-test','Evidence']:type==='gaps'?['Priority / ID','Finding','What to resolve or test','Trace and sources']:type==='sdk'?['Public API / route','Source bindings','Rust owners and persistence','Review']:type==='route'?['Site and stage','Function and review','Branch or responsibility','Source / reverse']:['Item','Boundary or finding','SDK and transaction','Source / reverse'];
+ const type=view==='item'&&list[0]?.kind==='Action'?'actions':view==='gaps'||view==='issues'||(view==='item'&&list[0]?.kind==='Gap')?'gaps':view;
+ const heads=type==='actions'?['Action and expected behavior','Contract and rule boundary','Transaction and SDK','Counterexample to test']:type==='checkpoints'?['Transaction','Checkpoints in order','Why this many','Other paths and linked work']:type==='savings'?['Transaction','Compare this branch','Current work · source estimate','Target to verify']:type==='transactions'?['Transaction','Logical stages','What could change','What must hold']:type==='review'?['Scope and sites','Proposed treatment','Guard or counter-test','Evidence']:type==='gaps'?['Priority / ID','Finding','What to resolve or test','Trace and sources']:type==='sdk'?['Public API / route','Source bindings','Rust owners and persistence','Review']:type==='route'?['Site and stage','Function and review','Branch or responsibility','Source / reverse']:['Item','Boundary or finding','SDK and transaction','Source / reverse'];
  const line=cells=>'<tr>'+cells.map((c,i)=>'<td data-title="'+E(heads[i])+'">'+c+'</td>').join('')+'</tr>';
  const output=found.slice(page*limit,(page+1)*limit).map(r=>{
+ if(type==='actions')return line(actionCells(r));
+ if(type==='checkpoints')return line(journalCells(r));
  if(type==='savings')return line(savingsCells(r));
  if(type==='transactions')return line(transactionCells(r));
  if(type==='review')return line(proposalCells(r));
@@ -293,7 +382,7 @@ for(const k of ['filter','kind','method','flow','priority','layer'])$(k).addEven
 $('reset').onclick=navigate;
 document.addEventListener('click',e=>{if(e.target.dataset.page){page+=Number(e.target.dataset.page);render();$('help').scrollIntoView()}});
 $('save').onclick=()=>{
- const data=JSON.stringify({product,view,arg,rows:found,...(view==='review'?{transaction:review.groups[arg]}:{})},null,2),a=document.createElement('a');
+ const data=JSON.stringify({product,view,arg,rows:found,...(view==='review'?{transaction:review.groups[arg],journal:plans[arg]}:{})},null,2),a=document.createElement('a');
  const url=URL.createObjectURL(new Blob([data],{type:'application/json'}));a.href=url;a.download='connect-'+view+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);
 };
 window.addEventListener('hashchange',()=>{navigate();$('nav').scrollIntoView()});

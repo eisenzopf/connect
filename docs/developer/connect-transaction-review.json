@@ -27,13 +27,14 @@
           "docs/developer/connect-voip3-uctp-design.html:73",
           "docs/developer/connect-voip3-uctp-design.html:156"
         ],
-        "contract": "Freeze verified gateway resolution and invitation scope. An empty recipient set is allowed. Resolve when a solo Session may be marked started without public readiness.",
+        "contract": "Preserve the authorized gateway scope. An initial empty target list admits one present issuer with accepted intent. No outbound invitation, Active claim or media readiness follows.",
         "contracts": [
+          "contracts/openapi-canonical-http.json:627",
           "contracts/connect-uctp.md:13",
           "contracts/sdk-gate-6-api.json:417",
           "contracts/connect-events.md:28"
         ],
-        "yaml": "ORCH-INVITE/first, ORCH-INVITE/additional and ORCH-INVITE/deliver cover invitation. ORCH-SESSION-START/open-solo assigns active directly. Specify the selector for empty targets."
+        "yaml": "ORCH-INVITE/first, ORCH-INVITE/additional and ORCH-INVITE/deliver cover invitation. ORCH-SESSION-START/open-solo activates directly. Require a distinct accepted-only selector and a trace for the empty invitation."
       },
       "impact": "CPU and routing",
       "case": "Single immediate Session fact with a delivery set",
@@ -78,7 +79,7 @@
       "impact": "CPU and routing",
       "case": "Accept against a racing cancellation, then record readiness",
       "baseline": "A winning membership decision costs one fact INSERT and at most one delivery INSERT. Measure a later readiness transition independently. A losing reply must never append another winning decision.",
-      "comparison": "Skip irrelevant media checks and repeat decoding. A separate observed start can still require another append."
+      "comparison": "One winning local decision append. A later flow or external teardown requires independent evidence."
     },
     "change": {
       "kind": "conditional",
@@ -118,7 +119,7 @@
       "impact": "CPU and routing",
       "case": "Role-only update versus codec change with two live targets",
       "baseline": "One membership append for policy, plus child work for affected targets. A single policy commit cannot account for the full reconciliation cost.",
-      "comparison": "Avoid a preflight visit on a non-media branch. Unchanged device plans already skip dispatch. Measure real child attempts and missing aggregate work separately."
+      "comparison": "Record only the policy result and required witnesses. Count an independent reconciliation by child attempts and outcomes."
     },
     "end": {
       "kind": "keep",
@@ -159,7 +160,7 @@
       "impact": "Baseline only",
       "case": "Joined Session end versus connection-only shutdown",
       "baseline": "One terminal membership append follows Session shutdown. A connection-only command takes the device settlement route. Report physical joins and the two command scopes separately.",
-      "comparison": "Replay already short-circuits a joined original. Retain that behavior. Measure connection settlement separately from the Session terminal append."
+      "comparison": "Use one append only for fully local or already proved release. Record custody before a real external teardown and settle after the join."
     },
     "offer": {
       "kind": "redesign",
@@ -217,7 +218,7 @@
       "impact": "SQLite writes",
       "case": "Fresh ready offer with one acknowledged effect, result bytes and terminal events",
       "baseline": "8 top-level writes across three phases. Acceptance writes operation and event. First attempt writes effect and committing state. Finish updates operation, stores outcome, settles effect and appends events. Reservation also has 5 capacity SELECTs.",
-      "comparison": "Compare 4 finish writes with 2 for one addressed outcome. Potentially 2 fewer on this branch. Report acceptance and attempt separately. Exclude reads, controls, trigger bodies and other request work from this comparison."
+      "comparison": "Eliminate mutable operation, outcome, attempt and capacity SQL. Preserve owner acceptance and result deliveries. Combine acceptance and issue only for dispatch-ready work."
     },
     "control": {
       "kind": "redesign",
@@ -277,7 +278,7 @@
       "impact": "SQLite writes",
       "case": "Applied device control with one acknowledged effect, result bytes and terminal events",
       "baseline": "8 top-level writes across three phases. Acceptance writes operation and event. First attempt writes effect and committing state. Finish updates operation, stores outcome, settles effect and appends events. A permit miss can add 5 capacity SELECTs per refill.",
-      "comparison": "Compare 4 finish writes with 2 for one addressed outcome. Potentially 2 fewer on this branch. Report acceptance and attempt separately. Exclude reads, controls, trigger bodies and other request work from this comparison."
+      "comparison": "Eliminate mutable operation, outcome, attempt and capacity SQL. Preserve owner acceptance and result deliveries. Combine acceptance and issue only for dispatch-ready work."
     },
     "repair": {
       "kind": "conditional",
@@ -313,7 +314,7 @@
       "impact": "Payload and storage",
       "case": "Passive probe versus browser ICE restart",
       "baseline": "Transient candidates and an explicit browser restart have different owners. The restart captures baseline and answer, then advances the operation and generation on completion.",
-      "comparison": "Avoid a duplicate sensitive payload and its serialization. Explicit restart still needs evidence and generation settlement."
+      "comparison": "Keep passive repair transient. Preserve exact private ICE evidence outside SQLite through protected references only after the custody contract is resolved."
     },
     "select": {
       "kind": "conditional",
@@ -374,7 +375,7 @@
       "impact": "SQLite writes",
       "case": "Applied signed subscription with one acknowledged effect, result bytes and terminal events",
       "baseline": "8 top-level writes across three phases. Acceptance writes operation and event. First attempt writes effect and committing state. Finish updates operation, stores outcome, settles effect and appends events. A permit miss can add 5 capacity SELECTs per refill.",
-      "comparison": "Compare 4 finish writes with 2 for one addressed outcome. Potentially 2 fewer on this branch. Report acceptance and attempt separately. Exclude reads, controls, trigger bodies and other request work from this comparison."
+      "comparison": "Eliminate mutable operation, outcome, attempt and capacity SQL. Preserve owner acceptance and result deliveries. Combine acceptance and issue only for dispatch-ready work."
     },
     "replace": {
       "kind": "redesign",
@@ -386,7 +387,7 @@
         "Drain old generation"
       ],
       "action": "Use one cut witness for settlement, effect disposition and deliveries. Return the recorded disposition on replay and release each reservation once.",
-      "saving": "Replace per-effect finish updates and the separate outcome upsert with projections. Count preparation and uncertain external attempts separately.",
+      "saving": "Derive ownership and status from immutable evidence. A confirmed cut and authorized adoption can share a batch. Never omit independent attempt custody.",
       "guard": "Interrupt after the cut and before the reply. Restore one successor, one physical cut and the old generation drain.",
       "refs": [
         "crates/connect-service/src/session_runtime/durable_binding/finish.rs:24",
@@ -433,7 +434,7 @@
       "impact": "SQLite writes",
       "case": "Fresh native replacement with one attempt, a successful cut, outcome bytes and a nonempty event batch",
       "baseline": "7 top-level writes. Acceptance writes one operation. First attempt adds an effect and committing state. Finish writes the operation, outcome, one effect and one event batch. Each additional settled effect adds an update. Reservation also has 5 capacity SELECTs.",
-      "comparison": "Compare 4 finish writes with 2 if one addressed fact preserves cut evidence. Count the earlier 3 separately. This excludes reads, controls, triggers and other request work."
+      "comparison": "Count only journal batches. Compare the same prerequisites and audience. Separate reversible preparation from every independently issued effect. The cut alone excludes admission and setup."
     },
     "consult": {
       "kind": "redesign",
@@ -475,7 +476,7 @@
       "impact": "SQLite writes",
       "case": "Consult, private return and interrupted return",
       "baseline": "Completion writes a private lifetime, updates the operation and produces movement, delivery and event records. Return has a different original and can also change the parent.",
-      "comparison": "Replace parallel event materialization inside the same commit. Keep distinct views, permissions and operation events even with one sequence."
+      "comparison": "Keep independent originals for consult and return. Batch the switch result, lifetime evidence and addressed events."
     },
     "handoff": {
       "kind": "redesign",
@@ -515,7 +516,7 @@
       "impact": "SQLite writes",
       "case": "Transfer with and without leaving the old leg",
       "baseline": "Transfer completion writes movement and operation state and publishes events. A leave can add connection retirements and changes to Conversation defaults.",
-      "comparison": "Remove parallel event materialization and repeated sequence discovery after one writer owns the order. Preserve separate attempt evidence."
+      "comparison": "Project role and ownership from one transfer result. Preserve independent prerequisites and the original outgoing disposition."
     },
     "room": {
       "kind": "redesign",
@@ -550,7 +551,7 @@
       "impact": "Idle work",
       "case": "Explicit close versus blocked idle expiry",
       "baseline": "Blocked idle closure schedules another check in 60 seconds. Busy authority schedules a one-second retry. Explicit close has separate lifecycle writes.",
-      "comparison": "Avoid periodic blocked-work queries and trigger-maintained lifecycle copies. Each genuinely ended child retains its own outcome."
+      "comparison": "Use actual child releases and deadlines. Remove lifecycle-table updates and triggers. Explicit close with active children must preserve pending work."
     },
     "member": {
       "kind": "merge",
@@ -587,7 +588,7 @@
       "impact": "SQLite writes",
       "case": "Remove, readmit and apply a delayed withdrawal",
       "baseline": "Removal updates participant state, stops presence and advances roster evidence. Dependent withdrawal and later readmission can each require separate durable facts.",
-      "comparison": "Reduce repeated lookups and per-grant projection writes. Count dependent Session facts separately."
+      "comparison": "One atomic roster change plus any independently proved later releases. No per-grant projection writes."
     },
     "message": {
       "kind": "merge",
@@ -624,7 +625,7 @@
       "impact": "SQLite writes",
       "case": "New native recipient audience rows",
       "baseline": "One queued receipt trigger INSERT per qualifying recipient row, in addition to message and audience writes.",
-      "comparison": "Target zero extra queued projection INSERTs if recovery can derive identical state. Compare 1, 16 and 256 recipients."
+      "comparison": "Derive queued state from the delivery set. Eliminate per-recipient trigger INSERTs. Compare identical audience sizes."
     },
     "receipt": {
       "kind": "remove",
@@ -635,8 +636,8 @@
         "Persist advance",
         "Project receipt"
       ],
-      "action": "Check for the exact native delivery ID and epoch within the existing rank SELECT. Rank alone is insufficient. Skip the delivered INSERT OR IGNORE only on a proven match.",
-      "saving": "One fewer attempted INSERT on that branch. A first report of read must still establish both states. A duplicate already exits early.",
+      "action": "Apply the exact epoch, channel, rank and delivery identity in Rust. Derive receipt state from immutable facts. Drop receipt-table SQL entirely.",
+      "saving": "Batch all new facts for this advance. An authorized replay adds no writes.",
       "guard": "Test read first, delivered then read, opt-out, an old epoch and provider observations. Never advance on weaker evidence.",
       "refs": [
         "crates/connect-store/src/recipient_receipts.rs:75",
@@ -661,7 +662,7 @@
       "impact": "SQLite writes",
       "case": "Read after exact native delivery for the same epoch",
       "baseline": "2 receipt INSERT attempts. One can hit an existing row. Delivery rank alone does not identify that row.",
-      "comparison": "2 attempts to 1 on a proven match. Check VM cost of the stronger lookup. Count any new rows separately."
+      "comparison": "No receipt-table INSERTs or rank SELECT. Append once on a new advance and reuse the committed evidence on replay."
     },
     "file": {
       "kind": "redesign",
@@ -700,7 +701,7 @@
       "impact": "Payload and storage",
       "case": "Publish verified content versus concurrent retirement",
       "baseline": "Verification reads staged content from SQLite in chunks. Persistent storage also copies the bytes to a temporary file. Publication and retirement change state and trigger revision updates.",
-      "comparison": "Remove database byte reconstruction and the separate revision update after safe object publication is established.",
+      "comparison": "Keep bytes outside SQLite. Journal the reservation, publication and retirement as separate logical commands.",
       "supports": [
         "Message.send",
         "Message.receive"
@@ -715,7 +716,7 @@
         "Acknowledge progress"
       ],
       "action": "Write to a bounded staging object with a recoverable offset. Replace SQL BLOB concatenation and the revision trigger. Publish through the file transaction.",
-      "saving": "Target zero Session SQL for bytes. Avoid the content UPDATE and triggered revision work on each successful chunk.",
+      "saving": "Eliminate content UPDATEs and revision triggers. Target zero journal work for a recoverable staging-only chunk.",
       "guard": "Retry the same chunk after interruption. Reject a different payload at the same offset and stale upload generations. Verify final digest.",
       "refs": [
         "crates/connect-store/src/artifacts.rs:137",
@@ -741,7 +742,7 @@
       "impact": "Payload and storage",
       "case": "Nonempty chunk advancing an owned generation",
       "baseline": "One content UPDATE plus one triggered revision UPDATE, excluding command handling.",
-      "comparison": "Target zero content SQL in the byte path. Account for staging durability, retries and final publish independently.",
+      "comparison": "Keep all bytes outside SQLite. Count a receipt only where the binding requires separate durable mutation evidence.",
       "supports": [
         "Message.send"
       ]
@@ -779,7 +780,7 @@
       "impact": "SQLite writes",
       "case": "Decision with a target revision advance",
       "baseline": "One extra UPDATE links a decision to an existing journal entry after insertion.",
-      "comparison": "1 journal rewrite to 0 if the decision link is available when the record is created. Preserve two logical identities."
+      "comparison": "No journal rewrites. Batch the linked decision and any confirmed target outcome. Count external cancellation separately."
     },
     "signal": {
       "kind": "conditional",
@@ -815,7 +816,7 @@
       "impact": "Payload and storage",
       "case": "Transient observation versus externally submitted tone",
       "baseline": "A submitted tone records operation, scope, membership, event and per-target work. Treat transient observation as a separate case.",
-      "comparison": "Reduce sensitive payload storage. Do not assume fewer writes for an externally submitted signal."
+      "comparison": "Remove stream-operation tables. Persist an actual submission and its outcome with protected correlation. A received sample needs no append."
     },
     "read": {
       "kind": "redesign",
@@ -851,7 +852,7 @@
       "impact": "SQLite reads",
       "case": "Repeated authorized lookup with a resident result",
       "baseline": "The HTTP path still uses a Store credential snapshot. SQL counts depend on admission and owner choice.",
-      "comparison": "Target zero resident SQL including admission. Repeat on a cold owner, after eviction and after revocation."
+      "comparison": "Serve a resident request from Rust. A cold miss reads bounded journal history and never creates a cache of SQLite results."
     },
     "history": {
       "kind": "redesign",
@@ -893,7 +894,7 @@
       "impact": "SQLite reads",
       "case": "Interleaved history with page size one",
       "baseline": "The reader merges two ordered sources by observed time. Admission, scope calculation and final publication can revisit the same page. Initial snapshots have wider scope.",
-      "comparison": "Reduce dual reads and repeated page construction. Keep live catch-up read-only and measure initial snapshot work separately."
+      "comparison": "Read an ordered range, including initial snapshot projections. Zero server-side writes for paging."
     },
     "notice": {
       "kind": "remove",
@@ -945,8 +946,8 @@
         "Commit change",
         "Propagate withdrawal"
       ],
-      "action": "After a successful guarded key UPDATE, read the revoked flag only on zero affected rows if schema postconditions still guarantee the change.",
-      "saving": "One fewer SELECT on the successful change branch. This saves a read and leaves the mutation count unchanged.",
+      "action": "Resolve effective authority and generation in memory. Fence immediately and persist the grant or withdrawal as a journal fact.",
+      "saving": "Remove credential and key row updates and their follow-up reads from the target.",
       "guard": "Check missing keys, revision exhaustion, repeated revocation, blocked publication and immediate media denial.",
       "refs": [
         "crates/connect-store/src/enrollment/revoke.rs:96",
@@ -972,7 +973,7 @@
       "impact": "SQLite reads",
       "case": "Key UPDATE changes one row",
       "baseline": "One immediate SELECT of the new revoked flag. Its result only affects the zero-change branch.",
-      "comparison": "1 follow-up SELECT to 0 on success after checking schema guarantees. No write reduction."
+      "comparison": "No key UPDATE or verification SELECT on the live path. Rebuild the authority index from evidence."
     },
     "transport": {
       "kind": "keep",
@@ -1013,7 +1014,7 @@
       "impact": "Baseline only",
       "case": "First handshake versus a command on the live channel",
       "baseline": "A handshake verifies credentials and establishes a binding. Key lookup can still read Store policy. Routine keepalive needs no Session append.",
-      "comparison": "Separate setup from steady-state cost. Measure key lookups and refresh independently of Session journal traffic."
+      "comparison": "Keep peer state and current policy checks in Rust. An independent binding mutation follows identity."
     },
     "external": {
       "kind": "keep",
@@ -1051,7 +1052,7 @@
       "impact": "Baseline only",
       "case": "Interrupted provider attempt followed by two restarts",
       "baseline": "Signaling records an effect and state before dispatch. Settlement or uncertain recovery occurs later. A recorded attempt must survive a lost response.",
-      "comparison": "Prevent accidental repeat provider work. No safe deletion of a durable attempt or uncertainty boundary identified."
+      "comparison": "No effect table. Use scoped attempt and disposition facts. An earlier queued acknowledgment or a later resolution needs its own checkpoint."
     },
     "admin": {
       "kind": "conditional",
@@ -1062,8 +1063,8 @@
         "Commit result",
         "Schedule required effects"
       ],
-      "action": "For new task effects, construct the prepared result from typed inputs if stored defaults and computed fields match. Keep separate record, policy and retention rules.",
-      "saving": "Potentially skip one immediate load of a just-inserted task effect. Measure actual query count and keep outcome writes visible.",
+      "action": "Keep the effect, grant, capacity and receipt indexes in Rust. Append local policy and task changes as facts and track independent provider attempts explicitly.",
+      "saving": "Remove task-effect rows, the separate authority row and immediate result reload.",
       "guard": "Compare the constructed result with a reloaded one, revoke delegated access during execution and retry the same task step.",
       "refs": [
         "crates/connect-store/src/tasks/effects/rows.rs:169",
@@ -1090,7 +1091,7 @@
       "impact": "SQLite reads",
       "case": "Newly prepared task effect versus replay",
       "baseline": "The new task-effect path checks capacity, inserts an effect and its authority, then loads the stored result. Subsequent outcome updates are separate.",
-      "comparison": "Potentially skip one immediate load of a just-inserted task effect. Measure actual query count and keep outcome writes visible."
+      "comparison": "No live task-table SQL. Price the local mutation and any later provider call separately."
     },
     "recovery": {
       "kind": "conditional",
@@ -1129,7 +1130,7 @@
       "impact": "SQLite reads",
       "case": "Cold activation versus restart with independent repairs",
       "baseline": "Catalog startup visits ordered pages of 128 facts. A cold activation folds Session history. Each newly proved repair is submitted separately.",
-      "comparison": "Reduce unrelated catalog scans and individual commit overhead. Preserve each proven repair and measure read amplification separately."
+      "comparison": "Rebuild indexes in memory from the ordered journal. Append only proved new outcomes or obligations."
     }
   },
   "methods": {

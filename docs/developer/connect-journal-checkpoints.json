@@ -1,0 +1,1517 @@
+{
+  "format": "connect/journal-checkpoints/1",
+  "product": "950e310f6361258d22dd73e2de8d0ff08b4a01cb",
+  "tables": [
+    "durable_journal_facts",
+    "durable_journal_deliveries"
+  ],
+  "max_writes_per_append": 2,
+  "refs": [
+    "contracts/connect-operations.md:74",
+    "contracts/connect-operations.md:108",
+    "contracts/connect-events.md:11",
+    "crates/connect-durable/migrations/013_session_journal.sql:4",
+    "crates/connect-durable/migrations/013_session_journal.sql:40",
+    "crates/connect-durable/src/session_journal.rs:209",
+    "crates/connect-durable/src/session_journal.rs:275",
+    "crates/connect-durable/src/session_journal.rs:415",
+    "crates/connect-durable/src/session_journal.rs:431"
+  ],
+  "flows": {
+    "invite": {
+      "live": "Resolve targets and issuer, check topology and epochs and reserve the original. Publish only after commit.",
+      "related": [
+        "reply",
+        "offer"
+      ],
+      "refs": [
+        "contracts/connect-events.md:11",
+        "orchestration/connect.yaml:3527",
+        "orchestration/connect.yaml:3601",
+        "orchestration/connect.yaml:8336",
+        "crates/connect-session-runtime/src/membership/lifecycle/state.rs:63"
+      ],
+      "variants": [
+        {
+          "id": "addressed",
+          "branch": "New invitation or reinvitation",
+          "scope": "command",
+          "why": "All invitees and the resulting revision are known together. Fanout changes rows, not the number of INSERTs.",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "addressed": true,
+              "fact": "Issue ID, scoped original, target epochs, offer, revision, receipt and frozen audience."
+            }
+          ]
+        },
+        {
+          "id": "solo",
+          "branch": "Accepted solo invitation with a creator event",
+          "scope": "command",
+          "why": "The creator can receive an event even with no invitees. No outbound invitation or Active claim is permitted. Prove the specific v3 selector.",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "addressed": true,
+              "fact": "Original, empty target set, accepted intent, creator epoch and delivery."
+            }
+          ]
+        }
+      ]
+    },
+    "reply": {
+      "live": "Resolve the pending issue, recheck authority and select a single winner. Track physical readiness independently.",
+      "related": [
+        "end",
+        "offer"
+      ],
+      "refs": [
+        "contracts/connect-events.md:28",
+        "contracts/connect-events.md:39",
+        "orchestration/connect.yaml:8363"
+      ],
+      "variants": [
+        {
+          "id": "winner",
+          "branch": "Accept, reject or cancel an invitation",
+          "scope": "command",
+          "why": "Accept and reject resolve one target and epoch. Cancel resolves the remaining pending set. Include only already-proved local consequences. Later activation or teardown needs its own evidence.",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "addressed": true,
+              "fact": "Winner, issue and epoch, roster delta, revision, response and audience."
+            }
+          ]
+        },
+        {
+          "id": "activation",
+          "branch": "Later activation after the last required flow",
+          "scope": "event",
+          "why": "This independent event can occur only after the required public flows exist. Commit the observation and start together. Never infer it from the reply.",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "addressed": true,
+              "fact": "Last required public readiness, activation time, start, roster and projections."
+            }
+          ]
+        }
+      ]
+    },
+    "change": {
+      "live": "Resolve policy, role and membership dependencies. Fence withdrawn capabilities immediately. Keep the live codec plan and target progress in Rust.",
+      "related": [
+        "offer",
+        "control",
+        "end"
+      ],
+      "refs": [
+        "orchestration/connect.yaml:5721",
+        "contracts/native-codec-profile.md:31",
+        "contracts/connect-operations.md:74",
+        "contracts/openapi-canonical-http.json:252"
+      ],
+      "variants": [
+        {
+          "id": "policy",
+          "branch": "Role, leave or codec policy decision",
+          "scope": "command",
+          "why": "The policy and affected set are available in one turn. Reconciliation and any physical teardown have their own identity and evidence.",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "addressed": true,
+              "fact": "Policy or membership delta, revision, frozen affected set, child obligations, result and recipients."
+            }
+          ]
+        },
+        {
+          "id": "aggregate",
+          "branch": "Live codec reconciliation with one ready set of device attempts",
+          "scope": "child",
+          "why": "Conditional design for a distinct child under the frozen policy. Only batch independently authorized, ready-to-issue attempts. Preserve each refusal and uncertainty. Finish once every child has evidence. Aggregate status is still missing.",
+          "checkpoints": [
+            {
+              "phase": "dispatch",
+              "addressed": false,
+              "fact": "Reconciliation original and one correlated attempt per eligible target."
+            },
+            {
+              "phase": "complete",
+              "addressed": true,
+              "fact": "Per-target proof and aggregate disposition, status and event audience."
+            }
+          ]
+        }
+      ]
+    },
+    "end": {
+      "live": "Fence live permissions immediately. Join the exact generation, retain physical evidence and publish the terminal disposition only after confirmed release.",
+      "related": [
+        "external",
+        "admin"
+      ],
+      "refs": [
+        "orchestration/connect.yaml:5205",
+        "orchestration/connect.yaml:5386",
+        "contracts/connect-records.md:3",
+        "crates/connect-service/src/session_runtime/membership_journal.rs:525"
+      ],
+      "variants": [
+        {
+          "id": "joined",
+          "branch": "Pure local end or independently proven release",
+          "scope": "command",
+          "why": "No outstanding external action remains to issue. One terminal record can include the record-generation obligation. The existing Session handler joins before appending.",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "addressed": true,
+              "fact": "Terminal state, cause, generation, join evidence, receipt, record obligation and recipients."
+            }
+          ]
+        },
+        {
+          "id": "teardown",
+          "branch": "Session or connection end that can affect an independent adapter",
+          "scope": "command",
+          "why": "A crash after dispatch must not leave an untracked teardown. Fence immediately, commit before the first irreversible send and wait for a correlated join before claiming success. A connection end alone cannot end a Session.",
+          "checkpoints": [
+            {
+              "phase": "dispatch",
+              "addressed": false,
+              "fact": "End intent and exact teardown attempt, scope, expected generation and obligations."
+            },
+            {
+              "phase": "complete",
+              "addressed": true,
+              "fact": "Verified release, disposition, affected roster and any Session record obligation."
+            }
+          ]
+        },
+        {
+          "id": "owner",
+          "branch": "Signed connection end with an addressed admission",
+          "scope": "command",
+          "why": "Preserve the initial owner event as well as the later terminal projection when both are required.",
+          "checkpoints": [
+            {
+              "phase": "dispatch",
+              "addressed": true,
+              "fact": "Owner acceptance and generation-bound teardown attempt."
+            },
+            {
+              "phase": "complete",
+              "addressed": true,
+              "fact": "Physical release and connection result for the authorized audience."
+            }
+          ]
+        }
+      ]
+    },
+    "offer": {
+      "live": "Validate peer scope, capacity, profile and generation. Keep private transport preparation, parameter exchange and readiness tracking in the adapter.",
+      "related": [
+        "reply",
+        "control"
+      ],
+      "refs": [
+        "contracts/connect-operations.md:74",
+        "orchestration/connect.yaml:2671",
+        "orchestration/connect.yaml:8689",
+        "orchestration/connect.yaml:8722",
+        "crates/connect-service/src/session_runtime/offer_journal.rs:229"
+      ],
+      "variants": [
+        {
+          "id": "signed",
+          "branch": "Ready to dispatch with signed owner acceptance",
+          "scope": "command",
+          "why": "The reservation must commit before adapter work. Batch the issue marker with it only where the exact issue is authorized, recovery treats a lost acknowledgment conservatively and no separate cancellable interval is required. Otherwise use the queued branch. Retain both owner events.",
+          "checkpoints": [
+            {
+              "phase": "dispatch",
+              "addressed": true,
+              "fact": "Offer, digest, reserved generation, capacity obligation, possible submission and owner acceptance."
+            },
+            {
+              "phase": "complete",
+              "addressed": true,
+              "fact": "Verified negotiation result, selected profile, generation and addressed events."
+            }
+          ]
+        },
+        {
+          "id": "queued",
+          "branch": "Accepted while negotiation is still queued",
+          "scope": "command",
+          "why": "Before issue the operation is cancellable as unstarted. Recovery must distinguish that interval from a possible submission. A fresh later eligibility decision requires the middle append.",
+          "checkpoints": [
+            {
+              "phase": "accept",
+              "addressed": true,
+              "fact": "Accepted offer and reservation, still unissued."
+            },
+            {
+              "phase": "issue",
+              "addressed": false,
+              "fact": "Precise transport attempt and correlation immediately before dispatch."
+            },
+            {
+              "phase": "complete",
+              "addressed": true,
+              "fact": "Confirmed, refused or otherwise definitive result and audience."
+            }
+          ]
+        }
+      ]
+    },
+    "control": {
+      "live": "Derive the change once, validate the live device binding, correlate applied evidence and retain the old working profile on failure.",
+      "related": [
+        "offer",
+        "select"
+      ],
+      "refs": [
+        "contracts/connect-operations.md:18",
+        "contracts/native-control-profile.md:50",
+        "orchestration/connect.yaml:4772",
+        "orchestration/connect.yaml:5070"
+      ],
+      "variants": [
+        {
+          "id": "device",
+          "branch": "Signed device update ready for dispatch",
+          "scope": "command",
+          "why": "Hold, mute or renegotiation can change Core before the result is known. Preserve the signed owner event and settle from the actual device result.",
+          "checkpoints": [
+            {
+              "phase": "dispatch",
+              "addressed": true,
+              "fact": "Original, current revision, intended device attempt and acceptance event."
+            },
+            {
+              "phase": "complete",
+              "addressed": true,
+              "fact": "Applied or refused parameters, revision, effect disposition and result audience."
+            }
+          ]
+        },
+        {
+          "id": "catalog",
+          "branch": "Local capability advertisement",
+          "scope": "command",
+          "why": "A catalog delta with no physical application needs no attempt. Any later negotiation follows its own route.",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "addressed": true,
+              "fact": "Catalog change, version, result and permitted recipients."
+            }
+          ]
+        },
+        {
+          "id": "queued",
+          "branch": "Owner acceptance before device dispatch is eligible",
+          "scope": "command",
+          "why": "An earlier observable acceptance can still be cancelled without touching Core. Only mark the device attempt once the real binding, authority and plan are ready.",
+          "checkpoints": [
+            {
+              "phase": "accept",
+              "addressed": true,
+              "fact": "Accepted owner event and unissued command."
+            },
+            {
+              "phase": "issue",
+              "addressed": false,
+              "fact": "One precise device attempt at dispatch."
+            },
+            {
+              "phase": "complete",
+              "addressed": true,
+              "fact": "Verified disposition, actual revision and authorized projections."
+            }
+          ]
+        }
+      ]
+    },
+    "repair": {
+      "live": "Keep transient candidates and probes with the physical peer. Isolate the private restart material from generic status, delivery rows and shared intent.",
+      "related": [
+        "offer"
+      ],
+      "refs": [
+        "contracts/webrtc-ice-restart.md:111",
+        "contracts/webrtc-ice-restart.md:119",
+        "contracts/webrtc-ice-restart.md:127",
+        "contracts/webrtc-ice-restart.md:132",
+        "orchestration/connect.yaml:5095"
+      ],
+      "variants": [
+        {
+          "id": "passive",
+          "branch": "Passive repair, candidate or path migration without a business mutation",
+          "scope": "command",
+          "why": "Transport progress alone has no durable original, public state transition or new grant.",
+          "checkpoints": []
+        },
+        {
+          "id": "restart",
+          "branch": "Explicit browser ICE restart with baseline available at issue",
+          "scope": "command",
+          "why": "Before IO preserve the exact request and baseline. Before delivering the answer preserve its exact bytes. Only the engine observation can advance the counter. Count protected object IO separately. The contract currently requires dedicated private tables and must be reconciled.",
+          "checkpoints": [
+            {
+              "phase": "dispatch",
+              "addressed": false,
+              "fact": "Bound restart original, protected baseline reference, generation and attempt."
+            },
+            {
+              "phase": "observe",
+              "addressed": false,
+              "fact": "Private immutable answer reference and binding before returning the answer."
+            },
+            {
+              "phase": "complete",
+              "addressed": true,
+              "fact": "Attributed engine result and ICE counter, with an authorized outcome projection free of SDP."
+            }
+          ]
+        },
+        {
+          "id": "reserved",
+          "branch": "Restart accepted before the private baseline exists",
+          "scope": "command",
+          "why": "A previously returned acceptance cannot claim a baseline it has not captured. Distinguish reserved from issued on restart.",
+          "checkpoints": [
+            {
+              "phase": "accept",
+              "addressed": true,
+              "fact": "Scoped accepted operation and original slot."
+            },
+            {
+              "phase": "issue",
+              "addressed": false,
+              "fact": "Verified baseline reference and one attempted generation."
+            },
+            {
+              "phase": "observe",
+              "addressed": false,
+              "fact": "Bound answer reference before delivery."
+            },
+            {
+              "phase": "complete",
+              "addressed": true,
+              "fact": "Engine settlement, counter and safe status."
+            }
+          ]
+        }
+      ]
+    },
+    "select": {
+      "live": "Build the complete authorized receiver programme, compare revisions, apply Core changes atomically and preserve subscriptions across reconciliation.",
+      "related": [
+        "control",
+        "offer"
+      ],
+      "refs": [
+        "contracts/atomic-media-subscriptions.md:22",
+        "contracts/connect-operations.md:6",
+        "orchestration/connect.yaml:4772",
+        "orchestration/connect.yaml:9090"
+      ],
+      "variants": [
+        {
+          "id": "applied",
+          "branch": "Signed subscription or unsubscription sent to Core",
+          "scope": "command",
+          "why": "Core can apply an entire programme before its response is recorded. Even an unchanged resource allocation can still call Core. Preserve the owner acceptance and the final audience.",
+          "checkpoints": [
+            {
+              "phase": "dispatch",
+              "addressed": true,
+              "fact": "Selector original and exact programme attempt with the accepted owner event."
+            },
+            {
+              "phase": "complete",
+              "addressed": true,
+              "fact": "Whole applied or refused programme, revision and authorized outcome."
+            }
+          ]
+        },
+        {
+          "id": "intent",
+          "branch": "Selector-only mutation with no Core or wire work",
+          "scope": "command",
+          "why": "Use only where the contract and v3 path prove a local decision. A missing reoffer alone is insufficient. A subsequent stream.reconcile has its own original.",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "addressed": true,
+              "fact": "Committed selector and revision, prescribed future work and audience."
+            }
+          ]
+        },
+        {
+          "id": "child",
+          "branch": "Internal stream.reconcile with known programme",
+          "scope": "child",
+          "why": "The parent grant already exists. Freeze one attempt before materialization and settle it once. Replaying the request cannot grant a new subscription.",
+          "checkpoints": [
+            {
+              "phase": "dispatch",
+              "addressed": false,
+              "fact": "Child original, parent reference, plan and device attempt."
+            },
+            {
+              "phase": "complete",
+              "addressed": true,
+              "fact": "Observed materialization or refusal with authorized status."
+            }
+          ]
+        },
+        {
+          "id": "queued",
+          "branch": "Owner acceptance before device dispatch is eligible",
+          "scope": "command",
+          "why": "An earlier observable acceptance can still be cancelled without touching Core. Only mark the device attempt once the real binding, authority and plan are ready.",
+          "checkpoints": [
+            {
+              "phase": "accept",
+              "addressed": true,
+              "fact": "Accepted owner event and unissued command."
+            },
+            {
+              "phase": "issue",
+              "addressed": false,
+              "fact": "One precise device attempt at dispatch."
+            },
+            {
+              "phase": "complete",
+              "addressed": true,
+              "fact": "Verified disposition, actual revision and authorized projections."
+            }
+          ]
+        }
+      ]
+    },
+    "replace": {
+      "live": "Own the generation, graph, slot, outbox, decoder samples and drain in Rust. Keep irreversible attempts and their attributed evidence in the journal.",
+      "related": [
+        "external",
+        "notice",
+        "recovery"
+      ],
+      "refs": [
+        "contracts/connect-operations.md:24",
+        "contracts/device-replacement.md:212",
+        "contracts/device-replacement.md:225",
+        "contracts/device-replacement.md:298",
+        "contracts/device-replacement.md:336",
+        "contracts/device-replacement.md:460",
+        "contracts/device-replacement.md:507",
+        "contracts/device-replacement.md:535",
+        "contracts/device-replacement.md:817",
+        "contracts/device-replacement.md:878",
+        "contracts/device-replacement.md:911",
+        "orchestration/connect.yaml:4081",
+        "docs/decisions/018-orchestration-handoff-and-file-contracts.md:49",
+        "crates/connect-store/src/transitions/native_replacements/allocation/start/commit.rs:975",
+        "crates/connect-store/src/transitions/native_replacements/allocation/start/commit.rs:1573"
+      ],
+      "variants": [
+        {
+          "id": "reserved",
+          "scope": "command",
+          "branch": "Single cut with prior reservation and later readiness",
+          "why": "The owner reserves before reversible preparation. The cut becomes eligible only after readiness. Keep the actual cut and successful adoption together where the publication guard allows it. Additional independently issued setup, dial or retirement work is excluded and must be counted separately.",
+          "checkpoints": [
+            {
+              "phase": "accept",
+              "addressed": false,
+              "fact": "Original, binding generation, candidate reservation and runtime outbox obligation."
+            },
+            {
+              "phase": "issue",
+              "addressed": false,
+              "fact": "Authorized single cut attempt against the ready candidate."
+            },
+            {
+              "phase": "complete",
+              "addressed": true,
+              "fact": "Actual cut witness, installed generation, topology, final receipt and deliveries."
+            }
+          ]
+        },
+        {
+          "id": "ready",
+          "scope": "segment",
+          "branch": "Only the cut and result on an already reserved, ready original",
+          "why": "The original reservation was already counted. With no prior capture dependency the actual cut and adoption share a commit. If a crash hides the cut, hold the attempt for reconciliation. Never infer absence or repeat the switch.",
+          "checkpoints": [
+            {
+              "phase": "issue",
+              "addressed": false,
+              "fact": "Exact authorized generation-bound cut attempt."
+            },
+            {
+              "phase": "complete",
+              "addressed": true,
+              "fact": "Cut witness and atomic adoption, outcome and audience."
+            }
+          ]
+        },
+        {
+          "id": "cut",
+          "branch": "Cut requiring a separately durable capture before adoption",
+          "scope": "segment",
+          "why": "Use only when confirmation and publication cannot share the same commit, such as deferred adoption of a confirmed historical cut. Preserve the proof even if permission to publish changes. Never call Core twice. Earlier preparation is outside this segment.",
+          "checkpoints": [
+            {
+              "phase": "issue",
+              "addressed": false,
+              "fact": "One generation-bound movement attempt on the reserved original."
+            },
+            {
+              "phase": "settle",
+              "addressed": false,
+              "fact": "Actual movement and audience witness with the original still open."
+            },
+            {
+              "phase": "final",
+              "addressed": true,
+              "fact": "Adopted successor, retired source, topology revision, receipt and addressed deliveries."
+            }
+          ]
+        },
+        {
+          "id": "native",
+          "branch": "Signed native example with every milestone committed separately",
+          "scope": "profile",
+          "why": "Illustrative unbatched schedule, neither a required minimum nor a measured count. The prepared ticket must precede target allocation. Start consumes a fresh signed intent. Independent irreversible steps need issue evidence. Coalesce compatible private observations where no caller, grant, crash decision or later step depends on their prior commit. Decoder samples stay live.",
+          "checkpoints": [
+            {
+              "phase": "accept",
+              "addressed": false,
+              "fact": "Reserve original, source, candidate, next generation and outbox."
+            },
+            {
+              "phase": "issue",
+              "addressed": false,
+              "fact": "Possibly invoked prepare attempt."
+            },
+            {
+              "phase": "settle",
+              "addressed": false,
+              "fact": "Actual preparation ticket before exposing prepared status."
+            },
+            {
+              "phase": "issue",
+              "addressed": false,
+              "fact": "Signed target allocation and binding attempt."
+            },
+            {
+              "phase": "settle",
+              "addressed": false,
+              "fact": "Allocated peer and actual binding before accepting resource start."
+            },
+            {
+              "phase": "issue",
+              "addressed": false,
+              "fact": "Resource start under the fresh signed target request."
+            },
+            {
+              "phase": "settle",
+              "addressed": false,
+              "fact": "Confirmed negotiated resources, still private."
+            },
+            {
+              "phase": "issue",
+              "addressed": false,
+              "fact": "Attachment attempt against the confirmed resources."
+            },
+            {
+              "phase": "settle",
+              "addressed": false,
+              "fact": "Actual attached candidate and controller binding."
+            },
+            {
+              "phase": "issue",
+              "addressed": false,
+              "fact": "Muted activation attempt on that attachment."
+            },
+            {
+              "phase": "settle",
+              "addressed": false,
+              "fact": "Confirmed muted scene and controller revision."
+            },
+            {
+              "phase": "issue",
+              "addressed": false,
+              "fact": "Once-only private readiness verification under that scene."
+            },
+            {
+              "phase": "settle",
+              "addressed": false,
+              "fact": "Attributed private readiness for this generation."
+            },
+            {
+              "phase": "issue",
+              "addressed": false,
+              "fact": "Authorized physical commit attempt."
+            },
+            {
+              "phase": "settle",
+              "addressed": false,
+              "fact": "Confirmed physical cut and audience proof."
+            },
+            {
+              "phase": "final",
+              "addressed": true,
+              "fact": "Atomic successor and retirement projection with final result and audience."
+            }
+          ]
+        },
+        {
+          "id": "dial",
+          "branch": "Telephone allocation through dial outcome",
+          "scope": "segment",
+          "why": "The actual binding and planned Call-ID must already be durable before issuing the dial. A lost response cannot trigger another call. Additional resource, attachment, activation, readiness, cut and adoption phases remain separate.",
+          "checkpoints": [
+            {
+              "phase": "issue",
+              "addressed": false,
+              "fact": "Allocation attempt for the existing telephone replacement."
+            },
+            {
+              "phase": "settle",
+              "addressed": false,
+              "fact": "Actual binding, planned Call-ID and immutable destination reference."
+            },
+            {
+              "phase": "issue",
+              "addressed": false,
+              "fact": "Once-only dial attempt using that recorded correlation."
+            },
+            {
+              "phase": "settle",
+              "addressed": false,
+              "fact": "Attributed dial result with any remaining movement obligations still open."
+            }
+          ]
+        },
+        {
+          "id": "drain",
+          "branch": "Later retirement observed independently",
+          "scope": "event",
+          "why": "A drain can finish after the movement is published. A separately required durable retirement uses a linked event and cannot rewrite the terminal original. Retrying a notice alone adds nothing.",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "addressed": true,
+              "fact": "Retired generation and observed cause with authorized event audience."
+            }
+          ]
+        }
+      ]
+    },
+    "consult": {
+      "live": "Isolate the private leg, pin the original participant epochs and hold the return binding without exporting private media.",
+      "related": [
+        "external",
+        "handoff"
+      ],
+      "refs": [
+        "orchestration/connect.yaml:2677",
+        "orchestration/connect.yaml:7612",
+        "orchestration/connect.yaml:7640",
+        "orchestration/connect.yaml:4609",
+        "contracts/connect-transitions.md:193",
+        "contracts/connect-transitions.md:215",
+        "contracts/connect-transitions.md:153",
+        "contracts/connect-transitions.md:263"
+      ],
+      "variants": [
+        {
+          "id": "private",
+          "branch": "Consultation with a later authorized private switch",
+          "scope": "command",
+          "why": "Reserve before private preparation. Bind the switch when the actual leg is ready and settle only from its witness. Count the separately signed muted candidate, configured AI invitation and acceptance batch, and any provider IO independently.",
+          "checkpoints": [
+            {
+              "phase": "accept",
+              "addressed": false,
+              "fact": "Original, reserved legs, private audience and retained connection."
+            },
+            {
+              "phase": "issue",
+              "addressed": false,
+              "fact": "Single private switch attempt bound to the proven prepared leg."
+            },
+            {
+              "phase": "complete",
+              "addressed": true,
+              "fact": "Actual private programme, consultation lifetime, return binding and permitted status."
+            }
+          ]
+        },
+        {
+          "id": "return",
+          "branch": "Return on an existing prepared consultation",
+          "scope": "command",
+          "why": "Return is a new original. Pin its restoration attempt before modifying Core. Confirm the exact retained leg and join private cleanup before recording a successful return.",
+          "checkpoints": [
+            {
+              "phase": "dispatch",
+              "addressed": false,
+              "fact": "Return request, parent, retained endpoints and restoration attempt."
+            },
+            {
+              "phase": "complete",
+              "addressed": true,
+              "fact": "Observed restoration, private retirement and scoped disposition."
+            }
+          ]
+        }
+      ]
+    },
+    "handoff": {
+      "live": "Reserve scoped ownership and notice capacity. Prepare the new leg privately. Verify a single physical switch and retain the outgoing disposition.",
+      "related": [
+        "consult",
+        "external",
+        "notice"
+      ],
+      "refs": [
+        "contracts/connect-transitions.md:56",
+        "contracts/connection-handoff.md:71",
+        "contracts/connection-handoff.md:85",
+        "orchestration/connect.yaml:4119",
+        "orchestration/connect.yaml:4251",
+        "contracts/connect-operations.md:50"
+      ],
+      "variants": [
+        {
+          "id": "prepared",
+          "branch": "Reserved handoff with later target readiness",
+          "scope": "command",
+          "why": "Reserve before preparing a candidate. Readiness arrives later and determines whether the one switch may be issued. Only an attributed cut transfers roles. Additional independent leg setup, provider calls and cleanup have their own boundaries.",
+          "checkpoints": [
+            {
+              "phase": "accept",
+              "addressed": false,
+              "fact": "Original, retained parties, scope, role plan and publication reservation."
+            },
+            {
+              "phase": "issue",
+              "addressed": false,
+              "fact": "Authorized transfer attempt for the ready target and exact generation."
+            },
+            {
+              "phase": "complete",
+              "addressed": true,
+              "fact": "Physical switch, ownership, role changes, outgoing disposition and audiences."
+            }
+          ]
+        },
+        {
+          "id": "denied",
+          "branch": "Durable definitive refusal before an attempt",
+          "scope": "command",
+          "why": "A scoped original with a promised definitive refusal must replay it. Pre-admission validation errors alone cost zero. Do not treat a possible submission as a definitive refusal.",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "addressed": false,
+              "fact": "Refused original, bounded reason, scoped digest and no attempt."
+            }
+          ]
+        }
+      ]
+    },
+    "room": {
+      "live": "Own policy, roster and lifecycle. Fence new work while closing and wait on child releases or true expiry.",
+      "related": [
+        "end"
+      ],
+      "refs": [
+        "orchestration/connect.yaml:2719",
+        "orchestration/connect.yaml:2769",
+        "orchestration/connect.yaml:2842"
+      ],
+      "variants": [
+        {
+          "id": "empty",
+          "branch": "Open, close without live children or eligible idle expiry",
+          "scope": "command",
+          "why": "All local evidence exists now. Publish only after the roster, revision and lifecycle change commit together.",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "addressed": true,
+              "fact": "Original, Conversation identity, defaults or close reason, revision, receipt and roster."
+            }
+          ]
+        },
+        {
+          "id": "children",
+          "branch": "Accepted explicit close with live children",
+          "scope": "command",
+          "why": "Closing must survive a crash across child shutdowns. Persist the obligation before dispatch. Publish closed only after joined release. Add the child end paths separately. Today the server can refuse active children.",
+          "checkpoints": [
+            {
+              "phase": "accept",
+              "addressed": false,
+              "fact": "Closing scope, principal and child obligations."
+            },
+            {
+              "phase": "final",
+              "addressed": true,
+              "fact": "All required joins, close reason, revision and audience."
+            }
+          ]
+        },
+        {
+          "id": "blocked",
+          "branch": "Idle expiry blocked by activity",
+          "scope": "command",
+          "why": "Wait for release or a true deadline. There is no accepted mutation.",
+          "checkpoints": []
+        }
+      ]
+    },
+    "member": {
+      "live": "Own grants and epochs. Fence withdrawals immediately and preserve dependencies on affected Session appearances.",
+      "related": [
+        "change",
+        "identity",
+        "recovery"
+      ],
+      "refs": [
+        "contracts/connect-audiences.md:9",
+        "contracts/connect-events.md:98",
+        "orchestration/connect.yaml:2957",
+        "orchestration/connect.yaml:8415"
+      ],
+      "variants": [
+        {
+          "id": "delta",
+          "branch": "Membership or history-grant change",
+          "scope": "command",
+          "why": "Batch all known withdrawal facts and roster changes within capacity. Record any outstanding obligations and keep permissions fenced until release.",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "addressed": true,
+              "fact": "Scoped grant, epoch, revision, known withdrawals, receipt and eligible projections."
+            }
+          ]
+        },
+        {
+          "id": "withdrawal",
+          "branch": "Later dependent release batch",
+          "scope": "child",
+          "why": "A later release must bind the old epoch. It cannot be predicted at revocation or applied to a new admission.",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "addressed": true,
+              "fact": "Newly proved withdrawals referencing the original grant."
+            }
+          ]
+        }
+      ]
+    },
+    "message": {
+      "live": "Resolve the current audience once. Authorize attachments and dispatch to the frozen recipients only after local acceptance.",
+      "related": [
+        "receipt",
+        "external"
+      ],
+      "refs": [
+        "contracts/connect-operations.md:133",
+        "contracts/connect-events.md:11",
+        "orchestration/connect.yaml:3009",
+        "orchestration/connect.yaml:3054"
+      ],
+      "variants": [
+        {
+          "id": "send",
+          "branch": "Public or private send accepted locally",
+          "scope": "command",
+          "why": "Send, local receipt, intended effects and queued recipient state share one atomic decision. A provider send and a later read have independent evidence.",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "addressed": true,
+              "fact": "Original, message or immutable reference, reply link, exact recipients, receipt and outbox obligations."
+            }
+          ]
+        }
+      ]
+    },
+    "receipt": {
+      "live": "Compare exact message, recipient, epoch, channel, delivery ID, rank and current opt-in in Rust.",
+      "related": [
+        "message",
+        "external"
+      ],
+      "refs": [
+        "contracts/connect-uctp.md:185",
+        "orchestration/connect.yaml:3063",
+        "orchestration/connect.yaml:3106"
+      ],
+      "variants": [
+        {
+          "id": "advance",
+          "branch": "Authorized delivery or read advance",
+          "scope": "command",
+          "why": "A first read can establish delivery and read with separate facts in one append. Reuse an existing exact delivery. Eliminate per-receipt projection writes.",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "addressed": true,
+              "fact": "Attributed observation, covered boundary, allowed projection and command receipt."
+            }
+          ]
+        },
+        {
+          "id": "preference",
+          "branch": "Private preference or new no-change receipt",
+          "scope": "command",
+          "why": "A fresh accepted mutation still needs a receipt. Keep private preferences out of deliveries.",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "addressed": false,
+              "fact": "Issuer, current epoch, private policy or no-change result."
+            }
+          ]
+        },
+        {
+          "id": "duplicate",
+          "branch": "Exact duplicate under current authority",
+          "scope": "command",
+          "why": "Reuse the existing receipt. No new original or rank change.",
+          "checkpoints": []
+        }
+      ]
+    },
+    "file": {
+      "live": "Own generation and access in Rust. Stage and hash bytes outside SQLite. Verify the generation at publication.",
+      "related": [
+        "chunk",
+        "admin"
+      ],
+      "refs": [
+        "orchestration/connect.yaml:3195",
+        "orchestration/connect.yaml:3356",
+        "orchestration/connect.yaml:3385",
+        "contracts/connect-records.md:28"
+      ],
+      "variants": [
+        {
+          "id": "begin",
+          "branch": "Begin a private upload",
+          "scope": "command",
+          "why": "Persist the reservation before returning its generation. Begin, publish and retire are separate commands.",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "addressed": false,
+              "fact": "Upload original, principal, generation, limits and protected staging reference."
+            }
+          ]
+        },
+        {
+          "id": "publish",
+          "branch": "Publish verified content or retire a visible file",
+          "scope": "command",
+          "why": "One append per decision with known evidence. Recover unreferenced staging separately. An irreversible external erase follows its own effect rules.",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "addressed": true,
+              "fact": "Verified content reference or tombstone, revision, receipt and authorized audience."
+            }
+          ]
+        }
+      ]
+    },
+    "chunk": {
+      "live": "Stream to the owned staging object. Bind ID, byte offset, digest and progress to that durable range.",
+      "related": [
+        "file"
+      ],
+      "refs": [
+        "orchestration/connect.yaml:3246",
+        "orchestration/connect.yaml:3302",
+        "contracts/connect-control-v1.md:85",
+        "contracts/openapi-attachments.json:244"
+      ],
+      "variants": [
+        {
+          "id": "staged",
+          "branch": "Recoverable staging without a distinct promised journal receipt",
+          "scope": "command",
+          "why": "Zero journal writes only when the staging object proves the acknowledged range and replay identity after a crash. Durable byte IO is still required. Publication is separate.",
+          "checkpoints": []
+        },
+        {
+          "id": "receipt",
+          "branch": "Chunk with an independently durable application receipt",
+          "scope": "command",
+          "why": "If the binding promises an application receipt, stage bytes before acknowledging and retain only a protected reference. Reconcile an interrupted write against that range.",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "addressed": false,
+              "fact": "Scoped original, generation, byte range, digest and offset."
+            }
+          ]
+        }
+      ]
+    },
+    "decision": {
+      "live": "Resolve the scoped original. Retain distinct target and decision IDs and compare the exact state at decision.",
+      "related": [
+        "external",
+        "recovery"
+      ],
+      "refs": [
+        "contracts/connect-operations.md:101",
+        "contracts/connect-uctp.md:157",
+        "orchestration/connect.yaml:5467",
+        "orchestration/connect.yaml:5493"
+      ],
+      "variants": [
+        {
+          "id": "local",
+          "branch": "Cancel or reconcile using existing conclusive evidence",
+          "scope": "command",
+          "why": "Commit the decision and any proven target change as linked facts in the same batch. Never patch a journal entry. A cancellation request cannot prove cancellation.",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "addressed": true,
+              "fact": "Decision ID, target ID, observed state, disposition, any proven target resolution and recipient events."
+            }
+          ]
+        },
+        {
+          "id": "remote",
+          "branch": "Decision issues a new external cancellation",
+          "scope": "command",
+          "why": "The cancellation itself may reach a provider before the answer is known. Record its attempt separately from the original effect.",
+          "checkpoints": [
+            {
+              "phase": "dispatch",
+              "addressed": false,
+              "fact": "Decision, target and cancellation attempt."
+            },
+            {
+              "phase": "complete",
+              "addressed": true,
+              "fact": "Attributed cancellation result without silently resolving an uncertain target."
+            }
+          ]
+        }
+      ]
+    },
+    "signal": {
+      "live": "Check live stream permissions. Protect the intent witness and keep transient media samples in memory.",
+      "related": [
+        "control",
+        "external"
+      ],
+      "refs": [
+        "contracts/native-signals-profile.md:41",
+        "contracts/native-signals-profile.md:233",
+        "orchestration/connect.yaml:5640",
+        "orchestration/connect.yaml:5694"
+      ],
+      "variants": [
+        {
+          "id": "inbound",
+          "branch": "Transient tone or quality sample",
+          "scope": "command",
+          "why": "No mutation or promised durable event. Never journal individual packets.",
+          "checkpoints": []
+        },
+        {
+          "id": "policy",
+          "branch": "Quality policy without device IO",
+          "scope": "command",
+          "why": "Local settings and status are known together. Physical application follows control.",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "addressed": true,
+              "fact": "Policy delta, revision, result and eligible recipients."
+            }
+          ]
+        },
+        {
+          "id": "send",
+          "branch": "Send an external tone or signal",
+          "scope": "command",
+          "why": "A peer may hear it before the result is known. Commit the attempt before sending. Partial submission stays uncertain and cannot be blindly retried.",
+          "checkpoints": [
+            {
+              "phase": "dispatch",
+              "addressed": false,
+              "fact": "Opaque intent witness, destination attempts and expiry."
+            },
+            {
+              "phase": "complete",
+              "addressed": true,
+              "fact": "Attributed per-destination outcome and authorized status without raw tones."
+            }
+          ]
+        }
+      ]
+    },
+    "read": {
+      "live": "Resolve current authority and live receipts from Rust. Perform bounded journal reads only on a genuine miss or activation.",
+      "related": [
+        "recovery"
+      ],
+      "refs": [
+        "contracts/connect-operations.md:14",
+        "contracts/connect-events.md:13",
+        "contracts/connect-audiences.md:31"
+      ],
+      "variants": [
+        {
+          "id": "lookup",
+          "branch": "Snapshot, operation status or authorized replay",
+          "scope": "command",
+          "why": "No new decision. A cold lookup may use SELECTs. Attribute a newly discovered resolution to recovery instead of hiding a write in a getter.",
+          "checkpoints": []
+        }
+      ]
+    },
+    "history": {
+      "live": "Read bounded pages in journal sequence. Recheck visibility, retention and the requested cursor.",
+      "related": [
+        "member",
+        "notice"
+      ],
+      "refs": [
+        "contracts/connect-events.md:7",
+        "contracts/connect-events.md:20",
+        "contracts/connect-events.md:71"
+      ],
+      "variants": [
+        {
+          "id": "page",
+          "branch": "History page, resync or event catch-up",
+          "scope": "command",
+          "why": "The client owns its processed cursor. No server-side snapshot write is needed. An explicit receipt is a separate mutation.",
+          "checkpoints": []
+        }
+      ]
+    },
+    "notice": {
+      "live": "Hold waiters, outbox entries and deadlines in Rust. Reuse the original publication witness on reconnect.",
+      "related": [
+        "history",
+        "replace",
+        "receipt"
+      ],
+      "refs": [
+        "contracts/connect-operations.md:144",
+        "docs/decisions/018-orchestration-handoff-and-file-contracts.md:49",
+        "orchestration/connect.yaml:8469"
+      ],
+      "variants": [
+        {
+          "id": "notify",
+          "branch": "Wakeup, notification or publication reminder",
+          "scope": "command",
+          "why": "The underlying change already owns the evidence. Repeating a hint never repeats the switch. A new durable observation belongs to the owning operation.",
+          "checkpoints": []
+        }
+      ]
+    },
+    "identity": {
+      "live": "Own current credentials, grants and epochs in Rust. Fence revocations immediately, abort stale publication and restore authority before serving.",
+      "related": [
+        "member",
+        "end"
+      ],
+      "refs": [
+        "contracts/connect-audiences.md:9",
+        "contracts/connect-operations.md:74",
+        "orchestration/connect.yaml:8443"
+      ],
+      "variants": [
+        {
+          "id": "private",
+          "branch": "Private provisioning, delegation or revocation",
+          "scope": "command",
+          "why": "A private decision can combine the credential binding, epoch and key reference. Keep actual secrets in protected custody. Track later withdrawals separately.",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "addressed": false,
+              "fact": "Issuer, key reference, binding, grant or revocation, epoch and release obligations."
+            }
+          ]
+        },
+        {
+          "id": "visible",
+          "branch": "Authority change with affected recipients",
+          "scope": "command",
+          "why": "Batch separate authorized projections with the private grant change. A new grant cannot revive an old appearance.",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "addressed": true,
+              "fact": "Grant delta, affected epochs and constrained deliveries."
+            }
+          ]
+        }
+      ]
+    },
+    "transport": {
+      "live": "Verify expiry, signature, anti-replay and negotiated capabilities in the live connection owner.",
+      "related": [
+        "identity"
+      ],
+      "refs": [
+        "contracts/connect-uctp.md:393",
+        "contracts/connect-uctp.md:403"
+      ],
+      "variants": [
+        {
+          "id": "channel",
+          "branch": "Handshake, capability discovery, live channel refresh or keepalive",
+          "scope": "command",
+          "why": "Transport activity alone creates no business mutation. Long-lived provisioning or revocation uses identity.",
+          "checkpoints": []
+        }
+      ]
+    },
+    "external": {
+      "live": "Keep active attempts, callback routing, current authority, deduplication and obligations in Rust. Call providers outside the database transaction.",
+      "related": [
+        "recovery",
+        "receipt",
+        "consult",
+        "replace"
+      ],
+      "refs": [
+        "contracts/connect-operations.md:74",
+        "contracts/connect-operations.md:108",
+        "contracts/connectors/profile-v2.md:65",
+        "contracts/connect-transitions.md:215",
+        "contracts/connect-transitions.md:228",
+        "contracts/device-replacement.md:817"
+      ],
+      "variants": [
+        {
+          "id": "direct",
+          "branch": "Immediately issuable assistant, telephone or provider effect",
+          "scope": "command",
+          "why": "Commit issuance with admission only when all prerequisites are bound. A crash during IO leaves possible submission. Provider acceptance cannot prove recipient delivery or cleanup.",
+          "checkpoints": [
+            {
+              "phase": "dispatch",
+              "addressed": false,
+              "fact": "Original, scoped correlation, idempotency semantics and exact issued attempt."
+            },
+            {
+              "phase": "complete",
+              "addressed": true,
+              "fact": "Attributed result, resulting obligation or call boundary and authorized audience."
+            }
+          ]
+        },
+        {
+          "id": "queued",
+          "branch": "Durable job awaiting a later dispatch grant",
+          "scope": "command",
+          "why": "A queued job can be cancelled before it starts. After issue it might already have reached the provider. Reuse the first point if its parent recorded the same job.",
+          "checkpoints": [
+            {
+              "phase": "accept",
+              "addressed": false,
+              "fact": "Durable queued original, endpoint and capacity reservation."
+            },
+            {
+              "phase": "issue",
+              "addressed": false,
+              "fact": "One attempt when actually eligible."
+            },
+            {
+              "phase": "complete",
+              "addressed": true,
+              "fact": "Definitive provider result and authorized delivery."
+            }
+          ]
+        },
+        {
+          "id": "unknown",
+          "branch": "Lost response followed by later evidence",
+          "scope": "command",
+          "why": "Record uncertainty once. Hold capacity and prevent reissue. Only separately acquired, attributable evidence can settle this attempt.",
+          "checkpoints": [
+            {
+              "phase": "dispatch",
+              "addressed": false,
+              "fact": "Original, provider correlation and exact attempt."
+            },
+            {
+              "phase": "unknown",
+              "addressed": false,
+              "fact": "Indeterminate outcome and retained custody."
+            },
+            {
+              "phase": "complete",
+              "addressed": true,
+              "fact": "Later verified outcome for the same attempt."
+            }
+          ]
+        },
+        {
+          "id": "private",
+          "branch": "Private assistant creation and context export",
+          "scope": "child",
+          "why": "Prove a fresh private instance before exporting context. Save the exact provider acknowledgment before native audience work. Later termination has separate custody.",
+          "checkpoints": [
+            {
+              "phase": "dispatch",
+              "addressed": false,
+              "fact": "Private initialization and provider creation attempt."
+            },
+            {
+              "phase": "settle",
+              "addressed": false,
+              "fact": "Verified fresh provider reference."
+            },
+            {
+              "phase": "issue",
+              "addressed": false,
+              "fact": "Authorized export attempt bound to that reference."
+            },
+            {
+              "phase": "complete",
+              "addressed": false,
+              "fact": "Actual acknowledgment of the exact authorized projection."
+            }
+          ]
+        },
+        {
+          "id": "private-result",
+          "scope": "command",
+          "branch": "Private attempt and private result",
+          "why": "The provider might act before the result is returned. Neither checkpoint emits a durable recipient event. A synchronous response alone needs no delivery INSERT.",
+          "checkpoints": [
+            {
+              "phase": "dispatch",
+              "addressed": false,
+              "fact": "Original and exact attempt before dispatch."
+            },
+            {
+              "phase": "complete",
+              "addressed": false,
+              "fact": "Verified private outcome and replay evidence."
+            }
+          ]
+        }
+      ]
+    },
+    "admin": {
+      "live": "Hold task, record and policy indexes and completion capacity in Rust. Validate delegated effects under current grants.",
+      "related": [
+        "external",
+        "end"
+      ],
+      "refs": [
+        "contracts/connect-task-v1.md:101",
+        "contracts/connect-task-v1.md:174",
+        "contracts/connect-records.md:28",
+        "contracts/connect-records.md:40"
+      ],
+      "variants": [
+        {
+          "id": "private",
+          "branch": "Private local policy, task or retention mutation",
+          "scope": "command",
+          "why": "One result suffices for the authorized local delta. Delegate provider work to its own attempt and settlement.",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "addressed": false,
+              "fact": "Original, delegation, version, change and replayable result."
+            }
+          ]
+        },
+        {
+          "id": "visible",
+          "branch": "Local record published, redacted or retired",
+          "scope": "command",
+          "why": "Record availability or a safe tombstone together with notices. A remote deletion is a separate obligation and needs independent proof.",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "addressed": true,
+              "fact": "Immutable reference or tombstone, revision, access delta and projections."
+            }
+          ]
+        }
+      ]
+    },
+    "recovery": {
+      "live": "Fold all relevant phases in order into private owners. Restore indexes, withdrawal fences and held capacity before serving. Never revive sockets or leases.",
+      "related": [
+        "external"
+      ],
+      "refs": [
+        "orchestration/connect.yaml:6878",
+        "orchestration/connect.yaml:6934",
+        "orchestration/connect.yaml:6965",
+        "orchestration/connect.yaml:6992",
+        "contracts/connect-operations.md:101"
+      ],
+      "variants": [
+        {
+          "id": "fold",
+          "branch": "Restart, cold activation or replay without new evidence",
+          "scope": "command",
+          "why": "Read bounded ranges. Resolve lost replies by the whole original history. Keep prior unknowns held without another append.",
+          "checkpoints": []
+        },
+        {
+          "id": "new",
+          "branch": "One bounded batch of newly proved repairs",
+          "scope": "event",
+          "why": "Record new knowledge only. Batch independent facts and repeat only for distinct evidence or a later dependency.",
+          "checkpoints": [
+            {
+              "phase": "repair",
+              "addressed": false,
+              "fact": "New interruption, previously unrecorded uncertainty or independent private correction."
+            }
+          ]
+        },
+        {
+          "id": "resolved",
+          "branch": "Recovery of an addressed terminal result",
+          "scope": "event",
+          "why": "The required evidence is already available. A later event after a terminal original needs its own linked identity. Never append an extra restart marker.",
+          "checkpoints": [
+            {
+              "phase": "repair",
+              "addressed": true,
+              "fact": "Verified historical outcome, remaining obligations and eligible audience."
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
