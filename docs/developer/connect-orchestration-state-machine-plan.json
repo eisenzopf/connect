@@ -13178,6 +13178,92 @@
             "local_evidence_sha256": {
               "root/moves-fbae7c012-prep.log": "35bf885bb89c61c45c96cd4b4288b1dbab64130ce7953cc8858d76e1c881bc46"
             }
+          },
+          {
+            "commit": "c683d91a457bb6cbe573f1de028241191f284ef5",
+            "scope": "Physical end preparation compile checkpoint",
+            "observed": "The earlier connect-service library and test targets checked with test-support. This revision predates the integrated end dispatcher and is compilation evidence only.",
+            "local_evidence_sha256": {
+              "root/check-c683d91a4.log": "ee862699b62b6edb032beae2885b449db77dfc0d3928d6b74dbcba2c341a3c1a"
+            }
+          },
+          {
+            "commit": "7efd2e233dece64f09ea1db96f30a4febf66eae8",
+            "scope": "Independent SDK receipt, status and retirement check",
+            "observed": "Rebuilt Core, UCTP and connect-client from the integration source under the 10f7ec28 dependency lock. 210 selected tests passed and 162 were filtered.",
+            "local_evidence_sha256": {
+              "root/sdk-7efd2e233.log": "18e6da6193874f3706b17ef5ed3fb1a8c247befa5460bf29dc61438b063aaeb1"
+            }
+          },
+          {
+            "commit": "2360234b24cc49a218c031d9420e7fc4c7dfd5a3",
+            "scope": "Original signed subscription and replacement comparison before quality fixture correction",
+            "observed": "The mute diagnostic was compiled under the wrong fixture and hit eight E0425 errors. No tests ran in that build.",
+            "local_evidence_sha256": {
+              "root/moves-2360234b2.log": "97bfa827d926f37a05e7a006077ce77e06366c5d5049ba0fe3d5db04f401c56a"
+            }
+          },
+          {
+            "commit": "2360234b24cc49a218c031d9420e7fc4c7dfd5a3",
+            "scope": "Original signed product with three corrected test files and subscription cost enabled",
+            "observed": "39 passed and 10 failed across ten binaries. Offers 13/13, replacement 11/14, routes 3/3, controls 3/4, delivery 2/6, future selection 4/5, successor 1/1, offer cost 1/1, replacement cost 0/1 and subscription cost 1/1. Replacement retry observed a failed command. Two retained windows heard seven and five. The catalog and four delivery checks still encountered early Session join frames. The SDK held-camera case failed. Two independent continuous marker probes measured 42.762084 ms and 44.399417 ms across the cut. Replacement cost observed 66 statements and six audible packets. The work interval lasted 130.103083 ms with seven sends. The 200 ms retirement tail is separate. The ten-packet minimum failed before later checks, so neither the total SQL budget nor the move qualifies.",
+            "local_evidence_sha256": {
+              "root/moves-2360234b2-plus-e9b2eba45-check.log": "7f5a60584850791c06160e94aa448a029525e24da677e37ef8770bca3d543122",
+              "root/moves-2360234b2-plus-e9b2eba45-check.manifest": "7e64d46050d7442ace352f2f854bec7002754f9630b278f27a15b4453e659f37",
+              "root/moves-2360234b2-plus-e9b2eba45-check.patch": "84af83a483db7d2bf43246e2303066beb5d3cb97a8e941ea4954f3da50bc911c"
+            }
+          },
+          {
+            "commit": "7f474285654b73a680c65e3ddee030eb3331c2eb",
+            "scope": "Durable issuance ticket and rollback isolation",
+            "observed": "169 checks passed, four release measurements ignored across 28 summaries. A rolled-back attempt remained unissued across a successful retry of the same ID. Service receipt-loss and restart tests still pending.",
+            "local_evidence_sha256": {
+              "root/core-7f4742856.log": "36edb99d477d20c76775f9005611deb564222e6f9f2f73836792685e12758461"
+            }
+          },
+          {
+            "commit": "63b3114f5c51e5b08fbeecb37f343ebcd33c47ee",
+            "scope": "SDK reviewer fixtures for unmatched notices and extension preservation",
+            "observed": "Initial checks passed four and failed two. All six passed after limiting retention of handled unsolicited snapshots. Nested optional fields produced another failure. The author rerun with the correction passed 226 with 153 filtered. Required receipts retain their original bound and overflow still fails.",
+            "local_evidence_sha256": {
+              "proof/session-end-2af790955/sdk-queue-catchup-red.log": "db2cbec2292ac13886f66898422dafd325759d00a941351bfd487abd04cf5546",
+              "proof/session-end-2af790955/sdk-queue-catchup-green.log": "66acb3210550f23aff07d419288615f9799ec0e30daae0fad0bca5c6f8441fdb",
+              "proof/session-end-2af790955/sdk-queue-regression.log": "5f23671c02b63bd798ae420a109f23bbab71d6240288d386fd16fc437a836cf3",
+              "proof/session-end-2af790955/sdk-extensions-red.log": "3ada8d23cadd5f7c2780db143a4b20d2172a750888438730b03cf3a669ef6680",
+              "proof/session-end-2af790955/sdk-extensions-regression.log": "cb46f32ae5fda99bc9697a3fe9a01cf247e4b441a394a15b7379e2834db678a6"
+            }
+          },
+          {
+            "commit": "8d4a301eb749c4cb562b887ab73196264c824863",
+            "scope": "Independent SDK fallback queue comparison",
+            "observed": "226 SDK checks passed and 153 were filtered. The original command and cursor coverage includes signed hints, journal catch-up and required receipt overflow.",
+            "local_evidence_sha256": {
+              "root/sdk-8d4a301eb.log": "04eb71a1dbf03fb15113b45585ae96fa1bdc1bab5859864db2d20f4861c267f6"
+            }
+          },
+          {
+            "commit": "b28d5bc9d9bfc7353476fba1b6f8335466755410",
+            "scope": "Direct physical signaling reader stream coalescing counter",
+            "observed": "16 passed and one failed with 363 filtered on the fixture branch. Two distinct stream.opened notices on the same Connection collapsed to one.",
+            "local_evidence_sha256": {
+              "proof/session-end-2af790955/sdk-stream-red.log": "4ef4dc159c6f549f3702d3dbf217976ae97b16077be236bddccacc05b4a46e50"
+            }
+          },
+          {
+            "commit": "2a6e898899e8f4fb9dace5fc118127a740f354e8",
+            "scope": "Typed opening and closing identities on the direct physical reader",
+            "observed": "228 passed and 153 were filtered after bfe3568d8, including the independent reader counter and a separate closure case. The service fixture shares the existing projection helper. Boundary and service checks are separate.",
+            "local_evidence_sha256": {
+              "root/sdk-2a6e89889.log": "aff6d2c3aafe411cf21bdb2076f9173598a4452b03787345c378af455d0d30de"
+            }
+          },
+          {
+            "commit": "20402c8ede0f3b1839f0925870b208c8bc427454",
+            "scope": "Event-driven native lifetime and worker capacity candidates",
+            "observed": "The pinned native adapter publishes removal only after it erases the original route. Settled signed custodians use the lifetime, route and selection watches with the actual expiry. Refused work retains bounded backoff. A suspended control waits for capacity to resume the same future. Source digests verified twice. Adapter and service behavior checks pending.",
+            "local_evidence_sha256": {
+              "root/prepare-b7d35cb5.log": "b7d8b97ea9ba9a52702965000643fcfec7f6c2307b10b5442999eeed9be05abf"
+            }
           }
         ],
         "open": [
