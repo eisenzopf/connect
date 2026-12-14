@@ -9,6 +9,8 @@ description = "In-memory owner of live Connect Sessions. No storage, clocks, I/O
 
 # Deliberately no storage dependency: an owner turn cannot reach SQL.
 [dependencies]
+# Typed, deterministic Session transitions compiled from orchestration/connect.yaml.
+connect-orchestration = { path = "../connect-orchestration" }
 # Lock-free route publication for media readers; no I/O.
 arc-swap.workspace = true
 

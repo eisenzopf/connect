@@ -202,6 +202,7 @@ pub struct SessionWork {
 }
 
 pub struct Session {
+    model: crate::RuntimeModel,
     attachments: HashMap<ConnectionId, Attachment>,
     edges: BTreeSet<Edge>,
     by_connection: HashMap<ConnectionId, BTreeSet<Edge>>,
@@ -246,7 +247,12 @@ pub struct Session {
 
 impl Session {
     pub fn new(receipt_capacity: usize) -> Self {
+        Self::with_model(crate::RuntimeModel::compiled(), receipt_capacity)
+    }
+
+    pub(crate) fn with_model(model: crate::RuntimeModel, receipt_capacity: usize) -> Self {
         Self {
+            model,
             attachments: HashMap::new(),
             edges: BTreeSet::new(),
             by_connection: HashMap::new(),
@@ -269,6 +275,11 @@ impl Session {
             leases: HashMap::new(),
             now: 0,
         }
+    }
+
+    /// The release bound when the owner accepted its first Session.
+    pub fn model(&self) -> crate::RuntimeModel {
+        self.model
     }
 
     /// The Session's published routes. Media bindings keep this handle; it

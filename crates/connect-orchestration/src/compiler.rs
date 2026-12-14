@@ -83,6 +83,13 @@ pub fn supports_native_handoff_recovery(version: u32, sha256: &str) -> bool {
         || NATIVE_HANDOFF_PREDECESSORS.contains(&(version, sha256))
 }
 
+/// Exact bytes whose digest and release were checked by the chart compiler.
+/// The service can validate the supplied chart once, before startup. An
+/// externally changed chart can never run against stale generated tables.
+pub fn matches_compiled_chart(bytes: &[u8]) -> bool {
+    bytes == include_bytes!("../../../orchestration/connect.yaml")
+}
+
 /// The checked-in chart compiled into this library.
 pub const fn production_model() -> &'static Model {
     &MODEL

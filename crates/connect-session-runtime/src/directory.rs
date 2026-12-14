@@ -57,6 +57,7 @@ struct Shard {
 }
 
 pub struct Runtime {
+    model: crate::RuntimeModel,
     shards: Box<[Mutex<Shard>]>,
     hasher: RandomState,
     receipt_capacity: usize,
@@ -67,8 +68,14 @@ pub struct Runtime {
 
 impl Runtime {
     pub fn new(shards: usize, receipt_capacity: usize) -> Self {
+        Self::with_model(crate::RuntimeModel::compiled(), shards, receipt_capacity)
+    }
+
+    /// Open the runtime after validating the model shipped with the server.
+    pub fn with_model(model: crate::RuntimeModel, shards: usize, receipt_capacity: usize) -> Self {
         let shards = shards.clamp(1, 4096);
         Self {
+            model,
             shards: (0..shards).map(|_| Mutex::new(Shard::default())).collect(),
             hasher: RandomState::new(),
             receipt_capacity,
@@ -95,7 +102,9 @@ impl Runtime {
         if s.index.contains_key(&key) {
             return Err(RuntimeError::AlreadyOpen);
         }
-        let (index, generation) = s.slab.insert(Session::new(self.receipt_capacity));
+        let (index, generation) = s
+            .slab
+            .insert(Session::with_model(self.model, self.receipt_capacity));
         s.index.insert(key.clone(), (index, generation));
         s.keys.insert(index, key);
         Ok(SlotRef {
