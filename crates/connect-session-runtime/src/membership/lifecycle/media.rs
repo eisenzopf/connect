@@ -11,6 +11,9 @@ impl SessionMembership {
         actor: &Actor,
         connection: ConnectionId,
     ) -> Result<Vec<Effect>, Refusal> {
+        if self.phase == Phase::Reserved {
+            return Err(Refusal::Forbidden);
+        }
         self.require_routes(session)?;
         if matches!(self.phase, Phase::Ended(_)) || !self.admits_new_device(session) {
             return Err(Refusal::Ended);
