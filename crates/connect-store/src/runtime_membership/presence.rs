@@ -15,6 +15,7 @@ struct Roles {
 pub(crate) struct Presence {
     pub(crate) life: Generation,
     suspended: AtomicBool,
+    settling: std::sync::Mutex<Option<Generation>>,
     roles: ArcSwap<Roles>,
 }
 
@@ -25,6 +26,7 @@ impl Member {
                 Arc::new(Presence {
                     life: Generation::default(),
                     suspended: AtomicBool::new(false),
+                    settling: std::sync::Mutex::default(),
                     roles: ArcSwap::from_pointee(Roles {
                         session: session.view.clone(),
                         room: self.role.clone(),
@@ -51,8 +53,33 @@ impl Presence {
         self.roles.load().grant.clone()
     }
     pub(crate) fn active(&self) -> bool {
-        self.life.current() && !self.suspended.load(Ordering::Acquire)
+        !self.suspended.load(Ordering::Acquire) && self.life.current()
     }
+    // Only a watcher arriving during a write allocates a latch. Packet
+    // checks remain atomic. Writer and watcher serialize the second check
+    // with taking the latch, so a release before the first poll is safe.
+    pub(super) fn settlement(&self) -> Option<Generation> {
+        if !self.suspended.load(Ordering::Acquire) {
+            return None;
+        }
+        let mut pending = self.settling.lock().unwrap_or_else(|e| e.into_inner());
+        self.suspended
+            .load(Ordering::Acquire)
+            .then(|| pending.get_or_insert_with(Generation::default).clone())
+    }
+
+    fn settle(&self, withdrawals: &mut Withdrawals) {
+        self.suspended.store(false, Ordering::Release);
+        if let Some(waiter) = self
+            .settling
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            withdrawals.invalidate(&waiter);
+        }
+    }
+
     pub(crate) fn project(&self, view: &mut crate::PeerConnectionProjection) -> Result<Generation> {
         if !self.life.current() {
             return Err(Error::forbidden());
@@ -122,10 +149,12 @@ impl Session {
                     .then_some((new, member, role))
             }) else {
                 withdrawals.invalidate(&shared.life);
+                shared.settle(withdrawals);
                 continue;
             };
             if member.presence.set(shared.clone()).is_err() {
                 withdrawals.invalidate(&shared.life);
+                shared.settle(withdrawals);
                 continue;
             }
             let old = shared.roles.load();
@@ -141,7 +170,7 @@ impl Session {
                 presence: role.clone(),
                 grant,
             }));
-            shared.suspended.store(false, Ordering::Release);
+            shared.settle(withdrawals);
         }
     }
 }

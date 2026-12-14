@@ -170,7 +170,19 @@ impl Session {
             .into_iter()
             .filter(|e| &e.receiver == receiver)
             .collect();
-        self.replace_edges(current, wanted)
+        // An explicit empty programme can withdraw even an absent
+        // direction while an external selector read is in flight.
+        #[cfg(any(test, feature = "store-projection"))]
+        let withdraw = self
+            .observing
+            .upgrade()
+            .is_some_and(|edge| &edge.receiver == receiver && !wanted.contains(&*edge));
+        let effects = self.replace_edges(current, wanted)?;
+        #[cfg(any(test, feature = "store-projection"))]
+        if withdraw {
+            self.observing = std::sync::Weak::new();
+        }
+        Ok(effects)
     }
 
     /// Apply a complete selection delta in one turn. Both forms of
@@ -333,6 +345,10 @@ impl Session {
     pub(super) fn remove_edge(&mut self, edge: &Edge) -> bool {
         if self.edges.remove(edge).is_none() {
             return false;
+        }
+        #[cfg(any(test, feature = "store-projection"))]
+        if self.observing.upgrade().is_some_and(|read| &*read == edge) {
+            self.observing = std::sync::Weak::new();
         }
         for end in [&edge.source, &edge.receiver] {
             if let Some(set) = self.by_connection.get_mut(end) {
