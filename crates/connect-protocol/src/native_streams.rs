@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
+mod codec_observation;
+pub use codec_observation::CodecObservation;
 mod quality;
 pub use quality::QualityObservation;
 
@@ -117,6 +119,10 @@ impl Intent {
     pub fn is_ice_restart(&self) -> bool {
         self.command == Command::Update && self.payload["action"] == "ice-restart"
     }
+    pub fn codec_update(&self) -> bool {
+        self.command == Command::Update && self.payload["action"] == "codec-renegotiate"
+    }
+
     /// Local connection controls do not negotiate a new media profile.
     /// The full signed payload still goes through validate() at admission.
     pub fn local_update(&self) -> bool {
