@@ -49,7 +49,8 @@ impl Active {
     pub(super) fn activating(&self) -> bool {
         self.state.lock().is_ok_and(|state| {
             !self.released.load(std::sync::atomic::Ordering::Acquire)
-                && !state.cancel_requested
+                && (!state.cancel_requested
+                    || self.scope.command != connect_store::RuntimeConnectionCommand::Offer)
                 && state.state == OperationState::Committing
         })
     }
@@ -65,7 +66,13 @@ impl Active {
                 OperationState::Accepted | OperationState::Preparing
             )
             && !current.cancel_requested;
-        if cancel {
+        // D1/D8. A late request cannot undo a dispatched control. Keep it
+        // visible until the writer publishes the actual outcome, without
+        // signalling the physical worker or writing an invented result.
+        let late = matches!(claim.action, OperationAction::Cancel { .. })
+            && current.state == OperationState::Committing
+            && self.scope.command != connect_store::RuntimeConnectionCommand::Offer;
+        if cancel || late {
             current.cancel_requested = true;
         }
         let reply = current.clone();
@@ -150,7 +157,9 @@ impl Registered {
         if current.state.terminal()
             || current.state == OperationState::Unknown
             || (done.state == OperationState::Completed
-                && (current.cancel_requested || current.state != OperationState::Committing))
+                && ((current.cancel_requested
+                    && self.inner.scope.command == connect_store::RuntimeConnectionCommand::Offer)
+                    || current.state != OperationState::Committing))
         {
             return Err(Error::forbidden());
         }

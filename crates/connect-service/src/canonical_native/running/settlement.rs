@@ -34,7 +34,7 @@ impl Recovery {
     }
 }
 
-pub(super) async fn finish(
+pub(crate) async fn finish(
     runtime: &Runtime,
     open: &Open,
     mut pending: Pending<durable::OperationRecord>,

@@ -13,6 +13,28 @@ use connect_protocol::{transitions::OperationAction, Error, Result};
 use connect_store::RuntimeOperationGuard;
 
 impl Grant {
+    pub(crate) fn session_control_replay(
+        &self,
+        credential: &str,
+        input: &connect_protocol::native_streams::Intent,
+    ) -> Result<Option<&crate::session_runtime::offer_journal::Observation>> {
+        if self.request.credentials.last().map(String::as_str) != Some(credential)
+            || !matches!(&self.request.command,PeerCommand::NativeStream(intent) if input==intent)
+            || !self.proof.current()
+        {
+            return Err(Error::forbidden());
+        }
+        match self.replacement.as_deref() {
+            Some(CommandSource::Status(RuntimeObservation::Offer(held)))
+                if self.proof.offer_record() == Some(held.scope.record.as_str()) =>
+            {
+                held.scope.require_control(input)?;
+                Ok(Some(held))
+            }
+            None if self.proof.offer_record().is_some() => Ok(None),
+            _ => Err(Error::forbidden()),
+        }
+    }
     /// A held get cannot authorize a cancel on the same record or a claim
     /// with different assertions. The signed invocation selected both.
     pub(crate) fn runtime_status(
@@ -96,6 +118,32 @@ pub(super) fn admit(
         StoreCredentialBinding::from_metadata(&meta, credential)
     };
     let source = match (&request.command, replacer) {
+        (PeerCommand::NativeStream(intent), Some(replacer))
+            if matches!(
+                intent.command,
+                connect_protocol::native_streams::Command::End
+                    | connect_protocol::native_streams::Command::Subscribe
+                    | connect_protocol::native_streams::Command::Unsubscribe
+            ) =>
+        {
+            let binding = binding()?;
+            let caller = Caller::of(binding.credential_id(), &binding);
+            if caller.keys.is_some() {
+                let observed = replacer.classify_operation(&caller.key(&intent.operation_id)?)?;
+                let prior = match &observed {
+                    Some(RuntimeObservation::Offer(offer)) => Some(&offer.scope),
+                    Some(_) => return Err(Error::forbidden()),
+                    None => None,
+                };
+                if let Some(proof) = store.admit_session_control_peer(request, wait, prior)? {
+                    return Ok((
+                        proof,
+                        observed.map(|prior| Box::new(CommandSource::Status(prior))),
+                    ));
+                }
+            }
+            None
+        }
         (PeerCommand::Operation(claim), Some(replacer)) => {
             if let Some(observation) = status(replacer, &binding()?, claim)? {
                 let proof = match &observation {
