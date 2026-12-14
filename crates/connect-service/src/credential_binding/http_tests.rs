@@ -53,6 +53,43 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn http_admission_binds_the_exact_bearer_and_rejects_a_revoked_verifier() {
+    let f = Fixture::new().await;
+    let who = &f.admin.identity_id;
+    let token = f
+        .store
+        .issue(
+            who,
+            Scope::messaging(vec![who.clone()]),
+            chrono::Utc::now().timestamp() + 300,
+        )
+        .unwrap();
+    let validated = StoreValidator::canonical(f.store.clone())
+        .validate_credential(&token.token)
+        .await
+        .unwrap();
+    let expected = StoreCredentialBinding::from_validated(&f.store, &validated).unwrap();
+    let live = StoreValidator::admit_http(f.store.clone(), token.token.clone())
+        .await
+        .unwrap();
+    assert!(live.matches(expected.principal()));
+    assert_eq!(live.credential_id(), token.id);
+    assert!(!live.may_replace);
+    assert_ne!(live.credential_id(), f.binding.credential_id());
+    for missing in [String::new(), "x".repeat(64)] {
+        assert!(StoreValidator::admit_http(f.store.clone(), missing)
+            .await
+            .is_err());
+    }
+    f.store.revoke(&f.admin, &token.id).unwrap();
+    assert!(StoreValidator::admit_http(f.store.clone(), token.token)
+        .await
+        .is_err());
+    assert!(f.check(&live).await.is_err());
+    assert!(f.check(&f.binding).await.is_ok());
+}
+
+#[tokio::test]
 async fn http_rechecks_the_original_credential_even_when_the_identity_still_has_access() {
     let f = Fixture::new().await;
     let binding = &f.binding;

@@ -155,6 +155,33 @@ pub(crate) fn same_assurance(a: &IdentityAssurance, b: &IdentityAssurance) -> bo
     }
 }
 
+fn validated(
+    metadata: &connect_store::CredentialMetadata,
+) -> std::result::Result<ValidatedBearer, BearerAuthError> {
+    let issued_at = std::time::UNIX_EPOCH
+        .checked_add(std::time::Duration::from_secs(metadata.issued_at as u64))
+        .ok_or_else(|| BearerAuthError::Invalid("issuance".into()))?;
+    let id = metadata.actor.credential_id.clone();
+    ValidatedBearer::new(canonical_principal(metadata)?, Some(id), Some(issued_at))
+}
+
+impl StoreValidator {
+    /// Canonical HTTP needs both the validated principal and its precise
+    /// credential binding. They must describe the same admission.
+    pub async fn admit_http(
+        store: Arc<Store>,
+        token: String,
+    ) -> std::result::Result<crate::StoreCredentialBinding, BearerAuthError> {
+        tokio::task::spawn_blocking(move || {
+            let metadata = store.authenticate_metadata(&token).map_err(auth_error)?;
+            let credential = validated(&metadata)?;
+            crate::StoreCredentialBinding::from_metadata(&metadata, &credential).map_err(auth_error)
+        })
+        .await
+        .map_err(|_| BearerAuthError::Unavailable("storage".into()))?
+    }
+}
+
 #[async_trait]
 impl BearerValidator for StoreValidator {
     async fn validate_credential(
@@ -166,18 +193,11 @@ impl BearerValidator for StoreValidator {
         }
         let store = self.store.clone();
         let token = token.to_owned();
-        let metadata = tokio::task::spawn_blocking(move || {
-            let actor = store.authenticate(&token)?;
-            store.credential_metadata(&actor.credential_id)
-        })
-        .await
-        .map_err(|_| BearerAuthError::Unavailable("storage".into()))?
-        .map_err(auth_error)?;
-        let issued_at = std::time::UNIX_EPOCH
-            .checked_add(std::time::Duration::from_secs(metadata.issued_at as u64))
-            .ok_or_else(|| BearerAuthError::Invalid("issuance".into()))?;
-        let id = metadata.actor.credential_id.clone();
-        ValidatedBearer::new(canonical_principal(&metadata)?, Some(id), Some(issued_at))
+        let metadata = tokio::task::spawn_blocking(move || store.authenticate_metadata(&token))
+            .await
+            .map_err(|_| BearerAuthError::Unavailable("storage".into()))?
+            .map_err(auth_error)?;
+        validated(&metadata)
     }
     async fn validate(
         &self,
