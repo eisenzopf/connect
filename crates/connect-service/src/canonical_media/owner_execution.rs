@@ -4,7 +4,6 @@
 use super::{owner_move::NativeMove, owner_turn::Outcome, *};
 use crate::session_runtime::replace_wiring::ServiceReplacer;
 use connect_session_runtime::{AttachmentState, CutOutcome, CutPlan};
-use rvoip_core::adapter::EndReason;
 use std::sync::atomic::Ordering;
 
 struct Completion {
@@ -116,65 +115,6 @@ impl NativeMove {
             // A rejected submission drops the same completion guard.
             if let Err(error) = runtime.spawn_native_control(task.run()) {
                 tracing::warn!(code = %error.code, "Native replacement worker refused");
-            }
-        }
-    }
-
-    pub(crate) fn retire_source(self: &Arc<Self>) {
-        let Some(runtime) = self.runtime.upgrade() else {
-            return;
-        };
-        let Some(owner) = runtime.session_owner.get().cloned() else {
-            return;
-        };
-        let id = ConnectionId::from_string(self.source.origin.runtime_connection_id());
-        let Ok(old) = connect_session_runtime::ConnectionId::new(id.as_str()) else {
-            return;
-        };
-        let slot = self.slot;
-        let generation = owner
-            .read(slot, |session| {
-                session.attachment(&old).and_then(|a| {
-                    matches!(a.state, AttachmentState::Retired).then_some(a.generation)
-                })
-            })
-            .ok()
-            .flatten();
-        let Some(generation) = generation else { return };
-        if self.retiring.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        let source = self.source.clone();
-        let host = runtime.clone();
-        let work = async move {
-            if !host
-                .media
-                .entry(&id)
-                .is_ok_and(|live| Arc::ptr_eq(&live, &source))
-            {
-                return;
-            }
-            if host.native_connection_live(&id)
-                && host
-                    .core
-                    .end_connection(id.clone(), EndReason::Normal)
-                    .await
-                    .is_err()
-                && host.native_connection_live(&id)
-            {
-                host.retirement_failed.store(true, Ordering::Release);
-                return;
-            }
-            host.media.remove_incarnation(&id, &source);
-            let _ = owner.project_disconnect(slot, &old, generation);
-        };
-        if runtime.spawn_native_control(work).is_err() {
-            self.retiring.store(false, Ordering::Release);
-            runtime.retirement_failed.store(true, Ordering::Release);
-        } else {
-            self.retirement_handed_off.store(true, Ordering::Release);
-            if let Some(replacer) = runtime.replacer.get() {
-                replacer.source_retirement_started(&self.original);
             }
         }
     }
