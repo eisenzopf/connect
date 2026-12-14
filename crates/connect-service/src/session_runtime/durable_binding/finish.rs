@@ -38,10 +38,11 @@ impl DurableBinding {
         // Held across the job: the Store sees the append once it settled.
         let mut open = current.lock().unwrap_or_else(|p| p.into_inner());
         let (handle, effects) = open.for_finish(self, accepted)?;
+        let confirmation = open.confirmation(outcome);
+        let handoff = confirmation.clone();
         let mut unit = self.journal.unit(0)?;
         let written = self.write(move |tx| {
             let finished = finish_in(tx, &handle, !effects.is_empty(), written)?;
-            let submitted = !effects.is_empty();
             for effect in effects {
                 match finished.state {
                     durable::OperationState::Succeeded => {
@@ -63,24 +64,24 @@ impl DurableBinding {
             // The writer checks the exact effect and the unmodified terminal
             // result. Telephone and synthetic no-submit fixtures have no
             // eligible native physical origin.
-            let publication = if submitted
-                && finished.state == durable::OperationState::Succeeded
-                && matches!(
-                    finished
-                        .source
-                        .as_ref()
-                        .and_then(|s| s.replacement())
-                        .and_then(|r| r.transport),
-                    Some(
-                        durable::ReplacementTransport::Native
-                            | durable::ReplacementTransport::Webrtc
+            if let Some(slot) = handoff.filter(|_| {
+                finished.state == durable::OperationState::Succeeded
+                    && matches!(
+                        finished
+                            .source
+                            .as_ref()
+                            .and_then(|s| s.replacement())
+                            .and_then(|r| r.transport),
+                        Some(
+                            durable::ReplacementTransport::Native
+                                | durable::ReplacementTransport::Webrtc
+                        )
                     )
-                ) {
-                Some(tx.successor_publication(&handle, finished)?)
-            } else {
-                None
-            };
-            Ok((view, publication))
+            }) {
+                *slot.lock().map_err(|_| durable::Error::Storage)? =
+                    Some(tx.successor_publication(&handle, finished)?);
+            }
+            Ok(view)
         });
         // A refused job rolled back. A failed COMMIT can be uncertain,
         // so retain the conservative upper bound for that case.
@@ -92,7 +93,7 @@ impl DurableBinding {
         drop(unit);
         let view = match written {
             Ok(view) => view,
-            Err(durable::Error::Conflict(_)) => (self.finished_answer(accepted, outcome)?, None),
+            Err(durable::Error::Conflict(_)) => self.finished_answer(accepted, outcome)?,
             // Keep the handle for a retry after a failed write.
             Err(other) => return Err(error(other)),
         };
@@ -103,6 +104,8 @@ impl DurableBinding {
         {
             handles.remove(&accepted.key);
         }
-        Ok(view)
+        let publication =
+            confirmation.and_then(|slot| slot.lock().unwrap_or_else(|p| p.into_inner()).take());
+        Ok((view, publication))
     }
 }

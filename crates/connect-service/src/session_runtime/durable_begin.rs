@@ -22,10 +22,13 @@ struct Pending {
     issued: Issued,
 }
 
+type Confirmation = Arc<Mutex<Option<durable::SuccessorPublication>>>;
+
 pub(super) struct Attempt {
     handle: Arc<durable::Accepted>,
     effects: Vec<Effect>,
     pending: Option<Box<Pending>>,
+    publication: Option<Confirmation>,
 }
 
 impl Attempt {
@@ -34,7 +37,26 @@ impl Attempt {
             handle,
             effects: Vec::new(),
             pending: None,
+            publication: None,
         }
+    }
+
+    /// A lost reply must not discard the only job-bound receipt. Never
+    /// look up a caller-provided result to recreate this capability.
+    pub(super) fn confirmation(&mut self, outcome: &Finish) -> Option<Confirmation> {
+        if !matches!(outcome, Finish::Completed { .. })
+            || !self
+                .effects
+                .last()
+                .is_some_and(|e| e.key.is_some() && e.attempt.provider == "device-takeover")
+        {
+            return None;
+        }
+        Some(
+            self.publication
+                .get_or_insert_with(Default::default)
+                .clone(),
+        )
     }
 
     fn register(
@@ -47,6 +69,7 @@ impl Attempt {
         if let Some(index) = previous {
             self.effects[index].key = None;
         }
+        self.publication = None;
         self.handle = issued.handle;
         self.effects.push(Effect {
             attempt,
