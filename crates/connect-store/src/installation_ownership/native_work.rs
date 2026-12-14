@@ -2,7 +2,7 @@
 //! migrating. Keep a single installation-wide cursor, independent of the
 //! bounded general notification registry. A cursor conveys no authority.
 use super::{Arc, Ordering, Result, Store};
-use event_listener::Event;
+use event_listener::{Event, EventListener};
 use std::sync::atomic::AtomicU64;
 
 #[derive(Default)]
@@ -21,6 +21,7 @@ impl Source {
         NativeWorkCursor {
             source: self.clone(),
             startup: false,
+            waiting: None,
             observed: self.generation.load(Ordering::Acquire),
         }
     }
@@ -32,6 +33,7 @@ pub struct NativeWorkCursor {
     source: Arc<Source>,
     observed: u64,
     startup: bool,
+    waiting: Option<EventListener>,
 }
 
 impl NativeWorkCursor {
@@ -40,6 +42,7 @@ impl NativeWorkCursor {
     pub fn begin_scan(&mut self) {
         self.observed = self.source.generation.load(Ordering::Acquire);
         self.startup = false;
+        self.waiting = None;
     }
 
     pub fn pending(&self) -> bool {
@@ -48,11 +51,17 @@ impl NativeWorkCursor {
 
     /// No await consumes the cursor. A cancelled waiter cannot eat the
     /// change, even across the release of the previous SQL unit.
-    pub async fn changed(&self) {
-        let ready = self.source.wake.listen();
+    pub async fn changed(&mut self) {
+        // Housekeeping can interrupt this wait every tick. Keep the same
+        // listener parked until a scan, without touching its list on idle.
+        self.waiting
+            .get_or_insert_with(|| self.source.wake.listen());
         if !self.pending() {
-            ready.await;
+            if let Some(ready) = self.waiting.as_mut() {
+                ready.await;
+            }
         }
+        self.waiting = None;
     }
 }
 
@@ -74,6 +83,28 @@ impl Store {
 mod tests {
     use super::*;
     use std::task::Poll;
+
+    #[tokio::test]
+    async fn housekeeping_keeps_one_registration_parked_until_the_scan() {
+        let owner = Arc::new(Source::default());
+        let mut cursor = owner.listen();
+        for _ in 0..1000 {
+            {
+                let mut waiting = std::pin::pin!(cursor.changed());
+                std::future::poll_fn(|cx| {
+                    assert!(std::future::Future::poll(waiting.as_mut(), cx).is_pending());
+                    Poll::Ready(())
+                })
+                .await;
+            }
+            assert_eq!(owner.wake.total_listeners(), 1);
+        }
+        owner.committed();
+        assert!(cursor.pending());
+        cursor.begin_scan();
+        assert_eq!(owner.wake.total_listeners(), 0);
+        assert!(!cursor.pending());
+    }
 
     #[tokio::test]
     async fn a_late_or_cancelled_waiter_cannot_consume_another_scans_work() {
