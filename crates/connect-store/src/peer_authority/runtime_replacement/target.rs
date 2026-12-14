@@ -7,6 +7,10 @@ pub struct RuntimeTarget {
     pub endpoint: String,
     pub endpoint_revision: u64,
     pub device: String,
+    pub route_owner: String,
+    /// Only a pinned native route can obtain a signed lease. A projection
+    /// alone cannot outlive revocation and re-grant of the same public names.
+    pub generation: Option<Arc<crate::VerifiedEndpoint>>,
     pub transport: EndpointTransport,
     /// The original submitter's credential and maximum lease.
     pub controller: String,
@@ -16,6 +20,7 @@ pub struct RuntimeTarget {
 impl RuntimeTarget {
     pub(super) fn check(
         &self,
+        store: &Store,
         c: &Connection,
         meta: &CredentialMetadata,
         device: &PeerDeviceClaim,
@@ -52,24 +57,32 @@ impl RuntimeTarget {
         let controller = crate::peer_credentials::credential_metadata(c, &self.controller)?;
         controller.actor.require("connection.replace")?;
         original.original(c, &controller)?;
-        let current: bool = crate::authority_facts::one(
-            c,
-            "SELECT EXISTS(SELECT 1 FROM endpoints WHERE id=?1 AND tenant_id=?2 AND identity_id=?3
-             AND device_id=?4 AND transport=?5 AND revision=?6 AND verification_state='verified')",
-            params![
-                self.endpoint,
-                original.tenant,
-                original.owner,
-                self.device,
-                self.transport.as_str(),
-                self.endpoint_revision
-            ],
-            |row| row.get(0),
-        )?;
-        if !current {
+        // Populated at runtime startup and suspended before each affected
+        // writer commits. The outer admission repeats this under the fences.
+        let current = store
+            .endpoint_directory()?
+            .verified(&self.endpoint)
+            .ok_or_else(Error::forbidden)?;
+        if self
+            .generation
+            .as_ref()
+            .is_none_or(|bound| !Arc::ptr_eq(bound, &current))
+            || !meta.actor.permits_recipient(&current.route_owner)
+            || !controller.actor.permits_recipient(&current.route_owner)
+            || current.tenant != original.tenant
+            || current.identity != original.owner
+            || current.revision != self.endpoint_revision
+            || current.device != self.device
+            || current.transport != self.transport
+            || current.route_owner != self.route_owner
+        {
             return Err(Error::forbidden());
         }
         let mut scopes = original.scopes(false)?;
+        scopes.push(AuthorityScope::identity(
+            &current.route_owner,
+            AuthorityMode::Read,
+        )?);
         if original.candidate.is_none() {
             scopes.push(AuthorityScope::connection(&candidate, AuthorityMode::Read)?);
         }

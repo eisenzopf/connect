@@ -352,7 +352,7 @@ fn checked_for_admission(
             _ if replacement.is_some() => {
                 let (extra, deadline) = replacement
                     .ok_or_else(Error::forbidden)?
-                    .peer(c, &meta, req)?;
+                    .peer(store, c, &meta, req)?;
                 scopes.extend(extra);
                 expires_at = expires_at.min(deadline);
             }

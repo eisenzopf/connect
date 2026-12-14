@@ -24,6 +24,8 @@ fn target_requires_the_signed_device_bound_endpoint_current_controller_and_origi
         endpoint: endpoint.clone(),
         endpoint_revision: 1,
         device: "device".into(),
+        route_owner: f.identity.clone(),
+        generation: None,
         transport: EndpointTransport::Quic,
         controller: controller.clone(),
         expires_at: crate::now() + 40,
@@ -54,6 +56,12 @@ fn target_requires_the_signed_device_bound_endpoint_current_controller_and_origi
             },
         )
         .unwrap();
+    // The current endpoint by name alone cannot replace an admitted generation.
+    assert!(admit(&request, &original).is_err());
+    let directory = f.store.endpoint_directory().unwrap();
+    let target = original.target.as_mut().unwrap();
+    target.generation = Some(directory.verified(&target.endpoint).unwrap());
+    let held = f.store.connection().unwrap();
     let guard = admit(&request, &original).unwrap();
     assert_eq!(guard.replacement_record(), Some("original"));
     assert_eq!(
@@ -63,6 +71,7 @@ fn target_requires_the_signed_device_bound_endpoint_current_controller_and_origi
     assert!(guard.expires_at() <= original.target.as_ref().unwrap().expires_at);
     assert_eq!(guard.key_id(), "key");
     drop(guard);
+    drop(held);
     for profile in [
         "connect-replacement-media-v1",
         "connect-replacement-ready-v1",
@@ -100,6 +109,9 @@ fn target_requires_the_signed_device_bound_endpoint_current_controller_and_origi
         }
         assert!(admit(&forged, &original).is_err(), "forged case {n}");
     }
+    original.target.as_mut().unwrap().route_owner = original.retained_owner.clone();
+    assert!(admit(&request, &original).is_err());
+    original.target.as_mut().unwrap().route_owner = f.identity.clone();
     original.target.as_mut().unwrap().endpoint_revision += 1;
     assert!(admit(&request, &original).is_err());
     original.target.as_mut().unwrap().endpoint_revision -= 1;
