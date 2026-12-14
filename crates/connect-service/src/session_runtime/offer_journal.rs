@@ -171,7 +171,7 @@ impl Admission {
         let issuing_writer = Arc::downgrade(writer);
         let mut guard = journal.unit(0).map_err(|_| durable::Error::Storage)?;
         let result = writer
-            .write(move |tx| {
+            .write_retained(move |tx| {
                 let actor = self
                     .source
                     .offer()

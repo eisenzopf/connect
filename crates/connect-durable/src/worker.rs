@@ -43,6 +43,8 @@ mod commit;
 mod counts;
 #[path = "worker_open.rs"]
 mod open;
+#[path = "worker_receipt.rs"]
+mod receipt;
 pub use counts::{Counters, LiveSizes};
 pub(crate) use counts::{Live, Tally, Undo};
 pub use open::Config;
@@ -478,25 +480,37 @@ where
     R: Send + 'static,
 {
     let (reply, done) = oneshot::channel();
-    let run: WriteRun = Box::new(move |tx: Option<&mut Tx<'_>>| {
+    let run = write_to(body, move |result| {
+        let _ = reply.send(result);
+    });
+    (run, done)
+}
+
+/// Delivery runs precisely once, from the same post-transaction callback
+/// for both ordinary jobs and jobs whose original keeps a commit receipt.
+fn write_to<R, F>(body: F, deliver: impl FnOnce(Result<Done<R>>) + Send + 'static) -> WriteRun
+where
+    F: for<'t, 'c> FnOnce(&'t mut Tx<'c>) -> Result<R> + Send + 'static,
+    R: Send + 'static,
+{
+    Box::new(move |tx: Option<&mut Tx<'_>>| {
         let Some(tx) = tx else {
-            let _ = reply.send(Err(Error::Storage));
+            deliver(Err(Error::Storage));
             return None;
         };
         Some(match body(tx) {
             Ok(value) => Ran {
                 error: None,
                 reply: Box::new(move |result: Result<(Cost, usize)>| {
-                    let _ = reply.send(result.map(|(cost, group)| Done { value, cost, group }));
+                    deliver(result.map(|(cost, group)| Done { value, cost, group }));
                 }),
             },
             Err(error) => Ran {
                 error: Some(error),
                 reply: Box::new(move |result: Result<(Cost, usize)>| {
-                    let _ = reply.send(Err(result.err().unwrap_or(Error::Storage)));
+                    deliver(Err(result.err().unwrap_or(Error::Storage)));
                 }),
             },
         })
-    });
-    (run, done)
+    })
 }

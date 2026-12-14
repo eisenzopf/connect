@@ -20,7 +20,7 @@ impl Open {
         let id = writer.ids().encode(self.op());
         let open = self.clone();
         let done = writer
-            .write(move |tx| {
+            .write_retained(move |tx| {
                 let record = tx.finish_kept(&open.handle, outcome)?;
                 let event = terminal(&record, &id, &open.identity)?;
                 journal.append_in(tx, &[event])?;
