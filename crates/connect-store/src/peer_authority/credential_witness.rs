@@ -18,6 +18,19 @@ pub struct RuntimeCredentialWitness {
 }
 
 impl RuntimeCredentialWitness {
+    /// Two admissions for the same credential still have distinct pins.
+    pub(super) fn same_admission(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.pins, &other.pins)
+    }
+
+    pub(super) fn limit_expiry(&mut self, expires_at: i64) {
+        self.until = self.until.min(expires_at);
+    }
+
+    pub(super) fn deadline(&self) -> i64 {
+        self.until
+    }
+
     pub fn current(&self) -> bool {
         crate::now() < self.until && self.pins.current()
     }

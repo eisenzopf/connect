@@ -1,5 +1,6 @@
 //! A negative fence for the interval between phases of a private target.
-//! No authority to act, credential data or resource custody survives here.
+//! An immutable signed offer can supply origin metadata. It carries no
+//! domain grants, owner custody or authority to activate a route.
 use super::{Generation, PeerAuthorityGuard, PeerCommand};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -8,7 +9,9 @@ use std::sync::{
 
 #[derive(Clone)]
 pub struct RuntimeSessionWitness {
-    generation: Generation,
+    pub(in crate::peer_authority) successor:
+        Arc<crate::peer_authority::connection_media::SignedSuccessor>,
+    pub(in crate::peer_authority) generation: Generation,
     retired: Arc<AtomicBool>,
     expires_at: i64,
 }
@@ -35,6 +38,7 @@ impl PeerAuthorityGuard {
             return None;
         }
         Some(RuntimeSessionWitness {
+            successor: self.successor.clone()?,
             generation: self.membership.clone()?,
             retired: self._owner.media_retirement_flag(),
             expires_at: self.expires_at,

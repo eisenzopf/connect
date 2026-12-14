@@ -4,6 +4,9 @@ use super::*;
 use connect_protocol::provisioning::EndpointTransport;
 
 pub struct RuntimeTarget {
+    /// The Session owner's reserved Core connection, distinct from the
+    /// public connection ID authenticated in the signed offer.
+    pub runtime_connection_id: String,
     pub endpoint: String,
     pub endpoint_revision: u64,
     pub device: String,
@@ -31,6 +34,7 @@ impl RuntimeTarget {
         let PeerCommand::NativeConnectionOffer(intent) = &req.command else {
             return Err(Error::forbidden());
         };
+        id(&self.runtime_connection_id)?;
         let marker = &intent.offer["replacement_preparation"];
         connect_protocol::replacement_readiness::validate_marker(marker)?;
         let candidate = original

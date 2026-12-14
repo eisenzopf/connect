@@ -20,6 +20,7 @@ fn target_setup() -> (Fixture, RuntimeReplacement, PeerAuthorityRequest, String)
         .unwrap()
         .id;
     original.target = Some(RuntimeTarget {
+        runtime_connection_id: "replace-target-test".into(),
         endpoint: endpoint.clone(),
         endpoint_revision: 1,
         device: "device".into(),

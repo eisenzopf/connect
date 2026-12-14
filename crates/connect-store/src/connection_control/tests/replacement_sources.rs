@@ -676,6 +676,7 @@ mod candidate;
 mod custody;
 
 mod allocation;
+mod runtime_successor;
 
 mod start;
 
