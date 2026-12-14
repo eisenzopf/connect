@@ -66,6 +66,8 @@ pub(crate) struct Runtime {
     pub(crate) model: crate::RuntimeModel,
     pub(crate) native_session_observe_owner: bool,
     #[cfg(feature = "test-support")]
+    pub(crate) catalog_probe: crate::session_runtime::offer_journal::catalog_probe::Slot,
+    #[cfg(feature = "test-support")]
     pub(crate) session_update_pilot:
         std::sync::OnceLock<Arc<crate::session_update_pilot::SessionUpdatePilot>>,
     pub(crate) control_owners: Arc<crate::orchestration_owner::ControlOwners>,
@@ -381,6 +383,8 @@ impl Runtime {
             native_session_observe_owner,
             #[cfg(feature = "test-support")]
             session_update_pilot: std::sync::OnceLock::new(),
+            #[cfg(feature = "test-support")]
+            catalog_probe: Default::default(),
             control_owners,
             media_authorization_watcher: Mutex::new(Some(media_authorization_watcher)),
             native_egress: Mutex::new(Some(native_egress)),

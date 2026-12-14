@@ -28,7 +28,9 @@ pub(super) struct Attempt {
     pub(super) written_revision: std::sync::atomic::AtomicU64,
     #[cfg(test)]
     pub(super) lose_begin: AtomicBool,
-    #[cfg(test)]
+    #[cfg(feature = "test-support")]
+    pub(super) catalog_probe: super::catalog_probe::Slot,
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) lose_finish: AtomicBool,
     #[cfg(test)]
     pub(super) rollback_begin: AtomicBool,

@@ -75,6 +75,8 @@ mod canonical_invitations;
 pub(crate) mod orchestration_owner;
 #[allow(dead_code)]
 mod session_runtime;
+#[cfg(feature = "test-support")]
+pub use session_runtime::offer_journal::catalog_probe::CatalogAckProbe;
 pub use connect_orchestration::compiler::MODEL_YAML;
 pub use connect_session_runtime::RuntimeModel;
 pub use session_runtime::durable_keys::provision_identity_durable_keys_offline;

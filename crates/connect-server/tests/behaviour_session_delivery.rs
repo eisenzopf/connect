@@ -35,6 +35,9 @@ mod identities;
 mod connection_offer_support;
 use connection_offer_support::*;
 
+#[cfg(feature = "test-support")]
+#[path = "behaviour/session_delivery_ack.rs"]
+mod acknowledgement;
 #[path = "support/canonical_native_connections/capability_quic/peer.rs"]
 mod peer;
 #[path = "behaviour/session_control_probes.rs"]
@@ -65,7 +68,10 @@ fn scope(cid: &str, operation: &str) -> CommandScope {
 
 impl Delivery {
     async fn start() -> Self {
-        let mut grant = guest_scope();
+        Self::with_grant(guest_scope()).await
+    }
+
+    async fn with_grant(mut grant: Scope) -> Self {
         let claim = "capability.advertise".to_owned();
         if !grant.operations.contains(&claim) {
             grant.operations.push(claim);

@@ -179,7 +179,17 @@ impl Open {
                 Ok((record, guard))
             })
             .await;
-        #[cfg(test)]
+        #[cfg(feature = "test-support")]
+        {
+            let hold = result
+                .as_ref()
+                .ok()
+                .and_then(|done| self.catalog_ack_for_test(&done.value.0, writer));
+            if let Some(probe) = hold {
+                probe.wait().await;
+            }
+        }
+        #[cfg(any(test, feature = "test-support"))]
         let result = if result.is_ok()
             && self
                 .attempt

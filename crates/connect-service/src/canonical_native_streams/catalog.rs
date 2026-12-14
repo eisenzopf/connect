@@ -44,6 +44,8 @@ impl Runtime {
             return armed.fail(self, refusal).await;
         }
         let store = self.media.store.clone();
+        #[cfg(feature = "test-support")]
+        armed.open.observe_catalog_call_for_test(self);
         let declared = match native.declare_native_capabilities(&self.core, &id, &signed, &received)
         {
             Ok(observed) => Arc::new(observed),
