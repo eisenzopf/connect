@@ -43,6 +43,7 @@ impl<T> OwnedEnrollment<T> {
 /// Current binding facts only. Transport admission must retain its own fence.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EnrollmentCredentialBinding {
+    pub(crate) completion_record_id: String,
     pub enrollment_id: String,
     pub identity_id: String,
     pub device_id: String,
@@ -233,8 +234,8 @@ fn offer(c: &Connection, row: &Row) -> Result<EnrollmentOffer> {
         challenge,
     })
 }
-fn check_operation(c: &Connection, row: &Row, completed: bool) -> Result<()> {
-    let (kind,state,tombstone,cancelled):(String,String,bool,bool)=c.query_row("SELECT command_type,state,tombstoned,cancel_requested FROM operations WHERE tenant_id=?1 AND owner_id=?2 AND operation_id=?3 AND digest=?4",params![row.tenant,row.issuer_identity,row.request.completion_operation_id,row.digest],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(|_|Error::storage())?.ok_or_else(conflict)?;
+fn check_operation(c: &Connection, row: &Row, completed: bool) -> Result<String> {
+    let (kind,state,tombstone,cancelled,record):(String,String,bool,bool,String)=c.query_row("SELECT command_type,state,tombstoned,cancel_requested,record_id FROM operations WHERE tenant_id=?1 AND owner_id=?2 AND operation_id=?3 AND digest=?4",params![row.tenant,row.issuer_identity,row.request.completion_operation_id,row.digest],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional().map_err(|_|Error::storage())?.ok_or_else(conflict)?;
     if tombstone {
         return Err(Error::new("gone", "Enrollment receipt expired"));
     }
@@ -244,7 +245,7 @@ fn check_operation(c: &Connection, row: &Row, completed: bool) -> Result<()> {
     {
         return Err(conflict());
     }
-    Ok(())
+    Ok(record)
 }
 fn endpoint_command(row: &Row) -> ProvisioningCommand {
     ProvisioningCommand::Endpoint {
@@ -280,7 +281,10 @@ fn endpoint_matches(c: &Connection, row: &Row) -> Result<bool> {
     }
 }
 fn current_credential(c: &Connection, row: &Row) -> Result<EnrollmentCredential> {
-    check_operation(c, row, true)?;
+    current_with_record(c, row).map(|(value, _)| value)
+}
+fn current_with_record(c: &Connection, row: &Row) -> Result<(EnrollmentCredential, String)> {
+    let record = check_operation(c, row, true)?;
     if row.state != "completed" {
         return Err(Error::forbidden());
     }
@@ -332,27 +336,30 @@ fn current_credential(c: &Connection, row: &Row) -> Result<EnrollmentCredential>
         rusqlite::params![],
         |r| r.get(0),
     )?;
-    Ok(EnrollmentCredential {
-        enrollment_id: row.id.clone(),
-        endpoint_id: row.endpoint.clone(),
-        device_id: row.request.device.id.clone(),
-        key_id: row.request.key_id.clone(),
-        transport: row.request.transport,
-        browser_origin: row.request.browser_origin.clone(),
-        credential: CredentialIssueOutcome {
-            operation_id: request.operation_id,
-            credential_id: id.clone(),
-            identity_id: actor.identity_id,
-            issuer_identity_id: row.issuer_identity.clone(),
-            issuer_credential_id: row.issuer.clone(),
-            installation_id,
-            operations: actor.scope.operations,
-            recipients: actor.scope.recipients,
-            issued_at,
-            expires_at: actor.expires_at,
-            credential: token,
+    Ok((
+        EnrollmentCredential {
+            enrollment_id: row.id.clone(),
+            endpoint_id: row.endpoint.clone(),
+            device_id: row.request.device.id.clone(),
+            key_id: row.request.key_id.clone(),
+            transport: row.request.transport,
+            browser_origin: row.request.browser_origin.clone(),
+            credential: CredentialIssueOutcome {
+                operation_id: request.operation_id,
+                credential_id: id.clone(),
+                identity_id: actor.identity_id,
+                issuer_identity_id: row.issuer_identity.clone(),
+                issuer_credential_id: row.issuer.clone(),
+                installation_id,
+                operations: actor.scope.operations,
+                recipients: actor.scope.recipients,
+                issued_at,
+                expires_at: actor.expires_at,
+                credential: token,
+            },
         },
-    })
+        record,
+    ))
 }
 fn journal(
     c: &Connection,
@@ -386,8 +393,9 @@ pub(crate) fn credential_binding(
         return Ok(None);
     };
     let row = load(c, &id)?;
-    current_credential(c, &row)?;
+    let (_, completion_record_id) = current_with_record(c, &row)?;
     Ok(Some(EnrollmentCredentialBinding {
+        completion_record_id,
         enrollment_id: id,
         identity_id: row.request.identity_id,
         device_id: row.request.device.id,

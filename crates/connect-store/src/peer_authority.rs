@@ -8,6 +8,7 @@ use connect_protocol::{transitions::OperationAction, Error, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::sync::Arc;
 mod connection_media;
+pub(crate) mod credential_witness;
 mod held_credential;
 pub(crate) use connection_media::consultation_sip::SipSnapshot;
 pub(crate) use connection_media::EstablishedSipPeer;
@@ -15,6 +16,7 @@ pub(crate) use connection_media::NativeInstalledHandoffSeal;
 pub(crate) use connection_media::OwnerSealFacts;
 pub(crate) use connection_media::{NativeReplacementPacketFacts, SceneFacts};
 pub use connection_media::{NativeSessionOwner, NativeSessionReservation};
+pub use credential_witness::RuntimeCredentialWitness;
 pub(crate) mod connection_projection;
 
 enum PeerAdmissionMode {
@@ -209,6 +211,7 @@ pub struct PeerAuthorityRequest {
     pub command: PeerCommand,
 }
 pub struct PeerAuthorityGuard {
+    credential_witness: Option<RuntimeCredentialWitness>,
     membership: Option<crate::runtime_membership::Generation>,
     _owner: Arc<InstallationOwnership>,
     _scopes: Arc<AuthorityGuardSet>,
@@ -313,6 +316,7 @@ pub(crate) fn checked(
 }
 
 struct Checked {
+    credential_sources: credential_witness::Sources,
     metadata: CredentialMetadata,
     key: PeerSigningKey,
     scopes: Vec<AuthorityScope>,
@@ -328,6 +332,7 @@ fn checked_for_admission(
     replacement: Option<&RuntimeReplacement>,
 ) -> Result<Checked> {
     let mut membership = None;
+    let mut credential_sources = credential_witness::Sources::default();
     if req.credentials.is_empty() || req.credentials.len() > 2 {
         return Err(Error::forbidden());
     }
@@ -370,11 +375,16 @@ fn checked_for_admission(
             &meta.actor.identity_id,
             AuthorityMode::Read,
         )?];
+        if credential_witness::controller(&req.command)
+            || replacement.is_some_and(|r| r.target.is_some())
+        {
+            credential_sources.signed(&meta, req);
+        }
         match &req.command {
             _ if replacement.is_some() => {
                 let (extra, deadline, generation) = replacement
                     .ok_or_else(Error::forbidden)?
-                    .peer(store, c, &meta, req)?;
+                    .peer(store, c, &meta, req, &mut credential_sources)?;
                 membership = generation;
                 scopes.extend(extra);
                 expires_at = expires_at.min(deadline);
@@ -615,6 +625,7 @@ fn checked_for_admission(
     }
     let (meta, key) = result.ok_or_else(Error::forbidden)?;
     Ok(Checked {
+        credential_sources,
         metadata: meta,
         key,
         scopes: AuthorityScope::merged(&scopes)?,
@@ -956,6 +967,7 @@ impl Store {
         let wait = &observed_wait;
         let current = |c: &Connection| -> Result<_> {
             let Checked {
+                credential_sources,
                 metadata,
                 key,
                 mut scopes,
@@ -1021,6 +1033,7 @@ impl Store {
                 }
             }
             Ok(Checked {
+                credential_sources,
                 metadata,
                 key,
                 scopes,
@@ -1097,6 +1110,7 @@ impl Store {
             let admitted = crate::authority_facts::steady(&c, |tx| {
                 self.require_runtime_owner()?;
                 let Checked {
+                    credential_sources,
                     metadata,
                     key,
                     scopes,
@@ -1156,15 +1170,24 @@ impl Store {
                     creation_id,
                     native_member,
                     membership,
+                    credential_sources.pin(&owner, expires_at)?,
                 )))
             })?;
-            let Some((metadata, key, expires_at, creation_id, native_member, membership)) =
-                admitted
+            let Some((
+                metadata,
+                key,
+                expires_at,
+                creation_id,
+                native_member,
+                membership,
+                credential_witness,
+            )) = admitted
             else {
                 drop(guard);
                 continue;
             };
             let proof = PeerAuthorityGuard {
+                credential_witness,
                 membership,
                 replacement_record: replacement.map(|r| r.record.clone()),
                 native_member,

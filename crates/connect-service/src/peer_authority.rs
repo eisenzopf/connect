@@ -564,7 +564,8 @@ impl StorePeerAuthority {
             proof
                 .limit_expiry(source_expiry)
                 .map_err(|_| DispatchError::Authority)?;
-            let binding = bindings.pop().ok_or(DispatchError::Authority)?;
+            let mut binding = bindings.pop().ok_or(DispatchError::Authority)?;
+            binding.controller = proof.runtime_controller_witness();
             if bindings
                 .iter()
                 .any(|b| !b.principal().has_same_owner(binding.principal()))

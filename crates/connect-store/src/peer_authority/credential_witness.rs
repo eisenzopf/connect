@@ -1,0 +1,148 @@
+//! Negative liveness hints for a pending native move. Never an authorization
+//! to send, dispatch a command, recover a result, or admit a different peer.
+use super::*;
+use crate::media_authorization::established::Key;
+use std::collections::BTreeSet;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Weak,
+};
+
+mod index;
+pub(crate) use index::Index;
+
+#[derive(Clone)]
+pub struct RuntimeCredentialWitness {
+    pins: Arc<index::Pins>,
+    until: i64,
+}
+
+impl RuntimeCredentialWitness {
+    pub fn current(&self) -> bool {
+        crate::now() < self.until && self.pins.current()
+    }
+
+    pub fn current_in(&self, store: &Store) -> bool {
+        use crate::installation_ownership::Binding;
+        self.current()
+            && match &store.runtime_ownership {
+                Binding::Owned(owner) => self.pins.owner.as_ptr() == Arc::as_ptr(owner),
+                Binding::Runtime(owner) => self.pins.owner.ptr_eq(owner),
+                Binding::Administration => false,
+            }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Sources(BTreeSet<Key>);
+
+impl Sources {
+    pub(super) fn include(&mut self, meta: &CredentialMetadata) {
+        self.add("identity", &meta.actor.identity_id);
+        self.add("credential", &meta.actor.credential_id);
+        if let Some(delegation) = &meta.user_authorization {
+            self.add("identity", &delegation.user_id);
+            self.add("credential", &delegation.issuer_credential_id);
+        }
+        if let Some(enrolled) = &meta.enrollment {
+            self.add("enrollment", &enrolled.enrollment_id);
+            self.add("offer", &enrolled.completion_record_id);
+            self.add("endpoint", &enrolled.endpoint_id);
+            self.add("signing-key", &enrolled.key_id);
+            self.add("device", &enrolled.device_id);
+        }
+    }
+    pub(super) fn signed(&mut self, meta: &CredentialMetadata, req: &PeerAuthorityRequest) {
+        self.include(meta);
+        self.add("signing-key", &req.key_id);
+        self.add("device", &req.device.id);
+    }
+    fn add(&mut self, relation: &str, id: &str) {
+        self.0.insert(Key::new(relation, id, None));
+    }
+    pub(super) fn pin(
+        self,
+        owner: &Arc<InstallationOwnership>,
+        until: i64,
+    ) -> Result<Option<RuntimeCredentialWitness>> {
+        if self.0.is_empty() {
+            return Ok(None);
+        }
+        let pins = owner.credential_generations.observe(owner, self.0)?;
+        Ok(Some(RuntimeCredentialWitness { pins, until }))
+    }
+}
+
+pub(super) fn controller(cmd: &PeerCommand) -> bool {
+    matches!(cmd,PeerCommand::Transition(command)
+        if matches!(command.intent,connect_protocol::transitions::TransitionIntent::Replace{..}))
+}
+
+impl PeerAuthorityGuard {
+    fn witness(&self) -> Option<RuntimeCredentialWitness> {
+        let mut witness = self.credential_witness.clone()?;
+        witness.until = witness.until.min(self.expires_at());
+        (self.current() && witness.current()).then_some(witness)
+    }
+
+    /// The original signed controller was checked under this exact grant.
+    pub fn runtime_controller_witness(&self) -> Option<RuntimeCredentialWitness> {
+        if !controller(&self.request.command) {
+            return None;
+        }
+        self.witness()
+    }
+}
+
+impl Store {
+    /// The target's signed grant also validated the exact controller credential.
+    /// Both were indexed under the same final owner and identity fences.
+    pub fn runtime_target_witness(
+        &self,
+        proof: &PeerAuthorityGuard,
+    ) -> Result<RuntimeCredentialWitness> {
+        if proof.replacement_record().is_none()
+            || !matches!(proof.request.command, PeerCommand::NativeConnectionOffer(_))
+        {
+            return Err(Error::forbidden());
+        }
+        proof
+            .witness()
+            .filter(|pin| pin.current_in(self))
+            .ok_or_else(Error::forbidden)
+    }
+
+    /// HTTP has no signed peer guard. Read the controller once under its
+    /// own identity fence, capture only revocation dependencies, and drop
+    /// all readers before the caller may wait on media.
+    pub fn observe_runtime_controller(
+        &self,
+        expected: &crate::Actor,
+        until: i64,
+        wait: &AuthorityWait,
+    ) -> Result<(CredentialMetadata, RuntimeCredentialWitness)> {
+        let owner = self.require_runtime_owner()?;
+        let scope = AuthorityScope::identity(&expected.identity_id, AuthorityMode::Read)?;
+        let _held = self.acquire_authority(&[scope], wait)?;
+        let meta = self.runtime_credential_metadata(&expected.credential_id, wait)?;
+        let actual = &meta.actor;
+        actual.require("connection.replace")?;
+        if actual.identity_id != expected.identity_id
+            || actual.expires_at != expected.expires_at
+            || actual.scope.operations != expected.scope.operations
+            || actual.scope.recipients != expected.scope.recipients
+        {
+            return Err(Error::forbidden());
+        }
+        let mut sources = Sources::default();
+        sources.include(&meta);
+        let witness = sources
+            .pin(&owner, until.min(actual.expires_at))?
+            .ok_or_else(Error::forbidden)?;
+        wait.check()?;
+        if !witness.current() {
+            return Err(Error::forbidden());
+        }
+        Ok((meta, witness))
+    }
+}

@@ -78,6 +78,8 @@ fn target_requires_the_signed_device_bound_endpoint_current_controller_and_origi
     );
     assert!(guard.expires_at() <= original.target.as_ref().unwrap().expires_at);
     assert_eq!(guard.key_id(), "key");
+    let witness = f.store.runtime_target_witness(&guard).unwrap();
+    assert!(witness.current());
     drop(guard);
     drop(held);
     for profile in [
@@ -124,10 +126,12 @@ fn target_requires_the_signed_device_bound_endpoint_current_controller_and_origi
     assert!(admit(&request, &original).is_err());
     original.target.as_mut().unwrap().endpoint_revision -= 1;
     assert!(admit(&request, &original).unwrap().current());
+    assert!(witness.current());
     f.store
         .revoke(&f.store.revalidate(&f.admin).unwrap(), &controller)
         .unwrap();
     assert!(admit(&request, &original).is_err());
+    assert!(!witness.current());
     assert_no_legacy(&f);
 }
 
@@ -215,6 +219,68 @@ fn released_witness_loses_each_exact_session_generation_before_writer_release() 
 }
 
 #[test]
+fn target_witness_drops_all_guards_and_only_tracks_the_required_keys() {
+    for fault in ["key", "device", "target", "expiry"] {
+        let (f, original, request, _) = target_setup();
+        let foreign = Fixture::new(600);
+        let mut guard = f
+            .store
+            .admit_runtime_peer(&request, &wait(), &original)
+            .unwrap();
+        if fault == "expiry" {
+            guard.limit_expiry(crate::now() + 2).unwrap();
+        }
+        let deadline = guard.expires_at();
+        let witness = f.store.runtime_target_witness(&guard).unwrap();
+        let clone = witness.clone();
+        assert!(witness.current());
+        assert!(foreign.store.runtime_target_witness(&guard).is_err());
+        drop(guard);
+        let admin = f.store.revalidate(&f.admin).unwrap();
+        let unrelated = f
+            .store
+            .issue(&f.identity, Scope::operator(), crate::now() + 300)
+            .unwrap()
+            .id;
+        f.store.revoke(&admin, &unrelated).unwrap();
+        assert!(witness.current());
+        match fault {
+            "key" => {
+                f.store
+                    .execute_provisioning(
+                        &f.admin,
+                        ProvisioningCommand::RevokeSigningKey {
+                            operation_id: "retire-key".into(),
+                            key_id: "key".into(),
+                            expected_revision: 0,
+                        },
+                    )
+                    .unwrap();
+            }
+            "device" => {
+                f.store
+                    .execute_provisioning(
+                        &f.admin,
+                        ProvisioningCommand::RevokeDevice {
+                            operation_id: "retire-device".into(),
+                            device_id: "device".into(),
+                            expected_revision: 0,
+                        },
+                    )
+                    .unwrap();
+            }
+            "target" => f.store.revoke(&admin, &f.user).unwrap(),
+            _ => {
+                while crate::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        }
+        assert!(!witness.current() && !clone.current(), "{fault}");
+    }
+}
+
+#[test]
 fn observed_public_appearance_fences_an_earlier_private_target() {
     let (f, original, request, _) = target_setup();
     membership::change(&f, &original, |c| {
@@ -244,4 +310,32 @@ fn observed_public_appearance_fences_an_earlier_private_target() {
     });
     let next = witness(&f, &original, &request);
     assert!(next.current() && !prior.current());
+}
+
+#[test]
+fn controller_generation_cannot_revive_after_permission_loss_or_owner_retirement() {
+    let (f, _) = setup();
+    let actor = f.store.revalidate(&f.user).unwrap();
+    let until = actor.expires_at;
+    let pin = || f.store.observe_runtime_controller(&actor, until, &wait());
+    let (_, first) = pin().unwrap();
+    assert!(first.current());
+    assert!(f
+        .store
+        .observe_runtime_controller(&actor, crate::now(), &wait())
+        .is_err());
+    let admin = f.store.revalidate(&f.admin).unwrap();
+    f.store
+        .set_credential_operations_for_test(&admin, &f.identity, &f.user, &["operation.get".into()])
+        .unwrap();
+    assert!(!first.current());
+    assert!(pin().is_err());
+    f.store
+        .set_credential_operations_for_test(&admin, &f.identity, &f.user, &actor.scope.operations)
+        .unwrap();
+    let (_, second) = pin().unwrap();
+    assert!(!first.current() && second.current());
+    drop(first);
+    f.store.require_runtime_owner().unwrap().retire();
+    assert!(!second.current());
 }

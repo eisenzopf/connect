@@ -156,6 +156,7 @@ impl RuntimeReplacement {
         c: &Connection,
         meta: &CredentialMetadata,
         req: &PeerAuthorityRequest,
+        sources: &mut credential_witness::Sources,
     ) -> Result<(Vec<AuthorityScope>, i64, Option<Generation>)> {
         match (&req.command, &self.target) {
             (PeerCommand::Operation(claim), None) => {
@@ -166,8 +167,8 @@ impl RuntimeReplacement {
                     membership,
                 ))
             }
-            (PeerCommand::NativeConnectionOffer(intent), Some(target)) => {
-                target.check(store, c, meta, &req.device, self, intent)
+            (PeerCommand::NativeConnectionOffer(_), Some(target)) => {
+                target.check(store, c, meta, req, self, sources)
             }
             _ => Err(Error::forbidden()),
         }
