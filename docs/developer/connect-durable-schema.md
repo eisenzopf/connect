@@ -1,8 +1,8 @@
-# connect-durable schema v3
+# connect-durable v3 design and current storage layout
 
-Status: design accepted for implementation, with measurements, December 13, 2026. The v3 writer and its tests are on a working branch and have **not merged**. On `main`, `crates/connect-durable` still carries schema 1 (`migrations/001_durable.sql`). Schema 1 is replaced before any production path writes to it, so no data migration is needed.
+The v3 writer uses a separate migration ledger inside the shared file. This checkout records durable migration 6 and Store schema 147. The file-format numbers are independent of the v3 startup configuration. Local component tests cover the binding described here. Gate 6 carrier capacity and independent acceptance remain open.
 
-Companions: [session runtime design](connect-session-runtime-proposal.md) · [boundary exceptions](runtime-boundary-exceptions.md).
+See the [session runtime design](connect-session-runtime-proposal.md), [boundary exceptions](runtime-boundary-exceptions.md) and [recovery procedure](crash-recovery.md).
 
 **Owner rule.** Durable tables are normalized and designed for fast writes at carrier scale. connect-durable keeps results only: an operation's accepted record and its final outcome, journal entries, call records and external effect attempts. It holds no live state and depends on neither the session runtime nor connect-store. The service turns the runtime's durable intents into calls on `Durable`.
 
@@ -25,8 +25,15 @@ Schema 1 is correct but not designed for carrier write rates.
 - **Append-only where the data is history** (journal, call ends). An in-place UPDATE happens only where the row is hot: an operation finishes seconds after acceptance, while its page is still cached.
 - **Narrow composite-key tables use `WITHOUT ROWID`.** There is no inline JSON in hot tables.
 - **Group commit.** One ordered worker drains its queue into one transaction, up to 256 jobs or 1 MiB, with no hold timer. Each caller waits on its own completion. The media path never touches this worker.
-- WAL with `synchronous=FULL`. Checkpoints run off the write path. During the transition there is one file per installation, shared with connect-store.
+- File-backed installations share one SQLite file with connect-store and use WAL with `synchronous=FULL`. A background thread makes passive checkpoints. After a completed backfill the writer can catch up between transactions, after replies. The worker asks SQLite to trim idle WAL allocation at the next safe reset to 64 KiB per configured checkpoint interval slot. SQLite keeps every frame still required by active work. A disabled checkpoint interval leaves the file’s existing retention policy alone.
 - **No caches and no polling.** Callers await a completion. `Durable::wait_outcome` and `Durable::wait_journal` are woken by the commit that satisfies them.
+
+## Installation and restart
+
+- The first durable writer binds the private installation ID and ID secret to the database with a SHA-256 fingerprint. File-mode backup and restore preserve the protected `.durable-installation` file alongside the database. A missing or mismatched secret, absent migration history, incompatible v2 outbox, or missing retained period table stops recovery.
+- Durable schema 5 lacks the original membership epoch. [Installation integrity tests](../../crates/connect-durable/tests/installation_integrity.rs) require backup and startup to refuse such files containing replacements before migration. A current file with an unscoped open replacement cannot be closed using today's membership. Its operation remains open and its journal is unchanged. A v5 installation without replacements can apply migration 6.
+- Ephemeral mode leases the Store’s memory database to one writer at a time. Bootstrap and serving use the same activation keys. A new activation uses fresh keys. No durable sidecar, WAL or checkpoint worker is created in that mode.
+- During the transition, Store supplies `conversations.conversation_k` when a Session opens. Store schema 147 declares this integer primary key with `AUTOINCREMENT` to prevent reuse after a deletion. The public conversation ID stays unique. The durable writer’s own dense sequences follow the block and counter rules below.
 
 ## Keys
 
@@ -61,7 +68,13 @@ Schema 1 is correct but not designed for carrier write rates.
 | `revision` | raised on every update; recovery close-outs are conditional on it |
 | `owner_epoch` | owner incarnation |
 | `terminal_reserve` | admitted capacity for Native kinds; NULL otherwise |
-| `expires_at`, `accepted_at`, `finished_at` | ms |
+| `expires_at`, `accepted_at`, `committing_at`, `finished_at` | Unix milliseconds |
+| `accepted_revision` | revision of the current admission, fencing stale acknowledgements after a retry |
+| `journal_conversation_k` | stable Store journal address |
+| `conversation_id`, `session_id`, `connection_id`, `expected_revision` | public resource IDs and asserted revision of the original command |
+| `actor_participant_id`, `actor_epoch` | submitting participant and exact membership epoch |
+| `initiator_identity`, `retained_identity` | original Session subjects checked against current recipient scope |
+| `retained_connection_id`, `candidate_connection_id` | other original connections, with the source in `connection_id` |
 
 - `UNIQUE(operation_id, owner_k)`, scoped by tenant, is the idempotency backstop. Duplicates are checked first in the in-memory owner window, so the index is reached only when the owner has no entry. The column order lets time-ordered IDs append across owners.
 - Partial index `durable_operations_open` on open states (accepted, committing, unknown). Start-up recovery reads only open rows.
@@ -77,7 +90,8 @@ Schema 1 is correct but not designed for carrier write rates.
 - **Reads.** A recipient catching up gets its conversations from the live owner, or the activation load if none is loaded. For each conversation it range-scans events by `(conversation_k, seq > cursor)` and point-checks `(seq, recipient_k)`. Live delivery is pushed from memory and doesn't read the table.
 - **Retention.** Per-period tables for events and deliveries, dropped whole. A period closes on the service's retention schedule or when the writer reaches `Config::period_rows` rows (see [boundary exception 9](runtime-boundary-exceptions.md#entries)).
 - Recipient checks (participant, epoch, resource revision) run in Rust before the write.
-- **Not used yet.** The journal moves from connect-store as its own step after v3 lands; until then switched commands append through connect-store's single journal writer ([boundary exception 6](runtime-boundary-exceptions.md#entries)).
+- **Current replacement path.** The service registers the [Store journal writer](../../crates/connect-store/src/runtime_journal.rs) on the durable worker connection. Each conditional finish, its optional result, outstanding effect settlements and the client entries commit together. Replay returns the committed operation. A missing address, partial append or duplicate entry during a new finish aborts that job. This path uses neither a separate outbox nor a conversation interning table.
+- **Recovery.** The startup job reads open operations and unresolved effects, closes records conditionally and writes the corresponding client entries in the same transaction. Within each batch of up to 128 entries it resolves a given principal and conversation once. No recovered state grants current authority. The existing Store event readers stay paired with their writer until the separate journal move in [boundary exception 6](runtime-boundary-exceptions.md#entries).
 
 ### External effects
 
@@ -97,7 +111,7 @@ Schema 1 is correct but not designed for carrier write rates.
 | Intent | Statements |
 | --- | --- |
 | Accept | 1 INSERT |
-| Accept, duplicate (backstop) | 0 writes |
+| Accept, exact replay after a window miss | 2 statements, one no-op INSERT and one SELECT |
 | External attempt begin | 2 (operation to committing, effect INSERT) |
 | Settle | 1 |
 | Finish | 1–2 (outcome row only with a payload) |
@@ -106,7 +120,25 @@ Schema 1 is correct but not designed for carrier write rates.
 | New conversation or session | 1 key-row INSERT |
 | Membership or invitation write | 2 (conditional revision UPDATE, then the record) |
 
-A native `connection.replace` is 4 statements: accept, finish and the journal fact.
+The four-statement `connection.replace` fixture in [durable budgets](../../crates/connect-durable/tests/budgets.rs) covers a bare accept, finish and a direct durable journal fact. Its scope excludes an external attempt and Store delivery.
+
+### Shared Store replacement path
+
+The [service binding tests](../../crates/connect-service/src/session_runtime/durable_binding_tests.rs) measure SQLite trace callbacks including Store trigger programs. The Mac Studio component run used metered test builds. BEGIN and COMMIT add two control statements per isolated transaction. Grouped jobs share a transaction and retain their own savepoints.
+
+| Tested step | Issued data statements | Traced data statements | VM steps |
+| --- | ---: | ---: | ---: |
+| Finish without a result or entries | 1 | 1 | 152 |
+| Finish without a result, one Store entry | 2 | 5 | 709 |
+| Finish with a result, one confirmed attempt and two Store entries | 4 | 10 | 1,338 |
+
+A fresh accept uses one INSERT including all original scope columns. The first external attempt adds a Committing update and an effect INSERT before dispatch. The last row above counts only the finish transaction. The six additional traces come from the three Store trigger programs on each inserted journal row. These component counts exclude media, network and concurrency measurements.
+
+The [large-result test](../../crates/connect-service/src/session_runtime/durable_journal_payload_tests.rs) compares backups taken before and after one 60 KiB result and a full batch of 128 notifications. All deliveries go to the same owner, the only authorized recipient. The snapshot grew by 8,040,448 bytes when each delivery stored its own result copy. With one result and compact references it grew by 163,840 bytes. The test checks all public events, the stored result and its replay after restore, revocation and narrower recipient grants. A malformed last notification rolls back the entire batch. The measurement is a file-size comparison on this fixture.
+
+The [restart batch test](../../crates/connect-service/src/session_runtime/replace_recovery_batch_tests.rs) interrupts 129 operations for one principal in one conversation. Recovery issues two scans, 129 conditional updates, two principal reads, two conversation reads and two ordered journal inserts. SQLite reports 524 data traces including 387 Store trigger programs, plus BEGIN and COMMIT. The test fails the second journal batch after insertion, checks that all 129 operations remain pending and no entries are visible, then checks exactly 129 ordered entries after retry and a second recovery pass.
+
+The [WAL retention test](../../crates/connect-durable/tests/wal_retention.rs) commits a 1 MiB event and then a small event after a successful backfill. With a ten-commit checkpoint interval, the previously observed 1,231,912-byte allocation fell to 655,360 bytes on reset. Both runs reduced the active log from 299 to three frames. The test reads the first body and both sequence numbers after reopening. The sustained-write check in [worker rules](../../crates/connect-durable/tests/rules.rs) measures allocation before taking the frame sample and rejects SQLite’s busy sentinel as a measurement.
 
 ## Capacity kind
 
@@ -118,9 +150,9 @@ Capacity kind is derived from `command` by one Rust table, tested exhaustively a
 - Per-tenant counts are kept in memory. Each tenant's totals are written once, when a retention period closes. At open they are rebuilt from the closed periods plus a scan of the current period only. There is no snapshot timer.
 - A test runs random accept, finish, cancel, rollback and out-of-order purge sequences and compares with `COUNT(*)` after every step.
 
-## Measurements
+## Historical v3 design measurements
 
-All numbers are from the v3 working branch on the Mac Studio (December 12, 2026), release builds unless noted. Statements, VM steps and pages are not load-sensitive. Wall times from the first run were taken while other builds loaded the disk and are upper bounds. The group-commit run was repeated after no compiler processes remained, but other CPU load was present.
+The numbers in this section predate the current shared Store binding and migration 6. They are from the v3 working branch on the Mac Studio (December 12, 2026), release builds unless noted. Statements, VM steps and pages are not load-sensitive. Wall times from the first run were taken while other builds loaded the disk and are upper bounds. The group-commit run was repeated after no compiler processes remained, but other CPU load was present.
 
 ### Write budgets
 
