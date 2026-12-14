@@ -1,0 +1,539 @@
+diff --git a/crates/uctp/rvoip-uctp/src/staged_data.rs b/crates/uctp/rvoip-uctp/src/staged_data.rs
+index a63425b..cc123ca 100644
+--- a/crates/uctp/rvoip-uctp/src/staged_data.rs
++++ b/crates/uctp/rvoip-uctp/src/staged_data.rs
+@@ -121,6 +121,14 @@ impl AuthenticatedHandler for DataHandler {
+     async fn handle(&self, e: AuthorizedEnvelope) -> Result<Envelope, DispatchError> {
+         self.app.handle(e).await
+     }
++    async fn pending_offer_status(
++        &self,
++        request: &AuthorizedEnvelope,
++        marker: &(dyn std::any::Any + Send + Sync),
++    ) -> Result<HandlerReplies, DispatchError> {
++        self.app.pending_offer_status(request, marker).await
++    }
++
+     async fn handle_replies(&self, e: AuthorizedEnvelope) -> Result<HandlerReplies, DispatchError> {
+         self.app.handle_replies(e).await
+     }
+diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation/offer_refusal.rs b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation/offer_refusal.rs
+index 536807a..80ee67e 100644
+--- a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation/offer_refusal.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation/offer_refusal.rs
+@@ -39,6 +39,7 @@ impl AuthorizedEnvelope {
+         }
+         let resource = ResourcePreparation {
+             kind: PreparationKind::InitialOfferRefusal,
++            status: None,
+             marker: Arc::new(()),
+             original: self.envelope.clone(),
+             participant: String::new(),
+diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation/subscription_tests.rs b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation/subscription_tests.rs
+index 0456c33..50f4108 100644
+--- a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation/subscription_tests.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation/subscription_tests.rs
+@@ -15,6 +15,7 @@ fn authorized() -> AuthorizedEnvelope {
+     let deadline = Instant::now() + Duration::from_secs(3);
+     let resource = ResourcePreparation {
+         kind: PreparationKind::Subscription,
++        status: None,
+         marker: Arc::new(()),
+         original: original.clone(),
+         participant: "part_alice".into(),
+diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation.rs b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation.rs
+index dee093f..ace4816 100644
+--- a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation.rs
+@@ -15,6 +15,7 @@ enum PreparationKind {
+ 
+ #[derive(Clone)]
+ struct ResourcePreparation {
++    status: Option<Arc<dyn std::any::Any + Send + Sync>>,
+     kind: PreparationKind,
+     marker: Arc<()>,
+     original: Envelope,
+@@ -127,6 +128,7 @@ impl AuthorizedEnvelope {
+         let cancellation = self.invocation.child_token();
+         let resource = ResourcePreparation {
+             kind: PreparationKind::ReplacementAllocation,
++            status: None,
+             marker: Arc::new(()),
+             original: self.envelope.clone(),
+             participant: String::new(),
+@@ -163,6 +165,7 @@ impl AuthorizedEnvelope {
+             let current = cancellation.clone();
+             let reply = ResourcePreparation {
+                 kind: PreparationKind::ReplacementReady,
++                status: None,
+                 marker: Arc::new(()),
+                 original: self.envelope.clone(),
+                 participant: String::new(),
+@@ -188,6 +191,7 @@ impl AuthorizedEnvelope {
+         let current = cancellation.clone();
+         let resource = ResourcePreparation {
+             kind: PreparationKind::ReplacementReady,
++            status: None,
+             marker: Arc::new(()),
+             original: self.envelope.clone(),
+             participant: String::new(),
+@@ -280,6 +284,7 @@ impl AuthorizedEnvelope {
+         // AuthorizedEnvelope containing this marker is returned by retirement.
+         let resource = ResourcePreparation {
+             kind: PreparationKind::ReplacementAllocation,
++            status: None,
+             marker: Arc::new(()),
+             original: self.envelope.clone(),
+             participant: String::new(),
+@@ -339,10 +344,35 @@ impl AuthorizedEnvelope {
+     /// signed exchange remain. Typed application authority becomes unavailable.
+     /// Final activation must separately reacquire current domain authorization.
+     pub fn into_resource_preparation(
++        self,
++        participant: String,
++        streams: BTreeSet<String>,
++        deadline: Instant,
++    ) -> Result<Self, DispatchError> {
++        self.prepare_offer(participant, streams, deadline, None)
++    }
++
++    /// The application can associate its opaque, read-only receipt with this
++    /// one ordinary callback. Never pass a credential or domain reader here.
++    pub fn into_pending_offer_preparation(
++        self,
++        participant: String,
++        streams: BTreeSet<String>,
++        deadline: Instant,
++        receipt: Arc<dyn std::any::Any + Send + Sync>,
++    ) -> Result<Self, DispatchError> {
++        if self.envelope.original()["payload"].get("replacement_preparation").is_some() {
++            return Err(DispatchError::Unsupported);
++        }
++        self.prepare_offer(participant, streams, deadline, Some(receipt))
++    }
++
++    fn prepare_offer(
+         mut self,
+         participant: String,
+         streams: BTreeSet<String>,
+         deadline: Instant,
++        status: Option<Arc<dyn std::any::Any + Send + Sync>>,
+     ) -> Result<Self, DispatchError> {
+         if self.replacement_capture_binding() {
+             self.retire_replacement_reply(deadline);
+@@ -383,6 +413,7 @@ impl AuthorizedEnvelope {
+         let current = cancellation.clone();
+         let resource = ResourcePreparation {
+             kind: PreparationKind::InitialOffer,
++            status,
+             marker: Arc::new(()),
+             original: self.envelope.clone(),
+             participant,
+@@ -393,6 +424,7 @@ impl AuthorizedEnvelope {
+         // Final replies outlive the handler child, never the original physical
+         // peer or cutoff. This carries only exact answer/error resource rights.
+         let mut final_resource = resource.clone();
++        final_resource.status = None;
+         final_resource.cancellation = self.origin.lifetime.child_token();
+         let final_current = final_resource.cancellation.clone();
+         self.reply_authority.note_resource_preparation();
+@@ -444,6 +476,7 @@ impl AuthorizedEnvelope {
+         let current = cancellation.clone();
+         let resource = ResourcePreparation {
+             kind: PreparationKind::Subscription,
++            status: None,
+             marker: Arc::new(()),
+             original: self.envelope.clone(),
+             participant,
+@@ -657,6 +690,19 @@ impl ResourceActivationAuthority {
+ }
+ 
+ impl AuthorityLease {
++    pub(in crate::v2) fn pending_offer_marker(
++        &self,
++        request_id: &str,
++    ) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
++        let resource = self.authority::<ResourcePreparation>()?;
++        if !self.current() || resource.kind != PreparationKind::InitialOffer
++            || resource.original.id() != request_id
++        {
++            return None;
++        }
++        resource.status.clone()
++    }
++
+     pub(in crate::v2) fn resource_preparation_reply(
+         &self,
+         request: &Envelope,
+diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch.rs b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch.rs
+index e7bdb1c..650aa50 100644
+--- a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch.rs
+@@ -518,6 +518,16 @@ pub trait AuthenticatedHandler: Send + Sync {
+         std::future::pending().await
+     }
+ 
++    /// Optional status-only continuation for an existing offer. The opaque
++    /// application marker identifies an attempt and grants no authority.
++    async fn pending_offer_status(
++        &self,
++        _request: &AuthorizedEnvelope,
++        _marker: &(dyn std::any::Any + Send + Sync),
++    ) -> Result<HandlerReplies, DispatchError> {
++        Err(DispatchError::Unsupported)
++    }
++
+     /// Exactly one application dispatch. Stable logical-operation deduplication
+     /// belongs here; a fresh signed envelope never bypasses current authority.
+     /// Cancellation may mean uncertain work: reconcile the same operation ID.
+@@ -786,6 +796,16 @@ impl AuthenticatedDispatch {
+             .await
+     }
+ 
++    pub(super) async fn preflight_status(
++        &self,
++        bytes: &[u8],
++        deadline: Instant,
++    ) -> Result<AuthorizedEnvelope, DispatchError> {
++        let mut authorized = self.preflight(bytes, deadline).await?;
++        authorized.exchange = None;
++        Ok(authorized)
++    }
++
+     /// Crate-private preflight, preserving proof of the consumed fresh signature.
+     pub(super) async fn preflight(
+         &self,
+diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_peer/exchange/offer_status.rs b/crates/uctp/rvoip-uctp/src/v2/auth_peer/exchange/offer_status.rs
+new file mode 100644
+index 0000000..bb648d9
+--- /dev/null
++++ b/crates/uctp/rvoip-uctp/src/v2/auth_peer/exchange/offer_status.rs
+@@ -0,0 +1,170 @@
++//! Read-only status while the actor waits for an ordinary offer's callback.
++//! Only the head of the normal FIFO may use the original preparation's marker.
++//! The reader, cancellation and correlated replies keep their own actor turns.
++use super::*;
++
++pub(super) struct Offered {
++    dispatch: Arc<AuthenticatedDispatch>,
++    credential: Arc<ValidatedBearer>,
++    device: Device,
++    identity: Identifier,
++    original_id: String,
++    config: Arc<PeerConfig>,
++    physical: CancellationToken,
++    authority: Option<CancellationToken>,
++}
++
++pub(super) type Status<'a> = BoxFuture<'a, Result<(), DispatchError>>;
++
++fn ordinary(request: &Envelope) -> bool {
++    request.kind() == "connection.offer"
++        && request.scope(Scope::Reply).is_none()
++        && request.scope(Scope::Operation).is_some()
++        && request.original()["payload"]
++            .get("replacement_preparation")
++            .is_none()
++}
++
++fn same_scope(left: &Envelope, right: &Envelope) -> bool {
++    [
++        Scope::Conversation,
++        Scope::Session,
++        Scope::Connection,
++        Scope::Operation,
++    ]
++    .into_iter()
++    .all(|scope| left.scope(scope).is_some() && left.scope(scope) == right.scope(scope))
++}
++
++impl Offered {
++    pub(super) fn capture(owner: &CanonicalPeer, request: Option<&Envelope>) -> Option<Arc<Self>> {
++        let request = request.filter(|r| ordinary(r))?;
++        let State::Authenticated(binding) = &owner.state else {
++            return None;
++        };
++        Some(Arc::new(Self {
++            dispatch: binding.dispatch.clone(),
++            credential: binding.credential.clone(),
++            device: binding.device.clone(),
++            identity: binding.identity.clone(),
++            original_id: request.id().to_owned(),
++            config: owner.config.clone(),
++            physical: owner.lifetime.clone(),
++            authority: owner.route_authority(),
++        }))
++    }
++
++    pub(super) fn front<'a>(
++        offered: &mut Option<Arc<Self>>,
++        queue: &mut VecDeque<Bytes>,
++        calls: &HashMap<String, Arc<PendingCall>>,
++        writer: &mpsc::Sender<WriteJob>,
++        handler: &'a dyn AuthenticatedHandler,
++    ) -> Option<Status<'a>> {
++        let owner = offered.as_ref()?;
++        let bytes = queue.front()?;
++        let (call, marker) = calls.values().find_map(|call| {
++            if call.request.kind() != "connection.offer"
++                || !call.started.load(Ordering::Acquire)
++                || !call.live()
++            {
++                return None;
++            }
++            let lease = call.permit.reply_authority().ok()?;
++            let marker = lease.pending_offer_marker(&owner.original_id)?;
++            Some((call.clone(), marker))
++        })?;
++        let Ok(request) = Envelope::parse(bytes) else {
++            *offered = None;
++            return None;
++        };
++        if !ordinary(&request)
++            || request.scope(Scope::Operation) != call.request.scope(Scope::Operation)
++        {
++            // No later request may pass a different command. Do not
++            // reparse that command on each subsequent actor wake.
++            *offered = None;
++            return None;
++        }
++        let bytes = queue.pop_front()?;
++        let owner = owner.clone();
++        let writer = writer.clone();
++        Some(async move {
++            let deadline = call.deadline;
++            let result = tokio::select! {
++                biased;
++                _ = call.cancel.cancelled() => Err(DispatchError::Closed),
++                _ = tokio::time::sleep_until(deadline) => Err(DispatchError::Closed),
++                result = owner.status(&owner.config, &bytes, handler, marker.as_ref(), &call) => result,
++            };
++            let reply = match result {
++                Ok(output) => output,
++                Err(error) => problem(&owner.config, error, Some(&request))?,
++            };
++            // This continuation belongs to the one active command. Keep at
++            // most one through actual delivery, even with a capacity of one.
++            // Needing a second command permit would deadlock behind ourselves.
++            let (done, sent) = oneshot::channel();
++            let mut send = job(reply, deadline, &owner.physical, owner.authority.clone(), None);
++            send.delivery = Some(done);
++            writer.try_send(send).map_err(|_| DispatchError::Capacity)?;
++            let _ = sent.await;
++            Ok(())
++        }.boxed())
++    }
++
++    async fn status(
++        &self,
++        config: &PeerConfig,
++        bytes: &[u8],
++        handler: &dyn AuthenticatedHandler,
++        marker: &(dyn std::any::Any + Send + Sync),
++        call: &PendingCall,
++    ) -> Result<PeerOutput, DispatchError> {
++        // A new signed request must consume its own wire ID. Grant no
++        // exchange capability and never dispatch a second application command.
++        let authorized = self.dispatch.preflight_status(bytes, call.deadline).await?;
++        let request = authorized.envelope();
++        if !same_scope(&call.request, request) {
++            return Err(DispatchError::ReplyMismatch);
++        }
++        if let Some(requirement) = config.authority.assurance_requirement(
++            &self.credential,
++            &self.device,
++            &self.identity,
++            request,
++        )? {
++            requirement.validate()?;
++            if !requirement.meets(&self.credential.principal, &self.identity) {
++                return Err(DispatchError::Authority);
++            }
++        }
++        if !call.live() {
++            return Err(DispatchError::Closed);
++        }
++        let batch = handler.pending_offer_status(&authorized, marker).await?;
++        let replies = batch.into_envelopes();
++        match replies.as_slice() {
++            [error] if error.kind() == "error" => {}
++            [status, ack]
++                if status.kind() == "operation.updated"
++                    && status.original()["payload"]["operation_id"]
++                        == request.original()["operation_id"]
++                    && status.original()["payload"]["command_type"] == "connection.offer"
++                    && ack.kind() == "ack" => {}
++            _ => return Err(DispatchError::ReplyMismatch),
++        }
++        if !call.live() {
++            return Err(DispatchError::Closed);
++        }
++        let lease = authorized.reply_authority().for_replies(&replies)?;
++        let signed = replies
++            .into_iter()
++            .map(|reply| signed(config, CanonicalPeer::handler_value(reply, request)))
++            .collect::<Result<Vec<_>, _>>()?;
++        Ok(output(
++            HandlerReplies::new(signed)?.into_envelopes(),
++            Some(lease),
++        ))
++    }
++}
+diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_peer/exchange.rs b/crates/uctp/rvoip-uctp/src/v2/auth_peer/exchange.rs
+index 7bd1c3b..cc77cc1 100644
+--- a/crates/uctp/rvoip-uctp/src/v2/auth_peer/exchange.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/auth_peer/exchange.rs
+@@ -1,5 +1,6 @@
+ //! Scoped, bounded request/reply exchanges while the ordered control actor waits.
+ //! All futures remain owned/polled by the physical actor. No detached workers.
++mod offer_status;
+ use super::*;
+ use crate::v2::auth_dispatch::{
+     validate_offer_answer, AnswerCancellation, AnswerPermit, DataPending, OfferAnswerSubmission,
+@@ -1007,7 +1008,9 @@ where
+     };
+     peer.exchanges = Some(sender.clone());
+     if let State::Authenticated(binding) = &mut peer.state {
+-        binding.dispatch.exchanges = Some(sender);
++        Arc::get_mut(&mut binding.dispatch)
++            .ok_or(DispatchError::Closed)?
++            .exchanges = Some(sender);
+     }
+     let (write_tx, write_rx) = mpsc::channel(capacity * 2 + 4);
+     // Publication is bounded independently of ordinary control admission.
+@@ -1019,6 +1022,8 @@ where
+     let slots = Arc::new(Semaphore::new(capacity));
+     let mut state = Some(peer);
+     let mut active: Option<Work<'_>> = None;
++    let mut offered: Option<Arc<offer_status::Offered>> = None;
++    let mut status: Option<offer_status::Status<'_>> = None;
+     let peer_replay = state.as_ref().expect("physical owner").replay.clone();
+     let mut receipt_aliases = HashMap::<String,Arc<crate::v2::auth_dispatch::ReceiptAttempt>>::new();
+     let mut receipt_checks = FuturesUnordered::<BoxFuture<'_,(Envelope,Result<(),DispatchError>)>>::new();
+@@ -1035,7 +1040,12 @@ where
+     let mut defer_delivery = false;
+     let result = loop {
+         pending.retain(|_, call| call.live());
+-        if active.is_none() {
++        if status.is_none() {
++            status = offer_status::Offered::front(
++                &mut offered, &mut queued, &pending, &write_tx, handler,
++            );
++        }
++        if active.is_none() && status.is_none() {
+             if let Some(peer) = &mut state {
+                 if peer
+                     .pending_step_up_deadline()
+@@ -1074,9 +1084,10 @@ where
+                             .effective_deadline()
+                             .min(Instant::now() + MAX_DISPATCH_WAIT);
+                         view = snapshot(&owner);
++                        let correlation = Envelope::parse(&frame).ok();
++                        offered = offer_status::Offered::capture(&owner, correlation.as_ref());
+                         active = Some(
+                             async move {
+-                                let correlation = Envelope::parse(&frame).ok();
+                                 let result = owner.handle(&frame, handler, deadline).await;
+                                 (owner, result, slot, deadline, correlation, None)
+                             }
+@@ -1141,6 +1152,7 @@ where
+               }
+ 
+               completed=async{match &mut active{Some(work)=>work.await,None=>std::future::pending().await}}=>{
++               offered=None;
+                active=None;let(mut owner,result,slot,deadline,correlation,outbound_request)=completed;
+                if let Some(record)=owner.retirement.take(){let error=record.reason.error();retired=Some(record);*terminal.lock()=Some(error);break Err(error);}
+                view=snapshot(&owner);let closed=matches!(owner.state,State::Closed);state=Some(owner);
+@@ -1158,6 +1170,10 @@ where
+                {let mut send=job(output,deadline,&physical,view.authority.clone(),Some(slot));send.bye=closed;write_tx.try_send(send)}.map_err(|_|DispatchError::Capacity)?;
+                if closed{break Ok(());}
+               }
++              result = async { match &mut status { Some(job) => job.await, None => std::future::pending().await } } => {
++                  status = None;
++                  result?;
++              }
+               Some((id,call,reply,result))=verifying.next(),if !verifying.is_empty()=>{
+                call.verifying.store(false,Ordering::Release);
+                if let Err(error)=result{write_tx.try_send(job(problem(&config,error,Some(&reply))?,call.deadline,&physical,view.authority.clone(),None)).map_err(|_|DispatchError::Capacity)?;}else if pending.get(&id).is_some_and(|current|Arc::ptr_eq(current,&call)){pending.remove(&id);}
+@@ -1196,7 +1212,7 @@ where
+               _=changed.notified()=>{},
+               _=tokio::time::sleep_until(next_call),if !pending.is_empty()=>{},
+               _=tokio::time::sleep_until(view.pending),if active.is_none()&&view.pending<view.deadline=>{if let Some(peer)=&mut state{if let Some(output)=peer.expire_step_up()?{write_tx.try_send(job(output,view.deadline,&physical,view.authority.clone(),None)).map_err(|_|DispatchError::Capacity)?;}view=snapshot(peer);}}
+-              message=async{match &mut outbound{Some(receiver)=>receiver.recv().await,None=>std::future::pending().await}},if active.is_none()=>{
++              message=async{match &mut outbound{Some(receiver)=>receiver.recv().await,None=>std::future::pending().await}},if active.is_none() && status.is_none()=>{
+          let Some(request)=message else{break Err(DispatchError::Closed);};
+          let slot=match slots.clone().try_acquire_owned(){Ok(slot)=>slot,Err(_)=>{let _=request.reply.send(Err(DispatchError::Capacity));continue;}};
+          let owner=state.take().expect("ordered owner");let deadline=request.deadline.min(owner.effective_deadline());view=snapshot(&owner);
+@@ -1259,6 +1275,8 @@ where
+     };
+     // Drop the unique peer owner/invocations before waiting for the writer. No
+     // pending authority or physical route survives EOF/shutdown/cancelled drive.
++    drop(status);
++    drop(offered);
+     drop(active);
+     drop(state);
+     pending.clear();
+diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_peer/step_up.rs b/crates/uctp/rvoip-uctp/src/v2/auth_peer/step_up.rs
+index de0e3f3..ac9e727 100644
+--- a/crates/uctp/rvoip-uctp/src/v2/auth_peer/step_up.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/auth_peer/step_up.rs
+@@ -29,7 +29,7 @@ impl AssuranceRequirement {
+             Self::UserAuthorized { .. } => "user-authorized",
+         }
+     }
+-    fn validate(&self) -> Result<(), DispatchError> {
++    pub(super) fn validate(&self) -> Result<(), DispatchError> {
+         let scopes = match self {
+             Self::Identified => return Ok(()),
+             Self::TaskScoped { task_id, scopes } => {
+@@ -51,7 +51,7 @@ impl AssuranceRequirement {
+         }
+         Ok(())
+     }
+-    fn meets(&self, principal: &AuthenticatedPrincipal, identity: &Identifier) -> bool {
++    pub(super) fn meets(&self, principal: &AuthenticatedPrincipal, identity: &Identifier) -> bool {
+         if effective_expiry(principal).is_err() {
+             return false;
+         }
+diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_peer.rs b/crates/uctp/rvoip-uctp/src/v2/auth_peer.rs
+index 17ba56d..bd8b2f9 100644
+--- a/crates/uctp/rvoip-uctp/src/v2/auth_peer.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/auth_peer.rs
+@@ -280,7 +280,7 @@ struct Binding {
+     device: Device,
+     identity: Identifier,
+     token: String,
+-    dispatch: AuthenticatedDispatch,
++    dispatch: Arc<AuthenticatedDispatch>,
+     expires: Instant,
+     generation: u64,
+     step_up: Option<PendingStepUp>,
+@@ -778,6 +778,10 @@ impl CanonicalPeer {
+         reply: Envelope,
+         request: &Envelope,
+     ) -> Result<Envelope, DispatchError> {
++        self.signed(Self::handler_value(reply, request))
++    }
++
++    fn handler_value(reply: Envelope, request: &Envelope) -> Value {
+         let mut value = reply.original().clone();
+         value["id"] = json!(fresh_id());
+         value["ts"] = json!(chrono::Utc::now());
+@@ -787,7 +791,7 @@ impl CanonicalPeer {
+                 value[field] = item.clone();
+             }
+         }
+-        self.signed(value)
++        value
+     }
+ 
+     fn binding(
+@@ -866,7 +870,7 @@ impl CanonicalPeer {
+             device,
+             identity,
+             token: fresh_token(),
+-            dispatch,
++            dispatch: Arc::new(dispatch),
+             expires: expiry,
+             generation,
+             step_up: None,

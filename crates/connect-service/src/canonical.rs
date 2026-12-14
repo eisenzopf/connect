@@ -1,4 +1,5 @@
 //! Canonical commands use the same durable writer and current visibility as HTTP.
+mod offer_replay;
 use crate::Service;
 use async_trait::async_trait;
 use connect_protocol::{Error, Message, Outcome};
@@ -515,23 +516,7 @@ impl CanonicalHandler {
             .await;
             return match result {
                 Ok(value) if value.answered => completion.finish_answered_offer(),
-                Ok(value) => {
-                    // Replay was freshly authorized by the original worker; it
-                    // performs no transport preparation or mutation resubmission.
-                    let mut payload = json!({"operation_id":value.record.operation_id,"record_id":value.record.record_id,"command_type":value.record.command_type,"expected_revision":value.record.expected_revision,"state":value.record.state,"revision":value.record.revision});
-                    if let Some(result) = value.record.result {
-                        payload["result"] = result;
-                    }
-                    if let Some(problem) = value.record.problem {
-                        payload["problem"] = problem;
-                    }
-                    HandlerReplies::new(vec![
-                        reply(&original, "operation.updated", payload)
-                            .map_err(|_| DispatchError::Closed)?,
-                        reply(&original, "ack", json!({"details":{"reply_complete":true}}))
-                            .map_err(|_| DispatchError::Closed)?,
-                    ])
-                }
+                Ok(value) => offer_replay::replies(&original, value.record),
                 Err(error) => HandlerReplies::new(vec![problem(&original, error)?]),
             };
         }
@@ -815,6 +800,14 @@ impl CanonicalHandler {
 }
 #[async_trait]
 impl AuthenticatedHandler for CanonicalHandler {
+    async fn pending_offer_status(
+        &self,
+        request: &AuthorizedEnvelope,
+        marker: &(dyn std::any::Any + Send + Sync),
+    ) -> Result<HandlerReplies, DispatchError> {
+        offer_replay::pending(self, request, marker).await
+    }
+
     fn supports_publication_receipts(&self) -> bool {
         self.physical.as_ref().is_some_and(|p|p.binding.transport()==rvoip_core::Transport::WebSocket)
     }

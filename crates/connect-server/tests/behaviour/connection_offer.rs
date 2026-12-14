@@ -304,17 +304,13 @@ async fn completed_offer_retried_with_same_operation_id() {
     r.f.server.shutdown().await.unwrap();
 }
 
+#[path = "connection_offer_replay.rs"]
+mod replay;
+
 /// The server's answer is lost before the client confirmed. Retrying the same
 /// operation must not allocate a second set of resources and must not destroy
 /// the first; confirming the one allocation completes the offer exactly once.
-///
-/// FINDING B2-F1 (f3caf222): the retry gets no reply at all; within seconds
-/// the original offer is Failed, its connection retired and the client's
-/// transport closed, so confirming the first answer fails with `Transport`.
-/// Ignored so the suite stays green on the current code; run it with
-/// `--ignored` to see the failure. It should pass once the runtime owns offers.
 #[tokio::test]
-#[ignore = "finding B2-F1: retrying an unanswered offer kills the original on f3caf222"]
 async fn unanswered_offer_retried_with_same_operation_id() {
     let mut r = room(guest_scope(), vec![]).await;
     let first = begin_offer(&mut r.host, &r.cid, "host-conn", "host-offer", "host-voice").await;
