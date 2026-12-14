@@ -3,6 +3,7 @@
 use super::*;
 use crate::runtime_journal::offer::Acceptance;
 
+#[derive(Clone)]
 pub struct RuntimeOffer {
     pub tenant: String,
     pub owner: String,
