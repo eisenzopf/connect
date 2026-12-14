@@ -29,11 +29,16 @@ pub(crate) struct Invocation {
     physical: CancellationToken,
     stop: CancellationToken,
 }
+pub(crate) enum Source<'a> {
+    Session(&'a connect_store::PreparedControl),
+    Ledger(&'a connect_store::NativeStreamLease),
+}
+
 impl Invocation {
     pub(crate) fn prepare(
         runtime: &Arc<Runtime>,
         a: Arc<AuthorizedEnvelope>,
-        lease: &connect_store::NativeStreamLease,
+        source: Source<'_>,
         physical: &Physical,
         deadline: Instant,
     ) -> Result<Self> {
@@ -43,23 +48,33 @@ impl Invocation {
             .authority::<StoreInvocationAuthority>()
             .and_then(|h| h.peer_guard())
             .ok_or_else(Error::forbidden)?;
-        let entry = runtime
-            .media
-            .entry(&ConnectionId::from_string(
-                lease.runtime_connection_id().to_owned(),
-            ))
-            .map_err(|_| Error::forbidden())?;
-        let read = Arc::new(runtime.media.store.native_stream_media_read_with_peer(
-            &entry.origin,
-            None,
-            proof,
-            lease,
-        )?);
-        if wire.connection_id != lease.connection_id()
-            || wire.expected_revision != Some(lease.expected_revision())
-        {
+        let (id, revision) = match &source {
+            Source::Session(plan) if plan.intent() == &wire => (
+                plan.origin().runtime_connection_id(),
+                plan.stream_revision(),
+            ),
+            Source::Ledger(lease) if wire.connection_id == lease.connection_id() => {
+                (lease.runtime_connection_id(), lease.expected_revision())
+            }
+            _ => return Err(Error::forbidden()),
+        };
+        if wire.expected_revision != Some(revision) {
             return Err(Error::forbidden());
         }
+        let entry = runtime
+            .media
+            .entry(&ConnectionId::from_string(id.to_owned()))
+            .map_err(|_| Error::forbidden())?;
+        let store = &runtime.media.store;
+        let read = Arc::new(match source {
+            Source::Session(plan) if Arc::ptr_eq(plan.origin(), &entry.origin) => {
+                plan.quality_read(store, proof)?
+            }
+            Source::Session(_) => return Err(Error::forbidden()),
+            Source::Ledger(lease) => {
+                store.native_stream_media_read_with_peer(&entry.origin, None, proof, lease)?
+            }
+        });
         // Resolve engine ownership before configure_native_quality takes its
         // internal locks. The synchronous callback below only inspects held facts.
         let owner = entry
@@ -76,7 +91,7 @@ impl Invocation {
             authorized: a,
             read,
             _owner: owner,
-            revision: lease.expected_revision(),
+            revision,
             interval_ms,
             deadline,
             physical: physical.lifetime.clone(),

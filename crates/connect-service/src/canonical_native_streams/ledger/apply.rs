@@ -56,7 +56,7 @@ impl Runtime {
                         Some(crate::canonical_native_quality::Invocation::prepare(
                             &self,
                             a.clone(),
-                            &lease,
+                            crate::canonical_native_quality::Source::Ledger(&lease),
                             &physical,
                             deadline,
                         )?)

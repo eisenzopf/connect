@@ -9,6 +9,7 @@ use connect_session_runtime::connection::{ConnectionFact, ConnectionState};
 use connect_store::{PreparedControl, RuntimeConnectionCommand as Kind};
 use durable::{Command, OperationAuthority as Authority};
 use serde_json::Value;
+mod quality;
 
 pub(super) fn issuer(
     source: &durable::OperationSource,
@@ -25,6 +26,7 @@ pub(super) fn kind(command: Command, digest: [u8; 32]) -> durable::Result<Kind> 
     Ok(match command {
         Command::ConnectionOffer => Kind::Offer,
         Command::ConnectionEnd => Kind::End(digest),
+        Command::ConnectionUpdate => Kind::Update(digest),
         Command::StreamSubscribe => Kind::Subscribe(digest),
         Command::StreamUnsubscribe => Kind::Unsubscribe(digest),
         _ => return Err(durable::Error::Invalid("unsupported Session operation")),
@@ -46,6 +48,7 @@ impl Admission {
         };
         let authority = match wire.command {
             Wire::End => Authority::End(actor),
+            Wire::Update if wire.quality_interval_ms().is_some() => Authority::Update(actor),
             Wire::Subscribe => Authority::Subscribe(actor),
             Wire::Unsubscribe => Authority::Unsubscribe(actor),
             _ => return Err(Error::forbidden()),
@@ -83,6 +86,9 @@ impl Admission {
         match (&self.source.authority, self.ready.is_some()) {
             (Some(Authority::Offer(_)), true) => Ok(Command::ConnectionOffer),
             (Some(Authority::End(_)), false) => Ok(Command::ConnectionEnd),
+            (Some(Authority::Update(_)), false) if self.source.expected_revision.is_some() => {
+                Ok(Command::ConnectionUpdate)
+            }
             (Some(a @ (Authority::Subscribe(_) | Authority::Unsubscribe(_))), false) => {
                 if self.source.expected_revision.is_none()
                     || self
@@ -160,6 +166,9 @@ pub(super) fn details(
                 return Err(Error::storage());
             }
             return serde_json::to_value(outcome).map_err(|_| Error::storage());
+        }
+        Command::ConnectionUpdate => {
+            return quality::details(bytes, id, generation, source.expected_revision)
         }
         Command::StreamSubscribe => Wire::Subscribe,
         Command::StreamUnsubscribe => Wire::Unsubscribe,

@@ -50,12 +50,7 @@ impl Runtime {
             Start::Reply(reply) => return Ok(reply),
             Start::Dispatch(armed) => armed,
         };
-        let remaining = armed
-            .prepared
-            .expires_at()
-            .saturating_mul(1000)
-            .saturating_sub(chrono::Utc::now().timestamp_millis())
-            .max(0) as u64;
+        let deadline = armed.deadline();
         let id = ConnectionId::from_string(armed.prepared.origin().runtime_connection_id());
         let mut selection = Selection {
             runtime: self,
@@ -64,7 +59,7 @@ impl Runtime {
             armed,
             id,
             attempted: false,
-            deadline: Instant::now() + Duration::from_millis(remaining),
+            deadline,
         };
         let result = selection.perform(a).await;
         let Selection {

@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
+mod quality;
+pub use quality::QualityObservation;
+
 /// A signed hint about a recorded routing-only operation. Read the journal
 /// under current authority before applying any observation from that operation.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -174,7 +177,7 @@ impl Intent {
             Command::Update if payload.get("action").and_then(Value::as_str) == Some("quality") => {
                 if self
                     .quality_interval_ms()
-                    .is_none_or(|ms| !(100..=60_000).contains(&ms))
+                    .is_none_or(|ms| !quality::valid_interval(ms))
                     || ["streams", "codec_preferences", "details"]
                         .iter()
                         .any(|key| payload.contains_key(*key))
