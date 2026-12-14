@@ -124,7 +124,26 @@ async fn signed_end_cancel_is_pending_until_its_original_settles() {
     assert!(active.committing().is_err());
     let pending = http(&service, &reader, status(&world), true).await;
     assert_eq!(pending["command_type"], "connection.end");
-    assert_eq!(pending["cancel_requested"], true);
+    // OperationUpdated carries the disposition on the cancel reply. The
+    // requested flag belongs to the original worker's OperationRecord.
+    let retained = active
+        .status(&connect_store::PeerOperationClaim {
+            action: connect_protocol::transitions::OperationAction::Get {
+                operation_id: "end-1".into(),
+            },
+            conversation_id: Some(world.conversation.clone()),
+            session_id: Some("session".into()),
+            connection_id: Some("connection-1".into()),
+        })
+        .unwrap();
+    assert!(retained.cancel_requested);
+    assert_eq!(pending["record_id"], retained.record_id);
+    assert_eq!(pending["record_id"], response["payload"]["record_id"]);
+    assert_eq!(pending["operation_id"], retained.operation_id);
+    assert_eq!(pending["revision"], retained.revision);
+    assert_eq!(pending["state"], "preparing");
+    assert_eq!(pending["state"], json!(retained.state));
+    assert!(pending["result"].is_null() && pending["problem"].is_null());
     assert_ne!(pending["state"], "cancelled");
     assert!(world.operation_events(&before).is_empty());
     let row = open
