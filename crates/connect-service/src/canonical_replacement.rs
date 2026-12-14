@@ -8,7 +8,7 @@ pub(crate) mod discard;
 mod media;
 #[cfg(feature = "test-support")]
 pub(crate) use media::probe_held_start_control_for_test;
-pub(crate) use media::{held_start_control, Activation, TargetPolicy};
+pub(crate) use media::{held_start_control, pending_owner, Activation, TargetPolicy};
 mod movement;
 pub(crate) use movement::cold_metadata::{
     read as read_cold_planning, select_native_plan as select_cold_replacement_plan,

@@ -27,6 +27,8 @@ pub(crate) mod replacement;
 pub(crate) mod owner_move;
 mod owner_allocation;
 mod owner_projection;
+mod owner_start;
+mod owner_start_control;
 #[cfg(feature = "test-support")]
 pub(crate) mod route_enrollment_fixture;
 pub(crate) mod sip_installed;
@@ -1664,6 +1666,9 @@ impl MediaPolicy for Policy {
         intent: &MediaControlIntent<'_>,
         held: &(dyn Any + Send + Sync),
     ) -> ControlResult<MediaControl> {
+        if let Some(start) = held.downcast_ref::<owner_start_control::Invocation>() {
+            return start.control(self, scope, intent);
+        }
         #[cfg(feature = "test-support")]
         if let Some(result) = crate::canonical_replacement::probe_held_start_control_for_test(
             self, scope, intent, held,

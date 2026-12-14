@@ -86,6 +86,15 @@ pub(crate) struct GatePlan {
     pub(crate) nonce: String,
 }
 
+/// The exact lease and decoder gate issued once before transport IO.
+pub(crate) struct StartWork {
+    slot: SlotRef,
+    original: OriginalId,
+    lease: Lease,
+    pub(crate) until: i64,
+    pub(crate) gate: Option<ReadyGate>,
+}
+
 /// One readiness observation as the adapter received it.
 pub(crate) struct ReadyArrival<'a> {
     pub(crate) original: OriginalId,
@@ -514,6 +523,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
     /// The allocated target starts its media: decided by C3's `begin_start`,
     /// run by `start(until)` (the adapter's resource start), settled by
     /// `complete_start`. A start builds the readiness gate from `plan`.
+    #[cfg(test)]
     pub(crate) fn start_target(
         &self,
         slot: SlotRef,
@@ -522,12 +532,33 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         peer_proof: bool,
         start: impl FnOnce(i64) -> bool,
     ) -> Result<TargetReply, Refusal> {
+        let Some(work) = self.begin_target_start(slot, arrival, plan)? else {
+            return Ok(TargetReply::Replay);
+        };
+        let started = start(work.until);
+        self.finish_target_start(work, started, peer_proof)
+    }
+
+    pub(crate) fn begin_target_start(
+        &self,
+        slot: SlotRef,
+        arrival: &TargetArrival,
+        plan: GatePlan,
+    ) -> Result<Option<StartWork>, Refusal> {
         if !arrival.physical_valid {
             return Err(Refusal::forbidden());
         }
         let carriers = &self.carriers;
         let original = &arrival.original;
-        let (deadline, _, _, _) = carriers.live_original(original)?;
+        let (deadline, cancelled, _, _) = carriers.live_original(original)?;
+        if cancelled
+            || !carriers
+                .lock()
+                .get(original)
+                .is_some_and(|l| l.slot == slot && l.prepared)
+        {
+            return Err(Refusal::forbidden());
+        }
         {
             let mut targets = carriers.targets();
             let target = targets.get_mut(original).ok_or_else(|| {
@@ -558,7 +589,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
             core::begin_start(&mut target.state, &mut leases, &live, &offer)?
         };
         let (lease, until, effects) = match step {
-            StartStep::Replay => return Ok(TargetReply::Replay),
+            StartStep::Replay => return Ok(None),
             StartStep::Begun {
                 lease,
                 until,
@@ -566,7 +597,48 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
             } => (lease, until, effects),
         };
         carriers.take_effects(slot, Some(original), effects);
-        let started = start(until);
+        let mapped = plan
+            .mapped
+            .as_ref()
+            .map(|ids| ids.iter().map(String::as_str).collect::<Vec<_>>());
+        let gate = ReadyGate::new(
+            &live,
+            &plan.streams,
+            until,
+            mapped.as_deref(),
+            plan.counted_video_required,
+            plan.nonce,
+        )
+        .ok();
+        Ok(Some(StartWork {
+            slot,
+            original: original.clone(),
+            lease,
+            until,
+            gate,
+        }))
+    }
+
+    pub(crate) fn finish_target_start(
+        &self,
+        work: StartWork,
+        started: bool,
+        peer_proof: bool,
+    ) -> Result<TargetReply, Refusal> {
+        let StartWork {
+            slot,
+            original,
+            lease,
+            gate,
+            until,
+        } = work;
+        let original = &original;
+        let carriers = &self.carriers;
+        let started = started
+            && chrono::Utc::now().timestamp() < until
+            && carriers
+                .live_original(original)
+                .is_ok_and(|(_, cancelled, ..)| !cancelled);
         let live = carriers.snapshot(Some(original));
         let settled = {
             let mut targets = carriers.targets();
@@ -581,19 +653,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                 peer_proof,
             );
             if settled.is_ok() {
-                let mapped: Option<Vec<&str>> = plan
-                    .mapped
-                    .as_ref()
-                    .map(|ids| ids.iter().map(String::as_str).collect());
-                target.gate = ReadyGate::new(
-                    &live,
-                    &plan.streams,
-                    until,
-                    mapped.as_deref(),
-                    plan.counted_video_required,
-                    plan.nonce,
-                )
-                .ok();
+                target.gate = gate;
                 target.start_lease = Some(lease);
             }
             settled

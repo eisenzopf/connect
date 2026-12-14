@@ -21,6 +21,78 @@ use std::{
     sync::{OnceLock, Weak},
 };
 
+/// Derive media rights from the provisioned endpoint, actual negotiated
+/// formats and the sealed Core replacement binding.
+pub(crate) fn pending_owner(
+    principal: &AuthenticatedPrincipal,
+    pending: &PreparedParticipantReplacement,
+    profile: &NativeMediaProfile,
+    plan: &NativeOfferPlan,
+    target: &connect_store::PeerConnectionProjection,
+) -> ControlResult<MediaOwner> {
+    let member = current_member(principal, &target.session).map_err(deny)?;
+    let identity = IdentityBinding::from_authenticated(
+        principal,
+        IdentityId::from_string(target.session.actor.identity_id.clone()),
+        chrono::Utc::now(),
+    )
+    .map_err(deny)?;
+    let mut endpoint = EndpointBinding::provision(
+        identity.clone(),
+        EndpointId::from_string(target.connection.endpoint_id.clone()),
+        DeviceId::from_string(target.device_id.clone()),
+        crate::canonical_runtime::core_transport(&target.endpoint_transport).map_err(deny)?,
+        target.endpoint_address.clone(),
+    )
+    .map_err(deny)?;
+    endpoint
+        .verify(&identity, "connect-store".into(), chrono::Utc::now())
+        .map_err(deny)?;
+    let binding = pending.binding().clone();
+    let presence = pending.appearance().clone();
+    if binding.connection().as_str() != target.runtime_connection_id
+        || binding.generation() != target.connection.generation
+        || binding.endpoint() != endpoint.endpoint()
+        || binding.device() != endpoint.device()
+        || binding.replaces() != Some(&pending.intent().source)
+        || presence.role() != &crate::canonical_runtime::participant_role(&target.presence_role)
+    {
+        return Err(StreamControlError::Authority);
+    }
+    binding.require_current(&member, &presence).map_err(deny)?;
+    let local = crate::canonical_media::filtered(target, profile.engine_capabilities());
+    let remote = crate::canonical_media::filtered(target, plan.remote_capabilities());
+    let intersection =
+        |local: &[rvoip_core::stream_lifecycle::MediaCapability],
+         remote: &[rvoip_core::stream_lifecycle::MediaCapability]| {
+            local
+                .iter()
+                .filter(|a| {
+                    matches!(a.medium, Medium::Audio | Medium::Video | Medium::Data)
+                        && remote.iter().any(|b| {
+                            b.medium == a.medium
+                                && a.formats.iter().any(|f| b.formats.contains(f))
+                        })
+                })
+                .map(|c| c.medium)
+                .collect::<BTreeSet<_>>()
+        };
+    let owner = MediaOwner {
+        actor: member.clone(),
+        member,
+        presence,
+        endpoint,
+        connection: binding,
+        may_control: true,
+        send_media: intersection(&local.send, &remote.receive),
+        receive_media: intersection(&local.receive, &remote.send),
+        local,
+        remote,
+        may_route_source: false,
+    };
+    Ok(owner)
+}
+
 enum PendingVideo<'a> {
     Warm(&'a rvoip_core::staged_streams::direct_subscriptions::PostCutPublicVideoScope),
     PreCut(&'a rvoip_core::staged_streams::direct_subscriptions::PreCutPublicVideoBridgeScope),
@@ -337,66 +409,7 @@ impl TargetPolicy {
         if !source.current() {
             return Err(StreamControlError::Authority);
         }
-        let member = current_member(&self.principal, &target.session).map_err(deny)?;
-        let identity = IdentityBinding::from_authenticated(
-            &self.principal,
-            IdentityId::from_string(target.session.actor.identity_id.clone()),
-            chrono::Utc::now(),
-        )
-        .map_err(deny)?;
-        let mut endpoint = EndpointBinding::provision(
-            identity.clone(),
-            EndpointId::from_string(target.connection.endpoint_id.clone()),
-            DeviceId::from_string(target.device_id.clone()),
-            crate::canonical_runtime::core_transport(&target.endpoint_transport).map_err(deny)?,
-            target.endpoint_address.clone(),
-        )
-        .map_err(deny)?;
-        endpoint
-            .verify(&identity, "connect-store".into(), chrono::Utc::now())
-            .map_err(deny)?;
-        let binding = self.pending.binding().clone();
-        let presence = self.pending.appearance().clone();
-        if binding.connection().as_str() != target.runtime_connection_id
-            || binding.generation() != target.connection.generation
-            || binding.endpoint() != endpoint.endpoint()
-            || binding.device() != endpoint.device()
-            || binding.replaces() != Some(&self.pending.intent().source)
-            || presence.role() != &crate::canonical_runtime::participant_role(&target.presence_role)
-        {
-            return Err(StreamControlError::Authority);
-        }
-        binding.require_current(&member, &presence).map_err(deny)?;
-        let local = crate::canonical_media::filtered(target, self.profile.engine_capabilities());
-        let remote = crate::canonical_media::filtered(target, self.plan.remote_capabilities());
-        let intersection =
-            |local: &[rvoip_core::stream_lifecycle::MediaCapability],
-             remote: &[rvoip_core::stream_lifecycle::MediaCapability]| {
-                local
-                    .iter()
-                    .filter(|a| {
-                        matches!(a.medium, Medium::Audio | Medium::Video | Medium::Data)
-                            && remote.iter().any(|b| {
-                                b.medium == a.medium
-                                    && a.formats.iter().any(|f| b.formats.contains(f))
-                            })
-                    })
-                    .map(|c| c.medium)
-                    .collect::<BTreeSet<_>>()
-            };
-        let owner = MediaOwner {
-            actor: member.clone(),
-            member,
-            presence,
-            endpoint,
-            connection: binding,
-            may_control: true,
-            send_media: intersection(&local.send, &remote.receive),
-            receive_media: intersection(&local.receive, &remote.send),
-            local,
-            remote,
-            may_route_source: false,
-        };
+        let owner = pending_owner(&self.principal, &self.pending, &self.profile, &self.plan, target)?;
         Ok((owner, old))
     }
     pub(super) fn current_owner(

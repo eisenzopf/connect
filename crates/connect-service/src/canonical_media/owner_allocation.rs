@@ -32,6 +32,15 @@ impl Allocation {
         let authority = a
             .authority::<StoreInvocationAuthority>()
             .ok_or_else(Error::forbidden)?;
+        self.authorized(physical, a, authority)
+    }
+
+    pub(super) fn authorized(
+        &self,
+        physical: &Arc<Physical>,
+        a: &AuthorizedEnvelope,
+        authority: &StoreInvocationAuthority,
+    ) -> Result<()> {
         physical.validate(a, authority)?;
         let proof = authority.peer_guard().ok_or_else(Error::forbidden)?;
         if !Weak::ptr_eq(&self.physical, &Arc::downgrade(physical))
@@ -70,7 +79,55 @@ impl TargetEndpoints for NativeMove {
 }
 
 impl NativeMove {
-    fn view(&self, runtime: &Runtime, intent: &OfferIntent) -> Result<TargetView> {
+    pub(super) fn arrival(
+        &self,
+        runtime: &Runtime,
+        a: &AuthorizedEnvelope,
+        physical: &Arc<Physical>,
+        intent: OfferIntent,
+    ) -> Result<TargetArrival> {
+        let authority = a
+            .authority::<StoreInvocationAuthority>()
+            .ok_or_else(Error::forbidden)?;
+        physical.validate(a, authority)?;
+        let proof = authority.peer_guard().ok_or_else(Error::forbidden)?;
+        let marker = intent.offer["replacement_preparation"]["operation_record_id"]
+            .as_str()
+            .ok_or_else(Error::forbidden)?;
+        if proof.replacement_record() != Some(marker)
+            || self.endpoint.device != proof.key.device_id
+            || !runtime
+                .replacer
+                .get()
+                .and_then(|r| r.native_plan(marker))
+                .is_some_and(|p| std::ptr::eq(self, Arc::as_ptr(&p)))
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(TargetArrival {
+            original: self.original.clone(),
+            intent,
+            principal: a.principal().subject.clone(),
+            device: proof.key.device_id.clone(),
+            physical: target::Physical {
+                id: physical.binding_id,
+                transport: match physical.binding.transport() {
+                    Transport::Quic => PhysicalTransport::Quic,
+                    Transport::WebSocket => PhysicalTransport::WebSocket,
+                    Transport::WebTransport => PhysicalTransport::WebTransport,
+                    _ => return Err(Error::forbidden()),
+                },
+                native_media: physical.binding.media().is_some(),
+            },
+            physical_valid: true,
+            webrtc: (self.endpoint.transport == EndpointTransport::Webrtc)
+                .then_some(physical.binding_id),
+            webrtc_host: runtime.webrtc.get().is_some(),
+            now: chrono::Utc::now().timestamp(),
+        })
+    }
+
+    pub(super) fn view(&self, runtime: &Runtime, intent: &OfferIntent) -> Result<TargetView> {
         let source = self.source.original_view.as_ref();
         let session = &source.session;
         let owner = runtime.session_owner.get().ok_or_else(Error::forbidden)?;
@@ -284,27 +341,7 @@ impl Runtime {
             }
         }
         let view = plan.view(self, &intent)?;
-        let arrival = TargetArrival {
-            original: original.clone(),
-            intent,
-            principal: a.principal().subject.clone(),
-            device: proof.key.device_id.clone(),
-            physical: target::Physical {
-                id: physical.binding_id,
-                transport: match physical.binding.transport() {
-                    Transport::Quic => PhysicalTransport::Quic,
-                    Transport::WebSocket => PhysicalTransport::WebSocket,
-                    Transport::WebTransport => PhysicalTransport::WebTransport,
-                    _ => return Err(Error::forbidden()),
-                },
-                native_media: physical.binding.media().is_some(),
-            },
-            physical_valid: true,
-            webrtc: (plan.endpoint.transport == EndpointTransport::Webrtc)
-                .then_some(physical.binding_id),
-            webrtc_host: self.webrtc.get().is_some(),
-            now: chrono::Utc::now().timestamp(),
-        };
+        let arrival = plan.arrival(self, a, physical, intent)?;
         let mut attempted = false;
         let result = replacer.allocate_with(slot, &arrival, plan.as_ref(), &view, |id, device| {
             attempted = true;
