@@ -52,10 +52,11 @@ fn ordinary_offer_reads_during_admission_and_not_during_media_or_publication() {
             store.admit_session_offer_peer(&request, &wait()).unwrap()
         };
         phase("signed grant");
+        assert_eq!(proof.native_member(), Some((f.pids[1].as_str(), 1)));
         let plan = store.plan_session_offer(&f.keys[1], &proof).unwrap();
         plan.check_session_admission(store, &proof).unwrap();
         let audience = plan.audience().unwrap();
-        phase("plan");
+        assert_eq!(phase("plan"), 0);
         let (handle, signal) = rt.block_on(issue(&writer, owner, &plan, false));
         let lease = store
             .session_offer_lease(&plan, &proof, writer.claim_offer(&handle, signal).unwrap())
@@ -102,5 +103,14 @@ fn ordinary_offer_reads_during_admission_and_not_during_media_or_publication() {
         assert_eq!((metadata, activation, commit, retired), (0, 0, 0, 0));
     }
     let report = pilot.report();
-    eprintln!("Store offer admission shapes={:?}", report.step_shapes);
+    let shapes: Vec<_> = report
+        .step_shapes
+        .into_iter()
+        .filter(|(scope, _, _)| scope == "session.offer.admit")
+        .collect();
+    eprintln!("Store offer admission shapes={shapes:?}");
+    assert!(!shapes.is_empty());
+    assert!(!shapes
+        .iter()
+        .any(|(_, sql, _)| sql.contains("FROM participants p")));
 }
