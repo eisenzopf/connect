@@ -370,3 +370,97 @@ impl crate::worker::Reads<'_> {
         conversation_row(self.sql, conversation.0).map(|row| row.map(|(t, _)| TenantKey(t)))
     }
 }
+
+/// Used for point reads of an invitation's original issuer and target.
+pub(crate) const SESSION_MEMBERS: &str =
+    "(SELECT s.session_k,s.invitation_revision,s.invitation_terminal_op_k,
+             c.conversation_k,c.tenant_k,m.principal_k,m.epoch
+        FROM durable_sessions s JOIN durable_conversations c ON c.conversation_k=s.conversation_k
+        JOIN durable_members m ON m.conversation_k=c.conversation_k AND m.active=1)";
+
+/// Bounded membership checks for a single Session invitation mutation. These
+/// are keys, including departed members only after an explicit readmission.
+pub(crate) struct SessionRoster {
+    pub revision: u64,
+    pub session_revision: Option<u64>,
+    pub terminal: Option<i64>,
+    pub members: std::collections::BTreeMap<PrincipalKey, u64>,
+}
+
+impl crate::Reads<'_> {
+    pub(crate) fn session_roster(
+        &self,
+        tenant: TenantKey,
+        conversation: ConversationKey,
+        session: SessionKey,
+    ) -> Result<SessionRoster> {
+        static SQL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        let sql = SQL.get_or_init(|| format!(
+            "SELECT c.revision,s.invitation_revision,s.invitation_terminal_op_k,p.principal_k,m.epoch,m.active
+             FROM durable_sessions s JOIN durable_conversations c ON c.conversation_k=s.conversation_k
+             JOIN durable_members m ON m.conversation_k=c.conversation_k
+             LEFT JOIN {} p ON p.principal_k=m.principal_k AND p.tenant_k=c.tenant_k
+             WHERE s.session_k=?1 AND c.conversation_k=?2 AND c.tenant_k=?3 LIMIT ?4",
+             crate::provisioning::PROVISIONED));
+        let mut st = self.sql.prepare_cached(sql).map_err(storage)?;
+        let mut rows = st
+            .query(params![
+                session.0,
+                conversation.0,
+                tenant.0,
+                MAX_MEMBER_RECORDS + 1
+            ])
+            .map_err(storage)?;
+        let mut roster: Option<SessionRoster> = None;
+        let mut count = 0;
+        while let Some(row) = rows.next().map_err(storage)? {
+            count += 1;
+            if count > MAX_MEMBER_RECORDS {
+                return Err(Error::Invalid("Session membership record bound"));
+            }
+            if !row.get::<_, bool>(5).map_err(storage)? {
+                continue;
+            }
+            if roster.is_none() {
+                roster = Some(SessionRoster {
+                    revision: row.get(0).map_err(storage)?,
+                    session_revision: row.get(1).map_err(storage)?,
+                    terminal: row.get(2).map_err(storage)?,
+                    members: Default::default(),
+                });
+            }
+            let map = &mut roster.as_mut().ok_or(Error::Storage)?.members;
+            if map.len() >= MAX_MEMBERS {
+                return Err(Error::Invalid("Session membership bound"));
+            }
+            map.insert(
+                PrincipalKey::new(tenant, row.get(3).map_err(storage)?),
+                row.get(4).map_err(storage)?,
+            );
+        }
+        roster.ok_or(Error::Forbidden("no matching Session membership"))
+    }
+}
+
+impl Tx<'_> {
+    pub(crate) fn advance_invitation(
+        &mut self,
+        conversation: ConversationKey,
+        session: SessionKey,
+        base: Option<u64>,
+        revision: u64,
+        terminal: Option<i64>,
+    ) -> Result<()> {
+        let changed = self
+            .sql
+            .prepare_cached(
+                "UPDATE durable_sessions SET invitation_revision=?1,invitation_terminal_op_k=?2
+             WHERE session_k=?3 AND conversation_k=?4 AND invitation_revision IS ?5
+             AND invitation_terminal_op_k IS NULL",
+            )
+            .map_err(storage)?
+            .execute(params![revision, terminal, session.0, conversation.0, base])
+            .map_err(storage)?;
+        self.recorded(changed, "Session invitation revision changed")
+    }
+}

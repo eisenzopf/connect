@@ -75,6 +75,7 @@ async fn publication_history_is_bounded_ordered_and_specific_to_the_journal_key_
     assert!(read(&reader, 0, "one", 2).is_err());
     assert_eq!(read(&reader, 41, "one", 1), Ok(vec![]));
     // A v6 installation already has the full original source and result.
+    fixture_before_invitations(&reader);
     reader
         .execute_batch(
             "DROP INDEX durable_offer_name; DROP INDEX durable_operations_published; ALTER TABLE durable_operations DROP COLUMN replacement_transport; ALTER TABLE durable_operations DROP COLUMN video_reservation; DELETE FROM durable_schema WHERE version>=7;",
