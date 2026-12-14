@@ -1,7 +1,7 @@
 //! No SQL inside a commit hook. The committing Unit suspends before visibility
 //! and resolves its own ticket after SQLite has either committed or rolled back.
 use super::*;
-use connect_protocol::Limits;
+
 use rusqlite::Connection;
 
 impl Session {
@@ -61,22 +61,27 @@ impl Index {
         };
         let mut touched = BTreeSet::new();
         {
-            let entries = index.read().map_err(|_| Error::storage())?;
+            let entries = index.directory.read().map_err(|_| Error::storage())?;
             for key in changes {
                 if let Some(sid) = key.membership_session() {
                     touched.insert(sid.to_owned());
                 }
                 if let Some(ids) = entries.dependents.get(key) {
-                    touched.extend(ids.iter().cloned());
+                    touched.extend(ids.iter().map(|id| id.to_string()));
                 }
             }
         }
         if touched.is_empty() {
             return Ok(());
         }
-        let mut entries = index.write().map_err(|_| Error::storage())?;
+        let mut entries = index.directory.write().map_err(|_| Error::storage())?;
         for sid in touched {
-            if let Some(current) = entries.sessions.get(&sid) {
+            if entries.suspended.len() as u64 >= index.limits.sessions
+                && !entries.suspended.contains_key(&sid)
+            {
+                return Err(load::capacity());
+            }
+            if let Some(current) = entries.sessions.get(sid.as_str()) {
                 current.generation.invalidate();
             }
             let ticket = Arc::new(());
@@ -86,17 +91,18 @@ impl Index {
         Ok(())
     }
 
-    pub(crate) fn settle(&self, c: &Connection, pending: Suspended, limits: &Limits, clean: bool) {
+    pub(crate) fn settle(&self, c: &Connection, pending: Suspended, clean: bool) {
         let Some(index) = self.0.get() else {
             return;
         };
+        let limits = &index.limits;
         for (id, ticket) in pending {
             let next = if clean {
                 load::one(c, &id, limits)
             } else {
                 Err(Error::storage())
             };
-            let Ok(mut entries) = index.write() else {
+            let Ok(mut entries) = index.directory.write() else {
                 return;
             };
             if !entries

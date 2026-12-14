@@ -5,7 +5,7 @@ mod writer;
 
 use crate::media_authorization::established::Key;
 use crate::{Actor, RuntimeReplacement, Store};
-use connect_protocol::{Error, Result};
+use connect_protocol::{Error, Limits, Result};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -35,7 +35,7 @@ struct Member {
 }
 
 struct Session {
-    id: String,
+    id: Arc<str>,
     conversation: String,
     tenant: String,
     initiator: String,
@@ -47,7 +47,8 @@ struct Session {
 
 impl Session {
     fn permits(&self, actor: &Actor, original: &RuntimeReplacement) -> bool {
-        self.conversation == original.conversation
+        actor.identity_id == original.owner
+            && self.conversation == original.conversation
             && self.tenant == original.tenant
             && self.initiator == original.initiator
             && self
@@ -69,14 +70,20 @@ impl Session {
 
 #[derive(Default)]
 struct Directory {
-    sessions: HashMap<String, Session>,
+    sessions: HashMap<Arc<str>, Session>,
     /// Only reverse edges of currently installed, bounded Sessions.
-    dependents: HashMap<Key, BTreeSet<String>>,
+    dependents: HashMap<Key, BTreeSet<Arc<str>>>,
     suspended: Suspended,
 }
 
 #[derive(Default)]
-pub(crate) struct Index(OnceLock<RwLock<Directory>>);
+pub(crate) struct Index(OnceLock<Installed>);
+
+struct Installed {
+    // A later joined handle cannot raise the original installation bound.
+    limits: Limits,
+    directory: RwLock<Directory>,
+}
 
 /// A pending ticket ceases to match if a later writer replaces it.
 pub(crate) type Suspended = HashMap<String, Arc<()>>;
@@ -93,14 +100,14 @@ impl Index {
             .0
             .get()
             .ok_or_else(|| Error::new("authority-busy", "Session membership has not loaded"))?;
-        let directory = index.read().map_err(|_| Error::storage())?;
+        let directory = index.directory.read().map_err(|_| Error::storage())?;
         if directory.suspended.contains_key(&original.session) {
             return Err(Error::new(
                 "authority-busy",
                 "Session membership is changing",
             ));
         }
-        let Some(session) = directory.sessions.get(&original.session) else {
+        let Some(session) = directory.sessions.get(original.session.as_str()) else {
             return Ok(None);
         };
         if !session.permits(actor, original) || !session.generation.current() {
@@ -130,7 +137,10 @@ impl Store {
             }
             index
                 .0
-                .set(RwLock::new(directory))
+                .set(Installed {
+                    limits: self.limits().clone(),
+                    directory: RwLock::new(directory),
+                })
                 .map_err(|_| Error::storage())?;
         }
         tx.rollback().map_err(|_| Error::storage())
