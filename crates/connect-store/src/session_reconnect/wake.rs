@@ -66,7 +66,9 @@ impl Store {
             }
             if matches!(state.as_str(), "accepted" | "ready") {
                 return Ok(
-                    if crate::session_lifecycle::can_activate(tx, self, &cid, sid)? {
+                    if crate::session_lifecycle::can_activate(tx, self, &cid, sid)?
+                        || crate::session_participant_lifecycle::has_departed_presence(tx, self, sid)?
+                    {
                         Work::Reconcile(cid, deadline)
                     } else {
                         Work::Wait(Reconnect::Idle)

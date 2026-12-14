@@ -52,9 +52,19 @@ fn audience(c: &Connection, cid: &str, sid: &str, subject: &MemberView) -> Resul
     }
     Ok(members)
 }
-fn append(c: &Connection, store: &Store, data: JournalData, subject: &MemberView) -> Result<()> {
+fn append(
+    c: &Connection,
+    store: &Store,
+    data: JournalData,
+    subject: &MemberView,
+    allowed: impl Fn(&MemberView) -> bool,
+) -> Result<()> {
     let (id, session, pid, epoch, kind) = fields(&data)?;
-    let members = audience(c, &session.conversation_id, &session.id, subject)?;
+    let mut members = audience(c, &session.conversation_id, &session.id, subject)?;
+    members.retain(allowed);
+    if !members.iter().any(|m| m.participant_id == pid && m.membership_epoch == epoch) {
+        return Err(Error::forbidden());
+    }
     if !crate::conversations::capacity(c, members.len() as u64, 0, store)? {
         return Err(Error::new(
             "capacity-exceeded",
@@ -143,6 +153,37 @@ pub(crate) fn observed_join(
     else {
         return Ok(());
     };
+    commit_join(c, store, sid, connection, subject, participant, |_| true)
+}
+
+pub(crate) fn session_joined(
+    c: &Connection,
+    store: &Store,
+    origin: &NativeMediaOrigin,
+    fact: &NativeConnectionFlowFact,
+    view: &crate::PeerConnectionProjection,
+    audience: &crate::OfferAudience,
+) -> Result<()> {
+    let Some((subject, participant)) =
+        appearance::session_join(c, origin, view, fact.observed_at_millis)?
+    else {
+        return Ok(());
+    };
+    commit_join(c, store, origin.session_id(), origin.connection_id(), subject, participant,
+        |member| audience.addressed_to(member))
+}
+
+fn commit_join(
+    c: &Connection,
+    store: &Store,
+    sid: &str,
+    connection: &str,
+    subject: MemberView,
+    participant: SessionJoinedParticipant,
+    allowed: impl Fn(&MemberView) -> bool,
+) -> Result<()> {
+    let cid = &subject.conversation_id;
+    let epoch = subject.membership_epoch;
     c.execute(
         "UPDATE sessions SET state_revision=state_revision+1,updated_at=?2 WHERE id=?1",
         params![sid, crate::now()],
@@ -155,7 +196,7 @@ pub(crate) fn observed_join(
         participant,
         via_connection: connection.into(),
     });
-    append(c, store, data, &subject)
+    append(c, store, data, &subject, allowed)
 }
 /// Runs inside the mutation/observed-retirement transaction, never from silence.
 /// Sufficient same-transaction witness that reconcile cannot mutate lifecycle
@@ -217,6 +258,9 @@ pub(crate) fn appearance_wake(
         if !admitted {
             return Ok((true, None));
         }
+        if store.require_runtime_owner()?.session_offers.attached(sid, Some((&participant, epoch)))? {
+            continue;
+        }
         let Some(until) =
             crate::transitions::joined_presence_until(c, store, sid, &participant, epoch)?
         else {
@@ -254,6 +298,7 @@ pub(crate) fn reconcile(
         let live:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM connections WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND state NOT IN ('retired','failed','interrupted'))",params![sid,pid,epoch],|r|r.get(0)).map_err(|_|Error::storage())?;
         if admitted
             && (live
+                || store.require_runtime_owner()?.session_offers.attached(sid, Some((&pid, epoch)))?
                 || crate::transitions::native_replacement_preserves_joined_presence(
                     c, store, sid, &pid, epoch,
                 )?)
@@ -287,6 +332,9 @@ pub(crate) fn reconcile(
                 reason: why.into(),
             }),
             subject,
+            |member| members.iter().any(|original| original.participant_id == member.participant_id
+                && original.membership_epoch == member.membership_epoch
+                && original.identity_id == member.identity_id),
         )?;
     }
     Ok(())

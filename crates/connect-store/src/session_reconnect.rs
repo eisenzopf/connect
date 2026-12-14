@@ -17,6 +17,9 @@ pub use wake::Reconnect;
 // a Session has started, an idle connected port does not need another packet.
 const CONNECTED: &str = "SELECT EXISTS(SELECT 1 FROM connections n JOIN participants p ON p.participant_id=n.participant_id AND p.membership_epoch=n.membership_epoch AND p.active=1 JOIN identities i ON i.id=p.identity_id AND i.revoked=0 JOIN session_participants sp ON sp.session_id=n.session_id AND sp.participant_id=n.participant_id AND sp.membership_epoch=n.membership_epoch AND sp.state='present' WHERE n.session_id=?1 AND n.observed_runtime_id=?2 AND n.readiness_json IS NOT NULL AND n.state IN ('ready','active','held') AND (EXISTS(SELECT 1 FROM native_connection_lifetimes life WHERE life.connection_id=n.id AND life.generation=n.generation AND life.runtime_epoch=?2 AND life.retired=0) OR EXISTS(SELECT 1 FROM telephone_connection_lifetimes life WHERE life.connection_id=n.id AND life.generation=n.generation AND life.runtime_epoch=?2 AND life.retired=0) OR EXISTS(SELECT 1 FROM initial_telephone_operations initial JOIN operations o ON o.record_id=initial.operation_record_id JOIN initial_telephone_answers a ON a.operation_record_id=o.record_id WHERE initial.parent_kind='invitation' AND o.connection_id=n.id AND n.generation=1 AND initial.attempt_runtime=?2 AND a.connected_at IS NOT NULL AND a.retired_at IS NULL)))";
 pub(crate) fn connected_now(c: &Connection, store: &Store, sid: &str) -> Result<bool> {
+    if store.require_runtime_owner()?.session_offers.attached(sid, None)? {
+        return Ok(true);
+    }
     c.query_row(CONNECTED, params![sid, store.runtime_epoch()], |r| r.get(0))
         .map_err(|_| Error::storage())
 }
@@ -191,6 +194,7 @@ impl Store {
             let phase = crate::session_control::view(&c, cid, sid)?.state;
             if matches!(phase.as_str(), "accepted" | "ready")
                 && !crate::session_lifecycle::can_activate(&c, self, cid, sid)?
+                && !crate::session_participant_lifecycle::has_departed_presence(&c, self, sid)?
             {
                 return Ok(false);
             }
@@ -214,6 +218,7 @@ impl Store {
             .map_err(|_| Error::storage())?;
         let view = crate::session_control::view(&tx, cid, sid)?;
         if matches!(view.state.as_str(), "accepted" | "ready") {
+            crate::session_participant_lifecycle::reconcile(&tx, self, cid, sid, None)?;
             crate::session_lifecycle::activate(&tx, self, cid, sid)?;
             self.require_runtime_owner()?;
             tx.commit().map_err(|_| Error::storage())?;
