@@ -448,3 +448,89 @@ fn status_requires_both_current_grants_and_the_exact_original_resources() {
         }
     }
 }
+
+/// The same business tenant can name data in multiple installations. The
+/// authenticated Core namespace must select the Session before we attach
+/// an original, and must never replace the journal's business tenant key.
+#[tokio::test]
+async fn bearer_namespaces_session_by_installation_and_operation_by_tenant() {
+    use rvoip_auth_core::BearerValidator;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(
+        connect_store::Store::initialize(
+            &dir.path().join("state.sqlite3"),
+            connect_protocol::Limits::default(),
+        )
+        .unwrap(),
+    );
+    let alice = store.create_identity("alice").unwrap().id;
+    let token = store
+        .issue(
+            &alice,
+            connect_store::Scope::operator(),
+            chrono::Utc::now().timestamp() + 600,
+        )
+        .unwrap();
+    let credential = crate::StoreValidator::canonical(store.clone())
+        .validate_credential(&token.token)
+        .await
+        .unwrap();
+    let binding = crate::StoreCredentialBinding::from_validated(&store, &credential).unwrap();
+    let bound = Caller::of(binding.credential_id(), &binding);
+    let installation = binding.principal().tenant.as_deref().unwrap();
+    assert_ne!(installation, bound.tenant);
+    let stop = CancellationToken::new();
+    let owner = SessionRuntime::start(4, 64, Arc::new(ShadowCarriers::default()), stop.clone());
+    let request = command("conn-laptop", "conn-bob", None);
+    let session =
+        crate::session_runtime::session_key(Some(installation), &request.session_id).unwrap();
+    let mut slot = None;
+    for (id, public, who, identity) in [
+        ("rt-laptop", "conn-laptop", "alice", alice.as_str()),
+        ("rt-bob", "conn-bob", "bob", "idn-bob"),
+    ] {
+        let attached = owner
+            .project_attach(
+                session.clone(),
+                c(id),
+                ParticipantId::new(who).unwrap(),
+                1,
+                "cnv",
+                4,
+            )
+            .unwrap();
+        owner.project_owner(c(id), public, identity, attached, "cnv");
+        assert!(owner.project_origin(&c(id), attached, "cnv", 7, &alice, 1));
+        slot = Some(attached);
+    }
+    assert!(owner
+        .resolve(&crate::session_runtime::session_key(Some(&bound.tenant), "ses").unwrap())
+        .is_err());
+    let accepted = admission(&owner, &bound, &request).unwrap();
+    assert_eq!(Some(accepted.slot), slot);
+    assert_eq!(accepted.submit.key.tenant, binding.tenant_id);
+    assert_eq!(Some(accepted.submit.key.keys), binding.durable_keys);
+    for invalid in [
+        Caller {
+            tenant: installation.into(),
+            ..bound.clone()
+        },
+        Caller {
+            credential: "another".into(),
+            ..bound.clone()
+        },
+        Caller {
+            keys: Some(DurableKeys {
+                tenant: 100,
+                principal: 100,
+            }),
+            ..bound.clone()
+        },
+    ] {
+        assert_eq!(
+            admission(&owner, &invalid, &request).unwrap_err().code,
+            "forbidden"
+        );
+    }
+    stop.cancel();
+}

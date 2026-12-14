@@ -134,19 +134,25 @@ pub(crate) fn admission(
     // project_attach uses the authenticated Core namespace (installation).
     // Keep the independent business tenant on the durable command and grant.
     let namespace = match &caller.binding {
-        Some(binding) if binding.tenant_id == caller.tenant
-            && binding.principal().subject == caller.identity
-            && binding.durable_keys == caller.keys
-            && binding.credential_id() == caller.credential => {
-                binding.principal().tenant.as_deref().ok_or_else(Error::forbidden)?
-            }
+        Some(binding)
+            if binding.tenant_id == caller.tenant
+                && binding.principal().subject == caller.identity
+                && binding.durable_keys == caller.keys
+                && binding.credential_id() == caller.credential =>
+        {
+            binding
+                .principal()
+                .tenant
+                .as_deref()
+                .ok_or_else(Error::forbidden)?
+        }
         // A standalone owner with no bearer domain keys its own Sessions
         // by tenant. Service submission requires a verified binding.
         None => caller.tenant.as_str(),
         _ => return Err(Error::forbidden()),
     };
-    let session = super::session_key(Some(namespace), &command.session_id)
-        .ok_or_else(Error::forbidden)?;
+    let session =
+        super::session_key(Some(namespace), &command.session_id).ok_or_else(Error::forbidden)?;
     if owner.resolve(&session).ok() != Some(old.slot) || *old.identity != *caller.identity {
         return Err(Error::forbidden());
     }
@@ -249,7 +255,7 @@ pub(crate) fn admission(
             recipients: vec![caller.identity.clone()],
             named: Named::of(command),
             scope: ReplaceScope {
-            native: None,
+                native: None,
                 request: Some(command.with_expiry(expires_at(within))),
                 retained: Some(retained.runtime),
                 candidate: candidate_connid.clone(),
