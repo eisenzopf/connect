@@ -108,35 +108,68 @@ impl RuntimeJournalEntry {
     }
 }
 
-/// Only sealed Connection deliveries can enter the unmarked branch.
-fn marked_data(entries: &[RuntimeJournalEntry]) -> Result<Vec<String>> {
-    let mut marked = Vec::with_capacity(entries.len());
-    for entry in entries {
-        if entry.connection_source.is_some() {
-            marked.push(entry.data_json.clone());
-            continue;
+#[derive(serde::Serialize)]
+struct LedgerSource<'a> {
+    kind: &'static str,
+    correlation_id: &'a str,
+}
+
+impl RuntimeJournalEntry {
+    /// Only sealed Connection deliveries can enter the unmarked branch.
+    fn journal_row(&self) -> Result<JournalRow<'_>> {
+        let mut row = JournalRow {
+            resource_revision: Some(self.resource_revision),
+            recipient_participant_id: self.membership.as_ref().map(|m| m.0.as_str()),
+            recipient_epoch: self.membership.as_ref().map(|m| m.1),
+            ..JournalRow::new(
+                self.id.clone(),
+                &self.recipient,
+                &self.conversation_id,
+                &self.kind,
+            )
+        };
+        if let Some(provenance) = &self.connection_source {
+            row.source_json = Some(provenance.clone());
+            row.data_json = Some(self.data_json.clone());
+            return Ok(row);
         }
-        if !entry.kind.starts_with("operation_") {
+        if !self.kind.starts_with("operation_") {
             return Err(Error::new(
                 "invalid-request",
                 "A runtime journal entry must be an operation entry",
             ));
         }
         let mut data: serde_json::Value =
-            serde_json::from_str(&entry.data_json).map_err(|_| Error::storage())?;
-        if data["operation_id"].as_str().is_none()
-            || data["record_id"].as_str().is_none()
-            || data["state"].as_str().is_none()
-        {
+            serde_json::from_str(&self.data_json).map_err(|_| Error::storage())?;
+        let (Some(operation), Some(_), Some(_)) = (
+            data["operation_id"].as_str(),
+            data["record_id"].as_str(),
+            data["state"].as_str(),
+        ) else {
             return Err(Error::new(
                 "invalid-request",
                 "A runtime journal entry must name its operation",
             ));
+        };
+        // A receipt or another resource kind changes the derived source
+        // or revision. Only plain, epoch-bound operations are complete.
+        if self.membership.is_some()
+            && data["receipt"].is_null()
+            && data["source_kind"].is_null()
+            && !operation.chars().any(char::is_control)
+        {
+            row.source_json = Some(
+                serde_json::to_string(&LedgerSource {
+                    kind: "operation-ledger",
+                    correlation_id: operation,
+                })
+                .map_err(|_| Error::storage())?,
+            );
         }
         data[MARKER] = serde_json::Value::Bool(true);
-        marked.push(serde_json::to_string(&data).map_err(|_| Error::storage())?);
+        row.data_json = Some(serde_json::to_string(&data).map_err(|_| Error::storage())?);
+        Ok(row)
     }
-    Ok(marked)
 }
 
 /// Append `entries` on `c`, inside the caller's open transaction, skipping
@@ -153,24 +186,10 @@ pub fn append_runtime_journal_in(c: &Connection, entries: &[RuntimeJournalEntry]
     if entries.is_empty() {
         return Ok(0);
     }
-    let marked = marked_data(entries)?;
-    let rows: Vec<JournalRow<'_>> = entries
+    let rows = entries
         .iter()
-        .zip(marked)
-        .map(|(entry, data)| JournalRow {
-            data_json: Some(data),
-            source_json: entry.connection_source.clone(),
-            resource_revision: Some(entry.resource_revision),
-            recipient_participant_id: entry.membership.as_ref().map(|m| m.0.as_str()),
-            recipient_epoch: entry.membership.as_ref().map(|m| m.1),
-            ..JournalRow::new(
-                entry.id.clone(),
-                &entry.recipient,
-                &entry.conversation_id,
-                &entry.kind,
-            )
-        })
-        .collect();
+        .map(RuntimeJournalEntry::journal_row)
+        .collect::<Result<Vec<_>>>()?;
     append_new(c, &rows)
 }
 
