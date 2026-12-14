@@ -22,12 +22,20 @@ struct Pending {
     sender: oneshot::Sender<Return>,
 }
 
-pub(crate) struct Claim {
+/// Media entries hold a wakeable handoff, not the native task's concrete
+/// future and admission graph. Keep that graph out of the Send/Sync proof
+/// for every installed physical connection.
+pub(crate) trait Claim: Send {
+    fn begin(&mut self, runtime: &Runtime, physical: &Physical) -> Result<()>;
+    fn released(self: Box<Self>, fact: ConnectionFact);
+}
+
+struct Handoff {
     pending: Option<Pending>,
     sent: bool,
 }
 
-impl Drop for Claim {
+impl Drop for Handoff {
     fn drop(&mut self) {
         if let Some(request) = self.pending.take() {
             let observed = if self.sent {
@@ -40,8 +48,8 @@ impl Drop for Claim {
     }
 }
 
-impl Claim {
-    pub(crate) fn begin(&mut self, runtime: &Runtime, physical: &Physical) -> Result<()> {
+impl Claim for Handoff {
+    fn begin(&mut self, runtime: &Runtime, physical: &Physical) -> Result<()> {
         if self.sent {
             return Err(Error::forbidden());
         }
@@ -51,7 +59,7 @@ impl Claim {
         self.sent = true;
         Ok(())
     }
-    pub(crate) fn released(mut self, fact: ConnectionFact) {
+    fn released(mut self: Box<Self>, fact: ConnectionFact) {
         if self.sent {
             if let Some(pending) = self.pending.take() {
                 let _ = pending
@@ -65,7 +73,7 @@ impl Claim {
 #[derive(Default)]
 struct Inbox {
     closed: bool,
-    request: Option<Box<Claim>>,
+    request: Option<Box<dyn Claim>>,
 }
 
 /// The resident footprint is just a flag, a lock and an empty slot.
@@ -81,12 +89,12 @@ impl Mailbox {
         self.lock().request.is_some()
     }
 
-    pub(crate) fn take(&self) -> Option<Box<Claim>> {
+    pub(crate) fn take(&self) -> Option<Box<dyn Claim>> {
         self.lock().request.take()
     }
 
     fn submit(&self, request: Pending) -> bool {
-        let claim = Box::new(Claim {
+        let claim = Box::new(Handoff {
             pending: Some(request),
             sent: false,
         });
