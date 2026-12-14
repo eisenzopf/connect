@@ -9,20 +9,38 @@ pub(crate) fn stored(
     cid: &str,
     sid: &str,
 ) -> Result<(SessionEnded, Vec<(String, String, u64)>)> {
-    let raw: Option<String> = crate::authority_facts::row(
-        c,
-        "SELECT fact_json FROM session_terminal_facts WHERE conversation_id=?1 AND session_id=?2",
-        params![cid, sid],
-        |r| r.get(0),
-    )?;
+    // Keep one copy of the immutable snapshot, independent of audience size.
+    // Its NULL participant sorts before all non-null recipient keys. A
+    // conversation mismatch must never turn the first audience into a fact.
+    let mut query = c
+        .prepare_cached(
+            "SELECT fact_json,NULL,NULL,NULL FROM session_terminal_facts
+         WHERE conversation_id=?1 AND session_id=?2
+         UNION ALL
+         SELECT NULL,identity_id,participant_id,membership_epoch
+         FROM session_terminal_audiences WHERE session_id=?2
+         ORDER BY 3,4",
+        )
+        .map_err(|_| Error::storage())?;
+    let mut rows = query
+        .query(params![cid, sid])
+        .map_err(|_| Error::storage())?;
+    let raw: Option<String> = rows
+        .next()
+        .map_err(|_| Error::storage())?
+        .ok_or_else(Error::forbidden)?
+        .get(0)
+        .map_err(|_| Error::storage())?;
     let fact =
         serde_json::from_str(&raw.ok_or_else(Error::forbidden)?).map_err(|_| Error::storage())?;
-    let mut q=c.prepare("SELECT identity_id,participant_id,membership_epoch FROM session_terminal_audiences WHERE session_id=?1 ORDER BY participant_id,membership_epoch").map_err(|_|Error::storage())?;
-    let members = q
-        .query_map([sid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-        .map_err(|_| Error::storage())?
-        .collect::<std::result::Result<Vec<_>, _>>()
-        .map_err(|_| Error::storage())?;
+    let mut members = Vec::new();
+    while let Some(row) = rows.next().map_err(|_| Error::storage())? {
+        members.push((
+            row.get(1).map_err(|_| Error::storage())?,
+            row.get(2).map_err(|_| Error::storage())?,
+            row.get(3).map_err(|_| Error::storage())?,
+        ));
+    }
     Ok((fact, members))
 }
 fn delivery(c: &Connection, actor: &Actor, cid: &str, sid: &str) -> Result<Delivery<SessionEnded>> {

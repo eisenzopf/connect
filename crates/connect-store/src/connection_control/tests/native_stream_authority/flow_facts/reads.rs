@@ -11,7 +11,7 @@ pub(super) fn once<T>(_f: &Fixture, read: impl FnOnce() -> T) -> T {
         }
         fn trace(sql: &str) {
             let (facts, audiences) = LOADS.get();
-            let fact = sql.starts_with("SELECT fact_json FROM session_terminal_facts")
+            let fact = sql.contains("FROM session_terminal_facts")
                 || sql.starts_with("SELECT fact_json,audience_json FROM session_started_facts")
                 || sql.starts_with("SELECT fact_json,audience_json FROM session_participant_facts");
             let audience = sql.contains("FROM session_terminal_audiences")
