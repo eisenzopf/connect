@@ -138,7 +138,7 @@ pub(super) struct Inbox {
     changed: Notify,
 }
 fn prune(state: &mut State, cache: &NativeCache) {
-    state.queues.retain(|key, queue| {
+    retain(state, |key, queue| {
         // A temporary local gate is not recovery from a reliable-data gap.
         // Keep the failed identity until its physical generation/format retires.
         if queue.failed
@@ -156,7 +156,13 @@ fn prune(state: &mut State, cache: &NativeCache) {
         {
             return true;
         }
-        if binding(cache, key, false).is_ok_and(|b| b == queue.binding) {
+        binding(cache, key, false).is_ok_and(|b| b == queue.binding)
+    });
+}
+
+fn retain(state: &mut State, keep: impl Fn(&streams::StreamKey, &Queue) -> bool) {
+    state.queues.retain(|key, queue| {
+        if keep(key, queue) {
             return true;
         }
         state.messages = state.messages.saturating_sub(queue.items.len());
@@ -304,6 +310,22 @@ impl Inbox {
         self.changed.notify_waiters();
         Ok(true)
     }
+    pub(super) fn session_ended(&self, cid: &ConversationId, sid: &SessionId) -> Result<()> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| Error::local(ErrorKind::Protocol))?;
+        let before = state.queues.len();
+        retain(&mut state, |key, _| {
+            &key.conversation_id != cid || &key.session_id != sid
+        });
+        if before != state.queues.len() {
+            drop(state);
+            self.changed.notify_waiters();
+        }
+        Ok(())
+    }
+
     pub(super) fn end(&self) {
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         state.ended = true;
@@ -438,6 +460,51 @@ mod tests {
         };
         let cache = std::sync::Mutex::new(NativeCache::from([(key.connection_id.clone(), entry)]));
         (key, cache, Inbox::default())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn session_terminal_signals_an_armed_data_reader_without_a_timer_poll() {
+        use std::future::Future;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::task::{Context, Wake, Waker};
+
+        #[derive(Default)]
+        struct WakeFlag(AtomicBool);
+        impl Wake for WakeFlag {
+            fn wake(self: Arc<Self>) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let (key, cache, inbox) =
+            fixture(json!({"name":"json","params":{"reliability":"reliable_ordered"}}));
+        let flag = Arc::new(WakeFlag::default());
+        let waker = Waker::from(flag.clone());
+        let mut cx = Context::from_waker(&waker);
+        let options = RequestOptions::new(Duration::from_secs(1)).unwrap();
+        let receive = inbox.receive(&cache, &key, options);
+        tokio::pin!(receive);
+        let started = tokio::time::Instant::now();
+        assert!(receive.as_mut().poll(&mut cx).is_pending());
+        inbox
+            .session_ended(&key.conversation_id, &"sibling".parse().unwrap())
+            .unwrap();
+        inbox
+            .session_ended(&"elsewhere".parse().unwrap(), &key.session_id)
+            .unwrap();
+        assert!(!flag.0.load(Ordering::SeqCst));
+        cache
+            .lock()
+            .unwrap()
+            .get_mut(&key.connection_id)
+            .unwrap()
+            .ended = true;
+        inbox
+            .session_ended(&key.conversation_id, &key.session_id)
+            .unwrap();
+        assert!(flag.0.swap(false, Ordering::SeqCst));
+        assert_eq!(receive.await.unwrap_err().kind, ErrorKind::Unsupported);
+        assert_eq!(started, tokio::time::Instant::now());
     }
 
     #[tokio::test]

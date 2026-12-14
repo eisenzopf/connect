@@ -6,6 +6,7 @@ mod end;
 pub(in crate::canonical) mod isolation;
 mod reconciliations;
 mod selections;
+mod session_end;
 mod updates;
 use crate::sdk::{
     self, Client, Direction, Medium, MutationOptions, NonEmpty, OfferedStream, RequestOptions,
@@ -19,6 +20,7 @@ pub(in crate::canonical) enum Case {
     Codec(codecs::Case),
     Controls(updates::Case),
     End,
+    SessionEnd(session_end::Mode),
     EndHandleReuse,
     EndCancelled,
     EndUnknown,
@@ -288,6 +290,8 @@ pub(super) async fn emit(
         isolation::emit_sibling(connection, writer, reader, signer, signal, &capabilities).await;
     } else if let Case::Isolation(case) = case {
         isolation::emit(connection, case, writer, reader, signer, signal).await;
+    } else if let Case::SessionEnd(mode) = case {
+        session_end::emit(mode, writer, reader, signer, signal).await;
     } else if matches!(case, Case::Media) {
         media_wire(connection, writer, reader, signer).await;
     } else if matches!(

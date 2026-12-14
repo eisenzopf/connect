@@ -13,6 +13,7 @@ mod reconciliations;
 #[cfg(feature = "test-support")]
 pub use reconciliations::ReconciliationAnswerProbe;
 mod selections;
+pub(super) mod session_end;
 mod video_epochs;
 use crate::canonical::{CanonicalClient, CommandScope, ReplyBatch};
 use std::sync::{
@@ -318,7 +319,7 @@ impl Shared {
                                 .filter(|k| k.command=="connection.end" && frame.kind()=="operation.updated")
                                 .map(|k| (k.clone(),frame.clone()));
                             let updating=pending_list[index].control.as_ref().zip(pending_list[index].key.as_ref())
-                                .filter(|_|frame.kind()=="operation.updated")
+                                .filter(|(_,key)|key.command!="session.end" && frame.kind()=="operation.updated")
                                 .map(|((intent,expected),key)|(key.clone(),intent.clone(),*expected,frame.clone()));
                             let until=pending_list[index].observe_until;
                             let accepted=peer.accept_exchange_frame_at(&mut pending_list[index].exchange,frame,received_at,until);
@@ -334,7 +335,7 @@ impl Shared {
                             match accepted {
                                 Ok(true)=> {
                                     let pending=pending_list.swap_remove(index);
-                                    if let Some(reply)=pending.reply {let _=reply.send(Ok(pending.exchange.finish()));}
+                                    pending.finish(&owned_native,&owned_media,&owned_data);
                                 }
                                 Ok(false)=>{
                                     if let Some(frame)=native_frame {
@@ -373,7 +374,7 @@ impl Shared {
                         }
                         if let Some(inbox)=&command.events {if let Err(error)=events.can_start(inbox){let _=command.reply.send(Err(error));continue;}}
                         let negotiation=command.native.then(||native_negotiation::Pending::new(command.payload.clone(),command.scope.clone()));
-                        let control=if super::selections::is_command(&command.kind) || command.kind=="connection.update" && (connect_protocol::native_gates::is_gate(&command.payload) || command.payload["action"]=="quality" || command.payload["action"]=="codec-renegotiate") {
+                        let control=if command.kind=="session.end" || super::selections::is_command(&command.kind) || command.kind=="connection.update" && (connect_protocol::native_gates::is_gate(&command.payload) || command.payload["action"]=="quality" || command.payload["action"]=="codec-renegotiate") {
                             command.scope.expected_revision.map(|revision|(command.payload.clone(),revision))
                         } else {None};
                         // Only explicit close may interrupt a started write. Local caller
@@ -896,13 +897,22 @@ fn retire_scoped<'a>(
     }) {
         return Err(Error::local(ErrorKind::Protocol));
     }
-    for (cid, sid, id) in retired {
+    for (_, _, id) in retired {
         if let Some(entry) = cache.get_mut(id).filter(|entry| !entry.ended) {
-            media.retire(cid, sid, id)?;
-            entry.ended = true;
-            entry.prepared = None;
-            media.routes.publish(id, entry);
+            retire_entry(media, id, entry)?;
         }
     }
+    Ok(())
+}
+
+fn retire_entry(
+    media: &media::Inbox,
+    id: &ConnectionId,
+    entry: &mut NativeConnection,
+) -> Result<()> {
+    media.retire(&entry.conversation, &entry.session, id)?;
+    entry.ended = true;
+    entry.prepared = None;
+    media.routes.publish(id, entry);
     Ok(())
 }
