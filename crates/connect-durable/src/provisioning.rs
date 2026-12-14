@@ -118,3 +118,7 @@ impl Reads<'_> {
             .map_err(storage)
     }
 }
+
+/// Current principals for a scoped membership join. Only this module names
+/// the provisioning relation.
+pub(crate) const PROVISIONED: &str = "(SELECT principal_k,tenant_k FROM durable_principals)";

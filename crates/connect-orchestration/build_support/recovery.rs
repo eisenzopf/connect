@@ -14,9 +14,9 @@ struct Release {
     version: u32,
     sha256: String,
     readable_predecessors: Vec<u32>,
-    /// The frozen initial V3 writer. Recovery only, never a build identity.
+    /// Frozen V3 writers for historical observations only.
     #[serde(default)]
-    readable_original_sha256: Option<String>,
+    readable_original_sha256: Vec<String>,
 }
 
 impl Catalog {
@@ -61,13 +61,19 @@ impl Catalog {
                     supported.push((release.version, release.sha256.as_str()));
                 }
             }
-            if let Some(original) = &model.readable_original_sha256 {
-                if model.version != 3
-                    || original
-                        != "72bd0ef495451e6244c0efb14ec160dbd624d83c7d2d7fd581eaa7ecdc3be44e"
-                    || !digests.insert(original)
-                {
-                    return Err("unreviewed same-version native handoff predecessor".into());
+            let originals: &[&str] = match model.version {
+                3 => &[
+                    "72bd0ef495451e6244c0efb14ec160dbd624d83c7d2d7fd581eaa7ecdc3be44e",
+                    "d1acc79b476c51636960a5486930052dab0bb3d75d9f0e372a101a66db3b3aa1",
+                ],
+                _ => &[],
+            };
+            if model.readable_original_sha256 != originals {
+                return Err("unreviewed same-version native handoff predecessors".into());
+            }
+            for original in &model.readable_original_sha256 {
+                if !digests.insert(original) {
+                    return Err("duplicate native handoff predecessor".into());
                 }
                 if model.version == version {
                     supported.push((model.version, original.as_str()));

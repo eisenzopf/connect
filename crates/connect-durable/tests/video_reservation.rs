@@ -235,6 +235,7 @@ async fn migration_from_seven_preserves_the_original_without_inventing_a_reserva
         .expect("no video");
     d.close();
     let raw = Connection::open(&path).expect("build v7");
+    fixture_before_invitations(&raw);
     raw.execute_batch("DROP INDEX durable_offer_name; ALTER TABLE durable_operations DROP COLUMN replacement_transport; ALTER TABLE durable_operations DROP COLUMN video_reservation; DELETE FROM durable_schema WHERE version>=8;").expect("v7");
     drop(raw);
     let d = open(&path);

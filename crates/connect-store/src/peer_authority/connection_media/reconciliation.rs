@@ -12,13 +12,20 @@ pub struct NativeReconciliationRead {
     pub(crate) device: String,
     pub(crate) expires_at: i64,
     pub(crate) revision: u64,
-    metadata: CredentialMetadata,
-    signing_key: PeerSigningKey,
-    peer_device: crate::PeerDeviceClaim,
+    pub(super) selector: Option<session_offer::Selector>,
+    pub(super) metadata: CredentialMetadata,
+    pub(super) signing_key: PeerSigningKey,
+    pub(super) peer_device: crate::PeerDeviceClaim,
 }
 impl NativeReconciliationRead {
     pub fn current(&self) -> bool {
-        self.media.current() && self.media.permits_subscriptions()
+        crate::now() < self.expires_at
+            && self.media.current()
+            && self.media.permits_subscriptions()
+            && self
+                .selector
+                .as_ref()
+                .is_none_or(|selector| selector.current(self.revision))
     }
     pub fn media(&self) -> &NativeMediaRead {
         &self.media
@@ -60,7 +67,12 @@ impl Store {
         NativeReconciliationRead,
         connect_protocol::native_streams::ReconciliationHint,
     )> {
-        let read = self.try_native_reconciliation_read(origin)?;
+        let mut read = self.try_native_reconciliation_read(origin)?;
+        if let Some(selector) = read.selector.as_mut() {
+            let hint = selector.delivery(record)?;
+            read.require(self)?;
+            return Ok((read, hint));
+        }
         let c = self.try_connection()?;
         let (operation_id,expected_revision,revision,stream_revision): (String,u64,u64,u64)=c.query_row(
             "SELECT o.operation_id,o.expected_revision,o.revision,json_extract(o.result_json,'$.stream_revision') FROM operations o JOIN native_stream_operations n ON n.operation_record_id=o.record_id JOIN operation_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id WHERE o.record_id=?1 AND o.command_type='stream.reconcile' AND o.state='completed' AND o.conversation_id=?2 AND o.session_id=?3 AND o.connection_id=?4 AND n.parent_record_id=?5 AND n.credential_id=?6 AND n.key_id=?7 AND n.device_id=?8 AND n.closed=1 AND e.state='confirmed' AND json_extract(o.result_json,'$.server_reconciliation')=1 AND json_extract(o.result_json,'$.resources_changed')=0 AND json_extract(o.result_json,'$.subscription_record_id')=?9 AND json_extract(o.intent_json,'$.payload.subscription_record_id')=?9 AND n.generation=?10 AND json_extract(o.result_json,'$.connection_generation')=?10 AND json_extract(o.result_json,'$.command_type')='stream.reconcile' AND json_extract(o.result_json,'$.expected_revision')=o.expected_revision",
@@ -87,6 +99,9 @@ impl Store {
         &self,
         origin: &NativeMediaOrigin,
     ) -> Result<NativeReconciliationRead> {
+        if matches!(origin.attempt, NativeMediaAdmission::Session(_)) {
+            return self.session_selector_read(origin);
+        }
         let mut media = self.try_native_media_read(origin, None)?;
         if !media.permits_subscriptions() {
             return Err(Error::forbidden());
@@ -119,6 +134,7 @@ impl Store {
             key: origin.binding.key_id.clone(),
             device: origin.binding.device.id.clone(),
             revision,
+            selector: None,
             metadata,
             signing_key,
             peer_device: origin.binding.device.clone(),

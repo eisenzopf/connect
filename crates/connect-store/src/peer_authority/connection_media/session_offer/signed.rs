@@ -72,6 +72,32 @@ impl NativeMediaOrigin {
         Ok(Some((live, meta)))
     }
 
+    fn active_peer_key(&self, live: &Live, metadata: &CredentialMetadata) -> PeerSigningKey {
+        PeerSigningKey {
+            identity_id: metadata.actor.identity_id.clone(),
+            device_id: self.binding.device.id.clone(),
+            algorithm: live.signature.algorithm,
+            public_key: self.public_key.clone(),
+            not_before: live.signature.not_before,
+            expires_at: live.signature.expires,
+        }
+    }
+
+    pub(super) fn current_selector_signer(
+        &self,
+        store: &Store,
+    ) -> Result<(CredentialMetadata, PeerSigningKey)> {
+        if let Some((live, metadata)) = self.direct_metadata(store, &self.binding)? {
+            let key = self.active_peer_key(live, &metadata);
+            return Ok((metadata, key));
+        }
+        // Delegation and enrollment retain their separate current metadata
+        // boundary. Never recover a selector or revision from legacy rows.
+        let c = store.try_connection()?;
+        let (metadata, key, _, _) = checked(store, &c, &self.binding)?;
+        Ok((metadata, key))
+    }
+
     pub(super) fn direct_control(
         self: &Arc<Self>,
         store: &Store,
@@ -108,14 +134,7 @@ impl NativeMediaOrigin {
         {
             return Err(Error::forbidden());
         }
-        let key = PeerSigningKey {
-            identity_id: metadata.actor.identity_id.clone(),
-            device_id: self.binding.device.id.clone(),
-            algorithm: live.signature.algorithm,
-            public_key: self.public_key.clone(),
-            not_before: live.signature.not_before,
-            expires_at: live.signature.expires,
-        };
+        let key = self.active_peer_key(live, &metadata);
         let proof = PeerAuthorityGuard {
             offer_issuer: None,
             successor: None,

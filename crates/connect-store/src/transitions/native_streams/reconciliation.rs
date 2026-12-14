@@ -13,6 +13,9 @@ impl Store {
         plan: serde_json::Value,
     ) -> Result<NativeStreamLease> {
         source.require(self)?;
+        if source.session_owned() {
+            return Err(Error::forbidden());
+        }
         let view = source.media.target();
         let wire = Intent {
             operation_id: operation.into(),

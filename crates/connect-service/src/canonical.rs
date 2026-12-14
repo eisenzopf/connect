@@ -517,9 +517,10 @@ impl CanonicalHandler {
             return match result {
                 Ok(value) if value.answered => completion.finish_answered_offer(),
                 Ok(value) => offer_replay::replies(&original, value.record),
-                // Cancellation settles through the original operation. Once
+                // Caller cancellation settles through the original operation. Once
                 // the adapter has written this offer's answer, a second error
-                // on the old request would race the next correlated reply.
+                // on the old request would race the next correlated reply. A
+                // pending candidate consumed by a move still owes its rejection.
                 Err(error) if error.code == "cancelled" => {
                     match completion.finish_answered_offer() {
                         Ok(done) => Ok(done),

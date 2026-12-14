@@ -12,6 +12,68 @@ fn current() -> ControlFacts {
 }
 
 #[test]
+fn internal_reconciliation_requires_the_current_explicit_selection_and_live_binding() {
+    let model =
+        RuntimeModel::from_yaml(include_bytes!("../../../../../orchestration/connect.yaml"))
+            .unwrap();
+    let original = "selector-15";
+    let start = |facts| model.reconcile_subscription(facts, original, Some(original));
+    let turn = start(current()).unwrap();
+    assert_eq!(turn.effect(), ControlEffect::ReplaceProgram);
+    turn.applied(true, true, true).unwrap();
+    assert!(start(current())
+        .unwrap()
+        .applied(false, true, true)
+        .is_err());
+    assert!(start(current())
+        .unwrap()
+        .applied(true, false, true)
+        .is_err());
+    for (plan, observed) in [
+        ("", Some("")),
+        (original, None),
+        (original, Some("selector-16")),
+    ] {
+        assert!(model
+            .reconcile_subscription(current(), plan, observed)
+            .is_err());
+    }
+    for facts in [
+        ControlFacts {
+            current_authority: false,
+            ..current()
+        },
+        ControlFacts {
+            compatible: false,
+            ..current()
+        },
+        ControlFacts {
+            current_binding: false,
+            ..current()
+        },
+        ControlFacts {
+            expected_revision: Some(6),
+            ..current()
+        },
+        ControlFacts {
+            expected_revision: None,
+            ..current()
+        },
+        ControlFacts {
+            stream_revision: 0,
+            expected_revision: Some(0),
+            ..current()
+        },
+    ] {
+        assert!(start(facts).is_err());
+    }
+    assert!(RuntimeModel::from_yaml(include_bytes!(
+        "../../../../../orchestration/history/v3-preparation.yaml"
+    ))
+    .is_err());
+}
+
+#[test]
 fn exact_installed_v3_rows_admit_only_the_declared_effect_and_correlated_result() {
     use ControlEffect::*;
     use ControlIntent::*;

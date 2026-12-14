@@ -74,6 +74,7 @@ fn one_writer_module_per_table() {
         ("durable_tenants", "provisioning.rs"),
         ("durable_principals", "provisioning.rs"),
         ("durable_sessions", "membership.rs"),
+        ("durable_session_invitees", "session_invitees.rs"),
         ("durable_conversations", "membership.rs"),
         ("durable_members", "membership.rs"),
         ("durable_invitations", "membership.rs"),
@@ -152,6 +153,7 @@ fn one_writer_module_per_table() {
             "DELETE FROM durable_principals",
             "DELETE FROM durable_members",
             "DELETE FROM durable_invitations",
+            "DELETE FROM durable_session_invitees",
         ] {
             assert!(!code.contains(verb), "{file} contains {verb}");
         }

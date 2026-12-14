@@ -1823,6 +1823,15 @@
         "timer": "token",
         "now": "u64"
       }
+    },
+    "stream.reconcile": {
+      "origin": "normalized-control-input",
+      "source": "stream.reconcile",
+      "fields": {
+        "revision": "u64",
+        "binding": "token",
+        "subscription": "token"
+      }
     }
   },
   "guards": {
@@ -2179,6 +2188,12 @@
       "left": "fact.credentialCurrent",
       "right": null,
       "meaning": "The subject is not revoked and the holder is not already bound."
+    },
+    "originalSubscription": {
+      "operator": "eq",
+      "left": "event.subscription",
+      "right": "fact.subscription",
+      "meaning": "The internal plan names the last committed explicit selector on this physical connection."
     }
   },
   "effects": {
@@ -9070,6 +9085,37 @@
         "contracts/device-replacement.md"
       ],
       "proof": "COS-T04"
+    },
+    {
+      "id": "ORCH-STREAM-INTENT/stream.reconcile",
+      "family": "ORCH-STREAM-INTENT",
+      "on": "stream.reconcile",
+      "from": {
+        "Stream.program": [
+          "stable"
+        ]
+      },
+      "guards": [
+        "currentAuthority",
+        "currentRevision",
+        "currentBinding",
+        "originalSubscription",
+        "compatible"
+      ],
+      "assign": {
+        "Stream.program": "changing"
+      },
+      "emit": [
+        "core.replaceWholeProgram"
+      ],
+      "contract_paths": [
+        "contracts/atomic-media-subscriptions.md",
+        "contracts/native-control-profile.md",
+        "contracts/native-codec-profile.md",
+        "contracts/connect-media-v2.md",
+        "contracts/connect-operations.md"
+      ],
+      "proof": "COS-T03"
     }
   ],
   "facts": {
@@ -9120,7 +9166,8 @@
     "epoch": "u64",
     "leaseDeadline": "u64",
     "leaseTimer": "token",
-    "credentialCurrent": "bool"
+    "credentialCurrent": "bool",
+    "subscription": "token"
   },
   "wire_bindings": {
     "codegen_target": "crates/connect-orchestration",

@@ -5,6 +5,15 @@ use connect_durable as durable;
 use connect_protocol::native_streams::{Command, SelectionObservation};
 mod publication;
 
+/// The slot and selector change under one lock. A selection can change
+/// without advancing the stream revision if no port needed replacement.
+#[derive(Default)]
+pub(super) struct ControlState {
+    pub(super) held: Option<Weak<OfferAudience>>,
+    pub(super) selector: Option<Arc<str>>,
+    pub(super) hint: Option<Arc<connect_protocol::native_streams::ReconciliationHint>>,
+}
+
 impl Active {
     pub(super) fn revision(&self) -> Result<u64> {
         match self.stream_revision.load(Ordering::Acquire) {
@@ -26,16 +35,17 @@ pub struct ControlSlot {
 impl Drop for ControlSlot {
     fn drop(&mut self) {
         if self.dispatched.is_none() || self.resolved {
-            let mut held = self
+            let mut control = self
                 .active
-                .control_held
+                .control
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            if held
+            if control
+                .held
                 .as_ref()
                 .is_some_and(|item| item.ptr_eq(&self.audience))
             {
-                *held = None;
+                control.held = None;
             }
         }
     }
@@ -44,20 +54,34 @@ impl Drop for ControlSlot {
 impl PreparedControl {
     pub fn reserve(&self, store: &Store, proof: &PeerAuthorityGuard) -> Result<ControlSlot> {
         self.check(store, proof)?;
+        let slot = self.reserve_current(None)?;
+        self.check(store, proof)?;
+        Ok(slot)
+    }
+
+    pub(super) fn reserve_current(&self, selector: Option<&Selector>) -> Result<ControlSlot> {
         let active = self
             .origin()
             .session_active()
             .ok_or_else(Error::forbidden)?;
         let audience = Arc::downgrade(self.audience());
         {
-            let mut held = active.control_held.lock().map_err(|_| Error::storage())?;
-            if held.is_some() {
+            let mut control = active.control.lock().map_err(|_| Error::storage())?;
+            if control.held.is_some() {
                 return Err(Error::new(
                     "conflict",
                     "An earlier control still owns this connection",
                 ));
             }
-            *held = Some(audience.clone());
+            if (self.intent().command == Command::Reconcile) != selector.is_some()
+                || selector.is_some_and(|s| {
+                    !s.matches(active, control.selector.as_ref())
+                        || active.revision().ok() != Some(self.stream_revision())
+                })
+            {
+                return Err(Error::forbidden());
+            }
+            control.held = Some(audience.clone());
         }
         let slot = ControlSlot {
             active: active.clone(),
@@ -66,7 +90,6 @@ impl PreparedControl {
             dispatched: None,
             resolved: false,
         };
-        self.check(store, proof)?;
         Ok(slot)
     }
 
@@ -111,7 +134,7 @@ impl PreparedControl {
         observed.validate()?;
         if !matches!(
             self.intent().command,
-            Command::Subscribe | Command::Unsubscribe
+            Command::Subscribe | Command::Unsubscribe | Command::Reconcile
         ) || observed.command_type != self.intent().command
             || observed.connection_id != self.origin().connection_id()
             || observed.connection_generation != self.origin().generation()

@@ -6,9 +6,8 @@ use connect_protocol::native_streams::QualityObservation;
 impl PreparedControl {
     pub(super) fn require_acceptance(&self, row: &durable::DeviceAcceptance) -> Result<()> {
         let wire = self.intent();
-        let original = self.reference()?;
         let ceiling = self.audience();
-        let seal = crate::ControlBinding::new(original, ceiling.request_digest())?.seal(
+        let seal = self.binding()?.seal(
             wire.command.name(),
             &wire.operation_id,
             ceiling.recipients(),
@@ -22,6 +21,7 @@ impl PreparedControl {
             Command::Advertise => durable::Command::CapabilityAdvertise,
             Command::Subscribe => durable::Command::StreamSubscribe,
             Command::Unsubscribe => durable::Command::StreamUnsubscribe,
+            Command::Reconcile => durable::Command::StreamReconcile,
             _ => return Err(Error::forbidden()),
         };
         if row.digest != seal
@@ -100,16 +100,47 @@ impl ControlSlot {
         if !self.original(control) || self.resolved {
             return Err(Error::forbidden());
         }
-        let (revision, catalog) = if control.intent().command == Command::Advertise {
-            (self.revision, Some(control.catalog_result(row)?))
-        } else {
-            (control.next_revision(row)?, None)
+        let (revision, catalog, hint) = match control.intent().command {
+            Command::Advertise => (self.revision, Some(control.catalog_result(row)?), None),
+            Command::Reconcile => {
+                let (revision, hint) = control.reconciliation_result(row)?;
+                (revision, None, hint)
+            }
+            _ => (control.next_revision(row)?, None, None),
         };
+        let selector = matches!(
+            control.intent().command,
+            Command::Subscribe | Command::Unsubscribe
+        )
+        .then(|| control.committed_record(row).map(Arc::<str>::from))
+        .transpose()?;
+        let mut current = self.active.control.lock().map_err(|_| Error::storage())?;
+        if current
+            .held
+            .as_ref()
+            .is_none_or(|held| !held.ptr_eq(&self.audience))
+        {
+            return Err(Error::forbidden());
+        }
+        if control.intent().command == Command::Reconcile
+            && current.selector.as_deref() != control.subscription_record_id()
+        {
+            return Err(Error::forbidden());
+        }
         proof.consume(signal, row).map_err(|_| Error::forbidden())?;
         self.active
             .stream_revision
             .compare_exchange(self.revision, revision, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| Error::forbidden())?;
+        if selector.is_some()
+            || revision != self.revision
+            || control.intent().command == Command::Reconcile
+        {
+            current.hint = hint;
+        }
+        if let Some(selector) = selector {
+            current.selector = Some(selector);
+        }
         if let Some(item) = catalog {
             self.active.catalog.store(Some(item));
         }

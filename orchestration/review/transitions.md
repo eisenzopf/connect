@@ -1,6 +1,6 @@
 # Connect orchestration transitions
 
-Model SHA-256 `d1acc79b476c51636960a5486930052dab0bb3d75d9f0e372a101a66db3b3aa1`
+Model SHA-256 `366a0ee7d68f44550aa78d0c4ef6156589a6c285ce44177d5002e5f75c48de7b`
 
 | Transition | Input | Required states | Guards in evaluation order | Atomic assignments | Effects in declaration order | Contracts | Proof |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -237,3 +237,4 @@ Model SHA-256 `d1acc79b476c51636960a5486930052dab0bb3d75d9f0e372a101a66db3b3aa1`
 | ORCH-REPLACE/preparation-refused | move.preparation-refused | Connection.selection ∈ {preparing}; Operation.notice ∈ {reserved} | correlated, notApplied | Connection.selection = incumbent; Operation.notice = absent | adapter.discardCandidate, executor.releaseOriginalReservation, journal.settleOriginal | contracts/device-replacement.md, contracts/native-activation-profile.md, contracts/native-media-profile.md, contracts/webrtc-ice-restart.md, docs/decisions/018-orchestration-handoff-and-file-contracts.md | COS-T04 |
 | ORCH-REPLACE/preparation-withdrawn | move.preparation-withdrawn | Connection.selection ∈ {preparing}; Operation.notice ∈ {reserved} | correlated, currentBinding | Connection.selection = incumbent; Operation.notice = absent | authority.fenceCandidate, adapter.discardCandidate, executor.releaseOriginalReservation, journal.settleOriginal | contracts/device-replacement.md, contracts/native-activation-profile.md, contracts/native-media-profile.md, contracts/webrtc-ice-restart.md, docs/decisions/018-orchestration-handoff-and-file-contracts.md | COS-T04 |
 | ORCH-REPLACE/preparation-expired | move.preparation-expired | Connection.selection ∈ {preparing}; Operation.notice ∈ {reserved} | correlated, currentBinding, prepareTimerMatches, prepareExpired | Connection.selection = incumbent; Operation.notice = absent | authority.fenceCandidate, adapter.discardCandidate, executor.releaseOriginalReservation, journal.settleOriginal | contracts/device-replacement.md | COS-T04 |
+| ORCH-STREAM-INTENT/stream.reconcile | stream.reconcile | Stream.program ∈ {stable} | currentAuthority, currentRevision, currentBinding, originalSubscription, compatible | Stream.program = changing | core.replaceWholeProgram | contracts/atomic-media-subscriptions.md, contracts/native-control-profile.md, contracts/native-codec-profile.md, contracts/connect-media-v2.md, contracts/connect-operations.md | COS-T03 |

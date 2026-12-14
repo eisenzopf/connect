@@ -55,6 +55,7 @@ impl Acceptance<'_> {
             Kind::Advertise(hash) if hash == seal => Kind::Advertise(raw),
             Kind::Subscribe(hash) if hash == seal => Kind::Subscribe(raw),
             Kind::Unsubscribe(hash) if hash == seal => Kind::Unsubscribe(raw),
+            Kind::Reconcile(hash) if hash == seal && wire.is_none() => Kind::Reconcile(raw),
             _ => return Ok(false),
         };
         if let Some(wire) = wire {

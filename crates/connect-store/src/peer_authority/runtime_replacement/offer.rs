@@ -12,6 +12,7 @@ pub enum RuntimeConnectionCommand {
     Update([u8; 32]),
     Subscribe([u8; 32]),
     Unsubscribe([u8; 32]),
+    Reconcile([u8; 32]),
     Advertise([u8; 32]),
 }
 
@@ -23,6 +24,7 @@ impl RuntimeConnectionCommand {
             Self::Update(_) => "connection.update",
             Self::Subscribe(_) => "stream.subscribe",
             Self::Unsubscribe(_) => "stream.unsubscribe",
+            Self::Reconcile(_) => "stream.reconcile",
             Self::Advertise(_) => "capability.advertise",
         }
     }
@@ -133,7 +135,7 @@ impl RuntimeOffer {
             return Err(Error::forbidden());
         }
         if let Some(audience) = &self.audience {
-            actor.require(self.command.name())?;
+            actor.require(crate::runtime_journal::offer::permission(self.command.name()))?;
             let installation = store.require_runtime_owner()?;
             if !audience.installed(&installation, self) {
                 return Err(Error::forbidden());

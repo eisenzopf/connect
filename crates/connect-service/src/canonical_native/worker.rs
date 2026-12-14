@@ -86,6 +86,18 @@ impl Runtime {
                     result = &mut negotiation => result,
             }
         };
+        // A replacement consumes a pending negotiation under its lane lock.
+        // Its original signed request must receive the correlated rejection.
+        // Ordinary caller cancellation instead settles via operation status.
+        let outcome = match outcome {
+            Err(_) if registration.is_some_and(workers::Registration::claimed_for_move) => {
+                Err(Error::new(
+                    "offer-replaced",
+                    "Provisional offer selected for replacement",
+                ))
+            }
+            result => result,
+        };
         if let Err(error) = &outcome {
             tracing::debug!(stage,code = %error.code, "Native offer did not complete");
         }

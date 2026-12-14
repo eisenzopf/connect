@@ -1,7 +1,8 @@
 {
   "scope": "Static UCTP v2 registrations and reviewed adapter boundaries on the current source lock. The original audit remains a historical snapshot. Runtime delivery, presentation and permission checks require separate behavioral evidence.",
+  "exchange_review": "The pending-offer receipt patch schedules a matching status exchange during an outstanding ordinary offer. The three handoff adapter methods and receipt correlation paths are unchanged. Removing only that patch from an isolated copy of exchange.rs reproduced the prior SHA-256 724a3b5e4b3d1f6c7c5d6b1e1616de09ee8680593ed6c1769a0f548cf5e2b952.",
   "sources": {
-    "auth_peer/exchange.rs": "724a3b5e4b3d1f6c7c5d6b1e1616de09ee8680593ed6c1769a0f548cf5e2b952",
+    "auth_peer/exchange.rs": "ffcbdf285fc5880fc9e2c892175ed33ed5525eedbd7fde5d3b9fd72913355de0",
     "auth_dispatch/receiver_video_release/publication_receipt.rs": "40bf3db04c576a001024cd98aa0376b2565cbf089065d311af7abe953181fe2f"
   },
   "installed": {

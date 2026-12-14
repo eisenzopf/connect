@@ -2041,6 +2041,15 @@
       "origin": "normalized-control-input",
       "source": "stream.program-refused"
     },
+    "stream.reconcile": {
+      "fields": {
+        "binding": "token",
+        "revision": "u64",
+        "subscription": "token"
+      },
+      "origin": "normalized-control-input",
+      "source": "stream.reconcile"
+    },
     "stream.subscribe": {
       "fields": {
         "revision": "u64"
@@ -2150,6 +2159,7 @@
     "sameParticipant": "bool",
     "shareScope": "bool",
     "signalScope": "bool",
+    "subscription": "token",
     "targetAuthorized": "bool",
     "transferScope": "bool",
     "uploadDeadline": "u64",
@@ -2393,6 +2403,12 @@
       "operator": "eq",
       "right": "fact.publication"
     },
+    "originalSubscription": {
+      "left": "event.subscription",
+      "meaning": "The internal plan names the last committed explicit selector on this physical connection.",
+      "operator": "eq",
+      "right": "fact.subscription"
+    },
     "ownPreferences": {
       "left": "fact.ownPreferences",
       "meaning": "Only this actor’s current Conversation membership and preference object may change. Preference affects future authorized projections. Existing receipts are separate facts.",
@@ -2514,7 +2530,7 @@
       "right": null
     }
   },
-  "model_sha256": "d1acc79b476c51636960a5486930052dab0bb3d75d9f0e372a101a66db3b3aa1",
+  "model_sha256": "366a0ee7d68f44550aa78d0c4ef6156589a6c285ce44177d5002e5f75c48de7b",
   "model_version": 3,
   "regions": {
     "Artifact.content": {
@@ -9114,6 +9130,37 @@
       "id": "ORCH-REPLACE/preparation-expired",
       "on": "move.preparation-expired",
       "proof": "COS-T04"
+    },
+    {
+      "assign": {
+        "Stream.program": "changing"
+      },
+      "contract_paths": [
+        "contracts/atomic-media-subscriptions.md",
+        "contracts/native-control-profile.md",
+        "contracts/native-codec-profile.md",
+        "contracts/connect-media-v2.md",
+        "contracts/connect-operations.md"
+      ],
+      "emit": [
+        "core.replaceWholeProgram"
+      ],
+      "family": "ORCH-STREAM-INTENT",
+      "from": {
+        "Stream.program": [
+          "stable"
+        ]
+      },
+      "guards": [
+        "currentAuthority",
+        "currentRevision",
+        "currentBinding",
+        "originalSubscription",
+        "compatible"
+      ],
+      "id": "ORCH-STREAM-INTENT/stream.reconcile",
+      "on": "stream.reconcile",
+      "proof": "COS-T03"
     }
   ],
   "wire_bindings": {

@@ -55,6 +55,7 @@ impl ControlAudience<'_> {
                 RuntimeConnectionCommand::Advertise(_)
                     | RuntimeConnectionCommand::Subscribe(_)
                     | RuntimeConnectionCommand::Unsubscribe(_)
+                    | RuntimeConnectionCommand::Reconcile(_)
             )
             .then(|| self.epochs.clone()),
             request_digest: digest,

@@ -104,7 +104,7 @@ impl SignedRole {
             admission: member.generation,
             stream_revision: Default::default(),
             catalog: Default::default(),
-            control_held: Default::default(),
+            control: Default::default(),
             // A replacement's public snapshot is decoded by its own history.
             audience: Audience::Successor {
                 conversation: intent.conversation_id.clone(),
@@ -113,6 +113,7 @@ impl SignedRole {
                 epochs: member.memberships,
             },
             topology_floor: Default::default(),
+            first_flow: Default::default(),
         });
         Ok(Successor {
             active,

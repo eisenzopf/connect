@@ -29,15 +29,18 @@ pub(super) struct Provisional<T> {
 }
 
 impl<T> Provisional<T> {
-    fn withdraw(slot: &mut Option<Self>, expected: &Arc<T>, invocation: Option<u64>) -> Result<()> {
+    fn withdraw(
+        slot: &mut Option<Self>,
+        expected: &Arc<T>,
+        invocation: Option<u64>,
+    ) -> Result<u64> {
         if !slot.as_ref().is_some_and(|live| {
             invocation.is_none_or(|id| id == live.invocation)
                 && Arc::ptr_eq(&live.pending, expected)
         }) {
             return Err(Error::forbidden());
         }
-        *slot = None;
-        Ok(())
+        Ok(slot.take().ok_or_else(Error::forbidden)?.invocation)
     }
 }
 
@@ -49,6 +52,17 @@ pub(in crate::canonical_native) struct Negotiating<'a> {
     released: bool,
 }
 impl Registration {
+    pub(in crate::canonical_native) fn claimed_for_move(&self) -> bool {
+        self.workers.0.lock().is_ok_and(|state| {
+            state.lanes.get(&self.connection).is_some_and(|lane| {
+                lane.session
+                    && lane.closed
+                    && lane.claimed_invocation == Some(self.invocation)
+                    && lane.active.contains(&self.invocation)
+            })
+        })
+    }
+
     pub(in crate::canonical_native) fn publish<'a>(
         &'a self,
         offer: Arc<RuntimeCandidate>,
@@ -165,7 +179,8 @@ impl Workers {
             {
                 return Err(Error::forbidden());
             }
-            Provisional::withdraw(&mut lane.provisional, exact, None)?;
+            lane.claimed_invocation =
+                Some(Provisional::withdraw(&mut lane.provisional, exact, None)?);
             lane.closed = true;
             (lane.changed.clone(), lane.cancellation.clone())
         };
@@ -198,8 +213,42 @@ mod tests {
             } else {
                 (retire, activate)
             };
-            Provisional::withdraw(&mut slot, &generation, first).unwrap();
+            assert_eq!(
+                Provisional::withdraw(&mut slot, &generation, first).unwrap(),
+                2
+            );
             assert!(Provisional::withdraw(&mut slot, &generation, second).is_err());
         }
+    }
+
+    #[test]
+    fn only_the_exact_replacement_claim_owes_a_terminal_provisional_reply() {
+        let workers = Workers::default();
+        let stop = CancellationToken::new();
+        let registration = workers
+            .register_session("provisional", 4, &stop)
+            .unwrap()
+            .unwrap();
+        let sibling = workers
+            .register_session("sibling", 4, &stop)
+            .unwrap()
+            .unwrap();
+        let mark = |claim| {
+            let mut state = workers.0.lock().unwrap();
+            let lane = state.lanes.get_mut("provisional").unwrap();
+            lane.closed = true;
+            lane.claimed_invocation = claim;
+        };
+        registration.cancellation().cancel();
+        assert!(!registration.claimed_for_move());
+        mark(None);
+        assert!(!registration.claimed_for_move());
+        mark(Some(sibling.invocation));
+        assert!(!registration.claimed_for_move());
+        mark(Some(registration.invocation));
+        assert!(registration.claimed_for_move());
+        assert!(!sibling.claimed_for_move());
+        registration.complete();
+        sibling.complete();
     }
 }

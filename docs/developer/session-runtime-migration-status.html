@@ -72,7 +72,7 @@ th{font-weight:600}
 <thead><tr><th>Piece</th><th>Commits</th><th>Date</th></tr></thead>
 <tbody id="merged"></tbody>
 </table></div>
-<p class="meta">Each item was cleared by both validators. None is switched on yet: every command still runs on the old Store path.</p>
+<p class="meta">This table records the December 12–13 merges. Some ordinary offers and controls now use Session ownership in the integration branch. No command has yet met all switch criteria.</p>
 </div></section>
 
 <section class="band top"><div class="wrap">
@@ -94,13 +94,13 @@ th{font-weight:600}
 <script>
 {
 const S={
-updated:"December 13, 2026",
-commit:"e87f0cce6",
+updated:"December 14, 2026",
+commit:"e73adfa02",
 pr:"https://github.com/eisenzopf/connect/pull/6",
-summary:"The latest signed run exposed a missing proof at audio route installation. Store checks pass after the fix. No command switch has been accepted and the signed rerun is pending.",
+summary:"Signed offers passed on the selected audio build. Device replacement and media continuity still have failures. Invitation writes fell and the internal stream reconciliation rule now compiles from YAML v3.",
 
-figs:[["0", "command switches accepted"], ["0", "legacy live tables removed in this integration"], ["4 / 13", "signed offer cases passed before the selected audio fix"], ["576 → 299", "SQLite VM steps for one complete journal row"], ["100,000", "unrelated Sessions in the isolated Mac probe"]],
-now:["The signed SDK run exposed missing authority during audio installation. The new Store checks pass with SQLite occupied. The signed rerun remains open.", "The journal now binds complete recipient facts directly. A 256-row check fell from 125,167 to 70,779 SQLite VM steps, with the same two inserts.", "A local benchmark used a million directory entries. It measured snapshot updates and lookups only. Live calls, continuity and end-to-end SQL limits still need evidence."],
+figs:[["0", "command switches accepted"], ["13 / 13", "signed offer cases on 1d3e689a9"], ["9 / 12", "signed replacement cases on 1d3e689a9"], ["19 → 6", "writes in six invitation groups"], ["1 removed · 1 added", "Store slot table removed, durable invitees added"]],
+now:["On 1d3e689a9 all 13 signed offers passed. Three replacement cases failed. The separate endpoint diagnostic measured 24.9 ms from the last old frame to the first public new frame. Candidate retirement timed out.", "The signed move cost probe counted 59 statements, including zero legacy writes. It failed the retained audio count. Signed quality and delivery failures are open on their recorded builds.", "Fresh Store state uses schema 149. Durable schema 11 adds one relation for ordinary invitations. Both are tested separately. The dispatcher and readers still need to move together."],
 merged:[["Restart recovery", "a5e91a58, be9ee1cd, 740edc99", "Dec 12–13"], ["Connections (R1)", "5b99f7d8, e9e592d6, bd1c7ba0", "Dec 13"], ["Session gate and membership (R2)", "3f83b1c9, ef95f1a6, 7a56afd5, 07374009, 52caba3d, ce2afe85, f9997e41", "Dec 13"], ["Handoff (R3) and sweep", "96bd76d8, 32293d0d, 8079b9f1, 3a4f8cce, 0faebf09, 8813b724, 9751d78e, eb0cda6f, d218047c, 4b538493", "Dec 12–13"], ["Credential binding and capacity (R5, R5b)", "5f7fd3a4, 6e83524a, 95e82cc1, 797f7e8f, 310174f3, 0d381610, 1815cd70", "Dec 13"], ["Re-hold at restart (R4)", "cc8cb27b, 628faae9, 987c9af1, 92a0eaf8", "Dec 13"], ["Refused reservation (abort-reserve)", "5fd8f71b, 4882b027", "Dec 13"], ["Offer behaviour tests (B2)", "be2729a7, 51affbf2", "Dec 13"], ["connect-service test fixes", "8dd2becf, 1d49fce4", "Dec 12"], ["Design documents", "462d3b24, 8b1dfc93", "Dec 12"]],
 ws:[
 ["RT-0", "Baseline counters", "prog", "Dec 12, old path on the test fixture: 199 statements per replace (326 counting trigger bodies), about 30,850 VM steps, 27.7 ms in release. New path: 5 durable statements in unit tests, not switched. Earlier live figure: 740–758 statements on r083 (Dec 12).", "Measure the new path on the same fixture when replace switches."],
@@ -143,6 +143,12 @@ issues:[
 "Superseded Dec 12: D2 is replaced by D6 (one command at a time). Was: plan decisions D1 (new runtime crate) and D2 (family-by-family switch, old path deleted) are proceeding on my recommendation until you say otherwise."
 ],
 log:[
+["Dec 14", "Signed SDK at 1d3e689a9 passed 27 and failed 6. The two separate continuous media diagnostics passed for the endpoint and failed for the candidate. All failures stay open against their original checks."],
+["Dec 14", "Durable schema 11 at 59b3b7f69 passed 150 checks with 4 ignored. Shared-file, recovery and schema integration passed 10. The additional normalized table has no live invitation dispatcher yet."],
+["Dec 14", "YAML v3 now requires the exact committed selector for server materialization. At 3de154d88 the combined runtime, orchestration, media and durable run passed 691 with 7 ignored. At e73adfa02 the Store passed 92 selected checks."],
+["Dec 14", "Store 0250f412a passed 116 focused checks. Schema 149 removes the mutable invitation slot table. Three invitees used 6 top-level writes in the measured groups, down from 19. The earlier 4f809e989 test output was discarded because Cargo reused an older executable."],
+["Dec 14", "At ec997abe7, 690 runtime, orchestration, durable storage and media checks passed and 7 were ignored. The cancellation journal audience now includes eligible members who declined. Only pending targets receive cancellation notifications. Production dispatch is still open."],
+["Dec 14", "Signed successor setup failed on 6e0e6e15d before the move. The old device subscription remained unknown. Newer selected audio and codec publication changes still need signed verification. The Gate 6 matrix remains on hold."],
 ["Dec 13", "Local integration through 87a418a6. Five new cutover probes reproduced failures, then passed with the repair. The combined runtime, orchestration and durable command passed 422 checks with four release measurements ignored. See the migration observations in the orchestration ledger."],
 ["Dec 13", "connect-durable v3 merged on the branch after the rules suite passed a 100-run stability check 100 of 100 at 27a8477a (merge commit 54dbb168). QA failures on main recorded under Open issues and assigned through the coordinator."],
 ["Dec 13", "Owner rulings on the 16 YAML rule differences: D1–D14 approved, D7 narrowed to Unknown only; D15 rejected (restore the rejoin grace period) and D16 rejected (tie presence to connections), so the runtime follows the YAML for both. D17 was removed as dead code before it reached the owner."],

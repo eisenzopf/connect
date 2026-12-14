@@ -52,6 +52,10 @@ impl ControlOrigin {
 pub struct ControlBinding {
     pub origin: ControlOrigin,
     request_digest: String,
+    // Only the original owner's acceptance carries this exact server plan.
+    // Journal projections expose the operation reference, never this payload.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reconciliation: Option<Box<connect_protocol::native_streams::Intent>>,
 }
 
 impl ControlBinding {
@@ -63,7 +67,38 @@ impl ControlBinding {
         Ok(Self {
             origin,
             request_digest: hex::encode(digest),
+            reconciliation: None,
         })
+    }
+
+    pub(crate) fn bind_reconciliation(
+        &mut self,
+        intent: &connect_protocol::native_streams::Intent,
+    ) -> Result<()> {
+        self.validate_reconciliation(intent, &intent.operation_id)?;
+        self.reconciliation = Some(Box::new(intent.clone()));
+        Ok(())
+    }
+
+    fn validate_reconciliation(
+        &self,
+        intent: &connect_protocol::native_streams::Intent,
+        operation: &str,
+    ) -> Result<()> {
+        intent.validate()?;
+        let (digest, _) = crate::transitions::digest(
+            &serde_json::to_value(intent).map_err(|_| Error::storage())?,
+        )?;
+        if intent.command != connect_protocol::native_streams::Command::Reconcile
+            || intent.operation_id != operation
+            || intent.connection_id != self.origin.connection_id
+            || intent.by_participant.is_some()
+            || intent.expected_revision.is_none()
+            || digest != self.request_digest
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(())
     }
 
     pub(crate) fn request(&self) -> Result<[u8; 32]> {
@@ -81,11 +116,19 @@ impl ControlBinding {
     ) -> Result<[u8; 32]> {
         self.origin.validate()?;
         id(operation)?;
+        match (command, self.reconciliation.as_deref()) {
+            ("stream.reconcile", Some(intent)) => {
+                self.validate_reconciliation(intent, operation)?
+            }
+            ("stream.reconcile", None) | (_, Some(_)) => return Err(Error::forbidden()),
+            _ => (),
+        }
         let valid = match command {
             "connection.end" | "connection.update" => epochs.is_none(),
-            "stream.subscribe" | "stream.unsubscribe" | "capability.advertise" => {
-                epochs.is_some_and(|epochs| epochs.len() == subjects.len())
-            }
+            "stream.subscribe"
+            | "stream.unsubscribe"
+            | "stream.reconcile"
+            | "capability.advertise" => epochs.is_some_and(|epochs| epochs.len() == subjects.len()),
             _ => false,
         };
         if !valid

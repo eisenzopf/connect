@@ -48,6 +48,7 @@ async fn v8_index_upgrade_rolls_back_as_a_unit_and_never_attributes_an_adapter()
     }
     d.close();
     let raw = Connection::open(&path).unwrap();
+    fixture_before_invitations(&raw);
     raw.execute_batch(
         "DROP INDEX durable_operations_open;
         ALTER TABLE durable_operations DROP COLUMN replacement_transport;

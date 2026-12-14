@@ -67,6 +67,7 @@ fn events(f: &Fixture, key: &str, after: &str) -> Vec<JournalEvent> {
 
 mod collision;
 mod epochs;
+mod first_flow;
 mod history;
 mod issuer;
 mod publication;
