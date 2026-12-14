@@ -45,58 +45,15 @@ impl Durable {
         let result = receipt.lock().unwrap_or_else(|e| e.into_inner()).take();
         result.unwrap_or(Err(Error::Closed))
     }
-}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[tokio::test]
-    async fn lost_wakeup_delivers_only_committed_work_and_preserves_the_meter() {
-        let file = std::env::temp_dir().join(format!(
-            "connect-receipt-{}-{}.sqlite",
-            std::process::id(),
-            crate::check::now_ms()
-        ));
-        let db = Durable::open(
-            &file,
-            crate::Config {
-                installation_id: [1; 16],
-                id_secret: [2; 32],
-                meter: true,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        let failed = db
-            .write_receipt(
-                |tx| {
-                    tx.provision_tenant("rolled-back")?;
-                    Err::<(), _>(Error::Storage)
-                },
-                drop,
-            )
-            .await;
-        assert!(matches!(failed, Err(Error::Storage)));
-        assert!(db
-            .read(|r| r.tenant_by_id("rolled-back"))
-            .await
-            .unwrap()
-            .value
-            .is_none());
-        let done = db
-            .write_receipt(|tx| tx.provision_tenant("committed"), drop)
-            .await
-            .unwrap();
-        assert_eq!(done.group, 1);
-        assert!(done.cost.data_statements() > 0);
-        assert_eq!(
-            db.read(|r| r.tenant_by_id("committed"))
-                .await
-                .unwrap()
-                .value,
-            Some(done.value)
-        );
-        db.close();
-        let _ = std::fs::remove_file(file);
+    /// Lose only the post-commit notification. The normal group worker
+    /// still executes and records the write or rollback.
+    #[cfg(feature = "fault-injection")]
+    pub async fn fault_lose_wakeup<R, F>(&self, body: F) -> Result<Done<R>>
+    where
+        F: for<'t, 'c> FnOnce(&'t mut Tx<'c>) -> Result<R> + Send + 'static,
+        R: Send + 'static,
+    {
+        self.write_receipt(body, drop).await
     }
 }
