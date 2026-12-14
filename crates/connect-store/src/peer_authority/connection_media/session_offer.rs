@@ -24,6 +24,17 @@ pub(super) struct Active {
 }
 
 impl Active {
+    pub(super) fn actor(&self) -> &Actor {
+        &self.actor
+    }
+    pub(super) fn keys(
+        &self,
+    ) -> impl Iterator<Item = &crate::media_authorization::established::Key> {
+        self.credentials.dependencies()
+    }
+    pub(super) fn lifetime(&self) -> (&[AuthorityScope], i64) {
+        (&self.scopes, self.credentials.deadline())
+    }
     pub(super) fn current(&self) -> bool {
         self.credentials.current()
             && self.generation.current()
@@ -40,7 +51,7 @@ impl Active {
             return Err(Error::forbidden());
         }
         let mut view = self.view.clone();
-        view.session_lifetime = SessionLifetime(Some(self.clone()));
+        view.session_lifetime = SessionLifetime(Some(Arc::downgrade(self)));
         if self.phase.load(Ordering::Acquire) == READY {
             view.connection.state = "ready".into();
             view.connection.revision = 1;
@@ -263,6 +274,12 @@ impl Store {
 mod read;
 pub use read::SessionLifetime;
 impl NativeMediaOrigin {
+    pub fn session_offer_live(&self) -> Option<bool> {
+        self.session_active().map(|a| a.current())
+    }
+    pub(super) fn session_lifetime(&self) -> SessionLifetime {
+        SessionLifetime(self.session_active().map(Arc::downgrade))
+    }
     pub(super) fn session_offer_current(&self) -> bool {
         match &self.attempt {
             NativeMediaAdmission::Session(active) => active.current(),

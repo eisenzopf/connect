@@ -82,7 +82,7 @@ async fn issue(
     done.value
 }
 
-async fn exercise(changed: bool) {
+async fn exercise(changed: bool, activate: bool) {
     let f = Fixture::new();
     let writer = open(&f);
     let foreign = Fixture::new();
@@ -131,6 +131,63 @@ async fn exercise(changed: bool) {
     assert_eq!(read.target().connection.state, "preparing");
     let fresh = f.store.try_native_media_read(origin, None).unwrap();
     assert!(fresh.current());
+    assert!(!fresh.session_activation_for(origin));
+    assert!(f
+        .store
+        .try_install_native_established_media(origin, None, |_| Ok(()))
+        .is_err());
+    if activate {
+        drop(fresh);
+        drop(read);
+        drop(proof);
+        let wait = crate::AuthorityWait::new(std::time::Duration::from_secs(1));
+        assert!(f
+            .store
+            .resume_session_offer(&f.keys[0], &lease, &wait)
+            .is_err());
+        let activation = f
+            .store
+            .resume_session_offer(&f.keys[1], &lease, &wait)
+            .unwrap();
+        assert!(activation.session_activation_for(origin));
+        let result = writer
+            .write_retained(move |tx| {
+                tx.settle_effect(effect, durable::Settlement::Confirmed, None)?;
+                tx.finish_kept(
+                    &handle,
+                    durable::Outcome::Succeeded(Some(
+                        br#"{"streams":["audio"],"participant_revision":1,"stream_revision":1}"#,
+                    )),
+                )
+            })
+            .await
+            .unwrap()
+            .value;
+        let mut wrong = result.clone();
+        wrong.operation_id.push(0);
+        assert!(lease.publish_ready(&wrong).is_err());
+        lease.publish_ready(&result).unwrap();
+        assert!(!activation.session_activation_for(origin));
+        assert!(lease.publish_ready(&result).is_err());
+        drop(activation);
+        let route = f
+            .store
+            .try_install_native_established_media(origin, None, |facts| {
+                Ok(facts.target().connection.revision)
+            })
+            .unwrap();
+        let packet = route.packet_epoch();
+        assert!(packet.current());
+        assert_eq!(*route.admit().unwrap(), 1);
+        let current = f.store.try_native_media_read(origin, None).unwrap();
+        assert_eq!(current.target().connection.state, "ready");
+        lease.retire();
+        assert!(!packet.current());
+        assert!(route.is_terminal());
+        assert!(!current.current());
+        assert!(route.admit().is_err());
+        return;
+    }
     lease.retire();
     assert!(!read.current());
     assert!(!fresh.current());
@@ -144,9 +201,14 @@ async fn exercise(changed: bool) {
 
 #[tokio::test]
 async fn only_signed_committed_dispatch_binds_media_and_retirement_fences_reads() {
-    exercise(false).await
+    exercise(false, false).await
 }
 #[tokio::test]
 async fn changed_audience_digest_cannot_dispatch_the_signed_offer() {
-    exercise(true).await
+    exercise(true, false).await
+}
+
+#[tokio::test]
+async fn activation_and_established_packet_epoch_follow_the_exact_session_attempt() {
+    exercise(false, true).await
 }
