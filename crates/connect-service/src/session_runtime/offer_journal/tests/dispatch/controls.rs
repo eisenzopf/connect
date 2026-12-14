@@ -1,0 +1,139 @@
+//! Submit through the Session writer and inspect the very same operation
+//! through the HTTP and signed command authorizers. No physical media here.
+use super::*;
+use durable::OperationAuthority;
+
+fn end(world: &TestStore) -> Admission {
+    let mut request = setup(world);
+    request.operation = "end-1".into();
+    request.source.authority = Some(OperationAuthority::End(
+        request.source.offer().unwrap().clone(),
+    ));
+    request.ready = None;
+    request
+}
+
+fn status(world: &TestStore) -> Value {
+    let mut message = get(world);
+    message["payload"]["operation_id"] = json!("end-1");
+    message
+}
+
+fn decision(world: &TestStore) -> Value {
+    let mut message = cancel(world);
+    message["payload"]["operation_id"] = json!("end-1");
+    message
+}
+
+fn control_scope(action: &str) -> Scope {
+    let mut scope = Scope::collaboration(vec!["*".into()]);
+    // Held operation status no longer requires permission for a new offer.
+    scope.operations = vec![action.to_owned(), "connection.end".into()];
+    scope
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn signed_end_cancel_is_pending_until_its_original_settles() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = TestStore::create(&directory.path().join("end-live.sqlite"));
+    let mut request = end(&world);
+    let service = Service::new(world.store.clone());
+    service.install_canonical_runtime().unwrap();
+    let runtime = service.canonical_runtime.get().unwrap();
+    let key = enroll(&world, &runtime.durable, &mut request).await;
+    let open = reserve(&world, &runtime.durable, request).await;
+    let stop = CancellationToken::new();
+    let active = runtime
+        .replacer
+        .get()
+        .unwrap()
+        .offers()
+        .register(key, &open, stop.clone())
+        .unwrap();
+    open.begin().wait().await.unwrap();
+    let (_, reader) = issue(&world, control_scope("operation.get")).await;
+    let (credential, canceller) = issue(&world, control_scope("operation.cancel")).await;
+    let (_, other) = issue(&world, Scope::collaboration(vec!["*".into()])).await;
+    http(&service, &other, status(&world), false).await;
+    http(&service, &canceller, status(&world), false).await;
+    http(&service, &reader, decision(&world), false).await;
+    let mut foreign = decision(&world);
+    foreign["connid"] = json!("other");
+    http(&service, &canceller, foreign, false).await;
+    assert!(!stop.is_cancelled());
+    let before = world.cursor();
+    let response = signed(&service, &world, credential, &decision(&world)).await;
+    assert_eq!(response["type"], "operation.updated", "{response}");
+    assert_eq!(
+        response["payload"]["result"]["disposition"],
+        "cancel_requested"
+    );
+    assert!(stop.is_cancelled());
+    assert!(active.committing().is_err());
+    let pending = http(&service, &reader, status(&world), true).await;
+    assert_eq!(pending["command_type"], "connection.end");
+    assert_eq!(pending["cancel_requested"], true);
+    assert_ne!(pending["state"], "cancelled");
+    assert!(world.operation_events(&before).is_empty());
+    let row = open
+        .settle(world.store.clone(), OfferOutcome::Cancelled)
+        .unwrap()
+        .wait()
+        .await
+        .unwrap()
+        .value;
+    active.publish(row).unwrap();
+    drop(active);
+    let completed = http(&service, &reader, status(&world), true).await;
+    assert_eq!(completed["state"], "cancelled");
+    assert_eq!(completed["record_id"], pending["record_id"]);
+    let late = http(&service, &canceller, decision(&world), true).await;
+    assert_eq!(late["result"]["disposition"], "already_terminal");
+    let events = world.operation_events(&before);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["data"]["data"]["state"], "cancelled");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recovered_unknown_end_has_no_retry_or_cancellation_worker() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = TestStore::create(&directory.path().join("end-restart.sqlite"));
+    let mut request = end(&world);
+    let db = Arc::new(durable_open::open_for_store(&world.store, true).unwrap());
+    let key = enroll(&world, &db, &mut request).await;
+    let open = reserve(&world, &db, request).await;
+    let id = db.ids().encode(open.op());
+    let active = readiness::register_for(&open, &key.tenant);
+    open.begin().wait().await.unwrap();
+    active.committing().unwrap();
+    drop((active, open));
+    Arc::try_unwrap(db).ok().unwrap().close();
+    let service = Service::new(world.store.clone());
+    service.install_canonical_runtime().unwrap();
+    let runtime = service.canonical_runtime.get().unwrap();
+    let (_, reader) = issue(&world, control_scope("operation.get")).await;
+    let (credential, canceller) = issue(&world, control_scope("operation.cancel")).await;
+    let state = http(&service, &reader, status(&world), true).await;
+    assert_eq!(state["record_id"], id);
+    assert_eq!(state["state"], "unknown");
+    assert_eq!(state["command_type"], "connection.end");
+    assert!(runtime
+        .replacer
+        .get()
+        .unwrap()
+        .offers()
+        .observe(&key)
+        .unwrap()
+        .is_none());
+    let before = world.cursor();
+    let response = signed(&service, &world, credential, &decision(&world)).await;
+    assert_eq!(response["type"], "operation.updated", "{response}");
+    let answer = &response["payload"];
+    assert_eq!(answer["record_id"], id);
+    assert_eq!(answer["result"]["state_at_decision"], "unknown");
+    assert_eq!(answer["result"]["disposition"], "reconciliation_required");
+    let http_answer = http(&service, &canceller, decision(&world), true).await;
+    assert_eq!(http_answer["result"], answer["result"]);
+    assert_eq!(http(&service, &reader, status(&world), true).await, state);
+    assert!(world.operation_events(&before).is_empty());
+}

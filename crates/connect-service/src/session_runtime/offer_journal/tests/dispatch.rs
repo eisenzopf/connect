@@ -1,5 +1,6 @@
 //! The operation ID alone is never enough. Verify the real HTTP and signed
 //! grants, exact receipt identity and lookup cost across worker turnover.
+mod controls;
 use super::*;
 use crate::session_runtime::{
     durable_binding::DurableBinding,
