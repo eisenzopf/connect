@@ -7,23 +7,9 @@ use crate::media_authorization::established::Key;
 use crate::{Actor, RuntimeReplacement, Store};
 use connect_protocol::{Error, Limits, Result};
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc, OnceLock, RwLock,
-};
-
-/// Every grant for the same live Session generation shares one irreversible
-/// fence. A later re-grant cannot revive a previously handed out proof.
-#[derive(Clone)]
-pub(crate) struct Generation(Arc<AtomicBool>);
-impl Generation {
-    pub(crate) fn current(&self) -> bool {
-        self.0.load(Ordering::Acquire)
-    }
-    fn invalidate(&self) {
-        self.0.store(false, Ordering::Release);
-    }
-}
+use std::sync::{Arc, OnceLock, RwLock};
+mod generation;
+pub(crate) use generation::{Generation, Withdrawals};
 
 struct Member {
     identity: String,

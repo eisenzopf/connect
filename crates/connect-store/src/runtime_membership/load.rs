@@ -37,7 +37,7 @@ fn header(row: &Row<'_>) -> rusqlite::Result<Session> {
         source: row.get(4)?,
         original: HashMap::new(),
         identities: HashSet::new(),
-        generation: Generation(Arc::new(AtomicBool::new(true))),
+        generation: Generation::default(),
     })
 }
 

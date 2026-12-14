@@ -22,6 +22,11 @@ impl RuntimeControllerMembership {
     pub fn current(&self) -> bool {
         self.0.current()
     }
+
+    /// Wait for loss of this membership only. No reauthorization on rejoin.
+    pub async fn invalidated(&self) {
+        self.0.invalidated().await;
+    }
 }
 
 impl RuntimeController {

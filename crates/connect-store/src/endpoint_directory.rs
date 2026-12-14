@@ -2,18 +2,16 @@
 //! entries before commit and refresh only those keys under the existing
 //! writer. Runtime lookup never takes the Store connection.
 use crate::media_authorization::{established::Key, Registry};
+use crate::runtime_membership::{Generation, Withdrawals};
 use crate::Store;
 use connect_protocol::{provisioning::EndpointTransport, Error, Result};
 use rusqlite::{Connection, Row};
 use std::collections::{BTreeSet, HashMap};
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc, OnceLock, RwLock, Weak,
-};
+use std::sync::{Arc, OnceLock, RwLock, Weak};
 
 /// Contains private route metadata. Authentication is a separate check.
 pub struct VerifiedEndpoint {
-    withdrawn: AtomicBool,
+    generation: Generation,
     pub id: String,
     pub tenant: String,
     pub identity: String,
@@ -31,7 +29,13 @@ impl VerifiedEndpoint {
     /// A negative fence for a previously admitted physical stream. Never
     /// grants permission. Does not acquire the provisioning registry lock.
     pub fn withdrawn(&self) -> bool {
-        self.withdrawn.load(Ordering::Acquire)
+        !self.generation.current()
+    }
+
+    /// Wake a route waiting on this exact endpoint, even after a later
+    /// grant installs another endpoint with identical public facts.
+    pub async fn invalidated(&self) {
+        self.generation.invalidated().await;
     }
 
     fn dependencies(&self) -> [Key; 3] {
@@ -118,10 +122,11 @@ impl Index {
             }
         }
         if !affected.is_empty() {
+            let mut retired = Withdrawals::default();
             let mut entries = entries.write().map_err(|_| Error::storage())?;
             for id in affected {
                 if let Some(previous) = entries.by_id.get(&id) {
-                    previous.withdrawn.store(true, Ordering::Release);
+                    retired.invalidate(&previous.generation);
                 }
                 let ticket = Arc::new(());
                 entries.suspended.insert(id.clone(), ticket.clone());
@@ -180,7 +185,7 @@ fn decode(row: &Row<'_>) -> rusqlite::Result<Result<VerifiedEndpoint>> {
         return Ok(Err(Error::storage()));
     };
     Ok(Ok(VerifiedEndpoint {
-        withdrawn: AtomicBool::new(false),
+        generation: Generation::default(),
         id: row.get(0)?,
         tenant: row.get(1)?,
         identity: row.get(2)?,
