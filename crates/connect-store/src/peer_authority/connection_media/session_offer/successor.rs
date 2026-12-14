@@ -119,6 +119,9 @@ impl SignedRole {
 }
 
 impl Successor {
+    pub(super) fn predecessor(&self) -> &str {
+        &self.original.old
+    }
     pub(in crate::peer_authority::connection_media) fn current(&self) -> bool {
         self.active.current()
     }
