@@ -34,6 +34,22 @@ impl Binding {
 }
 
 impl Leg {
+    /// The physical allocation is immutable before a dial can be submitted.
+    /// A callback for a reused name, Call-ID or generation is not sufficient.
+    fn target_matches(&self, live: &ReplaceLive) -> bool {
+        let Some(target) = &live.telephone_replacement else {
+            return false;
+        };
+        self.call_id.as_ref() == Some(&target.call_id)
+            && self
+                .binding
+                .as_ref()
+                .is_some_and(|b| b.context == target.source.context)
+            && self.cut.target.as_ref().is_some_and(|(id, generation)| {
+                target.candidate.as_ref() == Some(id) && target.generation == Some(*generation)
+            })
+    }
+
     pub fn status(&self, stage: Stage) -> Option<Status> {
         self.steps.get(&stage).copied()
     }
@@ -102,7 +118,7 @@ impl Leg {
                 route: ReplaceLive::need(&live.route, "route")?.clone(),
             });
         }
-        if stage == Stage::Commit {
+        if stage == Stage::Submission {
             let target = ReplaceLive::need(&live.telephone_replacement, "telephone_replacement")?;
             let candidate =
                 ReplaceLive::need(&target.candidate, "telephone_replacement.candidate")?;
@@ -116,6 +132,10 @@ impl Leg {
                 return Err(Refusal::Forbidden);
             }
             self.cut.target = Some((candidate.clone(), generation));
+        } else if stage != Stage::Allocation && !self.target_matches(live) {
+            return Err(Refusal::Forbidden);
+        }
+        if stage == Stage::Commit {
             // Wait for bind_cut to supply the exact issued attempt before
             // releasing the durable request.
             self.cut.gate = Some(gate.clone());

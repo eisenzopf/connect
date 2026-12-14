@@ -8,6 +8,7 @@ impl Leg {
         if self.status(Stage::Commit) != Some(Status::Begun)
             || attempt.original.as_str() != live.original
             || !self.binding.as_ref().is_some_and(|b| b.matches(live))
+            || !self.target_matches(live)
             || self.cut.gate.as_ref().is_none_or(|gate| {
                 gate.expected_revision != live.revision || !live.current(&gate.lease)
             })
@@ -92,6 +93,7 @@ impl Leg {
                         .call_id
                         .as_ref()
                         .is_some_and(|id| *id != replacement.call_id)
+                    || (self.cut.target.is_some() && !self.target_matches(live))
                     || replacement.candidate.as_deref() != Some(connection.as_str())
                 {
                     return Ok(None);
