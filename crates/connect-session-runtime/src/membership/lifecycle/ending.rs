@@ -50,6 +50,38 @@ pub enum EndFrom {
 /// admitted command before asking the physical owner to release its routes.
 pub struct EndTurn(());
 
+/// The operation owns this exact fenced incarnation until COMMIT. Losing
+/// the waiter, a timeout or an uncertain join never re-opens admission.
+#[must_use]
+pub struct TerminalFence(Arc<()>);
+
+impl EndTurn {
+    pub fn fence(&self, session: &mut Session) -> Result<(TerminalFence, Vec<Effect>), Refusal> {
+        if session.membership_claimed {
+            return Err(Refusal::WrongState);
+        }
+        let effects = session.end();
+        if effects.is_empty() {
+            return Err(Refusal::Ended);
+        }
+        let token = Arc::new(());
+        session.terminal_commit = Some(token.clone());
+        Ok((TerminalFence(token), effects))
+    }
+}
+
+impl TerminalFence {
+    pub fn committed(self, session: &mut Session) -> Result<(), Refusal> {
+        if !session.awaiting_terminal_commit()
+            || !session.terminal_commit.as_ref().is_some_and(|t| Arc::ptr_eq(t, &self.0))
+        {
+            return Err(Refusal::Unavailable);
+        }
+        session.terminal_commit = None;
+        Ok(())
+    }
+}
+
 impl crate::RuntimeModel {
     pub fn session_end(
         self,

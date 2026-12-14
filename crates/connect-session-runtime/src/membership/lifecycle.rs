@@ -7,7 +7,7 @@ mod cancellation;
 mod changes;
 mod ending;
 use ending::Joining;
-pub use ending::{EndDispatch, EndFrom, EndJoin, EndTurn};
+pub use ending::{EndDispatch, EndFrom, EndJoin, EndTurn, TerminalFence};
 mod invitations;
 mod media;
 mod reconnect;

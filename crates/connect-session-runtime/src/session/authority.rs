@@ -190,9 +190,17 @@ impl Session {
         ]
     }
 
-    /// A terminal Session retains its fenced slot only until the exact
-    /// outstanding physical attempts receive a definite answer.
+    /// An explicit end also holds the directory slot through the terminal
+    /// journal commit. Late admissions cannot open a successor in this gap.
     pub fn can_release(&self) -> bool {
+        self.terminal_commit.is_none() && self.physically_released()
+    }
+
+    pub fn awaiting_terminal_commit(&self) -> bool {
+        self.terminal_commit.is_some() && self.physically_released()
+    }
+
+    fn physically_released(&self) -> bool {
         self.ended
             && self.publishing.is_empty()
             // A ready or negotiating device still owns its release ticket.
