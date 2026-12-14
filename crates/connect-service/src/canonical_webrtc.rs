@@ -26,6 +26,7 @@ mod admission;
 mod gates;
 mod ice;
 mod offer;
+pub(crate) mod pending;
 pub(crate) use ice::ack_details as ice_ack_details;
 mod reserved_replacement;
 mod retirement;
@@ -216,7 +217,7 @@ impl ReplacementSource for InitialResourceSource {
                 Err(Error::forbidden())
             };
         }
-        if Instant::now() >= self.deadline {
+        if !pending::current(&self.origin, self.deadline) {
             return Err(Error::forbidden());
         }
         Ok(())
@@ -270,12 +271,15 @@ impl Runtime {
         }
         // The dispatcher cancels this child when the original handler returns.
         // Release our Arc and every host read before observing actual resources.
-        if let Some(attempt) = owned.attempt.clone() {
+        if let (Some(attempt), Some(source)) =
+            (owned.attempt.clone(), owned.resource_source.clone())
+        {
             if succeeded {
                 let deadline = owned.deadline.unwrap_or_else(Instant::now);
                 let finished = tokio::select! { biased;
                     _=self.stop.cancelled()=>false,
                     _=operation_stop.cancelled()=>false,
+                    _=pending::withdrawn(&source.origin)=>false,
                     _=physical.lifetime.cancelled()=>false,
                     _=tokio::time::sleep_until(deadline)=>false,
                     _=handler_finished.cancelled()=>true,
@@ -543,6 +547,7 @@ impl Runtime {
             biased;
             _=self.stop.cancelled()=>return Err(Error::forbidden()),
             _=operation_stop.cancelled()=>return Err(Error::forbidden()),
+            _=pending::withdrawn(&origin)=>return Err(Error::forbidden()),
             _=physical.lifetime.cancelled()=>return Err(Error::forbidden()),
             _=tokio::time::sleep_until(deadline)=>return Err(Error::new("timeout","WebRTC answer deadline")),
             answer=attempt.answer(deadline)=>answer?,
@@ -555,6 +560,15 @@ impl Runtime {
         )?;
         let envelope = crate::canonical::reply(a.envelope(), "connection.answer", payload)
             .map_err(|_| Error::forbidden())?;
+        // Validation and SDP gathering may race withdrawal.
+        owned
+            .resource_source
+            .as_ref()
+            .ok_or_else(Error::forbidden)?
+            .current()?;
+        if operation_stop.is_cancelled() {
+            return Err(Error::forbidden());
+        }
         a.answer_offer(envelope, deadline)
             .await
             .map_err(|_| Error::forbidden())?;
