@@ -201,7 +201,12 @@ impl Store {
                 &intent,
             )?;
             insert(&tx, &receipt.credential_id, &request, &credential, now)?;
-            tx.execute("INSERT INTO operations(record_id,tenant_id,owner_id,operation_id,digest,command_type,intent_json,state,result_json,created_at,updated_at,expires_at) VALUES(?1,?2,?3,?4,?5,'credential.issue',?6,'completed',?7,?8,?8,?9)",params![format!("opr_{}",uuid::Uuid::new_v4()),tenant,actor.identity_id,request.operation_id,digest,intent,serde_json::to_string(&receipt).map_err(|_|Error::storage())?,now,request.expires_at]).map_err(|_|Error::storage())?;
+            crate::operations::namespace::insert!(
+                tx,
+                "digest,command_type,intent_json,state,result_json,created_at,updated_at,expires_at",
+                "?5,'credential.issue',?6,'completed',?7,?8,?8,?9",
+                params![format!("opr_{}",uuid::Uuid::new_v4()),tenant,actor.identity_id,request.operation_id,digest,intent,serde_json::to_string(&receipt).map_err(|_|Error::storage())?,now,request.expires_at],
+            )?;
             receipt
         };
         let child = actor_from_connection_at(&tx, &receipt.credential_id, now)?;

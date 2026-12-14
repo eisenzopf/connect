@@ -375,7 +375,12 @@ impl Store {
             } else {
                 None
             };
-        tx.execute("INSERT INTO operations(record_id,tenant_id,owner_id,operation_id,digest,command_type,conversation_id,session_id,connection_id,expected_revision,intent_json,state,created_at,updated_at,expires_at,ledger_version) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,'accepted',?12,?12,?13,1)",params![record,tenant,actor.identity_id,request.operation_id,hash,request.intent.required_scope(),request.conversation_id,request.session_id,request.connection_id,request.expected_revision,intent,crate::now(),request.expires_at]).map_err(|_|Error::storage())?;
+        crate::operations::namespace::insert!(
+            tx,
+            "digest,command_type,conversation_id,session_id,connection_id,expected_revision,intent_json,state,created_at,updated_at,expires_at,ledger_version",
+            "?5,?6,?7,?8,?9,?10,?11,'accepted',?12,?12,?13,1",
+            params![record,tenant,actor.identity_id,request.operation_id,hash,request.intent.required_scope(),request.conversation_id,request.session_id,request.connection_id,request.expected_revision,intent,crate::now(),request.expires_at],
+        )?;
         authority::freeze(&tx, &record, &sources)?;
         if let Some(incarnation) = &sources.session_incarnation {
             Self::journal_session_owner_admission(&tx, &record, &actor.identity_id, incarnation)?;

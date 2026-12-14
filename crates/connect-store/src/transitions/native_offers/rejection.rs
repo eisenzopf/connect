@@ -69,7 +69,12 @@ impl Store {
         if expires <= crate::now() {
             return Err(Error::forbidden());
         }
-        c.execute_cached("INSERT INTO operations(record_id,tenant_id,owner_id,operation_id,digest,command_type,conversation_id,session_id,expected_revision,intent_json,state,problem_json,created_at,updated_at,expires_at) VALUES(?1,?2,?3,?4,?5,'connection.offer',?6,?7,?8,?9,'failed',?10,?11,?11,?12)", params![record,private.tenant,actor.identity_id,wire.operation_id,hash,wire.conversation_id,private.record.session_id,wire.expected_revision,json,serde_json::to_string(problem).map_err(|_|Error::storage())?,crate::now(),expires]).map_err(|_|Error::storage())?;
+        crate::operations::namespace::insert!(
+            c,
+            "digest,command_type,conversation_id,session_id,expected_revision,intent_json,state,problem_json,created_at,updated_at,expires_at",
+            "?5,'connection.offer',?6,?7,?8,?9,'failed',?10,?11,?11,?12",
+            params![record,private.tenant,actor.identity_id,wire.operation_id,hash,wire.conversation_id,private.record.session_id,wire.expected_revision,json,serde_json::to_string(problem).map_err(|_|Error::storage())?,crate::now(),expires],
+        )?;
         c.execute_cached(
             "INSERT INTO native_offer_rejections VALUES(?1,?2,?3,?4,?5,?6)",
             params![

@@ -372,7 +372,25 @@ fn journal(
     result: Option<String>,
     expires: i64,
 ) -> Result<()> {
-    c.execute("INSERT INTO operations(record_id,tenant_id,owner_id,operation_id,digest,command_type,intent_json,state,result_json,created_at,updated_at,expires_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10,?11)",params![format!("opr_{}",uuid::Uuid::new_v4()),tenant,actor.identity_id,id,digest(intent),kind,intent,state,result,crate::now(),expires]).map_err(|_|conflict())?;
+    crate::operations::namespace::insert!(
+        c,
+        "digest,command_type,intent_json,state,result_json,created_at,updated_at,expires_at",
+        "?5,?6,?7,?8,?9,?10,?10,?11",
+        params![
+            format!("opr_{}", uuid::Uuid::new_v4()),
+            tenant,
+            actor.identity_id,
+            id,
+            digest(intent),
+            kind,
+            intent,
+            state,
+            result,
+            crate::now(),
+            expires
+        ],
+        |_| conflict(),
+    )?;
     Ok(())
 }
 pub(crate) fn credential_binding(

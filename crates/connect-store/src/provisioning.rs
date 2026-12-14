@@ -235,7 +235,23 @@ impl Store {
             ));
         }
         let outcome = apply(&tx, &actor, &tenant, &command, self)?;
-        tx.execute("INSERT INTO operations(record_id,tenant_id,owner_id,operation_id,digest,command_type,intent_json,state,result_json,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,'completed',?8,?9,?9)",params![format!("opr_{}",uuid::Uuid::new_v4()),tenant,actor.identity_id,command.operation_id(),digest,command.command_type(),intent,serde_json::to_string(&outcome).map_err(|_|Error::storage())?,now()]).map_err(storage)?;
+        crate::operations::namespace::insert!(
+            tx,
+            "digest,command_type,intent_json,state,result_json,created_at,updated_at",
+            "?5,?6,?7,'completed',?8,?9,?9",
+            params![
+                format!("opr_{}", uuid::Uuid::new_v4()),
+                tenant,
+                actor.identity_id,
+                command.operation_id(),
+                digest,
+                command.command_type(),
+                intent,
+                serde_json::to_string(&outcome).map_err(|_| Error::storage())?,
+                now()
+            ],
+            storage,
+        )?;
         // The transaction may intentionally revoke its own administrator.
         // External policy edits are fenced; recheck the unfenced clock only.
         if actor.expires_at <= now() {

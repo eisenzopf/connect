@@ -253,7 +253,12 @@ impl Store {
         workers::invalidate(&tx, record)?;
         let decision_record = format!("opr_{}", uuid::Uuid::new_v4());
         let result = serde_json::json!({"target_record_id":record,"state_at_decision":next,"disposition":"verified_cleanup","evidence_id":observation});
-        tx.execute("INSERT INTO operations(record_id,tenant_id,owner_id,operation_id,digest,command_type,conversation_id,session_id,intent_json,state,result_json,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,'operation.cleanup',?6,?7,?8,'completed',?9,?10,?10)",params![decision_record,row.tenant,actor.identity_id,decision,hash,row.record.conversation_id,row.record.session_id,intent,result.to_string(),crate::now()]).map_err(|_|Error::storage())?;
+        crate::operations::namespace::insert!(
+            tx,
+            "digest,command_type,conversation_id,session_id,intent_json,state,result_json,created_at,updated_at",
+            "?5,'operation.cleanup',?6,?7,?8,'completed',?9,?10,?10",
+            params![decision_record,row.tenant,actor.identity_id,decision,hash,row.record.conversation_id,row.record.session_id,intent,result.to_string(),crate::now()],
+        )?;
         tx.execute(
             "INSERT INTO operation_decisions VALUES(?1,?2,'cleanup')",
             params![decision_record, record],

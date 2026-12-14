@@ -3,6 +3,7 @@ use super::*;
 mod authority_rows;
 mod authority_tests;
 mod consultation;
+mod operation_namespace;
 mod peer_operations;
 use crate::{Scope, Store};
 use connect_protocol::{Limits, Operation, Outcome};
