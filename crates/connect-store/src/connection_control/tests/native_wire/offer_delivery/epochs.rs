@@ -53,6 +53,35 @@ fn readmit(f: &Fixture, index: usize) {
     assert_eq!(after.membership_epoch, before.membership_epoch + 1);
 }
 
+#[test]
+fn initial_signed_offer_requires_the_original_actor_epoch_with_or_without_a_participant() {
+    let f = Fixture::new();
+    let _writer = issuer::writer(&f);
+    f.store.load_runtime_memberships().unwrap();
+    let mut request = f.native_request_for(1, 600, "epoch");
+    let mut intent = f.request(1, "epoch").intent;
+    let mut admit = |participant: Option<String>| {
+        intent.by_participant = participant;
+        request.command = crate::PeerCommand::NativeConnectionOffer(intent.clone());
+        f.store.admit_session_offer_peer(
+            &request,
+            &crate::AuthorityWait::new(std::time::Duration::from_secs(1)),
+        )
+    };
+    assert_eq!(
+        admit(Some(f.pids[0].clone())).err().unwrap().code,
+        "forbidden"
+    );
+    for by in [None, Some(f.pids[1].clone())] {
+        let proof = admit(by).unwrap();
+        assert_eq!(proof.native_member(), Some((f.pids[1].as_str(), 1)));
+    }
+    readmit(&f, 1);
+    for by in [None, Some(f.pids[1].clone())] {
+        assert_eq!(admit(by).err().unwrap().code, "forbidden");
+    }
+}
+
 #[tokio::test]
 async fn another_participants_role_change_before_activation_fences_the_original_offer() {
     use connect_protocol::{

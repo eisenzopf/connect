@@ -49,6 +49,7 @@ pub(crate) fn closeout_entry(
         durable::Command::ConnectionOffer
             | durable::Command::ConnectionEnd
             | durable::Command::ConnectionUpdate
+            | durable::Command::CapabilityAdvertise
             | durable::Command::StreamSubscribe
             | durable::Command::StreamUnsubscribe
     ) {

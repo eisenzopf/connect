@@ -26,6 +26,7 @@ impl Lookup for DurableBinding {
             durable::Command::ConnectionOffer
             | durable::Command::ConnectionEnd
             | durable::Command::ConnectionUpdate
+            | durable::Command::CapabilityAdvertise
             | durable::Command::StreamSubscribe
             | durable::Command::StreamUnsubscribe => {
                 RuntimeObservation::Offer(self.offers.after_read(key, id, row)?)

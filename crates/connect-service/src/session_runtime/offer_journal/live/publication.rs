@@ -61,6 +61,7 @@ impl Registered {
             && matches!(
                 expected.command,
                 durable::Command::ConnectionUpdate
+                    | durable::Command::CapabilityAdvertise
                     | durable::Command::StreamSubscribe
                     | durable::Command::StreamUnsubscribe
             )
