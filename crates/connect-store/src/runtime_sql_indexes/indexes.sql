@@ -20,3 +20,6 @@ CREATE INDEX IF NOT EXISTS unreserved_session_handoffs
 CREATE INDEX IF NOT EXISTS pending_transition_recovery
     ON operations(created_at, record_id)
     WHERE ledger_version=1 AND state NOT IN ('completed','cancelled','failed','unknown');
+CREATE INDEX IF NOT EXISTS pending_record_finalization
+    ON session_record_intents(session_id, uuid)
+    WHERE state='pending';
