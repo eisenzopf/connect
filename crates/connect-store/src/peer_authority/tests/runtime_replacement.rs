@@ -6,7 +6,7 @@ fn wait() -> AuthorityWait {
     AuthorityWait::new(Duration::from_secs(1))
 }
 
-fn setup() -> (Fixture, RuntimeReplacement) {
+fn unloaded() -> (Fixture, RuntimeReplacement) {
     let mut scope = Scope::collaboration(vec!["*".into()]);
     scope
         .operations
@@ -35,6 +35,11 @@ fn setup() -> (Fixture, RuntimeReplacement) {
         retained_owner: peer,
         target: None,
     };
+    (f, original)
+}
+
+fn setup() -> (Fixture, RuntimeReplacement) {
+    let (f, original) = unloaded();
     f.store.load_runtime_memberships().unwrap();
     (f, original)
 }

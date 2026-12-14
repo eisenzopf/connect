@@ -30,7 +30,7 @@ pub(super) fn capacity() -> Error {
 
 fn header(row: &Row<'_>) -> rusqlite::Result<Session> {
     Ok(Session {
-        id: row.get(0)?,
+        id: row.get::<_, String>(0)?.into(),
         conversation: row.get(1)?,
         tenant: row.get(2)?,
         initiator: row.get(3)?,
@@ -80,7 +80,7 @@ pub(super) fn all(c: &Connection, limits: &Limits) -> Result<Directory> {
             .map_err(storage)?
             .as_str()
             .map_err(|_| Error::storage())?;
-        if current.as_ref().is_none_or(|s| s.id != id) {
+        if current.as_ref().is_none_or(|s| s.id.as_ref() != id) {
             if let Some(session) = current.take() {
                 result.install(session, limits)?;
             }

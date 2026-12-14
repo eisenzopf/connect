@@ -163,3 +163,68 @@ fn terminal_history_is_authorized_independently_of_current_devices() {
     });
     assert!(!allowed(&f, &original));
 }
+
+#[test]
+fn startup_over_capacity_publishes_nothing_and_a_later_valid_load_recovers() {
+    let (mut f, original) = unloaded();
+    let _other = super::super::session_decisions::invitation(&f, "other");
+    assert!(
+        !allowed(&f, &original),
+        "unloaded graph must not consult cold history"
+    );
+    let limits = f.store.limits().clone();
+    Arc::get_mut(&mut f.store).unwrap().limits.sessions = 1;
+    assert_eq!(
+        f.store.load_runtime_memberships().unwrap_err().code,
+        "capacity-exceeded"
+    );
+    assert!(!allowed(&f, &original), "no partially published Session");
+    Arc::get_mut(&mut f.store).unwrap().limits = Limits {
+        participants: 1,
+        ..limits.clone()
+    };
+    assert_eq!(
+        f.store.load_runtime_memberships().unwrap_err().code,
+        "capacity-exceeded"
+    );
+    Arc::get_mut(&mut f.store).unwrap().limits = limits;
+    f.store.load_runtime_memberships().unwrap();
+    let first = generation(&f, &original);
+    f.store.load_runtime_memberships().unwrap();
+    assert!(
+        first.current() && allowed(&f, &original),
+        "idempotent activation"
+    );
+}
+
+#[test]
+fn joined_handle_updates_are_seen_by_the_runtime_without_a_second_installation() {
+    let (f, original) = setup();
+    let owner = f.store.require_runtime_owner().unwrap();
+    let joined =
+        Store::open_with_ownership(f.store.path(), f.store.limits().clone(), &owner).unwrap();
+    let current = generation(&f, &original);
+    let writer = joined
+        .stable_authority(&wait(), || {
+            let c = joined.connection()?;
+            crate::authority_admission::conversation_scopes(
+                &c,
+                &original.conversation,
+                AuthorityMode::Write,
+            )
+        })
+        .unwrap();
+    let c = joined.connection_with_authority(&writer).unwrap();
+    assert_eq!(
+        c.execute(
+            "UPDATE participants SET active=0 WHERE participant_id=?1",
+            [&original.participant]
+        )
+        .unwrap(),
+        1
+    );
+    assert!(!current.current());
+    drop(c);
+    drop(writer);
+    assert!(!allowed(&f, &original));
+}

@@ -588,12 +588,9 @@ impl Unit {
         // Reconcile exact facts while the original writer and sole SQL Unit
         // still own custody. No callback runs on a packet executor.
         if let Some(owner) = owner.as_ref().filter(|_| !memberships.is_empty()) {
-            owner.memberships.settle(
-                connection,
-                memberships,
-                store.limits(),
-                clean && owner.current(),
-            );
+            owner
+                .memberships
+                .settle(connection, memberships, clean && owner.current());
         }
         if !endpoints.is_empty() {
             store
