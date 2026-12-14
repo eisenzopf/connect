@@ -25,6 +25,7 @@ fn startup_accepts_only_the_compiler_input() {
     changed.push(b' ');
     for bytes in [
         include_bytes!("../../../orchestration/history/v2.yaml").as_slice(),
+        include_bytes!("../../../orchestration/history/v3-initial.yaml").as_slice(),
         changed.as_slice(),
         &CHART[1..],
         &[],
@@ -212,4 +213,81 @@ fn a_previous_attempt_cannot_displace_a_retry_at_the_same_route_generation() {
     s.complete_cut(&second, CutOutcome::Published, 6).unwrap();
     assert_eq!(s.work().publications, 1);
     assert_eq!(s.issued_cut(&id), None);
+}
+
+#[test]
+fn every_stopped_preparation_releases_and_settles_exactly_once() {
+    use connect_session_runtime::{TimerKind, Withdrawal};
+    for (rule, terminal) in [
+        (
+            "ORCH-REPLACE/move.cancel-preparing",
+            ReceiptState::Cancelled,
+        ),
+        ("ORCH-REPLACE/preparation-expired", ReceiptState::Expired),
+        ("ORCH-REPLACE/preparation-withdrawn", ReceiptState::Revoked),
+        (
+            "ORCH-REPLACE/preparation-refused",
+            ReceiptState::Refused("preparation"),
+        ),
+    ] {
+        let (mut s, request) = fixture();
+        let id = request.original.clone();
+        let candidate = request.variant.successor().clone();
+        s.admit(request).unwrap();
+        assert!(matches!(
+            s.reserved(&id).as_slice(),
+            [Effect::Prepare { .. }]
+        ));
+        let effects = match terminal {
+            ReceiptState::Cancelled => s.cancel(&id).unwrap(),
+            ReceiptState::Expired => s.expire(&id, TimerKind::Preparation, 100),
+            ReceiptState::Revoked => {
+                s.withdraw(&ParticipantId::new("alice").unwrap(), Withdrawal::All, 10)
+            }
+            _ => s.prepare_refused(&id),
+        };
+        assert_eq!(s.move_transition(&id), Some(rule));
+        let move_effects: Vec<_> = effects
+            .into_iter()
+            .filter(|effect| {
+                matches!(
+                    effect,
+                    Effect::Discard { .. }
+                        | Effect::ReleaseReservation { .. }
+                        | Effect::Settle { .. }
+                )
+            })
+            .collect();
+        assert_eq!(
+            move_effects,
+            [
+                Effect::Discard {
+                    original: id.clone(),
+                    candidate
+                },
+                Effect::ReleaseReservation {
+                    original: id.clone()
+                },
+                Effect::Settle {
+                    original: id.clone(),
+                    state: terminal.clone()
+                },
+            ],
+            "{rule}"
+        );
+        assert!(s.prepare_refused(&id).is_empty());
+        assert!(s.expire(&id, TimerKind::Preparation, 101).is_empty());
+        assert_eq!(s.receipt(&id).unwrap().state, terminal);
+    }
+
+    let (mut s, request) = fixture();
+    let id = request.original.clone();
+    s.admit(request).unwrap();
+    assert!(s.reserve_refused(&id).is_empty());
+    assert_eq!(s.move_transition(&id), Some("ORCH-REPLACE/abort-reserve"));
+    assert_eq!(
+        s.receipt(&id).unwrap().state,
+        ReceiptState::Refused("reservation")
+    );
+    assert!(s.reserved(&id).is_empty());
 }

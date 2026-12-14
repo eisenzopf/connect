@@ -14,6 +14,9 @@ struct Release {
     version: u32,
     sha256: String,
     readable_predecessors: Vec<u32>,
+    /// The frozen initial V3 writer. Recovery only, never a build identity.
+    #[serde(default)]
+    readable_original_sha256: Option<String>,
 }
 
 impl Catalog {
@@ -56,6 +59,18 @@ impl Catalog {
                 }
                 if model.version == version {
                     supported.push((release.version, release.sha256.as_str()));
+                }
+            }
+            if let Some(original) = &model.readable_original_sha256 {
+                if model.version != 3
+                    || original
+                        != "72bd0ef495451e6244c0efb14ec160dbd624d83c7d2d7fd581eaa7ecdc3be44e"
+                    || !digests.insert(original)
+                {
+                    return Err("unreviewed same-version native handoff predecessor".into());
+                }
+                if model.version == version {
+                    supported.push((model.version, original.as_str()));
                 }
             }
         }

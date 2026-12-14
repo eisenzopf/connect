@@ -1,4 +1,4 @@
-%% Model SHA-256 72bd0ef495451e6244c0efb14ec160dbd624d83c7d2d7fd581eaa7ecdc3be44e
+%% Model SHA-256 d1acc79b476c51636960a5486930052dab0bb3d75d9f0e372a101a66db3b3aa1
 %% Region projections. The transition table lists all guards and atomic writes.
 flowchart TD
   subgraph r0["Artifact.content"]
@@ -120,6 +120,9 @@ flowchart TD
     r3s4 -->|"ORCH-CONSULT/handoff-revoked-at-cut"| r3s6
     r3s3 -->|"ORCH-CONSULT/handoff-revoked-at-cut-remote-live"| r3s6
     r3s4 -->|"ORCH-CONSULT/handoff-revoked-at-cut-remote-live"| r3s6
+    r3s2 -->|"ORCH-REPLACE/preparation-refused"| r3s0
+    r3s2 -->|"ORCH-REPLACE/preparation-withdrawn"| r3s0
+    r3s2 -->|"ORCH-REPLACE/preparation-expired"| r3s0
   end
   subgraph r4["Connection.transport"]
     start4((Start))
@@ -293,6 +296,9 @@ flowchart TD
     r9s0 -->|"ORCH-HANDOFF/begin-linked-ephemeral"| r9s1
     r9s1 -->|"ORCH-CONSULT/handoff-revoked-at-cut"| r9s0
     r9s1 -->|"ORCH-CONSULT/handoff-revoked-at-cut-remote-live"| r9s0
+    r9s1 -->|"ORCH-REPLACE/preparation-refused"| r9s0
+    r9s1 -->|"ORCH-REPLACE/preparation-withdrawn"| r9s0
+    r9s1 -->|"ORCH-REPLACE/preparation-expired"| r9s0
   end
   subgraph r10["Participant.appearance"]
     start10((Start))

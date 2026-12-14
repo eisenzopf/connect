@@ -107,7 +107,7 @@ impl Session {
             TimerKind::Preparation if m.flow.awaiting_reservation() => {
                 self.abandon(original, Event::MoveReservationExpired)
             }
-            TimerKind::Preparation => self.abandon(original, Event::MovePrepareDeadline),
+            TimerKind::Preparation => self.abandon(original, Event::MovePreparationExpired),
             TimerKind::Drain => self.retire(original, RetireReason::Deadline),
         }
     }
@@ -133,7 +133,7 @@ impl Session {
         let event = if self.moves[original].flow.awaiting_reservation() {
             Event::MoveReservationWithdrawn
         } else {
-            Event::MoveTargetWithdrawn
+            Event::MovePreparationWithdrawn
         };
         self.abandon(original, event)
     }
@@ -149,10 +149,10 @@ impl Session {
             current_authority: self.busy.get(m.request.variant.incumbent()) == Some(original),
             current_binding: self.busy.get(m.request.variant.successor()) == Some(original),
             no_submission: m.flow.awaiting_reservation() && m.plan.is_none(),
-            not_applied: event == Event::MovePrepareRefused,
+            not_applied: event == Event::MovePreparationRefused,
             prepare_timer_matches: matches!(
                 event,
-                Event::MovePrepareDeadline | Event::MoveReservationExpired
+                Event::MovePreparationExpired | Event::MoveReservationExpired
             ),
             prepare_expired: self.now >= m.request.deadline,
             ..GuardValues::default()
@@ -210,14 +210,6 @@ impl Session {
                     effects.push(Effect::ReleaseReservation {
                         original: original.clone(),
                     });
-                    // Releasing an already accepted original also settles
-                    // its result. Never finish a refused reservation.
-                    if !step.effects.contains(&Command::JournalSettleOriginal) {
-                        effects.push(Effect::Settle {
-                            original: original.clone(),
-                            state: state.clone(),
-                        });
-                    }
                 }
                 Command::JournalSettleOriginal => effects.push(Effect::Settle {
                     original: original.clone(),

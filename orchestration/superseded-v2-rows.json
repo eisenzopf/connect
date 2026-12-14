@@ -81,6 +81,27 @@
         "ORCH-CONNECTION-PREPARE/offer-reserve",
         "ORCH-CONNECTION-PREPARE/offer-reserved"
       ]
+    },
+    {
+      "id": "ORCH-REPLACE/release-reservation",
+      "rule": "D11",
+      "replaced_by": [
+        "ORCH-REPLACE/preparation-refused"
+      ]
+    },
+    {
+      "id": "ORCH-REPLACE/withdraw-pre-cut",
+      "rule": "D3",
+      "replaced_by": [
+        "ORCH-REPLACE/preparation-withdrawn"
+      ]
+    },
+    {
+      "id": "ORCH-REPLACE/cancel-expired-preparation",
+      "rule": "D2",
+      "replaced_by": [
+        "ORCH-REPLACE/preparation-expired"
+      ]
     }
   ]
 }

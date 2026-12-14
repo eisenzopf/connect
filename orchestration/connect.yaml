@@ -1797,6 +1797,32 @@
         "custody": "token",
         "definitelyNotApplied": "bool"
       }
+    },
+    "move.preparation-refused": {
+      "origin": "normalized-control-input",
+      "source": "move.preparation-refused",
+      "fields": {
+        "custody": "token",
+        "definitelyNotApplied": "bool"
+      }
+    },
+    "move.preparation-withdrawn": {
+      "origin": "normalized",
+      "source": "move.preparation-withdrawn",
+      "fields": {
+        "custody": "token",
+        "binding": "token"
+      }
+    },
+    "move.preparation-expired": {
+      "origin": "normalized",
+      "source": "move.preparation-expired",
+      "fields": {
+        "custody": "token",
+        "binding": "token",
+        "timer": "token",
+        "now": "u64"
+      }
     }
   },
   "guards": {
@@ -8942,6 +8968,108 @@
         "contracts/connect-operations.md"
       ],
       "proof": "COS-T08"
+    },
+    {
+      "id": "ORCH-REPLACE/preparation-refused",
+      "family": "ORCH-REPLACE",
+      "on": "move.preparation-refused",
+      "from": {
+        "Connection.selection": [
+          "preparing"
+        ],
+        "Operation.notice": [
+          "reserved"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "notApplied"
+      ],
+      "assign": {
+        "Connection.selection": "incumbent",
+        "Operation.notice": "absent"
+      },
+      "emit": [
+        "adapter.discardCandidate",
+        "executor.releaseOriginalReservation",
+        "journal.settleOriginal"
+      ],
+      "contract_paths": [
+        "contracts/device-replacement.md",
+        "contracts/native-activation-profile.md",
+        "contracts/native-media-profile.md",
+        "contracts/webrtc-ice-restart.md",
+        "docs/decisions/018-orchestration-handoff-and-file-contracts.md"
+      ],
+      "proof": "COS-T04"
+    },
+    {
+      "id": "ORCH-REPLACE/preparation-withdrawn",
+      "family": "ORCH-REPLACE",
+      "on": "move.preparation-withdrawn",
+      "from": {
+        "Connection.selection": [
+          "preparing"
+        ],
+        "Operation.notice": [
+          "reserved"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "currentBinding"
+      ],
+      "assign": {
+        "Connection.selection": "incumbent",
+        "Operation.notice": "absent"
+      },
+      "emit": [
+        "authority.fenceCandidate",
+        "adapter.discardCandidate",
+        "executor.releaseOriginalReservation",
+        "journal.settleOriginal"
+      ],
+      "contract_paths": [
+        "contracts/device-replacement.md",
+        "contracts/native-activation-profile.md",
+        "contracts/native-media-profile.md",
+        "contracts/webrtc-ice-restart.md",
+        "docs/decisions/018-orchestration-handoff-and-file-contracts.md"
+      ],
+      "proof": "COS-T04"
+    },
+    {
+      "id": "ORCH-REPLACE/preparation-expired",
+      "family": "ORCH-REPLACE",
+      "on": "move.preparation-expired",
+      "from": {
+        "Connection.selection": [
+          "preparing"
+        ],
+        "Operation.notice": [
+          "reserved"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "currentBinding",
+        "prepareTimerMatches",
+        "prepareExpired"
+      ],
+      "assign": {
+        "Connection.selection": "incumbent",
+        "Operation.notice": "absent"
+      },
+      "emit": [
+        "authority.fenceCandidate",
+        "adapter.discardCandidate",
+        "executor.releaseOriginalReservation",
+        "journal.settleOriginal"
+      ],
+      "contract_paths": [
+        "contracts/device-replacement.md"
+      ],
+      "proof": "COS-T04"
     }
   ],
   "facts": {
