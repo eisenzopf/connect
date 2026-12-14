@@ -75,7 +75,7 @@ pub(super) async fn open(f: &Fixture) -> (Client, sdk::Session, Client, sdk::Ses
     (publisher, sending, subscriber, receiving)
 }
 
-pub(super) async fn offer(
+async fn offer(
     session: &sdk::Session,
     id: &str,
     streams: NonEmpty<sdk::OfferedStream>,
@@ -96,4 +96,63 @@ pub(super) async fn offer(
     assert_eq!(current.value.id().as_str(), id);
     assert!(current.value.native_negotiation().unwrap().is_some());
     current.value
+}
+
+pub(super) async fn peers(
+    sending: &sdk::Session,
+    receiving: &sdk::Session,
+) -> (sdk::Connection, sdk::Connection, sdk::ConnectionSnapshot) {
+    let source = offer(
+        sending,
+        "audio-source",
+        one(stream(
+            "voice",
+            Medium::Audio,
+            Direction::Sendonly,
+            "g.711-mu",
+        )),
+    )
+    .await;
+    let target = offer(
+        receiving,
+        "monitor",
+        NonEmpty {
+            first: stream(
+                "monitor-audio",
+                Medium::Audio,
+                Direction::Recvonly,
+                "g.711-mu",
+            ),
+            rest: vec![stream(
+                "monitor-video",
+                Medium::Video,
+                Direction::Recvonly,
+                "vp8",
+            )],
+        },
+    )
+    .await;
+    let participant = source.refresh(options()).await.unwrap();
+    (source, target, participant)
+}
+
+pub(super) async fn publish(
+    sending: &sdk::Session,
+    participant: &sdk::ConnectionSnapshot,
+) -> sdk::Connection {
+    let camera = offer(
+        sending,
+        "camera-source",
+        one(stream(CAMERA, Medium::Video, Direction::Sendonly, "vp8")),
+    )
+    .await;
+    let published = camera.refresh(options()).await.unwrap();
+    assert_eq!(published.participant_id, participant.participant_id);
+    assert_eq!(published.membership_epoch, participant.membership_epoch);
+    assert_ne!(published.id, participant.id);
+    eprintln!(
+        "new matching camera {:?} at epoch {}",
+        published.id, published.membership_epoch
+    );
+    camera
 }
