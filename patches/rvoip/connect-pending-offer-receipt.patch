@@ -17,6 +17,30 @@ index a63425b..cc123ca 100644
      async fn handle_replies(&self, e: AuthorizedEnvelope) -> Result<HandlerReplies, DispatchError> {
          self.app.handle_replies(e).await
      }
+diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation/offer_refusal.rs b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation/offer_refusal.rs
+index 536807a..80ee67e 100644
+--- a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation/offer_refusal.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation/offer_refusal.rs
+@@ -39,6 +39,7 @@ impl AuthorizedEnvelope {
+         }
+         let resource = ResourcePreparation {
+             kind: PreparationKind::InitialOfferRefusal,
++            status: None,
+             marker: Arc::new(()),
+             original: self.envelope.clone(),
+             participant: String::new(),
+diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation/subscription_tests.rs b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation/subscription_tests.rs
+index 0456c33..50f4108 100644
+--- a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation/subscription_tests.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation/subscription_tests.rs
+@@ -15,6 +15,7 @@ fn authorized() -> AuthorizedEnvelope {
+     let deadline = Instant::now() + Duration::from_secs(3);
+     let resource = ResourcePreparation {
+         kind: PreparationKind::Subscription,
++        status: None,
+         marker: Arc::new(()),
+         original: original.clone(),
+         participant: "part_alice".into(),
 diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation.rs b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation.rs
 index dee093f..ace4816 100644
 --- a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation.rs

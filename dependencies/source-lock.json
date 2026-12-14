@@ -3972,7 +3972,7 @@
     {
       "target": "rvoip",
       "path": "patches/rvoip/connect-pending-offer-receipt.patch",
-      "sha256": "ef76ebc5e70f532f25cdc7536e4dff0b88db17c49d4c0d069c502e12a635849c",
+      "sha256": "243fde2b4fe0c5822d696ca21532bb85c2fab0230f820b17846c2435cc51e116",
       "source": "B2-F1. Allow one freshly authenticated FIFO status lookup for an ordinary offer still awaiting its exact callback. Keep the original active, bounded and solely responsible for media."
     }
   ]
