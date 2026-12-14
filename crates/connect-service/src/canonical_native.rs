@@ -4,7 +4,7 @@ mod refusal;
 mod retirement;
 pub(crate) mod workers;
 use crate::{
-    canonical_media::Invocation,
+    canonical_media::{Invocation, PhysicalRetirement},
     canonical_runtime::{Physical, Runtime},
     StoreInvocationAuthority,
 };
@@ -227,6 +227,11 @@ impl NativeOfferRuntimeObservation for Absent {
         })
     }
 }
+struct OfferCustody {
+    lease: Arc<NativeOfferLease>,
+    retirement: Option<Arc<PhysicalRetirement>>,
+}
+
 pub(crate) struct Reply {
     pub record: OperationRecord,
     pub answered: bool,
@@ -397,18 +402,20 @@ impl Runtime {
         let succeeded = outcome.is_ok();
         let _ = tx.send(outcome);
         // No idle original command/reader survives negotiation or durable commit.
-        let Some(lease) = lease else { return Ok(()) };
+        let Some(OfferCustody { lease, retirement: retirement_notice }) = lease else {
+            return Ok(());
+        };
         let id = ConnectionId::from_string(lease.runtime_connection_id().to_owned());
-        // Credential changes preserve this control signal. It owns no media
-        // connection or physical transport.
-        let retirement_notice = self
-            .media
-            .entry(&id)
-            .ok()
-            .map(|entry| entry.physical_retirement.clone());
         let mut cleanup_cutoff = None;
         if succeeded {
-            self.follow_native_offer(&native,&id,&physical,cancellation.as_ref(),retirement_notice.as_ref()).await;
+            self.follow_native_offer(
+                &native,
+                &id,
+                &physical,
+                cancellation.as_ref(),
+                retirement_notice.as_ref(),
+            )
+            .await;
             self.check_custodian_stop_deadline(&mut cleanup_cutoff)?;
         }
         // Actual end is scoped to this Core route. An unconfirmed drain keeps
@@ -417,7 +424,13 @@ impl Runtime {
         let mut retirement_attempt = 0_u64;
         loop {
             self.check_custodian_stop_deadline(&mut cleanup_cutoff)?;
-            if native.is_connection_live(&id) {
+            if native.is_connection_live(&id)
+                && retirement_notice.as_ref().is_some_and(|ours| {
+                    self.media.entry(&id).is_ok_and(|current| {
+                        Arc::ptr_eq(ours, &current.physical_retirement)
+                    })
+                })
+            {
                 let ended = self
                     .core
                     .end_connection(id.clone(), rvoip_core::adapter::EndReason::Normal)
@@ -510,7 +523,9 @@ impl Runtime {
             // Its tracked drain bounds and joins the custodian, or reports failure.
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
-        self.media.remove(&id);
+        if let Some(ours) = retirement_notice {
+            self.media.remove_physical(&id, &ours);
+        }
         Ok(())
     }
     /// Retry only synchronous metadata preflight. Callers must not put Core or
@@ -570,7 +585,7 @@ impl Runtime {
         a: Arc<AuthorizedEnvelope>,
         physical: Arc<Physical>,
         credential: &str,
-        lease_slot: &mut Option<Arc<NativeOfferLease>>,
+        lease_slot: &mut Option<OfferCustody>,
         stage: &mut &'static str,
         registration: Option<&workers::Registration>,
     ) -> Result<Reply> {
@@ -647,8 +662,11 @@ impl Runtime {
                 answered: false,
             });
         };
-        *lease_slot = Some(Arc::new(lease));
-        let lease = lease_slot.as_ref().ok_or_else(Error::storage)?;
+        let custody = lease_slot.insert(OfferCustody {
+            lease: Arc::new(lease),
+            retirement: None,
+        });
+        let lease = &custody.lease;
         let remaining = (lease.expires_at() - chrono::Utc::now().timestamp()).max(0) as u64;
         let deadline = Instant::now() + Duration::from_secs(remaining);
         *stage = "origin";
@@ -678,6 +696,9 @@ impl Runtime {
             .media
             .register(origin, a.principal().clone(), &base, &read)
             .map_err(denied)?;
+        // Capture at registration. A delayed failure cannot look up a
+        // different incarnation after the public ID has been reused.
+        custody.retirement = Some(entry.physical_retirement.clone());
         entry.physical_retirement.bind(&physical.lifetime);
         let sid = SessionId::from_string(entry.origin.session_id().to_owned());
         let id = ConnectionId::from_string(entry.origin.runtime_connection_id().to_owned());

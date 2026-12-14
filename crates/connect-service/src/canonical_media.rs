@@ -1200,16 +1200,26 @@ impl Policy {
             "initial_weak_entries_and_with_strong_owner": initial})
     }
     pub(crate) fn remove(&self, id: &ConnectionId) {
-        self.remove_selected(id, None);
+        self.remove_selected(id, |_| true);
     }
 
     fn remove_incarnation(&self, id: &ConnectionId, expected: &Arc<Connection>) {
-        self.remove_selected(id, Some(expected));
+        self.remove_selected(id, |live| live.is_some_and(|e| Arc::ptr_eq(e, expected)));
     }
 
-    fn remove_selected(&self, id: &ConnectionId, expected: Option<&Arc<Connection>>) {
+    pub(crate) fn remove_physical(&self, id: &ConnectionId, token: &Arc<PhysicalRetirement>) {
+        self.remove_selected(id, |live| {
+            live.is_some_and(|e| Arc::ptr_eq(&e.physical_retirement, token))
+        });
+    }
+
+    fn remove_selected(
+        &self,
+        id: &ConnectionId,
+        expected: impl FnOnce(Option<&Arc<Connection>>) -> bool,
+    ) {
         let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
-        if expected.is_some_and(|entry| !entries.get(id).is_some_and(|e| Arc::ptr_eq(e, entry))) {
+        if !expected(entries.get(id)) {
             return;
         }
         if let Some(binding) = entries
