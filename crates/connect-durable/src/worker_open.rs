@@ -292,12 +292,14 @@ impl Durable {
                     checkpointer: checkpoint,
                 };
                 state.publish();
-                let _ = ready.send(Ok(cost));
+                let _ = ready.send(Ok((cost, keys.writer)));
                 state.serve(&mut receiver);
             })
             .map_err(|_| Error::Storage)?;
-        let (open_cost, tenant_rebuild_cost) = opened.recv().map_err(|_| Error::Storage)??;
+        let ((open_cost, tenant_rebuild_cost), writer) =
+            opened.recv().map_err(|_| Error::Storage)??;
         Ok(Self {
+            writer,
             epoch: owner_epoch,
             installation,
             ids,

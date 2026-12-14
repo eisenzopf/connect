@@ -113,6 +113,9 @@ impl Tx<'_> {
         effect: EffectIntent<'_>,
     ) -> Result<(Accepted, EffectKey)> {
         let mut next = Accepted {
+            issuance: operation.issuance.clone(),
+            offer: operation.offer.clone(),
+            device_signal: operation.device_signal,
             op: operation.op,
             revision: operation.revision,
             epoch: operation.epoch,
@@ -133,6 +136,7 @@ impl Tx<'_> {
         effect: EffectIntent<'_>,
     ) -> Result<EffectKey> {
         check::optional_id(effect.provider_ref, "provider_ref")?;
+        self.require_issuance(operation)?;
         if operation.epoch != self.epoch || operation.writer != self.keys.writer {
             return Err(Error::Conflict("operation attempt is no longer open"));
         }
@@ -156,6 +160,10 @@ impl Tx<'_> {
         if !operation.committing {
             if let Err(error) = operations::mark_committing(self, operation) {
                 return self.poison(error);
+            }
+            operation.issuance = self.issue();
+            if effect.provider == Provider::DeviceSignal && operation.offer.is_some() {
+                operation.device_signal = Some(EffectKey(key));
             }
         }
         self.keys.effect = key;

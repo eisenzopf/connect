@@ -331,6 +331,9 @@ impl Tx<'_> {
             self.tenant_add(intent.owner.tenant, 1, 0);
             self.bytes += 80 + intent.operation_id.len() + source_bytes;
             return Ok(Accept::New(Accepted {
+                issuance: self.issue(),
+                offer: crate::offer_dispatch::Original::capture(intent, source),
+                device_signal: None,
                 op,
                 revision: 1,
                 epoch: self.epoch,
@@ -367,6 +370,9 @@ impl Tx<'_> {
             )
             .map_err(storage)?;
         Ok(Accept::New(Accepted {
+            issuance: self.issue(),
+            offer: crate::offer_dispatch::Original::capture(intent, source),
+            device_signal: None,
             op: existing.op.0,
             revision,
             epoch: self.epoch,
@@ -403,6 +409,7 @@ impl Tx<'_> {
         if code == Some(FailureCode::Interrupted) {
             return Err(Error::Invalid("failure code is reserved for close-out"));
         }
+        self.require_issuance(accepted)?;
         if accepted.epoch != self.epoch || accepted.writer != self.keys.writer {
             return Err(Error::Conflict("operation attempt is no longer open"));
         }

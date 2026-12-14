@@ -32,6 +32,9 @@ pub struct AcceptIntent<'a> {
 /// epoch, or another writer) is refused before any statement.
 #[derive(Debug)]
 pub struct Accepted {
+    pub(crate) issuance: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) offer: Option<crate::offer_dispatch::Original>,
+    pub(crate) device_signal: Option<crate::keys::EffectKey>,
     pub(crate) op: i64,
     pub(crate) revision: u64,
     pub(crate) epoch: i64,

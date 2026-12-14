@@ -8,6 +8,7 @@ use tokio::sync::mpsc;
 
 /// A job that ran and is waiting for its transaction to commit.
 struct Ready {
+    issuance: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     reply: Reply,
     cost: Cost,
     finished: Vec<OperationRecord>,
@@ -90,6 +91,7 @@ impl State {
                 }
                 let job_bounds = (self.keys, self.tally);
                 let mut tx = Tx {
+                    issuance: None,
                     transition: self.transition.as_ref(),
                     sql: &self.connection,
                     installation: &self.installation,
@@ -108,6 +110,7 @@ impl State {
                     continue;
                 };
                 let Tx {
+                    issuance,
                     undo,
                     finished,
                     appended,
@@ -137,6 +140,7 @@ impl State {
                         bytes += job_bytes;
                         undo_all.extend(undo);
                         ready.push(Ready {
+                            issuance,
                             reply: ran.reply,
                             cost: meter::since(started),
                             finished,
@@ -210,6 +214,9 @@ impl State {
             let mut finished_all = Vec::new();
             let mut appended_all = Vec::new();
             for job in ready {
+                if let Some(ticket) = job.issuance {
+                    ticket.store(true, Ordering::Release);
+                }
                 let cost = if lone {
                     begin_cost + job.cost + commit_cost
                 } else {

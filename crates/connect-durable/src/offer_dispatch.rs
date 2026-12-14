@@ -1,0 +1,139 @@
+//! Immutable original attached to the operation handle, never a second row.
+//! A transaction can use its own tentative handles. No other job can use
+//! them before group commit, even if SQLite later recycles a rolled-back key.
+use crate::{
+    AcceptIntent, Accepted, Command, Durable, EffectKey, Error, OperationSource, PrincipalKey,
+    Result, Tx,
+};
+use sha2::{Digest, Sha256};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+
+impl Tx<'_> {
+    pub(crate) fn issue(&mut self) -> Arc<AtomicBool> {
+        self.issuance
+            .get_or_insert_with(|| Arc::new(AtomicBool::new(false)))
+            .clone()
+    }
+
+    pub(crate) fn require_issuance(&mut self, handle: &Accepted) -> Result<()> {
+        if handle.issuance.load(Ordering::Acquire)
+            || self
+                .issuance
+                .as_ref()
+                .is_some_and(|this| Arc::ptr_eq(this, &handle.issuance))
+        {
+            Ok(())
+        } else {
+            self.poison(Error::Conflict("uncommitted operation attempt"))
+        }
+    }
+}
+
+pub fn offer_audience_digest(request: &[u8; 32], subjects: &[String]) -> [u8; 32] {
+    let mut digest = Sha256::new();
+    digest.update(b"connect:connection.offer:audience:v1\0");
+    digest.update(request);
+    for identity in subjects {
+        digest.update((identity.len() as u64).to_be_bytes());
+        digest.update(identity.as_bytes());
+    }
+    digest.finalize().into()
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Original(Arc<Facts>);
+#[derive(Debug)]
+struct Facts {
+    owner: PrincipalKey,
+    source: OperationSource,
+    digest: [u8; 32],
+    journal: i64,
+    expires_at: i64,
+    claimed: AtomicBool,
+}
+
+impl Original {
+    pub(crate) fn capture(
+        input: AcceptIntent<'_>,
+        source: Option<&OperationSource>,
+    ) -> Option<Self> {
+        if input.command != Command::ConnectionOffer {
+            return None;
+        }
+        let source = source?;
+        source.offer()?;
+        Some(Self(Arc::new(Facts {
+            owner: input.owner,
+            source: source.clone(),
+            digest: *input.digest,
+            journal: input.journal?,
+            expires_at: input.expires_at?,
+            claimed: AtomicBool::new(false),
+        })))
+    }
+}
+
+/// One successful begin of the original device signal. Its immutable IDs
+/// remain meaningful even when another installation uses the same counters.
+pub struct OfferDispatch<'a> {
+    original: &'a Facts,
+    handle: &'a Accepted,
+    writer: &'a Durable,
+}
+
+impl Durable {
+    pub fn claim_offer<'a>(
+        &'a self,
+        handle: &'a Accepted,
+        signal: EffectKey,
+    ) -> Result<OfferDispatch<'a>> {
+        let original = &handle
+            .offer
+            .as_ref()
+            .ok_or(Error::Invalid("not a scoped offer"))?
+            .0;
+        if handle.writer != self.writer
+            || !handle.committing
+            || handle.device_signal != Some(signal)
+            || !handle.issuance.load(Ordering::Acquire)
+            || original.claimed.swap(true, Ordering::AcqRel)
+        {
+            return Err(Error::Conflict("device signal is not dispatchable"));
+        }
+        Ok(OfferDispatch {
+            original,
+            handle,
+            writer: self,
+        })
+    }
+}
+
+impl OfferDispatch<'_> {
+    pub fn source(&self) -> &OperationSource {
+        &self.original.source
+    }
+    pub fn owner(&self) -> PrincipalKey {
+        self.original.owner
+    }
+    pub fn journal(&self) -> i64 {
+        self.original.journal
+    }
+    pub fn expires_at(&self) -> i64 {
+        self.original.expires_at
+    }
+    pub fn operation_id(&self) -> &[u8] {
+        &self.handle.operation_id
+    }
+    pub fn digest(&self) -> &[u8; 32] {
+        &self.original.digest
+    }
+    pub fn record_id(&self) -> String {
+        self.writer.ids().encode(self.handle.op())
+    }
+    pub fn issued_by(&self, writer: &Durable) -> bool {
+        std::ptr::eq(self.writer, writer)
+    }
+}
