@@ -5,6 +5,7 @@ use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 pub struct SessionRoleMediaRead {
     roster: Option<crate::runtime_membership::Generation>,
+    enrollment: Option<crate::runtime_membership::Generation>,
     native: BTreeMap<String, NativeMediaRead>,
     telephone: BTreeMap<String, crate::TelephoneMediaRead>,
 }
@@ -12,6 +13,7 @@ impl SessionRoleMediaRead {
     pub fn current(&self) -> bool {
         (!self.native.is_empty() || !self.telephone.is_empty())
             && self.roster.as_ref().is_none_or(|r| r.current())
+            && self.enrollment.as_ref().is_none_or(|r| r.current())
             && self.native.values().all(NativeMediaRead::current)
             && self
                 .telephone
@@ -154,6 +156,21 @@ impl Store {
         } else {
             BTreeSet::new()
         };
+        // Never infer absence of an older adapter from the caller's
+        // list. Enrollment and its invalidation fence travel together.
+        let enrollment = native
+            .iter()
+            .any(|n| n.session_active().is_some())
+            .then(|| {
+                owner.memberships.enrollment(
+                    conversation,
+                    session,
+                    participant,
+                    epoch,
+                    expected.len(),
+                )
+            })
+            .transpose()?;
         let roster = self.check_role_roster(
             native,
             conversation,
@@ -167,6 +184,7 @@ impl Store {
         }
         let read = SessionRoleMediaRead {
             roster,
+            enrollment,
             native: native_reads,
             telephone: telephone_reads,
         };

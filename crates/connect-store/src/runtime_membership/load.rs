@@ -12,7 +12,11 @@ fn active(tail: &str) -> String {
     format!("SELECT {cols},room.tenant_id,source.id,
        a.participant_id,i.id,a.membership_epoch,
        (p.active=1 AND i.revoked=0 AND p.membership_epoch=a.membership_epoch AND i.tenant_id=room.tenant_id),
-       CASE WHEN sp.state='present' THEN sp.role END,p.kind,p.role,cap.capabilities_json,b.deadline_millis
+       CASE WHEN sp.state='present' THEN sp.role END,p.kind,p.role,cap.capabilities_json,b.deadline_millis,
+       (SELECT COUNT(*) FROM connections n
+          WHERE n.session_id=s.id AND n.observed_runtime_id=?1
+            AND n.state IN ('ready','active','held')
+            AND n.participant_id=a.participant_id AND n.membership_epoch=a.membership_epoch)
 FROM sessions s
 LEFT JOIN session_reconnect_boundaries b ON b.session_id=s.id
 JOIN conversations room ON room.id=s.conversation_id
@@ -61,6 +65,7 @@ fn member(session: &mut Session, row: &Row<'_>) -> rusqlite::Result<()> {
         presence: OnceLock::new(),
         identity: identity.clone(),
         epoch: row.get(21)?,
+        enrolled: row.get(28)?,
         active: row.get::<_, Option<bool>>(22)?.unwrap_or(false),
         present_role: row.get(23)?,
         kind: serde_json::from_value(serde_json::Value::String(row.get(24)?))
@@ -88,11 +93,11 @@ fn storage(_: rusqlite::Error) -> Error {
     Error::storage()
 }
 
-pub(super) fn all(c: &Connection, limits: &Limits) -> Result<Directory> {
+pub(super) fn all(c: &Connection, limits: &Limits, runtime: &str) -> Result<Directory> {
     static ALL: LazyLock<String> = LazyLock::new(|| active("ORDER BY s.id"));
     let mut result = Directory::default();
     let mut statement = c.prepare(&ALL).map_err(storage)?;
-    let mut rows = statement.query([]).map_err(storage)?;
+    let mut rows = statement.query([runtime]).map_err(storage)?;
     let mut current: Option<Session> = None;
     while let Some(row) = rows.next().map_err(storage)? {
         let id = row
@@ -121,10 +126,15 @@ pub(super) fn all(c: &Connection, limits: &Limits) -> Result<Directory> {
     Ok(result)
 }
 
-pub(super) fn one(c: &Connection, id: &str, limits: &Limits) -> Result<Option<Session>> {
-    static ONE: LazyLock<String> = LazyLock::new(|| active("AND s.id=?1"));
+pub(super) fn one(
+    c: &Connection,
+    id: &str,
+    limits: &Limits,
+    runtime: &str,
+) -> Result<Option<Session>> {
+    static ONE: LazyLock<String> = LazyLock::new(|| active("AND s.id=?2"));
     let mut query = c.prepare_cached(&ONE).map_err(storage)?;
-    let mut rows = query.query([id]).map_err(storage)?;
+    let mut rows = query.query([runtime, id]).map_err(storage)?;
     let Some(row) = rows.next().map_err(storage)? else {
         return Ok(None);
     };

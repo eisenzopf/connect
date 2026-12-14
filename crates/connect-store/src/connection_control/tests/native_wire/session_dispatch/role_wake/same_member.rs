@@ -79,5 +79,25 @@ async fn a_session_only_list_cannot_hide_a_new_legacy_activation() {
             "an active legacy connection was silently omitted"
         );
     }
-    assert!(role(&[primary.origin().clone(), other]).unwrap().current());
+    assert!(role(&[primary.origin().clone(), other.clone()])
+        .unwrap()
+        .current());
+    let retire = |commit| {
+        let mut c = f.change_fixture();
+        let tx = c.transaction().unwrap();
+        assert_eq!(tx.execute("UPDATE connections SET state='retired',generation=generation+1,observed_runtime_id=NULL,observed_at=NULL WHERE id=?1",[other.connection_id()]).unwrap(),1);
+        if commit {
+            tx.commit().unwrap()
+        } else {
+            tx.rollback().unwrap()
+        }
+    };
+    retire(false);
+    assert!(
+        role(only).is_err(),
+        "rollback cannot erase the active legacy source"
+    );
+    retire(true);
+    let _held = f.store.connection().unwrap();
+    assert!(role(only).unwrap().current());
 }
