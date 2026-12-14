@@ -5,7 +5,7 @@ use super::*;
 use crate::canonical_runtime::Runtime;
 use crate::peer_authority::Grant;
 use crate::session_runtime::{
-    replace::peer::CommandReplay,
+    replace::observation::ReplacementObservation,
     replace_submit::{Admission, Caller},
     replace_wiring::ServiceReplacer,
 };
@@ -18,7 +18,8 @@ use rvoip_core::ids::ConnectionId;
 use std::sync::Arc;
 
 pub(crate) enum CommandSource {
-    Replay(CommandReplay),
+    Replay(ReplacementObservation),
+    Status(ReplacementObservation),
     Controller(RuntimeController),
 }
 
@@ -88,6 +89,7 @@ pub(super) fn signed<'a>(
     let record = grant.proof.controller_record(&caller.credential, command)?;
     let expected = match grant.replacement.as_deref() {
         Some(CommandSource::Replay(replay)) => Some(replay.scope.record.as_str()),
+        Some(CommandSource::Status(_)) => return Err(Error::forbidden()),
         _ => None,
     };
     if record != expected {
@@ -179,7 +181,9 @@ pub(super) async fn capture(
         match grant.replacement.as_deref() {
             Some(CommandSource::Controller(pair)) => Some(pair),
             None => None,
-            Some(CommandSource::Replay(_)) => return Err(Error::forbidden()),
+            Some(CommandSource::Replay(_) | CommandSource::Status(_)) => {
+                return Err(Error::forbidden())
+            }
         }
     } else {
         None

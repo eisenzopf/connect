@@ -25,6 +25,8 @@ pub struct OperationStateChange {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StoreChange {
+    /// A terminal record or its retention deadline may need attention.
+    RecordWork,
     /// Identity, credential, signing key, device, delegation or enrollment.
     PeerAuthority,
     /// A Session lifecycle fact is waiting for delivery.
@@ -48,6 +50,7 @@ pub trait StoreChangeSignal: Send + Sync {
 
 #[derive(Default)]
 pub(super) struct Pending {
+    records: bool,
     lifecycle: bool,
     operations: Vec<OperationStateChange>,
     sessions: BTreeSet<String>,
@@ -65,6 +68,7 @@ impl Pending {
     }
 
     pub(super) fn clear(&mut self) {
+        self.records = false;
         self.lifecycle = false;
         self.operations.clear();
         self.sessions.clear();
@@ -72,6 +76,9 @@ impl Pending {
         self.session_authority = false;
     }
     pub(super) fn commit(&mut self, committed: &mut Vec<StoreChange>) {
+        if std::mem::take(&mut self.records) {
+            push(committed, StoreChange::RecordWork);
+        }
         if std::mem::take(&mut self.session_authority) {
             push(committed, StoreChange::SessionAuthority);
         }
@@ -102,6 +109,23 @@ pub(super) fn push(committed: &mut Vec<StoreChange>, change: StoreChange) {
 
 impl State {
     pub(super) fn register_store_changes(self: &Arc<Self>, db: &Connection) -> Result<()> {
+        // These are rowid tables. This also catches record intents created
+        // by a Session trigger. Do not issue SQL from SQLite's callback.
+        let state = self.clone();
+        db.update_hook(Some(
+            move |_: rusqlite::hooks::Action, schema: &str, table: &str, _: i64| {
+                if schema == "main"
+                    && matches!(
+                        table,
+                        "session_record_intents" | "session_records" | "record_retention_jobs"
+                    )
+                {
+                    if let Ok(mut slot) = state.slot.lock() {
+                        slot.pending_changes.records = true;
+                    }
+                }
+            },
+        ));
         let state = self.clone();
         db.create_scalar_function(LIFECYCLE, 1, FunctionFlags::SQLITE_UTF8, move |row| {
             let sid = row.get::<Option<String>>(0)?;
@@ -203,6 +227,39 @@ pub(crate) fn install_store_change_triggers(db: &Connection) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_record_trigger_is_coalesced_on_commit_and_discarded_on_rollback() {
+        let registry = crate::media_authorization::Registry::new(|_| Ok(()));
+        let state = State::new(&registry);
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE sessions(id,ended);
+            CREATE TABLE session_record_intents(id);
+            CREATE TABLE session_records(id);
+            CREATE TABLE record_retention_jobs(id);
+            CREATE TRIGGER record_end AFTER UPDATE OF ended ON sessions WHEN new.ended=1
+            BEGIN INSERT INTO session_record_intents VALUES(new.id); END;
+            INSERT INTO sessions VALUES('a',0),('b',0);",
+        )
+        .unwrap();
+        state.register(&db).unwrap();
+        let taken = || std::mem::take(&mut state.slot.lock().unwrap().committed_changes);
+        db.execute_batch("BEGIN; UPDATE sessions SET ended=1;")
+            .unwrap();
+        assert!(taken().is_empty());
+        db.execute_batch("ROLLBACK; UPDATE sessions SET ended=0;")
+            .unwrap();
+        assert!(taken().is_empty());
+        db.execute_batch("UPDATE sessions SET ended=1;").unwrap();
+        assert_eq!(taken(), vec![StoreChange::RecordWork]);
+        db.execute_batch(
+            "BEGIN; INSERT INTO session_records VALUES('a');
+            INSERT INTO record_retention_jobs VALUES('a'); COMMIT;",
+        )
+        .unwrap();
+        assert_eq!(taken(), vec![StoreChange::RecordWork]);
+    }
 
     #[test]
     fn only_committed_states_and_facts_are_announced_and_each_operation_once() {

@@ -13,6 +13,7 @@
 mod admission;
 mod dispatch;
 mod effects;
+pub(crate) mod observation;
 mod operations;
 mod retention;
 mod settlement;
@@ -468,45 +469,6 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         // no allocation, and the leases it held are no longer current.
         self.carriers.forget_target(slot, connection);
         let _ = self.owner.project_detach(slot, connection);
-    }
-
-    /// Request a cancel. The answer is `CancelRequested` (pending) or the
-    /// committed finish; never "cancelled" before the finish commits. The
-    /// decision is memory only: the finish record is the one durable write.
-    pub(crate) fn cancel(&self, slot: SlotRef, original: &OriginalId) -> ReplaceStatus {
-        // Marked before the owner turn so the finish it triggers reads it;
-        // undone when the owner refuses because the cut is already in flight
-        // (or published): the replace then stays Committing to its finish.
-        let marked = {
-            let mut live = self.carriers.lock();
-            match live.get_mut(original) {
-                Some(entry)
-                    if entry.finished.is_none()
-                        && entry.replayed.is_none()
-                        && !entry.cancel_requested =>
-                {
-                    entry.cancel_requested = true;
-                    true
-                }
-                _ => false,
-            }
-        };
-        let decided = self.owner.cancel(slot, original);
-        if marked {
-            let refused = matches!(
-                decided,
-                Ok(Err(MoveError::NotPreparing | MoveError::AlreadyPublished))
-            );
-            let mut live = self.carriers.lock();
-            if let Some(entry) = live.get_mut(original) {
-                if refused {
-                    entry.cancel_requested = false;
-                } else {
-                    let _ = self.carriers.capacity().cancel_requested(original);
-                }
-            }
-        }
-        self.status(slot, original)
     }
 
     /// Forget finished entries (bounded retention; the durable record keeps

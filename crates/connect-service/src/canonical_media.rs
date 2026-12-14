@@ -35,6 +35,7 @@ mod owner_final_current;
 mod owner_cut;
 mod owner_adoption;
 mod owner_execution;
+mod owner_retirement;
 mod owner_turn;
 mod owner_observation;
 mod owner_program;
@@ -1874,6 +1875,17 @@ pub(crate) fn source_matches(
         .activation()?
         .ok_or(StreamControlError::NotReady)?
         .current(owner)?;
+    source_descriptor_matches(source, entry, view, &ready)
+}
+
+/// Compare the exact negotiated source only after the caller proves the
+/// current activation from its own authority.
+fn source_descriptor_matches(
+    source: &MediaSource,
+    entry: &Connection,
+    view: &PeerConnectionProjection,
+    ready: &MediaOwner,
+) -> ControlResult<()> {
     if ready.connection.generation() != source.connection_generation {
         return Err(StreamControlError::Authority);
     }

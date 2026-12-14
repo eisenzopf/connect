@@ -185,7 +185,7 @@ pub enum MediaEffect {
     },
     /// Durable: `begin_effect` for the physical cut, at this owner revision.
     CutBegun {
-        original: String,
+        attempt: CutAttempt,
         revision: u64,
     },
     /// Durable: the replace's one finish record.
@@ -463,7 +463,7 @@ pub enum OwnerEvent {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Begun {
     Dial { revision: u64, call_id: String },
-    Cut { revision: u64 },
+    Cut { attempt: CutAttempt, revision: u64 },
 }
 
 impl Begun {
@@ -481,9 +481,10 @@ impl Begun {
                     call_id: call_id.clone(),
                 },
             )),
-            MediaEffect::CutBegun { original, revision } => Some((
-                original,
+            MediaEffect::CutBegun { attempt, revision } => Some((
+                attempt.original.as_str(),
                 Begun::Cut {
+                    attempt: attempt.clone(),
                     revision: *revision,
                 },
             )),
@@ -533,6 +534,13 @@ pub trait OwnerEvents: Send + Sync + 'static {
 mod tests {
     use super::*;
 
+    fn attempt() -> CutAttempt {
+        CutAttempt {
+            original: connect_session_runtime::OriginalId::new("op-1").unwrap(),
+            route_generation: 2,
+            sequence: 3,
+        }
+    }
     #[test]
     fn a_begin_record_names_only_dial_and_cut_begins() {
         let dial = MediaEffect::DialBegun {
@@ -551,10 +559,19 @@ mod tests {
             ))
         );
         let cut = MediaEffect::CutBegun {
-            original: "op-1".into(),
+            attempt: attempt(),
             revision: 4,
         };
-        assert_eq!(Begun::of(&cut), Some(("op-1", Begun::Cut { revision: 4 })));
+        assert_eq!(
+            Begun::of(&cut),
+            Some((
+                "op-1",
+                Begun::Cut {
+                    attempt: attempt(),
+                    revision: 4
+                }
+            ))
+        );
         let finished = MediaEffect::Finished {
             original: "op-1".into(),
             outcome: FinishOutcome::Cancelled,
@@ -562,7 +579,10 @@ mod tests {
         assert_eq!(Begun::of(&finished), None);
         let event = OwnerEvent::BeginRecorded {
             original: "op-1".into(),
-            begun: Begun::Cut { revision: 4 },
+            begun: Begun::Cut {
+                attempt: attempt(),
+                revision: 4,
+            },
             recorded: false,
         };
         assert_eq!(event.original(), "op-1");
@@ -578,7 +598,7 @@ mod tests {
                 call_id: "call-1".into(),
             },
             MediaEffect::CutBegun {
-                original: o(),
+                attempt: attempt(),
                 revision: 4,
             },
             MediaEffect::Finished {

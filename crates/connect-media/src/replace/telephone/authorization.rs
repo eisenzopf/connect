@@ -20,6 +20,8 @@ pub struct Member {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Target {
     pub route_owner_id: String,
+    pub route_credential_id: String,
+    pub retained_identity_id: String,
     pub member: Member,
     pub endpoint_id: String,
     pub device_id: String,
@@ -39,6 +41,18 @@ fn resolve(
     let retained = &preparation.retained.target.session.actor.identity_id;
     if !authorizes(route, context, now)
         || !current
+        || preparation.expires_at <= now
+        || !preparation.source_session.present
+        || !preparation.source_session.actor.active
+        || preparation.source_session.actor.identity_id != original.identity_id
+        || preparation.source_session.actor.participant_id != original.participant_id
+        || preparation.source_session.actor.membership_epoch != original.epoch
+        || preparation.source_session.session.id != context.session_id
+        || preparation.source_session.session.conversation_id != context.conversation_id
+        || !preparation.retained.target.session.present
+        || !preparation.retained.target.session.actor.active
+        || preparation.retained.target.session.session.id != context.session_id
+        || preparation.retained.target.session.session.conversation_id != context.conversation_id
         || context.target_transport != EndpointTransport::Telephone
         || route.identity_id != context.target_route_owner_id
         || !route.permits_recipient(&context.identity_id)
@@ -52,6 +66,8 @@ fn resolve(
     }
     Ok(Target {
         route_owner_id: route.identity_id.clone(),
+        route_credential_id: route.credential_id.clone(),
+        retained_identity_id: retained.clone(),
         member: original.clone(),
         endpoint_id: context.target_endpoint_id.clone(),
         device_id: context.target_device_id.clone(),
@@ -72,9 +88,13 @@ pub fn target(
 ) -> Result<Target, Refusal> {
     let prepared = ReplaceLive::need(&live.preparation, "preparation")?;
     let route = ReplaceLive::need(&live.route, "route")?;
+    if live.context.as_ref() != Some(&prepared.context) {
+        return Err(Refusal::Forbidden);
+    }
     resolve(
         prepared,
-        live.current(preparation),
+        preparation.kind == crate::replace::lease::LeaseKind::Preparation
+            && live.current(preparation),
         route,
         original,
         destination,
@@ -97,15 +117,30 @@ pub fn allocated_target(
         &replacement.destination,
         "telephone_replacement.destination",
     )?;
+    if live.context.as_ref() != Some(&replacement.source.context) {
+        return Err(Refusal::Forbidden);
+    }
     let t = resolve(
         &replacement.source,
-        live.current(preparation),
+        preparation.kind == crate::replace::lease::LeaseKind::Preparation
+            && live.current(preparation),
         route,
         original,
         destination,
         now,
     )?;
     if t.route_owner_id != replacement.route_actor.identity_id
+        || t.route_credential_id != replacement.route_actor.credential_id
+        || !replacement
+            .route_actor
+            .scopes
+            .iter()
+            .any(|s| s == "sip_dial")
+        || replacement.route_actor.expires_at <= now
+        || replacement.expires_at <= now
+        || !replacement.target_member.active
+        || replacement.target_member.conversation_id != replacement.source.context.conversation_id
+        || t.member.participant_id != replacement.target_member.participant_id
         || t.member.identity_id != replacement.target_member.identity_id
         || t.member.epoch != replacement.target_member.membership_epoch
     {
@@ -117,6 +152,7 @@ pub fn allocated_target(
 /// The participant-control scope Core presents for this replacement.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ControlScope {
+    pub now: i64,
     pub stopping: bool,
     pub cancelled: bool,
     pub committed: bool,
@@ -172,12 +208,21 @@ pub fn control_authority(
     {
         return Err(Refusal::Forbidden);
     }
-    if target.route_owner_id != context.target_route_owner_id
+    if !authorizes(route, context, scope.now)
+        || context.target_transport != EndpointTransport::Telephone
+        || context.conversation_id != facts.conversation_id
+        || context.session_id != facts.session_id
+        || route.identity_id != target.route_owner_id
+        || route.credential_id != target.route_credential_id
+        || !route.permits_recipient(&target.member.identity_id)
+        || !route.permits_recipient(&target.retained_identity_id)
+        || target.route_owner_id != context.target_route_owner_id
         || facts.target_principal_id != target.route_owner_id
         || facts.target_principal_expired
         || target.member.identity_id != context.identity_id
-        || target.member.participant_id != facts.source.participant_id
-        || target.member.epoch != facts.source.epoch
+        || target.member != facts.source
+        || target.member.participant_id != context.participant_id
+        || target.member.epoch != context.membership_epoch
         || target.endpoint_id != context.target_endpoint_id
         || target.device_id != context.target_device_id
         || target.destination != route.destination(&context.target_address)
@@ -186,7 +231,9 @@ pub fn control_authority(
         return Err(Refusal::Forbidden);
     }
     Ok(ControlGrant {
-        may_send_audio: facts.role != "observer" && facts.source_receives_audio,
+        may_send_audio: context.role != "observer"
+            && facts.role != "observer"
+            && facts.source_receives_audio,
         may_receive_audio: facts.source_sends_audio,
     })
 }

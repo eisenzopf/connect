@@ -11012,12 +11012,107 @@
               "root/verify-37129241-store.log": "c4dd71bdbd1e4447896424ec877150062b3544383156fa8370bc3867215741fb",
               "root/verify-37129241-unit.log": "6d101559bb1cdc342b750fdf5ba2a18dc82c9bfb038b002f58a414eb98170e10"
             }
+          },
+          {
+            "commit": "37129241f6cb43e895381b8a68aa0858b7671bd3",
+            "scope": "Revoke a preparation on credential generation or expiry and preserve early callbacks",
+            "observed": "154 selected service cases passed, 318 filtered. This includes bounded readiness overflow and cancellation controls.",
+            "local_evidence_sha256": {
+              "root/service-proof-37129241.log": "0fe861ef0cdaba33707c00b51c9daaae2d824c334ee057c02dee43d6f065acbd"
+            }
+          },
+          {
+            "commit": "22aff5dc9a03dc5808046f7a03e2430c08aca01d",
+            "scope": "Signed SDK with managed takeover before the private and incumbent policy were shared",
+            "observed": "1 of 10 passed, including both strict tests in the run. Five cases stopped at private decode. Other failures included authorization on restart, a worker panic during shutdown, controller withdrawal, storage and cancellation. Separate filtered controls passed 152 service and 2 server cases, 318 and 132 filtered respectively.",
+            "local_evidence_sha256": {
+              "root/signed-22aff5dc.log": "e15a333441f3cfb8152fde1dc3a2e1167dce7b822e6fcf0fb4d9ca7add900c65",
+              "root/residual-22aff5dc.log": "6273452e0fdbf12a7b9fc9f6afc4fdeac02a066ccd41e7d06bfaa0a7074253d3"
+            }
+          },
+          {
+            "commit": "bcecae5e81b6b3768774b863dbc636da1b0e6f4b",
+            "scope": "Private audio stage attribution with temporary counters",
+            "observed": "0 of 3 signed media cases passed, 7 filtered. All three reached attach, plan and activation and stopped with Media NotReady at the first private audio preparation. The diagnostic build preserved the public assertions. This is not a clean production run.",
+            "local_evidence_sha256": {
+              "proof/sdk-decode-bcecae5e.log": "25d92fe4defbf2a7da257e9457fe6304162c6bf862990bbcda074c82f25702dd",
+              "proof/sdk-decode-bcecae5e.diff": "9b9d3ab2d21f8c83c7b65247536305f158af8be628c310e716dac0651d50d156",
+              "proof/sdk-decode-bcecae5e.json": "25491b3c62369f8276c19b78edd4881e11db9692fcdf8f884fdb6ba867ca7201",
+              "proof/sdk-decode-bcecae5e.summary": "2913a0248e7ed1efdbc24f7ebf1976a12a762ccda836129f149579bbec6d980f"
+            }
+          },
+          {
+            "commit": "a9812933b82c119150dffc1e555ee798ef4368cd",
+            "scope": "Held HTTP authorization and journal membership",
+            "observed": "161 selected service cases passed with 318 filtered. Store passed 22 integration and 80 selected unit cases, 2 diagnostics ignored and 2,054 filtered. Legacy fixture still counted 197 top-level statements and 127 executed trigger statements.",
+            "local_evidence_sha256": {
+              "root/service-proof-a9812933.log": "c2a161643f298517c467e0d151d804d0f168eeb5fbd62853cd0922e182f5d4c1",
+              "root/verify-a9812933-unit.log": "69093ef01a519c6bb36d878f8751823c32f1df4998d01fe96c3ac6f4b86b9514",
+              "root/verify-a9812933-store.log": "a8f0b3273e22d49664356334814030607ac553cff75c8b52ad2460a0fb5ce3e1"
+            }
+          },
+          {
+            "commit": "fe4157212a3532a2cb950db15cc522ddc7c0c728",
+            "scope": "Independent review of the signed retired candidate match",
+            "observed": "9 focused cases passed, 2,128 filtered. Two separate mutations that broadened candidate identity and retired revisions failed as required. This does not exercise the public pending candidate exchange.",
+            "local_evidence_sha256": {
+              "proof/fe415721-inventory.log": "c523157b690c22c01a88ff28924730c9662f5a3f71204184d8cb58e24d2cf87b",
+              "proof/fe415721-exact-module.log": "a6ed9d5383440a0ead54629f9a4f6355e2a9f8d837c4c2c8c3d03f8398d0f607",
+              "proof/fe415721-counter.log": "02fb101aba56145430930ef607e23567ad3730a173ba278078295c57343e0f21",
+              "proof/fe415721-counter.py": "23eeee70f996d5dc39eac7d4e2c2291282ba2982a70bb2ebdaee06a9348e019e"
+            }
+          },
+          {
+            "commit": "b570a12bd52a3b51a951618b4f41495bd682ae16",
+            "scope": "Integrated explicit candidate and initial SIP acknowledgement controls",
+            "observed": "616 passed, 5 ignored in runtime, orchestration, media and durable. Store passed 22 integration and 82 selected unit cases, 2 diagnostics ignored and 2,054 filtered. Separate additional SIP controls failed on this implementation.",
+            "local_evidence_sha256": {
+              "root/core-b570a12b.log": "df4c481aa05227c599e54392a557fbff3e2597be7b14b59964fd2ce9aaf49e96",
+              "root/verify-b570a12b-store.log": "3e6ffe7cc8625c63fb05ce72b024b34d2c12a5c589de425518f753f6f05ddae0",
+              "root/verify-b570a12b-unit.log": "a9d174930a58db99cb91f6f08a60ed19eaef04eb489523f59b8fa0651678ce08"
+            }
+          },
+          {
+            "commit": "ce73ef5cd5b02ceb1438458cf02c627fffd17fb1",
+            "scope": "Initial telephone dispatch counterexamples",
+            "observed": "Independent reviewer reproduced all 5 original acknowledgement passes and 8 additional failures covering stale attempts, authorization and incorrect teardown.",
+            "local_evidence_sha256": {
+              "owner/c4-ce73ef5c-control.log": "3e60d19bb8cd780ded36c739351c2f2ca77c188712f0a2c5aa181d949766ed27",
+              "owner/c4-ce73ef5c-derived.log": "e99b624c1e240fe0188d3f98b043054778b017e4bc0adc19817db3fa37ae2a2c",
+              "owner/c4-derived-ce73ef5c.rs": "7a191c9855a58564174512806f07996165c82fee4f637c8deef934041929f95c"
+            }
+          },
+          {
+            "commit": "67ca782500d9d22c9ca3df1f235eeef91433d5db",
+            "scope": "Telephone dispatch after original binding corrections",
+            "observed": "13 focused cases passed. All 4 additional independent controls for changed candidate or generation still failed. Telephone integration remains open.",
+            "local_evidence_sha256": {
+              "owner/c4-67ca7825-control.log": "c48286af6fb1807225ae9ae427e9dbed5a452642cfe5281117bfff1dbc36880c",
+              "owner/c4-67ca7825-derived.log": "f317f51b296d886976814413adc26f45e35c3320fe3669661382f442396c3a5b",
+              "owner/c4-derived-67ca7825.rs": "a1fd9f8c37190ce6e4cc88c76f7d41c8e6a908376912f65abfb71aa954396486"
+            }
+          },
+          {
+            "commit": "8750e94cbbdfbd06fc5335d6ecd628dd3ff60886",
+            "scope": "Workers, runtime and adaptors with real trigger control",
+            "observed": "629 cases passed and 5 ignored in 35 suites. A worker SQLite control saw two trigger invocations but only one body execute, with and without metering. No signed public SQL total established here.",
+            "local_evidence_sha256": {
+              "root/core-8750e94c.log": "8ca48c6eed18f2f072e440629a2495bd1f19f99175cc64df9644ee5c13c6029f"
+            }
+          },
+          {
+            "commit": "f74da11dae21688564db6488c1c91de9216c45d8",
+            "scope": "Signed SDK with shared policy, early callback registration and credential events",
+            "observed": "2 of 10 passed, including controller withdrawal and unauthorized command denial. Five stopped at private decode, restart replay was refused, a retry received storage-unavailable, and cancellation ended failed. This run predates the new command replay and source readiness corrections.",
+            "local_evidence_sha256": {
+              "root/signed-f74da11d.log": "5dde76dedb0b1ec63b4cede0ab8098ba4340c32abe48f2d3d5d9d9b3af43feaa"
+            }
           }
         ],
         "open": [
-          "Run clean signed SDK cases with shared media policy and early event registration. Isolate cancellation, intermittent storage unavailability, shutdown panic and exact authorized replay.",
-          "Verify live and recovered snapshot projection, blocked signaling and Store during decoded calls, old receiver retirement and receipt integrity.",
-          "Legacy replacement still executes 324 statements. Capture joined public cost, qualify remaining commands, then remove superseded rows and queries."
+          "Verify current source and target at private audio preparation, live cut, post-cut old-source cleanup and restart through signed SDK. Repeat against blocked signaling and a busy Store.",
+          "Close the four further SIP snapshot counterexamples. Prove signed WebRTC, video, telephone and existing-candidate movement including negative controls.",
+          "Measure the real signed workflow with both SQL probes. Delete old code and schema only together with a verified command switch. Continue remaining commands, then qualify scale and continuity."
         ]
       },
       "as_of_main": "7030e167f89308c1062aaf055b2a5a343edc95f9",

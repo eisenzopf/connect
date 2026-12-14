@@ -3,7 +3,53 @@ use super::*;
 mod dispatch;
 mod events;
 
+/// The same original, participant, endpoints and route must cross every
+/// step. A callback cannot replace these values with a different snapshot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Binding {
+    original: String,
+    context: ReplaceContext,
+    route: LiveRoute,
+}
+
+impl Binding {
+    fn matches(&self, live: &ReplaceLive) -> bool {
+        self.original == live.original
+            && live.context.as_ref() == Some(&self.context)
+            && live.route.as_ref() == Some(&self.route)
+    }
+
+    fn movement(&self, movement: &Movement) -> bool {
+        let context = &self.context;
+        movement.operation_id == context.operation_record_id
+            && movement.session_id == context.session_id
+            && movement.participant_id == context.participant_id
+            && movement.membership_epoch == context.membership_epoch
+            && movement.source == context.source_runtime_connection_id
+            && movement.retained == context.retained_runtime_connection_id
+            && movement.endpoint_id == context.target_endpoint_id
+            && movement.device_id == context.target_device_id
+            && movement.participant_revision > 0
+    }
+}
+
 impl Leg {
+    /// The physical allocation is immutable before a dial can be submitted.
+    /// A callback for a reused name, Call-ID or generation is not sufficient.
+    fn target_matches(&self, live: &ReplaceLive) -> bool {
+        let Some(target) = &live.telephone_replacement else {
+            return false;
+        };
+        self.call_id.as_ref() == Some(&target.call_id)
+            && self
+                .binding
+                .as_ref()
+                .is_some_and(|b| b.context == target.source.context)
+            && self.cut.target.as_ref().is_some_and(|(id, generation)| {
+                target.candidate.as_ref() == Some(id) && target.generation == Some(*generation)
+            })
+    }
+
     pub fn status(&self, stage: Stage) -> Option<Status> {
         self.steps.get(&stage).copied()
     }
@@ -58,6 +104,42 @@ impl Leg {
                 return Err(Refusal::Forbidden);
             }
         }
+        if gate.lease.kind != crate::replace::lease::LeaseKind::SceneSnapshot {
+            return Err(Refusal::Forbidden);
+        }
+        if let Some(binding) = &self.binding {
+            if !binding.matches(live) {
+                return Err(Refusal::Forbidden);
+            }
+        } else {
+            self.binding = Some(Binding {
+                original: live.original.clone(),
+                context: ReplaceLive::need(&live.context, "context")?.clone(),
+                route: ReplaceLive::need(&live.route, "route")?.clone(),
+            });
+        }
+        if stage == Stage::Submission {
+            let target = ReplaceLive::need(&live.telephone_replacement, "telephone_replacement")?;
+            let candidate =
+                ReplaceLive::need(&target.candidate, "telephone_replacement.candidate")?;
+            let generation =
+                *ReplaceLive::need(&target.generation, "telephone_replacement.generation")?;
+            if self.call_id.as_ref() != Some(&target.call_id)
+                || generation == 0
+                || candidate.is_empty()
+                || live.context.as_ref() != Some(&target.source.context)
+            {
+                return Err(Refusal::Forbidden);
+            }
+            self.cut.target = Some((candidate.clone(), generation));
+        } else if stage != Stage::Allocation && !self.target_matches(live) {
+            return Err(Refusal::Forbidden);
+        }
+        if stage == Stage::Commit {
+            // Wait for bind_cut to supply the exact issued attempt before
+            // releasing the durable request.
+            self.cut.gate = Some(gate.clone());
+        }
         self.steps.insert(stage, Status::Begun);
         if stage == Stage::Submission {
             let call_id = self.call_id.clone().expect("allocation applied");
@@ -68,14 +150,6 @@ impl Leg {
             self.durable.push(Durable::BeginDial {
                 revision: live.revision,
                 call_id,
-            });
-        }
-        if stage == Stage::Commit {
-            self.pending = Some(Begun::Cut {
-                revision: live.revision,
-            });
-            self.durable.push(Durable::BeginCut {
-                revision: live.revision,
             });
         }
         Ok(Progress::Begun {
@@ -218,7 +292,7 @@ impl Leg {
     /// A dialed call whose step after the dial failed is torn down once, by
     /// its recorded Call-ID (CANCEL while ringing, BYE once established).
     pub fn abandon(&mut self) -> Result<Progress, Refusal> {
-        if self.ending.is_none() || self.abandoned {
+        if self.ending.is_none() || self.abandoned || !self.invited {
             return Err(Refusal::Forbidden);
         }
         self.abandoned = true;
@@ -282,7 +356,7 @@ impl Leg {
             *s = Status::Uncertain;
         }
         let ending = Ending { stage, finish };
-        if !self.steps.contains_key(&Stage::Submission) {
+        if !self.invited {
             self.finish(ending.finish());
             return Ok(Progress::Ended);
         }
@@ -317,23 +391,40 @@ impl Leg {
         if self.status(Stage::Commit) != Some(Status::Begun) || !self.cut_dispatched {
             return Err(Refusal::Forbidden);
         }
+        let attempt = match &observed {
+            CutObservation::Published { attempt, .. } | CutObservation::Unknown { attempt } => {
+                attempt
+            }
+        };
+        if self.cut.attempt.as_ref() != Some(attempt) {
+            return Err(Refusal::Forbidden);
+        }
         let known = match observed {
             CutObservation::Published {
+                attempt: _,
                 core_committed: true,
                 role,
                 mut movement,
                 admitted_stream_revision: Some(revision),
-            } if self.cut.staged => match role {
-                CutRole::Observer => {
-                    movement.role = "observer".into();
-                    Some((movement, revision))
+            } if self.cut.staged
+                && revision > 0
+                && self.binding.as_ref().is_some_and(|b| b.movement(&movement))
+                && self.cut.target.as_ref().is_some_and(|(id, g)| {
+                    *id == movement.candidate && *g == movement.generation
+                }) =>
+            {
+                match role {
+                    CutRole::Observer => {
+                        movement.role = "observer".into();
+                        Some((movement, revision))
+                    }
+                    CutRole::Custom(role) if !role.is_empty() => {
+                        movement.role = role;
+                        Some((movement, revision))
+                    }
+                    CutRole::Other | CutRole::Custom(_) => None,
                 }
-                CutRole::Custom(role) => {
-                    movement.role = role;
-                    Some((movement, revision))
-                }
-                CutRole::Other => None,
-            },
+            }
             _ => None,
         };
         let Some((movement, stream_revision)) = known else {
@@ -384,7 +475,14 @@ impl Leg {
         observed: (&str, u64),
         live: bool,
     ) -> Result<Progress, Refusal> {
-        if expected != observed || live {
+        if expected != observed
+            || live
+            || self
+                .cut
+                .target
+                .as_ref()
+                .is_some_and(|(id, g)| id != expected.0 || *g != expected.1)
+        {
             return Err(Refusal::ReconciliationRequired);
         }
         if self.cut.settled {

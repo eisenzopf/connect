@@ -95,3 +95,39 @@ async fn held_finish_keeps_the_exact_original_and_its_recipients() {
     );
     r.stop.cancel();
 }
+
+#[tokio::test]
+async fn a_late_registry_disconnect_cannot_keep_a_retired_public_name_or_unlink_its_successor() {
+    let r = rig();
+    let owner = r.replacer.owner();
+    let old = c("laptop");
+    let generation = || {
+        owner
+            .read(r.slot, |s| s.attachment(&old).unwrap().generation)
+            .unwrap()
+    };
+    let admitted = generation();
+    owner.project_owner(old.clone(), "conn-old", "idn-alice", r.slot, "cnv");
+    r.replacer
+        .submit(r.slot, &grant(), submit("unlink", 60_000))
+        .unwrap();
+    prepared(&r, "unlink").await;
+    let plan = ready_and_cut(&r, "unlink").await;
+    publish_observation(&r, &plan.attempt);
+    eventually("committed", || finished(&r, "unlink").is_some()).await;
+    let retired = generation();
+    assert_ne!(admitted, retired);
+    assert!(owner.project_disconnect(r.slot, &old, admitted).is_err());
+    assert!(owner.attached("conn-old").is_some());
+    owner.project_disconnect(r.slot, &old, retired).unwrap();
+    assert!(owner.attached("conn-old").is_none());
+    let key = grant().session;
+    owner.close(r.slot).unwrap();
+    let next = owner
+        .project_attach(key, old.clone(), p("alice"), 1, "cnv", 1)
+        .unwrap();
+    owner.project_owner(old.clone(), "conn-old", "idn-alice", next, "cnv");
+    assert!(owner.project_disconnect(r.slot, &old, retired).is_err());
+    assert!(owner.attached("conn-old").is_some());
+    r.stop.cancel();
+}

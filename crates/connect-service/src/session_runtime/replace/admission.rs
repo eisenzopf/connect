@@ -47,15 +47,13 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                 {
                     return Err(ReplaceRefusal::Conflict);
                 }
-                if existing.accept_settled {
-                    if let Some(refusal) = existing.accept_refused {
-                        return Err(refusal);
-                    }
-                    // A receipt can outlive the Session's own replay window.
-                    // Do not create a second move for an accepted original.
-                    drop(live);
-                    return Ok(self.status(slot, &original));
+                if let Some(refusal) = existing.accept_refused {
+                    return Err(refusal);
                 }
+                // Only the submitter that inserted the reservation may
+                // enter admission. Concurrent retries await the same accept.
+                drop(live);
+                return Ok(self.status(slot, &original));
             } else {
                 let tenant =
                     capacity_tenant(submit.key.keys.tenant).ok_or(ReplaceRefusal::Invalid)?;
@@ -170,7 +168,13 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
             .owner
             .turn(slot, |s| match s.admit_replacement(request) {
                 Ok(connect_session_runtime::AdmitOutcome::Accepted(effects)) => (Ok(()), effects),
-                Ok(connect_session_runtime::AdmitOutcome::Replay(_)) => (Ok(()), Vec::new()),
+                // A Session receipt can outlive the global service window.
+                // The journal lookup preceding admission already handles
+                // accepted originals. A Session replay here has no writer
+                // to wake our waiter, so release our fresh reservation.
+                Ok(connect_session_runtime::AdmitOutcome::Replay(_)) => {
+                    (Err(MoveError::Conflict), Vec::new())
+                }
                 Err(refused) => (Err(refused), Vec::new()),
             });
         let refused = match decision {

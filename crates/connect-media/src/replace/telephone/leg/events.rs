@@ -7,15 +7,26 @@ impl Leg {
     pub fn bind_cut(&mut self, live: &ReplaceLive, attempt: &CutAttempt) -> Result<(), Refusal> {
         if self.status(Stage::Commit) != Some(Status::Begun)
             || attempt.original.as_str() != live.original
-            || self
-                .cut
-                .attempt
-                .as_ref()
-                .is_some_and(|prior| prior != attempt)
+            || !self.binding.as_ref().is_some_and(|b| b.matches(live))
+            || !self.target_matches(live)
+            || self.cut.gate.as_ref().is_none_or(|gate| {
+                gate.expected_revision != live.revision || !live.current(&gate.lease)
+            })
+            || attempt.sequence == 0
+            || attempt.route_generation == 0
+            || self.cut.attempt.is_some()
         {
             return Err(Refusal::Forbidden);
         }
         self.cut.attempt = Some(attempt.clone());
+        self.pending = Some(Begun::Cut {
+            attempt: attempt.clone(),
+            revision: live.revision,
+        });
+        self.durable.push(Durable::BeginCut {
+            attempt: attempt.clone(),
+            revision: live.revision,
+        });
         Ok(())
     }
 
@@ -37,15 +48,26 @@ impl Leg {
         live: &ReplaceLive,
         event: &OwnerEvent,
     ) -> Result<Option<Progress>, Refusal> {
+        if self
+            .binding
+            .as_ref()
+            .is_some_and(|b| b.original != live.original)
+        {
+            return Ok(None);
+        }
         match event {
             OwnerEvent::CutResult { attempt, outcome }
                 if attempt.original.as_str() == live.original
                     && self.cut_dispatched
+                    && !self.cut.observed_publication
                     && self.cut.attempt.as_ref() == Some(attempt)
                     && self.status(Stage::Commit) == Some(Status::Begun) =>
             {
                 match outcome {
-                    CutOutcome::Published => Ok(None),
+                    CutOutcome::Published => {
+                        self.cut.observed_publication = true;
+                        Ok(None)
+                    }
                     CutOutcome::Uncertain => self.uncertain(Stage::Commit).map(Some),
                     CutOutcome::Unpublished => {
                         self.settle(Stage::Commit, Status::Uncertain)?;
@@ -60,10 +82,20 @@ impl Leg {
             OwnerEvent::TargetLost {
                 original,
                 connection,
-            } if *original == live.original && !self.finished => {
+            } if *original == live.original && !self.finished && !self.cut.observed_publication => {
                 let replacement =
                     ReplaceLive::need(&live.telephone_replacement, "telephone_replacement")?;
-                if replacement.candidate.as_deref() != Some(connection.as_str()) {
+                if self
+                    .binding
+                    .as_ref()
+                    .is_some_and(|binding| binding.context != replacement.source.context)
+                    || self
+                        .call_id
+                        .as_ref()
+                        .is_some_and(|id| *id != replacement.call_id)
+                    || (self.cut.target.is_some() && !self.target_matches(live))
+                    || replacement.candidate.as_deref() != Some(connection.as_str())
+                {
                     return Ok(None);
                 }
                 if self.status(Stage::Commit) == Some(Status::Begun) {
@@ -100,7 +132,12 @@ impl Leg {
                 credential,
             } if *original == live.original => {
                 let route = ReplaceLive::need(&live.route, "route")?;
-                if *credential != route.credential_id {
+                if *credential != route.credential_id
+                    || self
+                        .binding
+                        .as_ref()
+                        .is_some_and(|b| b.route.credential_id != *credential)
+                {
                     return Ok(None);
                 }
                 Ok(self.route_revoked().ok())

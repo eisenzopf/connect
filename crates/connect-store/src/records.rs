@@ -342,6 +342,7 @@ impl Store {
 }
 
 mod outcomes;
+mod schedule;
 pub(crate) mod readiness;
 pub use outcomes::{RecordIntent, RecordIntentBatch, RecordSourceEpoch};
 

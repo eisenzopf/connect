@@ -13,7 +13,9 @@ fn phone_may_send_audio(context: &ReplaceContext) -> bool {
         target_secret_ref: Some("route-1".into()),
         credential_id: "route-cred".into(),
         identity_id: context.target_route_owner_id.clone(),
-        recipients: Default::default(),
+        recipients: [context.identity_id.clone(), "retained".into()]
+            .into_iter()
+            .collect(),
         expires_at: i64::MAX,
         sip_authority: "pbx.example".into(),
     };
@@ -25,6 +27,7 @@ fn phone_may_send_audio(context: &ReplaceContext) -> bool {
     let grant = control_authority(
         &route,
         &ControlScope {
+            now: 1000,
             stopping: false,
             cancelled: false,
             committed: false,
@@ -47,6 +50,8 @@ fn phone_may_send_audio(context: &ReplaceContext) -> bool {
         },
         context,
         &Target {
+            route_credential_id: route.credential_id.clone(),
+            retained_identity_id: "retained".into(),
             route_owner_id: context.target_route_owner_id.clone(),
             member,
             endpoint_id: context.target_endpoint_id.clone(),

@@ -91,6 +91,8 @@
 
 mod check;
 mod meter;
+#[cfg(feature = "test-support")]
+pub mod statement_probe;
 mod schema;
 mod transition;
 pub use transition::TransitionJournal;

@@ -298,7 +298,17 @@ impl MediaAuthorityLease for Held {
             }
         } else {
             let entry = i.entry(&source.connection)?;
-            source_matches(source, entry, &entry.original_view)?;
+            // Registry metadata was captured during the offer. Readiness
+            // belongs to the live Session attachment and its exact confirmed
+            // Core generation. owner() checks both incumbents' current
+            // lifetimes and membership. receive() checks the selected edge.
+            let ready = i.owner(&source.connection)?;
+            if entry.activation()?.and_then(|a| a.confirmed_generation())
+                != Some(source.connection_generation)
+            {
+                return Err(StreamControlError::NotReady);
+            }
+            source_descriptor_matches(source, entry, &entry.original_view, &ready)?;
         }
         self.receive(&source.connection)
     }

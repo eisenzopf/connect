@@ -233,3 +233,69 @@ async fn cold_unknown_is_never_dispatched_and_interrupted_needs_the_active_origi
 
 #[path = "replace_command_wire_tests.rs"]
 mod wire;
+
+#[tokio::test]
+async fn operation_grant_keeps_one_exact_read_and_never_turns_eviction_into_acceptance() {
+    use connect_protocol::transitions::OperationState;
+    let r = rig();
+    let (request, _) = with_command("observe");
+    let key = request.key.clone();
+    r.replacer.submit(r.slot, &grant(), request).unwrap();
+    prepared(&r, "observe").await;
+    let observe = || r.replacer.observe_operation(&key).unwrap().unwrap();
+    let live = observe();
+    let record = &live.scope.record;
+    let other = r
+        .replacer
+        .owner()
+        .open(SessionKey {
+            tenant: TenantId::new("other").unwrap(),
+            session: SessionId::new("ses").unwrap(),
+        })
+        .unwrap();
+    assert!(!r.replacer.cancel_record(other, &o("observe"), record));
+    assert!(!r.replacer.cancel_record(r.slot, &o("observe"), "foreign"));
+    assert!(r
+        .replacer
+        .observed_record(&live, &key, "foreign", true)
+        .is_err());
+    assert_eq!(
+        r.replacer
+            .observed_record(&live, &key, record, false)
+            .unwrap()
+            .state,
+        OperationState::Preparing
+    );
+    assert_eq!(r.sink.reads.load(Ordering::Relaxed), 0);
+    r.replacer
+        .observed_record(&live, &key, record, true)
+        .unwrap();
+    eventually("settled", || finished(&r, "observe").is_some()).await;
+    let terminal = r
+        .replacer
+        .observed_record(&live, &key, record, false)
+        .unwrap();
+    assert_eq!(terminal.state, OperationState::Cancelled);
+    r.replacer.forget(&o("observe"));
+    assert!(r
+        .replacer
+        .observed_record(&live, &key, record, false)
+        .is_err());
+    assert_eq!(r.sink.reads.load(Ordering::Relaxed), 0);
+    let cold = observe();
+    assert_eq!(
+        r.replacer
+            .observed_record(&cold, &key, record, false)
+            .unwrap(),
+        terminal
+    );
+    let mut wrong = key.clone();
+    wrong.keys.principal += 1;
+    assert!(r
+        .replacer
+        .observed_record(&cold, &wrong, record, true)
+        .is_err());
+    assert_eq!(r.sink.reads.load(Ordering::Relaxed), 1);
+    assert_eq!(r.sink.writes().finishes, 1);
+    r.stop.cancel();
+}

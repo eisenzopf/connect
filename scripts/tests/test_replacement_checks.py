@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
+from lib.replacement_cost import COST, PHASES
 from lib.replacement_checks import (MEASURE, MUTANT_PREFIX, NATIVE, RUNTIME,
                                     check_results, listing, preflight, schedule)
 
@@ -31,10 +32,14 @@ class Selection(unittest.TestCase):
     def test_frozen_coverage(self):
         plan, children = schedule()
         self.assertEqual({name: len(cases) for name, cases in plan.items()}, {
-            "behaviour_connection_replace": 13, "behaviour_replace_mac": 3,
+            "behaviour_connection_replace": 14, "runtime_replace_cost": 1, "behaviour_replace_mac": 3,
             "behaviour_sip": 14, "behaviour_telephone": 17, RUNTIME: 158,
             "gate6_canonical_webtransport": 10, "gate6_replacement_video": 13,
         })
+        self.assertEqual(plan["runtime_replace_cost"], [COST])
+        self.assertIn("connection_replace::replacement_candidate::"
+                      "a_pending_candidate_is_retired_once_then_activated_under_its_public_id",
+                      plan["behaviour_connection_replace"])
         for target, cases in plan.items():
             available = set(cases) | (children if target == RUNTIME else set())
             preflight(target, cases, available, available & (children | {MEASURE}), children)
@@ -99,6 +104,26 @@ class Selection(unittest.TestCase):
                        good.replace("durable_vm_steps_setup=130", "durable_vm_steps_setup=0")):
             with self.assertRaises(ValueError):
                 check_results(report + sample, selected, set(selected), 0)
+
+    def test_cost_report_needs_the_exact_phases_trace_and_audio(self):
+        phases = "".join(
+            f"replace phase={phase} cumulative Store=SqlCounts {{ statements: {n}, select: {n}, "
+            "with_cte: 0, dml: 0, transaction: 0, pragma: 0, other: 0, nested: 0 } "
+            "durable=Counts { statements: 4, triggers: 1, bodies: 2, commits: 3 }\n"
+            for n, phase in enumerate(PHASES, 1)
+        )
+        total = "replace executed=14 heard=11 max_gap=100ms Store shapes={}"
+        report = (f"running 1 test\ntest {COST} ... ok\n{phases}{total}\n"
+                  "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1s\n")
+        self.assertEqual(check_results(report, [COST], {COST}, 0)["executed"], 14)
+        for bad in (report.replace(phases, ""), report + total, report.replace(total, ""),
+                    report.replace("phase=ready", "phase=media"), report.replace("commits: 3", "commits: 0"),
+                    report.replace("dml: 0", "dml: 1"), report.replace("other: 0", "other: 1"),
+                    report.replace("statements: 8", "statements: 2"), report.replace("100ms", "101ms"),
+                    report.replace("heard=11", "heard=9"), report.replace("executed=14", "executed=13"),
+                    report.replace("executed=14", "executed=100")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                check_results(bad, [COST], {COST}, 0)
 
     def test_subprocess_exit_is_the_original_exit(self):
         with tempfile.TemporaryDirectory() as tmp:
