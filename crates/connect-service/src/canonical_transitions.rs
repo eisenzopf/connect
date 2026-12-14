@@ -218,8 +218,11 @@ impl Service {
         let runtime = self.canonical_runtime.get().ok_or_else(Error::storage)?;
         let replacer = runtime.replacer.get().ok_or_else(Error::forbidden)?.clone();
         let admission = submit::admission(replacer.owner(), caller, command)?;
-        let original = connect_session_runtime::OriginalId::new(&command.operation_id)
-            .map_err(|_| Error::new("invalid-request", "Invalid operation ID"))?;
+        let original = admission
+            .submit
+            .key
+            .replacement_id()
+            .ok_or_else(|| Error::new("invalid-request", "Invalid operation ID"))?;
         let slot = admission.slot;
         let status = replacer
             .submit(slot, &admission.grant, admission.submit)

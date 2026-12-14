@@ -194,7 +194,12 @@ async fn rig() -> Rig {
         },
     };
     replacer.submit(slot, &grant, submit).unwrap();
-    let original = OriginalId::new(operation).unwrap();
+    let original = crate::session_runtime::durable_sink::replacement_id(
+        KEYS.tenant,
+        KEYS.principal,
+        operation,
+    )
+    .unwrap();
     replacer.accepted(slot, &original).await.unwrap();
     woken(&media.prepared, "prepare").await;
     Rig {

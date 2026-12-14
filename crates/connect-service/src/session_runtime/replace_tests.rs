@@ -14,7 +14,7 @@ fn p(s: &str) -> ParticipantId {
     ParticipantId::new(s).unwrap()
 }
 fn o(s: &str) -> OriginalId {
-    OriginalId::new(s).unwrap()
+    crate::session_runtime::durable_sink::replacement_id(KEYS.tenant, KEYS.principal, s).unwrap()
 }
 fn audio(direction: Direction) -> TrackKey {
     TrackKey {
@@ -306,9 +306,13 @@ fn finished(r: &Rig, operation: &str) -> Option<DurableRecord> {
 
 async fn prepared(r: &Rig, operation: &str) {
     eventually("prepare", || {
-        r.media.effects.lock().unwrap().iter().any(
-            |e| matches!(e, Effect::Prepare { original, .. } if original.as_str() == operation),
-        ) && r.replacer.status(r.slot, &o(operation)) == ReplaceStatus::Preparing
+        r.media
+            .effects
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, Effect::Prepare { original, .. } if *original == o(operation)))
+            && r.replacer.status(r.slot, &o(operation)) == ReplaceStatus::Preparing
     })
     .await;
     assert_eq!(
@@ -766,7 +770,7 @@ async fn only_accept_effect_begins_and_finish_reach_the_durable_writer() {
         ..Default::default()
     };
     assert_eq!(r.sink.writes(), accepted);
-    let original = || "op-tel".to_owned();
+    let original = || o("op-tel").as_str().to_owned();
     let owner_only = vec![
         MediaEffect::MediaPhaseBegun {
             original: original(),
@@ -906,7 +910,7 @@ async fn status_says_preparing_only_once_the_media_path_finished_preparation() {
     r.carriers.report(
         r.slot,
         vec![MediaEffect::Prepared {
-            original: "op-gate".into(),
+            original: o("op-gate").as_str().into(),
         }],
     );
     assert_eq!(
@@ -1030,7 +1034,7 @@ async fn durable_media_effects_never_block_the_media_call() {
     let r = accepted_rig("op-lane").await;
     r.sink.hold_begins.store(true, Ordering::Release);
     r.sink.hold();
-    let original = || "op-lane".to_owned();
+    let original = || o("op-lane").as_str().to_owned();
     *r.media.emit.lock().unwrap() = vec![
         MediaEffect::DialBegun {
             original: original(),
@@ -1090,11 +1094,11 @@ async fn durable_effects_from_a_thread_outside_the_runtime_go_to_the_lane() {
     r.sink.hold();
     *r.media.emit.lock().unwrap() = vec![
         MediaEffect::CutBegun {
-            original: "op-thread".into(),
+            original: o("op-thread").as_str().into(),
             revision: 1,
         },
         MediaEffect::Finished {
-            original: "op-thread".into(),
+            original: o("op-thread").as_str().into(),
             outcome: FinishOutcome::Cancelled,
         },
     ];
@@ -1131,7 +1135,7 @@ async fn a_failed_dial_begin_sends_no_invite() {
     let r = accepted_rig("op-dial").await;
     r.sink.memory.fail_next(DurableError::Refused);
     *r.media.emit.lock().unwrap() = vec![MediaEffect::DialBegun {
-        original: "op-dial".into(),
+        original: o("op-dial").as_str().into(),
         revision: 1,
         call_id: "call-dial".into(),
     }];
@@ -1162,7 +1166,7 @@ async fn a_failed_cut_begin_applies_no_cut() {
     let r = accepted_rig("op-cutfail").await;
     r.sink.memory.fail_next(DurableError::Unknown);
     *r.media.emit.lock().unwrap() = vec![MediaEffect::CutBegun {
-        original: "op-cutfail".into(),
+        original: o("op-cutfail").as_str().into(),
         revision: 7,
     }];
     Carriers::media(&*r.carriers, r.slot, prepare_effect("op-cutfail"));
@@ -1244,6 +1248,7 @@ async fn the_snapshot_context_is_the_owners_and_the_bound_targets() {
         .submit(r.slot, &grant(), scoped("op-context"))
         .unwrap();
     let original = o("op-context");
+    let accepted = r.replacer.accepted(r.slot, &original).await.unwrap();
 
     let before = r.carriers.snapshot(Some(&original));
     let origin = before.origin.as_ref().expect("admission's origin");
@@ -1253,7 +1258,7 @@ async fn the_snapshot_context_is_the_owners_and_the_bound_targets() {
             origin.credential.as_str(),
             origin.digest.as_str()
         ),
-        ("op-context", "cred", "digest-op-context")
+        (accepted.record_id.as_str(), "cred", "digest-op-context")
     );
     assert_eq!(origin.request.intent.retained(), "conn-bob");
     let credential = before
@@ -1497,6 +1502,7 @@ async fn the_snapshot_is_assembled_from_owner_memory_only() {
     let r = rig();
     let original = o("op-assemble");
     let held = Held {
+        record_id: None,
         revision: 3,
         slot: r.slot,
         participant: p("alice"),
@@ -1514,7 +1520,10 @@ async fn the_snapshot_is_assembled_from_owner_memory_only() {
         route: None,
     };
     let live = assemble(&original, &held, Default::default(), None, None, None);
-    assert_eq!((live.original.as_str(), live.revision), ("op-assemble", 3));
+    assert_eq!(
+        (live.original.as_str(), live.revision),
+        (original.as_str(), 3)
+    );
     // No scope or target: no context; an unknown expiry is no authority.
     assert!(live.context.is_none() && live.origin.is_none());
     let credential = live.credential.unwrap();

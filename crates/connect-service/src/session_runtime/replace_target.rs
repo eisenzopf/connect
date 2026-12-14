@@ -265,7 +265,7 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
             .membership(held.slot, &held.participant, &held.old)
             .ok_or_else(Refusal::forbidden)?;
         let scope = self
-            .owner_scope(original, &held, &membership)
+            .owner_scope(&held, &membership)
             .ok_or_else(Refusal::forbidden)?;
         // The actor is the owner's membership of the moving participant,
         // never the request's.

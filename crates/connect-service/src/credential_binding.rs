@@ -18,6 +18,8 @@ pub struct StoreCredentialBinding {
     /// the credential (`Actor::permits`), so a runtime replace needs no
     /// Store read to authorize.
     pub(crate) may_replace: bool,
+    pub(crate) may_read_operation: bool,
+    pub(crate) may_cancel_operation: bool,
     principal: AuthenticatedPrincipal,
 }
 impl StoreCredentialBinding {
@@ -71,6 +73,8 @@ impl StoreCredentialBinding {
             issued_at: meta.issued_at,
             tenant_id: meta.tenant_id.clone(),
             may_replace: meta.actor.permits("connection.replace"),
+            may_read_operation: meta.actor.permits("operation.get"),
+            may_cancel_operation: meta.actor.permits("operation.cancel"),
             durable_keys: meta.durable_keys.map(|(tenant, principal)| {
                 connect_session_runtime::binding::DurableKeys { tenant, principal }
             }),

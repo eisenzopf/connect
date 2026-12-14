@@ -98,7 +98,7 @@ impl Service {
         // One dispatch: a replace is answered by its live owner or its
         // connect-durable record; other operations by their Store path.
         if let Some(caller) = &caller {
-            if let Some(record) = self.replace_operation(caller, &claim.action).await? {
+            if let Some(record) = self.replace_operation(caller, &claim).await? {
                 if !matches!(claim.action, OperationAction::Get { .. }) {
                     self.notify_changed();
                 }
@@ -177,10 +177,10 @@ impl Service {
     async fn replace_operation(
         &self,
         caller: &crate::session_runtime::replace_submit::Caller,
-        action: &OperationAction,
+        claim: &connect_store::PeerOperationClaim,
     ) -> Result<Option<OperationRecord>> {
         use crate::session_runtime::replace_submit as submit;
-        let (target, cancel) = match action {
+        let (target, cancel) = match &claim.action {
             OperationAction::Get { operation_id } => (operation_id, None),
             OperationAction::Cancel {
                 operation_id,
@@ -197,9 +197,16 @@ impl Service {
         else {
             return Ok(None);
         };
-        if let Some((original, slot, named)) = replacer.find(&caller.identity, target) {
+        let Ok(key) = caller.key(target) else {
+            return Ok(None);
+        };
+        if let Some((original, slot, named)) = replacer.find(&key) {
+            caller.authorize_status(claim, &named)?;
             let Some(view) = replacer.view(slot, &original) else {
-                return Ok(None);
+                return Err(Error::new(
+                    "authority-busy",
+                    "Replacement admission is pending",
+                ));
             };
             let status = match cancel {
                 Some(_) => replacer.cancel(slot, &original),
@@ -213,23 +220,28 @@ impl Service {
                 None => record,
             }));
         }
-        let Ok(key) = caller.key(target) else {
-            return Ok(None);
-        };
         let stored = tokio::task::spawn_blocking(move || replacer.stored(&key))
             .await
             .map_err(|_| Error::storage())?
             .map_err(|_| Error::storage())?;
-        Ok(stored.map(|record| {
-            let record = submit::stored_record(target, &record);
-            match cancel {
-                // Not live: nothing is left to cancel; the stored finish is
-                // the outcome. The reply still only says requested.
-                Some(cancel) => {
-                    submit::cancel_reply(cancel, &record, chrono::Utc::now().timestamp())
-                }
-                None => record,
-            }
+        let Some(stored) = stored else {
+            return Ok(None);
+        };
+        let record = submit::stored_record(target, &stored);
+        caller.authorize_status(
+            claim,
+            &submit::Named {
+                conversation_id: record.conversation_id.clone(),
+                session_id: record.session_id.clone(),
+                connection_id: record.connection_id.clone(),
+                expected_revision: record.expected_revision,
+            },
+        )?;
+        Ok(Some(match cancel {
+            // Not live: nothing is left to cancel; the stored finish is
+            // the outcome. The reply still only says requested.
+            Some(cancel) => submit::cancel_reply(cancel, &record, chrono::Utc::now().timestamp()),
+            None => record,
         }))
     }
 }
@@ -251,11 +263,22 @@ impl Service {
             identity: meta.actor.identity_id.clone(),
             tenant: meta.tenant_id.clone(),
             may_replace: meta.actor.permits("connection.replace"),
+            may_read_operation: meta.actor.permits("operation.get"),
+            may_cancel_operation: meta.actor.permits("operation.cancel"),
             keys: meta.durable_keys.map(|(tenant, principal)| {
                 connect_session_runtime::binding::DurableKeys { tenant, principal }
             }),
             expires_at: Some(meta.actor.expires_at),
         };
-        self.replace_operation(&caller, &action).await
+        self.replace_operation(
+            &caller,
+            &connect_store::PeerOperationClaim {
+                action,
+                conversation_id: None,
+                session_id: None,
+                connection_id: None,
+            },
+        )
+        .await
     }
 }

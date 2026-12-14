@@ -29,6 +29,8 @@ pub(crate) struct Caller {
     pub(crate) identity: String,
     pub(crate) tenant: String,
     pub(crate) may_replace: bool,
+    pub(crate) may_read_operation: bool,
+    pub(crate) may_cancel_operation: bool,
     /// Assigned at provisioning; an unprovisioned identity cannot submit.
     pub(crate) keys: Option<DurableKeys>,
     /// Unix seconds at which the credential lapses.
@@ -43,12 +45,15 @@ impl Caller {
             identity: principal.subject.clone(),
             tenant: binding.tenant_id.clone(),
             may_replace: binding.may_replace,
+            may_read_operation: binding.may_read_operation,
+            may_cancel_operation: binding.may_cancel_operation,
             keys: binding.durable_keys,
             expires_at: principal.expires_at.map(|at| at.timestamp()),
         }
     }
 
     pub(crate) fn key(&self, operation: &str) -> Result<OperationKey> {
+        connect_protocol::transitions::id(operation)?;
         Ok(OperationKey {
             tenant: self.tenant.clone(),
             owner: self.identity.clone(),
@@ -76,9 +81,9 @@ pub(crate) fn digest(command: &TransitionCommand) -> Result<String> {
 
 /// The runtime ID of a target that is not attached yet (endpoint replace):
 /// stable for the same caller and operation, so a retry names the same one.
-fn target_id(identity: &str, operation: &str) -> Result<ConnectionId> {
-    let digest = Sha256::digest(format!("{identity}\n{operation}").as_bytes());
-    ConnectionId::new(format!("replace-target-{}", hex::encode(&digest[..16])))
+fn target_id(key: &OperationKey) -> Result<ConnectionId> {
+    let original = key.replacement_id().ok_or_else(Error::forbidden)?;
+    ConnectionId::new(format!("replace-target-{}", original.as_str()))
         .map_err(|_| Error::new("invalid-request", "Invalid replacement target"))
 }
 
@@ -108,6 +113,8 @@ pub(crate) fn admission(
     caller: &Caller,
     command: &TransitionCommand,
 ) -> Result<Admission> {
+    caller.require_current_replace()?;
+    let key = caller.key(&command.operation_id)?;
     let TransitionIntent::Replace {
         retained_connid,
         candidate_connid,
@@ -122,6 +129,11 @@ pub(crate) fn admission(
         .as_deref()
         .ok_or_else(|| Error::new("invalid-request", "Missing replacement source"))?;
     let old = owner.attached(source).ok_or_else(Error::forbidden)?;
+    let session = super::session_key(Some(&caller.tenant), &command.session_id)
+        .ok_or_else(Error::forbidden)?;
+    if owner.resolve(&session).ok() != Some(old.slot) || *old.identity != *caller.identity {
+        return Err(Error::forbidden());
+    }
     // The conversation and its key are the owner's: the source's Session
     // belongs to it. A request naming another conversation is refused.
     let conversation_k = old.conversation_k.ok_or_else(Error::forbidden)?;
@@ -152,17 +164,17 @@ pub(crate) fn admission(
     let (new, target_identity) = match candidate_connid.as_deref() {
         Some(candidate) => {
             let attached = owner.attached(candidate).ok_or_else(Error::forbidden)?;
-            if attached.slot != old.slot || attached.conversation != old.conversation {
+            if attached.slot != old.slot
+                || attached.conversation != old.conversation
+                || attached.identity != old.identity
+            {
                 return Err(Error::forbidden());
             }
             (attached.runtime, attached.identity.to_string())
         }
         // The endpoint's owner is proven when the target device allocates
         // with its own credential for this identity.
-        None => (
-            target_id(&caller.identity, &command.operation_id)?,
-            caller.identity.clone(),
-        ),
+        None => (target_id(&key)?, caller.identity.clone()),
     };
     if new == old.runtime {
         return Err(Error::new(
@@ -188,7 +200,7 @@ pub(crate) fn admission(
             credential_expires_at: caller.expires_at,
         },
         submit: ReplaceSubmit {
-            key: caller.key(&command.operation_id)?,
+            key,
             digest: digest(command)?,
             conversation: old.conversation.to_string(),
             conversation_k,
@@ -337,16 +349,16 @@ pub(crate) fn stored_record(operation: &str, record: &DurableRecord) -> Operatio
         operation_id: operation.to_owned(),
         record_id: record.accepted.record_id.clone(),
         command_type: COMMAND_TYPE.into(),
-        conversation_id: None,
-        session_id: None,
-        connection_id: None,
-        expected_revision: None,
+        conversation_id: record.conversation_id.clone(),
+        session_id: record.session_id.clone(),
+        connection_id: record.connection_id.clone(),
+        expected_revision: record.expected_revision,
         subscription_record_id: None,
         state,
         revision: revision_of(state),
-        expires_at: None,
-        created_at: 0,
-        updated_at: 0,
+        expires_at: record.expires_at,
+        created_at: record.created_at,
+        updated_at: record.updated_at,
         cancel_requested: false,
         result,
         problem,

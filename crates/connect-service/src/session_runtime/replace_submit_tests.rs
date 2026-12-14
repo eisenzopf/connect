@@ -26,6 +26,8 @@ fn caller() -> Caller {
         identity: "idn-alice".into(),
         tenant: "tnt".into(),
         may_replace: true,
+        may_read_operation: true,
+        may_cancel_operation: true,
         keys: Some(DurableKeys {
             tenant: 3,
             principal: 5,
@@ -153,12 +155,11 @@ async fn the_conversation_comes_from_the_owner_and_another_is_refused() {
 
 #[tokio::test]
 async fn moving_another_identitys_connection_is_refused_by_the_grant() {
-    // bob's connection as the source: the owner's identity for it is bob's,
-    // so Replacer::submit refuses (participant identity is not the caller).
     let (owner, _slot, stop) = owner();
-    let admitted = admission(&owner, &caller(), &command("conn-bob", "conn-laptop", None)).unwrap();
-    assert_eq!(admitted.grant.participant_identity, "idn-bob");
-    assert_ne!(admitted.grant.identity, admitted.grant.participant_identity);
+    assert_eq!(&*owner.attached("conn-bob").unwrap().identity, "idn-bob");
+    let denied =
+        admission(&owner, &caller(), &command("conn-bob", "conn-laptop", None)).unwrap_err();
+    assert_eq!(denied.code, "forbidden");
     stop.cancel();
 }
 
@@ -205,6 +206,14 @@ fn records_carry_the_state_and_a_cancel_reply_only_says_requested() {
         },
     );
     assert_eq!(failed.state, OperationState::Failed);
+    assert_eq!(failed.conversation_id.as_deref(), Some("cnv"));
+    assert_eq!(failed.session_id.as_deref(), Some("ses"));
+    assert_eq!(failed.connection_id.as_deref(), Some("conn-1"));
+    assert_eq!(failed.expected_revision, Some(7));
+    assert_eq!(
+        (failed.created_at, failed.updated_at, failed.expires_at),
+        (100, 110, Some(120))
+    );
     assert_eq!(failed.problem, Some(serde_json::json!({"code": "expired"})));
 }
 
@@ -247,4 +256,134 @@ async fn an_attachment_in_a_different_conversation_cannot_be_retained() {
         admission(&owner, &caller(), &command("conn-laptop", "conn-bob", None)).unwrap_err();
     assert_eq!(refused.code, "forbidden");
     stop.cancel();
+}
+
+#[tokio::test]
+async fn replacement_admission_validates_session_tenant_and_live_credential() {
+    let (owner, _, stop) = owner();
+    let request = command("conn-laptop", "conn-bob", None);
+    let mut other = request.clone();
+    other.session_id = "other".into();
+    assert_eq!(
+        admission(&owner, &caller(), &other).unwrap_err().code,
+        "forbidden"
+    );
+    for caller in [
+        Caller {
+            tenant: "other".into(),
+            ..caller()
+        },
+        Caller {
+            may_replace: false,
+            ..caller()
+        },
+        Caller {
+            expires_at: Some(0),
+            ..caller()
+        },
+        Caller {
+            expires_at: None,
+            ..caller()
+        },
+    ] {
+        assert_eq!(
+            admission(&owner, &caller, &request).unwrap_err().code,
+            "forbidden"
+        );
+    }
+    stop.cancel();
+}
+
+#[test]
+fn original_is_stable_across_refresh_and_distinct_across_tenants_and_people() {
+    let first = caller().key("shared").unwrap();
+    let original = first.replacement_id().unwrap();
+    assert_eq!(first.operation, "shared");
+    assert_eq!(
+        original,
+        Caller {
+            credential: "refreshed".into(),
+            ..caller()
+        }
+        .key("shared")
+        .unwrap()
+        .replacement_id()
+        .unwrap()
+    );
+    for (tenant, principal) in [(3, 6), (4, 5)] {
+        let mut other = first.clone();
+        other.keys = DurableKeys { tenant, principal };
+        assert_ne!(other.replacement_id(), Some(original.clone()));
+        assert_ne!(target_id(&other).unwrap(), target_id(&first).unwrap());
+    }
+    assert!(caller().key("invalid id").is_err());
+}
+
+#[test]
+fn status_requires_both_current_grants_and_the_exact_original_resources() {
+    use connect_protocol::transitions::OperationAction;
+    let named = Named::of(&command("conn-laptop", "conn-bob", None));
+    for cancel in [false, true] {
+        let action = if cancel {
+            OperationAction::Cancel {
+                operation_id: "cancel".into(),
+                target_operation_id: "op-1".into(),
+                reason: None,
+            }
+        } else {
+            OperationAction::Get {
+                operation_id: "op-1".into(),
+            }
+        };
+        let claim = connect_store::PeerOperationClaim {
+            action,
+            conversation_id: named.conversation_id.clone(),
+            session_id: named.session_id.clone(),
+            connection_id: named.connection_id.clone(),
+        };
+        caller().authorize_status(&claim, &named).unwrap();
+        for denied in [
+            Caller {
+                may_replace: false,
+                ..caller()
+            },
+            Caller {
+                expires_at: Some(0),
+                ..caller()
+            },
+            Caller {
+                may_read_operation: cancel,
+                may_cancel_operation: !cancel,
+                ..caller()
+            },
+        ] {
+            assert_eq!(
+                denied.authorize_status(&claim, &named).unwrap_err().code,
+                "forbidden"
+            );
+        }
+        for field in 0..3 {
+            let mut wrong = claim.clone();
+            let resource = match field {
+                0 => &mut wrong.conversation_id,
+                1 => &mut wrong.session_id,
+                _ => &mut wrong.connection_id,
+            };
+            *resource = Some("foreign".into());
+            assert_eq!(
+                caller().authorize_status(&wrong, &named).unwrap_err().code,
+                "forbidden"
+            );
+        }
+        if cancel {
+            let mut bad = claim.clone();
+            if let OperationAction::Cancel { operation_id, .. } = &mut bad.action {
+                *operation_id = "op-1".into();
+            }
+            assert_eq!(
+                caller().authorize_status(&bad, &named).unwrap_err().code,
+                "invalid-request"
+            );
+        }
+    }
 }

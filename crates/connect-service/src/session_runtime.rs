@@ -656,6 +656,7 @@ pub(crate) mod durable_keys;
 pub(crate) mod durable_open;
 pub(crate) mod durable_sink;
 pub(crate) mod replace;
+mod replace_access;
 pub(crate) mod replace_finish;
 pub(crate) mod replace_media_adapter;
 pub(crate) mod replace_recovery;

@@ -228,6 +228,7 @@ impl Live {
 /// What a snapshot copies out of one live entry before reading the owner
 /// (the carriers' lock is never held across an owner read).
 struct Held {
+    record_id: Option<String>,
     revision: u64,
     slot: SlotRef,
     participant: ParticipantId,
@@ -249,6 +250,7 @@ impl Held {
     fn of(l: &Live) -> Self {
         Self {
             revision: l.revision,
+            record_id: l.accepted.as_ref().map(|a| a.record_id.clone()),
             slot: l.slot,
             participant: l.participant.clone(),
             old: l.old.clone(),
@@ -343,9 +345,7 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
             });
         };
         let membership = self.membership(held.slot, &held.participant, &held.old);
-        let scope = membership
-            .as_ref()
-            .and_then(|m| self.owner_scope(original, &held, m));
+        let scope = membership.as_ref().and_then(|m| self.owner_scope(&held, m));
         let side = self
             .targets
             .lock()
@@ -375,12 +375,7 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
     /// membership and the source and retained attachments as the Session
     /// owner and the registry's projection hold them now. None when either
     /// attachment is gone, belongs to someone else, or has no public ID.
-    fn owner_scope(
-        &self,
-        original: &OriginalId,
-        held: &Held,
-        membership: &CurrentMembership,
-    ) -> Option<OwnerScope> {
+    fn owner_scope(&self, held: &Held, membership: &CurrentMembership) -> Option<OwnerScope> {
         let owner = self.owner()?;
         let retained = held.scope.retained.clone()?;
         let (source_generation, retained_generation) = owner
@@ -396,7 +391,7 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
             .ok()
             .flatten()?;
         Some(OwnerScope {
-            operation_record_id: original.as_str().to_owned(),
+            operation_record_id: held.record_id.clone()?,
             conversation_id: held.conversation.clone(),
             session_id: held.session.clone(),
             participant_id: membership.participant_id.clone(),
@@ -824,12 +819,14 @@ fn assemble(
         original: original.as_str().to_owned(),
         revision: held.revision,
         leases,
-        origin: held.scope.request.clone().map(|request| ReplaceOrigin {
-            record_id: original.as_str().to_owned(),
-            request,
-            credential: held.credential.clone(),
-            digest: held.digest.clone(),
-        }),
+        origin: held.scope.request.clone().zip(held.record_id.clone()).map(
+            |(request, record_id)| ReplaceOrigin {
+                record_id,
+                request,
+                credential: held.credential.clone(),
+                digest: held.digest.clone(),
+            },
+        ),
         credential: Some(LiveCredential {
             credential_id: held.credential.clone(),
             identity_id: held.identity.clone(),
@@ -1142,12 +1139,14 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         {
             return Err(ReplaceRefusal::Forbidden);
         }
-        let original =
-            OriginalId::new(&submit.key.operation).map_err(|_| ReplaceRefusal::Invalid)?;
+        let original = submit.key.replacement_id().ok_or(ReplaceRefusal::Invalid)?;
         {
             let mut live = self.carriers.lock();
             if let Some(existing) = live.get(&original) {
-                if existing.record.digest != submit.digest || existing.record.key != submit.key {
+                if existing.record.digest != submit.digest
+                    || existing.record.key != submit.key
+                    || existing.slot != slot
+                {
                     return Err(ReplaceRefusal::Conflict);
                 }
             } else {
@@ -1410,18 +1409,15 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
             .and_then(|entry| entry.accept_refused)
     }
 
-    /// The live replace `owner` submitted as `operation`, with its Session
-    /// and the scope its record names. Another owner's replace is not found.
+    /// Resolve the original under its exact tenant, principal and public ID.
     pub(crate) fn find(
         &self,
-        owner: &str,
-        operation: &str,
+        key: &OperationKey,
     ) -> Option<(OriginalId, SlotRef, super::replace_submit::Named)> {
-        let original = OriginalId::new(operation).ok()?;
+        let original = key.replacement_id()?;
         let live = self.carriers.lock();
         let entry = live.get(&original)?;
-        (entry.record.key.owner == owner)
-            .then(|| (original.clone(), entry.slot, entry.named.clone()))
+        (&entry.record.key == key).then(|| (original, entry.slot, entry.named.clone()))
     }
 
     /// The stored record of a replace this process does not hold live
