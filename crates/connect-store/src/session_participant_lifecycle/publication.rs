@@ -103,7 +103,12 @@ impl Fact {
     }
 }
 
-pub(super) fn publish(c: &Connection, store: &Store, facts: Vec<Fact>) -> Result<()> {
+pub(super) fn publish(
+    c: &Connection,
+    store: &Store,
+    facts: Vec<Fact>,
+    mut before_append: impl FnMut(&SessionView) -> Result<()>,
+) -> Result<()> {
     let events = facts.iter().map(|f| f.members.len() as u64).sum();
     if !crate::conversations::capacity(c, events, 0, store)? {
         return Err(Error::new(
@@ -139,6 +144,7 @@ pub(super) fn publish(c: &Connection, store: &Store, facts: Vec<Fact>) -> Result
         .as_ref()
         .map(|(owner, operation)| (owner.as_str(), operation.as_str()));
     for fact in facts {
+        before_append(fields(&fact.data)?.1)?;
         fact.write(c, source)?;
     }
     Ok(())

@@ -47,7 +47,7 @@ fn append(
     let (_, session, _, _, _) = fields(&data)?;
     let current = publication::current(c, &session.conversation_id, &session.id)?;
     let fact = publication::Fact::new(data, &current, subject, allowed)?;
-    publication::publish(c, store, vec![fact])
+    publication::publish(c, store, vec![fact], |_| Ok(()))
 }
 mod join;
 pub(crate) use join::{joined, observed_join, session_joined};

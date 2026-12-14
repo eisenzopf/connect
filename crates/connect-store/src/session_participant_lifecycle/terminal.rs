@@ -104,28 +104,31 @@ pub(crate) fn ended(c: &Connection, store: &Store, cid: &str, sid: &str) -> Resu
         return Ok(session);
     }
     let current = publication::current(c, cid, sid)?;
+    // The provenance check at journal insertion requires the exact revision
+    // of this event, including each intermediate departure in the same batch.
+    let mut advance = c
+        .prepare_cached(
+            "UPDATE sessions SET state_revision=?3,updated_at=?4
+             WHERE id=?1 AND conversation_id=?2 AND state='ended' AND state_revision=?3-1",
+        )
+        .map_err(|_| Error::storage())?;
     while let Some(last) = group.last() {
         let next = (group.len() == BATCH as usize).then(|| (last.participant.clone(), last.epoch));
-        let base = session.revision;
         session.updated_at = crate::now();
         let mut facts = Vec::with_capacity(group.len());
         for join in group {
             session.revision = session.revision.checked_add(1).ok_or_else(Error::storage)?;
             facts.push(join.departure(&session, &current)?);
         }
-        // Preserve a distinct revision and audience in every event, but only
-        // write back the final resource revision once per bounded group.
-        let updated = c
-            .execute(
-                "UPDATE sessions SET state_revision=?3,updated_at=?4
-             WHERE id=?1 AND conversation_id=?2 AND state='ended' AND state_revision=?5",
-                params![sid, cid, session.revision, session.updated_at, base],
-            )
-            .map_err(|_| Error::storage())?;
-        if updated != 1 {
-            return Err(Error::storage());
-        }
-        publication::publish(c, store, facts)?;
+        publication::publish(c, store, facts, |view| {
+            let updated = advance
+                .execute(params![sid, cid, view.revision, view.updated_at])
+                .map_err(|_| Error::storage())?;
+            if updated != 1 {
+                return Err(Error::storage());
+            }
+            Ok(())
+        })?;
         let Some(after) = next else { break };
         group = batch(c, &session, Some(&after))?;
     }
