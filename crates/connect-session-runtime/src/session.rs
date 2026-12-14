@@ -32,6 +32,13 @@ use connect_orchestration::{
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+/// Exact queue edits produced by one turn. A cut suspends the preparation
+/// timer until the adapter reports a definite non-publication.
+pub(crate) enum DeadlineChange {
+    Arm(OriginalId, u64, TimerKind),
+    Disarm(OriginalId, u64, TimerKind),
+}
+
 /// Direction relative to the attachment: `Send` is the device's uplink into
 /// the Session, `Receive` is media delivered to the device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -233,7 +240,7 @@ pub struct Session {
     busy: HashMap<ConnectionId, OriginalId>,
     receipts: ReceiptIndex,
     work: SessionWork,
-    scheduled: Vec<(OriginalId, u64, TimerKind)>,
+    scheduled: Vec<DeadlineChange>,
     /// Attachments whose connection ended while a cut that names them was in
     /// flight. They are detached in the turn that learns the cut's outcome.
     pending_detach: BTreeSet<ConnectionId>,
@@ -410,7 +417,7 @@ impl Session {
     }
 
     /// Deadline requests emitted by the last turn, for the directory's queue.
-    pub(crate) fn take_scheduled(&mut self) -> Vec<(OriginalId, u64, TimerKind)> {
+    pub(crate) fn take_scheduled(&mut self) -> Vec<DeadlineChange> {
         std::mem::take(&mut self.scheduled)
     }
 

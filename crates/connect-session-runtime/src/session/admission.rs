@@ -152,8 +152,11 @@ impl Session {
             at: request.deadline,
             timer: TimerKind::Preparation,
         });
-        self.scheduled
-            .push((original.clone(), request.deadline, TimerKind::Preparation));
+        self.scheduled.push(DeadlineChange::Arm(
+            original.clone(),
+            request.deadline,
+            TimerKind::Preparation,
+        ));
         let admitted = self.receipts.accept(&original, &request.digest);
         debug_assert!(
             matches!(admitted, Admission::New),

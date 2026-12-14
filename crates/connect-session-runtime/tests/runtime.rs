@@ -1014,3 +1014,77 @@ fn only_an_earlier_head_wakes_the_host_and_the_next_deadline_is_retained() {
         Err(RuntimeError::Stale)
     );
 }
+
+#[test]
+fn cancellation_and_close_remove_the_last_deadline_and_disarm_the_sleeper() {
+    for close in [false, true] {
+        let rt = Runtime::new(1, 4);
+        for i in 0..128 {
+            let slot = rt
+                .open(SessionKey {
+                    tenant: TenantId::new("tenant").unwrap(),
+                    session: SessionId::new("session").unwrap(),
+                })
+                .unwrap();
+            let (_, changed) = rt
+                .turn_with_deadline(slot, i, |s| {
+                    *s = two_party();
+                    let mut request = replace("move", None);
+                    request.deadline = 3_600_000 + i;
+                    assert!(matches!(s.admit(request), Ok(AdmitOutcome::Accepted(_))));
+                })
+                .unwrap();
+            assert!(changed);
+            if close {
+                assert!(rt.close_with_deadline(slot).unwrap().1);
+            } else {
+                assert!(
+                    rt.turn_with_deadline(slot, i, |s| s.cancel(&o("move")).unwrap())
+                        .unwrap()
+                        .1
+                );
+                assert!(!rt.close_with_deadline(slot).unwrap().1);
+            }
+            assert_eq!(rt.fire_shard_due(0, i, &mut Vec::new()), Ok(None));
+        }
+        assert!(rt.fire_due(u64::MAX).unwrap().is_empty());
+        assert_eq!(rt.stats().deadlines_fired, 0);
+    }
+}
+
+#[test]
+fn a_definite_no_cut_restores_the_original_timer_even_if_it_elapsed_while_pending() {
+    let rt = Runtime::new(1, 4);
+    let slot = rt
+        .open(SessionKey {
+            tenant: TenantId::new("tenant").unwrap(),
+            session: SessionId::new("call").unwrap(),
+        })
+        .unwrap();
+    let id = o("move");
+    rt.turn(slot, 0, |s| {
+        *s = two_party();
+        prepared(s, replace("move", Some(5)));
+    })
+    .unwrap();
+    assert!(
+        rt.turn_with_deadline(slot, 1, |s| s.begin_cut(&id, 1).unwrap())
+            .unwrap()
+            .1
+    );
+    assert_eq!(rt.fire_shard_due(0, 1_001, &mut Vec::new()), Ok(None));
+    assert!(
+        rt.turn_with_deadline(slot, 1_002, |s| s
+            .complete_cut(&id, CutOutcome::Unpublished, 1_002)
+            .unwrap())
+            .unwrap()
+            .1
+    );
+    let mut fired = Vec::new();
+    assert_eq!(rt.fire_shard_due(0, 1_002, &mut fired), Ok(None));
+    assert_eq!(fired.len(), 1);
+    assert_eq!(
+        rt.read(slot, |s| s.phase(&id).cloned()).unwrap(),
+        Some(MovePhase::Expired)
+    );
+}

@@ -75,6 +75,11 @@ impl Session {
             return Vec::new();
         };
         assert_eq!(step.effects, &[Command::AdapterRetireOldReceiver]);
+        self.scheduled.push(DeadlineChange::Disarm(
+            original.clone(),
+            until,
+            TimerKind::Drain,
+        ));
         let receiver = m.request.variant.incumbent().clone();
         let removed = self.edges_of(&receiver);
         for edge in &removed {
@@ -165,6 +170,11 @@ impl Session {
 
     pub(super) fn cleanup_move(&mut self, original: &OriginalId, step: Step) -> Vec<Effect> {
         let m = &self.moves[original];
+        self.scheduled.push(DeadlineChange::Disarm(
+            original.clone(),
+            m.request.deadline,
+            TimerKind::Preparation,
+        ));
         let state = match m.flow.phase() {
             MovePhase::Revoked => ReceiptState::Revoked,
             MovePhase::Expired => ReceiptState::Expired,
