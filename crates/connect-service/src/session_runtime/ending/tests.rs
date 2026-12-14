@@ -14,6 +14,7 @@ fn open(path: &std::path::Path, epoch: u64) -> durable::Durable {
 }
 
 mod physical;
+mod restart_fence;
 mod rollback;
 
 fn invitation(world: &TestStore) -> Request {
