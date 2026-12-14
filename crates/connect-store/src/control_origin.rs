@@ -83,7 +83,7 @@ impl ControlBinding {
         id(operation)?;
         let valid = match command {
             "connection.end" | "connection.update" => epochs.is_none(),
-            "stream.subscribe" | "stream.unsubscribe" => {
+            "stream.subscribe" | "stream.unsubscribe" | "capability.advertise" => {
                 epochs.is_some_and(|epochs| epochs.len() == subjects.len())
             }
             _ => false,
