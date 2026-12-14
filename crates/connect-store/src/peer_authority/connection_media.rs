@@ -149,6 +149,9 @@ impl NativeMediaOrigin {
         }
         Ok(())
     }
+    pub(super) fn bound_endpoint(&self) -> &str {
+        &self.endpoint_id
+    }
     pub fn credential_epoch(&self) -> u64 {
         self.credential_epoch
     }

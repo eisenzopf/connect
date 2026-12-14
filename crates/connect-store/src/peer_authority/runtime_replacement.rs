@@ -5,7 +5,11 @@ use crate::runtime_membership::Generation;
 use connect_protocol::membership::ContentKind;
 use connect_protocol::transitions::id;
 
+mod controller;
+mod replay;
 mod target;
+pub(super) use controller::Subject;
+pub use controller::{RuntimeController, RuntimeControllerMembership};
 mod witness;
 pub use target::RuntimeTarget;
 pub use witness::RuntimeSessionWitness;
@@ -159,6 +163,10 @@ impl RuntimeReplacement {
         sources: &mut credential_witness::Sources,
     ) -> Result<(Vec<AuthorityScope>, i64, Option<Generation>)> {
         match (&req.command, &self.target) {
+            (PeerCommand::Transition(command), None) => {
+                let membership = self.check_replay(store, c, meta, command)?;
+                Ok((self.scopes(false)?, meta.actor.expires_at, membership))
+            }
             (PeerCommand::Operation(claim), None) => {
                 let membership = self.check_operation(store, c, meta, claim)?;
                 Ok((
@@ -217,14 +225,33 @@ impl Store {
         original: &RuntimeReplacement,
         wait: &AuthorityWait,
     ) -> Result<RuntimeOperationGuard> {
-        let owner = self.require_runtime_owner()?;
         let mutation = original.operation(claim)? == "operation.cancel";
+        self.admit_runtime_read(
+            credential,
+            expires_at,
+            original,
+            wait,
+            mutation,
+            |c, meta| original.check_operation(self, c, meta, claim),
+        )
+    }
+
+    fn admit_runtime_read(
+        &self,
+        credential: &str,
+        expires_at: i64,
+        original: &RuntimeReplacement,
+        wait: &AuthorityWait,
+        mutation: bool,
+        check: impl Fn(&Connection, &CredentialMetadata) -> Result<Option<Generation>>,
+    ) -> Result<RuntimeOperationGuard> {
+        let owner = self.require_runtime_owner()?;
         let resources =
             self.acquire_authority(&AuthorityScope::merged(&original.scopes(mutation)?)?, wait)?;
         let c = crate::transitions::OperationSql::snapshot(self, Some(wait))?;
         let (until, membership) = crate::authority_facts::steady(&c, |tx| {
             let meta = crate::peer_credentials::credential_metadata(tx, credential)?;
-            let generation = original.check_operation(self, tx, &meta, claim)?;
+            let generation = check(tx, &meta)?;
             Ok((expires_at.min(meta.actor.expires_at), generation))
         })?;
         wait.check()?;
@@ -253,6 +280,11 @@ impl Store {
         ) {
             return Err(Error::forbidden());
         }
-        self.admit_peer_scoped(request, wait, PeerAdmissionMode::Read, Some(original))
+        self.admit_peer_scoped(
+            request,
+            wait,
+            PeerAdmissionMode::Read,
+            Some(Subject::Original(original)),
+        )
     }
 }
