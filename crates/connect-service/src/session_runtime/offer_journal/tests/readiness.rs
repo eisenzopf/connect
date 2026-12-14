@@ -36,9 +36,13 @@ pub(super) fn bindings() -> Vec<CodecBinding> {
 }
 
 pub(super) fn register(open: &Open) -> Registered {
+    register_for(open, "tnt")
+}
+
+pub(super) fn register_for(open: &Open, tenant: &str) -> Registered {
     let request = &open.request;
     let key = OperationKey {
-        tenant: "tnt".into(),
+        tenant: tenant.into(),
         owner: request.identity.clone(),
         operation: request.operation.clone(),
         keys: crate::session_runtime::durable_sink::DurableKeys {
