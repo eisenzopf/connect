@@ -762,6 +762,7 @@ enum WriterPrograms {
     SelectedSip,
     PrivateRtp,
     PriorCredentialEpochs,
+    PriorSipScope,
     Current,
 }
 
@@ -769,6 +770,11 @@ fn definitions(
     connection: &Connection,
     programs: WriterPrograms,
 ) -> Result<Vec<(String, String, String)>> {
+    let sip_scope = programs == WriterPrograms::Current;
+    let programs = match programs {
+        WriterPrograms::PriorSipScope => WriterPrograms::Current,
+        other => other,
+    };
     let map: Map =
         serde_json::from_str(include_str!("footprints.json")).map_err(|_| Error::storage())?;
     // connect-durable's tables share the file and are written only by that
@@ -983,6 +989,7 @@ fn definitions(
                         }
                         _ => super::route_changes::MediaCeiling::Legacy,
                     },
+                    sip_scope,
                 ));
             }
             if matches!(
@@ -1160,6 +1167,7 @@ pub(crate) fn validate_or_upgrade(
 }
 fn recognized_previous(connection: &Connection) -> Result<Vec<(String, String, String)>> {
     for programs in [
+        WriterPrograms::PriorSipScope,
         WriterPrograms::PriorCredentialEpochs,
         WriterPrograms::SelectedSip,
         WriterPrograms::PrivateRtp,
