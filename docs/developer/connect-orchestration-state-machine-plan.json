@@ -11107,12 +11107,129 @@
             "local_evidence_sha256": {
               "root/signed-f74da11d.log": "5dde76dedb0b1ec63b4cede0ab8098ba4340c32abe48f2d3d5d9d9b3af43feaa"
             }
+          },
+          {
+            "commit": "618e866ab32541f171f76fff3a9efbad42e18f0e",
+            "scope": "Operation observations before and after eviction",
+            "observed": "174 service tests passed, 311 filtered. Live observation uses no durable read. Evicted observation uses a single durable read and shows the terminal status.",
+            "local_evidence_sha256": {
+              "root/service-proof-618e866a.log": "da546515ae8f4b97c423719b914d17be765d22a592973b1bbebe9b6d74dfbb43"
+            }
+          },
+          {
+            "commit": "1dbf82a9ec8fb168eba2fd1a728b9e51f068ffdd",
+            "scope": "Signed control baseline before the private readiness correction",
+            "observed": "2 of 10 passed, 8 failed. Two narrower repeats passed 2 of 4 and 1 of 4. Interrupted restart passed on both repeats. The first requests and old-side audio were inconsistent.",
+            "local_evidence_sha256": {
+              "root/signed-1dbf82a9.log": "2cece9a96fecccf784f7ff5dd59df37b8e1dc8acce3a6ff2aa3e3f990bb5beae",
+              "root/controls-1dbf82a9-1.log": "ecf000633c06c0c1516dd4f6a049a139efa54ede12165d21d2af5a964d9e83cb",
+              "root/controls-1dbf82a9-2.log": "9098d4c749efa5a7be4b7f7555c600b0028696ffbb0054ddb3ba22b95cbba62b"
+            }
+          },
+          {
+            "commit": "8e22cbd3aa513e2b12d41029ca010a7ac0dc7a9e",
+            "scope": "Service control after bounded operation retention and same-turn cancellation checks",
+            "observed": "175 passed, 311 filtered.",
+            "local_evidence_sha256": {
+              "root/service-proof-8e22cbd3.log": "95324554dba25d3c60439fa7982eb2419ee3901651e6d5e131f9ea67e0fb8328"
+            }
+          },
+          {
+            "commit": "fe4157212a3532a2cb950db15cc522ddc7c0c728",
+            "scope": "Serial Store run with obsolete parity fixture",
+            "observed": "2124 passed, 2 runtime_parity failures and 11 ignored. The Session fixture tried to attach without first granting membership. The full run is still outstanding after correcting the setup.",
+            "local_evidence_sha256": {
+              "proof/fe415721-control.log": "c668df7b969521db9ff23ccdb16949768b416fb62fe62afa4e49d57137120b1a"
+            }
+          },
+          {
+            "commit": "4430f10355aabb1f9380897a92de6ec6044aa7aa",
+            "scope": "Installed telephone route and parity controls",
+            "observed": "14 passed, 2127 filtered. Fixture establishes real Store membership before attachment.",
+            "local_evidence_sha256": {
+              "proof/route-parity-4430f103.log": "b72192504efd3aba024fbae6924b14218f8a010eb3e5f6c9581b32448873761f"
+            }
+          },
+          {
+            "commit": "eb3d5418d7065453a54cacd995c17a39e1fb166e",
+            "scope": "Integrated Store parity, provisioning, record deadlines and shared journal",
+            "observed": "105 unit tests passed, 2 ignored, 2037 filtered. 22 integration tests passed. Includes committed and rolled-back schedule changes and pending work after reopen.",
+            "local_evidence_sha256": {
+              "root/verify-eb3d5418-unit.log": "24ef7fa781473a8c245ed33b7c824b6c350420cef9162839f237e9ee61dea030",
+              "root/verify-eb3d5418-store.log": "c0c58dbc35768fc16796fb9676844337b49c168a87877d1ebfdbb14e0f0e7203"
+            }
+          },
+          {
+            "commit": "3b36d0bc806878365f49cb1ec19fe55ba6ee345d",
+            "scope": "Independent SIP snapshot checks",
+            "observed": "21 passed, 158 filtered. Covers the earlier snapshot counterexamples. Actual SIP media and settlement remain open.",
+            "local_evidence_sha256": {
+              "owner/c4-3b36d0bc.log": "ef38bf981f1ec320f179d4fb6d1e3a6ec808b31a2b5bbadffa61b32cb69f4da7"
+            }
+          },
+          {
+            "commit": "6d87f5a09f59b72ef63018c3fcb312876bde5d25",
+            "scope": "Signed public replacement with current source readiness",
+            "observed": "4 of 10 passed including a completed move and result after restart, interrupted restart, preparation with cancellation and target revocation. Six failed across first-request 503s, allocation, cancellation and incumbent audio. The separate signed SQL budget test failed on all five runs. Result through cleanup used at least 172, 177, 175, 154 and 176 statements. The first run used 78 through the result and four legacy Store writes in cleanup. Store profiling omits trigger bodies. This is a lower bound.",
+            "local_evidence_sha256": {
+              "root/signed-6d87f5a0.log": "443e29a053df7037f19520f5c51c724a10877586a1c4422893f7089ec7670707",
+              "root/meter-repeat-6d87f5a0-1.log": "d0a996c53164e01a07f6f28ca0cc799402c78bbfe90097b4d1629435a015dee4",
+              "root/meter-repeat-6d87f5a0-2.log": "d8c9f23cedb7cf50393f68e84cf3699f97384a6dd92694a052bf8ce3ab63ef3d",
+              "root/meter-repeat-6d87f5a0-3.log": "b5ada2589d7613626cdcf948a6ad3ab87af2892e42c30831b116fe097a9f9248",
+              "root/meter-repeat-6d87f5a0-4.log": "3ec1d43eac1d4ca7fc56229cf0c62423206ae0a8cca2663e0d4cbf022428082f"
+            }
+          },
+          {
+            "commit": "8406e796f363bbec8d678180f94aeeb130d2fbf4",
+            "scope": "First-request busy classification on isolated instrumented source",
+            "observed": "Three runs with diagnostic changes passed 2, 2 and 4 of 5 respectively. The HTTP handler returned authority-busy. Traces locate unavailable lifetime publication in native admission. Diagnostic backtraces change timing. No selector was changed.",
+            "local_evidence_sha256": {
+              "root/cause-8406e796.diff": "5e2fde974db3234e8a93a2efd080e6a698b3bfa1b6ab0417124cd99e865bbc21",
+              "root/cause-8406e796-1.log": "11f61b1393ffc3d1133d9ed0f5d4198941d1a2a188fd801711a8a03506f3627b",
+              "root/cause-8406e796-2.log": "3fb152091b48d41976a1063fe74396dfa5ce4e78b97b8b6bd70d99b6711bdfde",
+              "root/cause-8406e796-3.log": "b9eecfdfd6aea79502752b95dd38130c6f5a9ea91b2dfb5f6793be61825cd62c"
+            }
+          },
+          {
+            "commit": "0b425f84e6dc4100d1646fe9e50f8e6f4f0fbf8b",
+            "scope": "In-memory idle timers and deadline recovery",
+            "observed": "289 component tests passed, one ignored. Store passed 110 unit and 22 integration tests, two ignored and 2033 filtered.",
+            "local_evidence_sha256": {
+              "root/core-0b425f84.log": "8e5699fe38cfe3e5039170f17ed2d81289cd28ba10ee222241675f87c5b5cc6d",
+              "root/verify-0b425f84-unit.log": "a8fffa989c04612c293d4104829ec521724d221779a1668af7256a5870785a9b",
+              "root/verify-0b425f84-store.log": "480c6a29037982a5bb13158775eb5d60c2e96f7af00351f6b937f1fc1a345f8e"
+            }
+          },
+          {
+            "commit": "f947c7913f1f5da6ca55f2ed2c4a9d2f4be2c25e",
+            "scope": "Lifetime publications for the native offer worker",
+            "observed": "113 unit and 22 integration tests passed. Two ignored, 2031 filtered. Exact listeners wake for withdrawal and renewal and remain silent over 1000 delivery checks.",
+            "local_evidence_sha256": {
+              "root/verify-f947c791-unit.log": "800360de2de3e7af1d6d7757c4731e6ca0d964d684b0fe8e6cc08646b9003318",
+              "root/verify-f947c791-store.log": "37636a4afdb6e0d14f268398db857886df5400dc663ddade34d78930621db0f3"
+            }
+          },
+          {
+            "commit": "e10219cd67d61aa2079e6a0417bba91e7ba975fb",
+            "scope": "Service tests with ordered acceptance retry",
+            "observed": "190 passed, 307 filtered, including same-original refusal and lost acknowledgments. The signed rerun will also include the new lifetime admission wait.",
+            "local_evidence_sha256": {
+              "root/service-proof-e10219cd.log": "14ffecfc6df7749aa1b8865e829a11d98d4879d21f7c5025a447210fd2dd6a73"
+            }
+          },
+          {
+            "commit": "1a0d4c0d6312f9260c81f22cd70941ab57d91980",
+            "scope": "Component verification including immutable WebRTC video reservation",
+            "observed": "638 passed and 5 ignored across 36 test suites in connect-durable, connect-session-runtime, connect-orchestration and connect-media. Actual signed WebRTC and SIP checks are separate.",
+            "local_evidence_sha256": {
+              "root/core-1a0d4c0d.log": "99a473eb56be37ea99916af0fe7e70b0da4e8907f13c392b22746dc3cb05fbf3"
+            }
           }
         ],
         "open": [
-          "Verify current source and target at private audio preparation, live cut, post-cut old-source cleanup and restart through signed SDK. Repeat against blocked signaling and a busy Store.",
-          "Close the four further SIP snapshot counterexamples. Prove signed WebRTC, video, telephone and existing-candidate movement including negative controls.",
-          "Measure the real signed workflow with both SQL probes. Delete old code and schema only together with a verified command switch. Continue remaining commands, then qualify scale and continuity."
+          "Repeat signed replacement after the admission wait. Resolve allocation, silent cancellation, SDK audio and SQL budget failures, including the original offer cleanup. Obtain independent continuity measurements on both receivers.",
+          "Verify the normal routes for WebRTC, video, SIP and existing candidates, including stale authority and uncertain outcomes. Repeat full Store verification after the parity fixture repair.",
+          "Migrate live connection offers and remaining commands. Remove each old implementation and its dependent schema with the verified switch. Measure scale and continuity before any qualification claim."
         ]
       },
       "as_of_main": "7030e167f89308c1062aaf055b2a5a343edc95f9",
