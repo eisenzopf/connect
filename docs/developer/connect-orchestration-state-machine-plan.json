@@ -12038,12 +12038,297 @@
             "scope": "Signed Session quality and successor integration pending",
             "observed": "A separate SDK test requires a live quality report, rejects another physical peer and checks that a replay preserves the newer cadence. Adapter execution, restart and combined cost results are pending.",
             "local_evidence_sha256": {}
+          },
+          {
+            "commit": "6b03f11bdd7d4f7ec781e34c51919c4f1a1ad6d8",
+            "scope": "Store integration after receiver and successor changes",
+            "observed": "263 Store tests passed. Five ignored and 1,930 filtered.",
+            "local_evidence_sha256": {
+              "root/verify-6b03f11bd-unit.log": "5661f13548ec309c8386716159ccee1117cc38f74cc5aa9d08116d905db32266"
+            }
+          },
+          {
+            "commit": "a1e870f3d8b1716c179c8e706e4b5d7bbe8ace3c",
+            "scope": "Protocol binding before codec extension",
+            "observed": "17 targeted protocol tests passed. 73 filtered.",
+            "local_evidence_sha256": {
+              "root/core-a1e870f3d.log": "44d3a158b4b4980d6f0f06f8bdf7cd44519814661a6dc5272be98c0958522526"
+            }
+          },
+          {
+            "commit": "6f97a858e954e4b311edbbf1bed42dfab9280456",
+            "scope": "Codec result validation",
+            "observed": "18 protocol tests passed. 73 filtered.",
+            "local_evidence_sha256": {
+              "root/core-6f97a858.log": "34afd81a731656fd21a746b79cb67c456263c9ff62659067cc6bce845c22bce7"
+            }
+          },
+          {
+            "commit": "34ba9ab9ff7c1ddf55f31bde79f25cd7061c865f",
+            "scope": "Independent SIP credential scope checks",
+            "observed": "Two isolated Store runs each passed 41 checks with 2,162 filtered. Physical telephone packets remain unverified.",
+            "local_evidence_sha256": {
+              "proof/sip-scope-34ba9ab9-final.log": "f07b4740e1d8b06d86bda83bbe7e1ceeadcfcbe05f78a45529d202e1bd2d16f0",
+              "journal/storecheck/34ba9ab9.log": "a808978a546e06d9f2b87766fc91af34e3a0158c35fe6f7ec214445ff45070aa"
+            }
+          },
+          {
+            "commit": "3f4b504576f7d53241b6f66711d8d4c2561f749b",
+            "scope": "Signed control and lifetime integration",
+            "observed": "281 Store checks passed, five ignored and 1,922 filtered.",
+            "local_evidence_sha256": {
+              "root/verify-3f4b5045-unit.log": "783fa3f86ff68494384132b130a199182f235754507e7b129d99fad2a289c0ef"
+            }
+          },
+          {
+            "commit": "2e7ccd7e509f9b9bdbc53ef468fa6c660f98421a",
+            "scope": "Counterexample for late dispatch",
+            "observed": "Independent cancellation run failed one of four checks. The original right remained usable past settlement. 2,196 filtered.",
+            "local_evidence_sha256": {
+              "owner/settled-control.log": "3d421bf974e9aa2db94e03e765ce80772f68593a0d2140167c410bbefe2a7c34"
+            }
+          },
+          {
+            "commit": "20e7ee55ac34141c21ac002ee3f82acf8a1dbb5e",
+            "scope": "Control result cost regression investigation",
+            "observed": "21 passed, three failed and 2,185 filtered. The expected count omitted the committed outcome insert.",
+            "local_evidence_sha256": {
+              "root/verify-20e7ee55a-unit.log": "2531cf99a12f084e0ea2bcb103b2f8d1e6874ae7a9c04fb7d0d67ece10d4dd70"
+            }
+          },
+          {
+            "commit": "3f8ca1be29802015e795a82ed01b598156bf70c2",
+            "scope": "Compare publication and settlement cost",
+            "observed": "26 Store tests passed with 2,184 filtered. Proof and baseline both execute three data statements. 674 core checks passed and five ignored.",
+            "local_evidence_sha256": {
+              "root/verify-3f8ca1be2-unit.log": "a983da8cca7a770270bf7253b96c19cae72a73791b00055690249f21e01098b9",
+              "root/core-3f8ca1be2.log": "cb2b8520755a8534635d864a36a0785f60669836e6bdb973f89026bc8b183c89"
+            }
+          },
+          {
+            "commit": "1eb55f8fdba2e2d6a00a84dffbda8933518f0a60",
+            "scope": "Control closure on both durable outcomes",
+            "observed": "Store passed 284 checks with five ignored and 1,922 filtered. Independent closure checks passed 44 with 2,167 filtered. Core passed 674 with five ignored.",
+            "local_evidence_sha256": {
+              "root/verify-1eb55f8fd-unit.log": "f879903355d740e41254396e05958c86a83ffef68da13b42a05fd1546adb2323",
+              "owner/signal-close.log": "6d24e1845726d0ee098b43eefef263e131f32aef4e065c2f24c5f866e88b0098",
+              "root/core-1eb55f8fd.log": "8bf22842e924f4b2edd9cda66e212eda895cfe5c1ce8b76ee7a4aed009f00c50"
+            }
+          },
+          {
+            "commit": "63360f0446201d69c7166633a1310bc65ce458c0",
+            "scope": "Live registration recheck",
+            "observed": "676 core checks passed with five ignored. Combined service verification pending.",
+            "local_evidence_sha256": {
+              "root/core-63360f044.log": "166f37df5bc4edbfca582e1dce0ec66c11794d38e74b8e30fefa4566d2d4e272"
+            }
+          },
+          {
+            "commit": "f37f3549b32fea6eb359c982f3c44ebda230c204",
+            "scope": "Idle codec work probe",
+            "observed": "265 Store checks passed with 1,948 filtered. The 10,000-row probe used indexed work with no full scan and fewer than 100 virtual machine steps.",
+            "local_evidence_sha256": {
+              "root/verify-f37f3549-unit.log": "7db81388dba889bf84800b74b53b3047ea96b1a39ae1a9ded3fcfbb6e20c42c6"
+            }
+          },
+          {
+            "commit": "6ef2a359c3c964594db88bdb37b6415171196094",
+            "scope": "Generated v3 control programs",
+            "observed": "355 component checks passed and one ignored.",
+            "local_evidence_sha256": {
+              "root/core-6ef2a359c.log": "46f25e72e52a32471ce7a5b4df0882d473091a268b36c479c0802806841b7c9f"
+            }
+          },
+          {
+            "commit": "c883bef5c4467af8d515d415b778709854e1d8b4",
+            "scope": "Original signed offer build",
+            "observed": "E0275 compiler recursion overflow. No signed cases executed.",
+            "local_evidence_sha256": {
+              "root/offers-c883bef5.log": "1a5df22aff371e6207210f5bb0c13b20015fc18fcc634dbe7dbdacd71346ea8a"
+            }
+          },
+          {
+            "commit": "9bb0dc88e5eb458469ffc7304194d5b4777ae32e",
+            "scope": "Earlier signed move compilation",
+            "observed": "Library check completed. Signed test build failed at the harness recursion limit. No signed cases ran in this invocation.",
+            "local_evidence_sha256": {
+              "root/moves-9bb0dc88.log": "482623036af74f75339a048bf9e05baa8f571951186badc3719a324ff60c4fde",
+              "root/current-check-9bb0dc88.log": "d23bb0099814c32ff5c25157e4c33d3d49df7abfaa75b98e4cfeb533c366d7c8"
+            }
+          },
+          {
+            "commit": "9bb0dc88e5eb458469ffc7304194d5b4777ae32e",
+            "scope": "Signed SDK with increased harness recursion limit",
+            "observed": "The isolated wrappers used the original tests with a compiler recursion limit of 256. Four of 13 offer tests passed. All three routes, 12 replacement cases, the cost case and two separate continuity diagnostics failed. Stream subscription returned unknown after the signed plan authorized a sender. A separate traced reproduction showed a forbidden media grant. The failed cost case did not reach measurement.",
+            "local_evidence_sha256": {
+              "root/depth-9bb0dc88.log": "2d376dd259bd8676db91d197d0240718d6fdb5dd99b480ee4f57416c70549215",
+              "root/depth-diagnostic-9bb0dc88.log": "878f0db0fa3d19658b0237e5f809cb0454571d248aec567a1dd959a36f219c3c",
+              "root/trace-subs-9bb0dc88.log": "7d23d9a5a12efd0dcb9a502ff29d343bd2c3a58ab72073cc6d088983c02c7f65"
+            }
+          },
+          {
+            "commit": "9e74e0300286b066271d2639c50dd8058f9a0cea",
+            "scope": "Service counterexamples before fixture corrections",
+            "observed": "281 service tests passed, three failed, 287 filtered. Two uncertainty fixtures reused a public name. The replacement failure map also counted stream selection errors as replace outcomes.",
+            "local_evidence_sha256": {
+              "root/service-proof-9e74e030.log": "e697411a1ee253c1079041bb1acc29e05e6eeeb3b0f78c418c473e59b79041eb"
+            }
+          },
+          {
+            "commit": "1411b220a462fe153cedbfcc1aa9c9c01a4f6f41",
+            "scope": "Service and server library check",
+            "observed": "The two library targets compiled with test support. No SDK execution in this check.",
+            "local_evidence_sha256": {
+              "root/current-check-1411b220.log": "4c369fc0b0f9df4d1a8ba4f69df1796c41dadd732a62ef606e09fa0462bff8c2"
+            }
+          },
+          {
+            "commit": "021ff7f5f995f16007ff6946468dbafe77b92718",
+            "scope": "Read-only directory regression",
+            "observed": "Four isolated tests passed, one failed. Two read-only accesses cloned 200,000 entries at a directory size of 100,000.",
+            "local_evidence_sha256": {
+              "root/publication-021ff7f5f.log": "ca317ad1c2784aae1600c92b4e3e12b219bcc82601e7711ae2898fb048a2cab8"
+            }
+          },
+          {
+            "commit": "4cf4c9b1b16a55f4840c48dddf5f5967d6995616",
+            "scope": "Avoid snapshots on read-only guard release",
+            "observed": "Five isolated tests passed and the two reads cloned zero entries. Core passed 678 checks, five ignored.",
+            "local_evidence_sha256": {
+              "root/publication-4cf4c9b1b.log": "a436026bc2d3d4d8064cd246a575faa4c8c892a380a1f1a53dc895cf8ff2dc7b",
+              "root/core-4cf4c9b1b.log": "554395a793d219de58b282a8de7af63cad141c57079b0a3a79af6bd582cc4aec"
+            }
+          },
+          {
+            "commit": "b86d3e3a1d6eba30a5bb51551c4329bc5aba7795",
+            "scope": "Delivery queue notification and receipt controls",
+            "observed": "Three isolated checks passed. Signed delivery under live load remains open.",
+            "local_evidence_sha256": {
+              "root/delivery-b86d3e3a1.log": "c647f5806c2559f4e831e53b2682c540cc9e3397ffeb3d64239799263aa4fc85"
+            }
+          },
+          {
+            "commit": "340bc7dd67b782ca469ed30233a2c47afa99a556",
+            "scope": "Scoped listener release",
+            "observed": "Two isolated checks passed for a Session listener subset, unrelated listeners and registration lifetime.",
+            "local_evidence_sha256": {
+              "root/listeners-340bc7dd.log": "5ff1efbb311fb226e762b17690aca831e4c6b855e777829ee40f263aeb9e9e04"
+            }
+          },
+          {
+            "commit": "58d48e322a997f29cd5e2a67944fc834653d575f",
+            "scope": "Independent ordered directory check",
+            "observed": "184 media unit tests passed. At one million synthetic directory entries one local release comparison measured median replacement and snapshot time 114,076,542 ns for the ordered map and 2,958 ns for shared pages. Lookup batch p50 was 506 and 450 ns respectively. This measured metadata only.",
+            "local_evidence_sha256": {
+              "root/directory-58d48e322.log": "22c8ce135a0598d3c6066eeaaa91c07a106c78a21d0ac441b8a8f021ae5fe70e",
+              "root/directory-58d48e322-ordered_map_baseline.log": "58625765338ae45efc9ded6c53e9c50ad7b8bd12baa80903995023fd5704c234",
+              "root/directory-58d48e322-shared_directory.log": "24d37f42997b5d568589ffb973ef0ac9bb76038c704fc70ffe6eff13c03a7577"
+            }
+          },
+          {
+            "commit": "2d36855c5f4731185fb3e59ced24c75947269ae6",
+            "scope": "Direct journal row binding",
+            "observed": "21 Store checks passed, 2,193 filtered. The complete runtime journal batches were compared with the existing writer for matching ordered facts and VM steps. Top-level insert count remains unchanged. One row went from 576 to 299 SQLite VM steps. For 256 rows they fell from 125,167 to 70,779.",
+            "local_evidence_sha256": {
+              "root/verify-2d36855c5-unit.log": "ae0b672188356871114c1b3794deb7f7ee559b0e309e6693c695a73546f9f8a7"
+            }
+          },
+          {
+            "commit": "3c9ef7298ff619b76a57fa8d6a61e66600303b54",
+            "scope": "Missing selected audio proof",
+            "observed": "The one targeted Store test failed at installation of the exact signed audio pair while SQLite was held. 2,213 filtered.",
+            "local_evidence_sha256": {
+              "root/verify-3c9ef729-unit.log": "055815e744dcfde02e271d0b898abe58f1b54b55501c436bf8a2f189c2892448"
+            }
+          },
+          {
+            "commit": "d840998859829b8f606fb91cdbd8858a75e3673a",
+            "scope": "SIP fixture boundary failure",
+            "observed": "The workspace boundary check found two fixture calls outside the permitted Store projection boundary. Fixes use membership and the dedicated test permit method. Across the four core crates 683 tests passed, one failed and seven were ignored.",
+            "local_evidence_sha256": {
+              "root/core-d84099885.log": "2c136cf81983a1641f28c5188cdef61c4f15c98ad47c211874cef25b39483057"
+            }
+          },
+          {
+            "commit": "eaa5140714c073fc087452bf3dea1267f7c5149a",
+            "scope": "Misclassified selection on move",
+            "observed": "Two publication checks passed. A new counter-test failed when a replacement could be finished with a stream-only refusal.",
+            "local_evidence_sha256": {
+              "root/core-eaa514071.log": "036b4a2732485b48fcbdf28ba56012342368b90fbef984069230e312a750410b"
+            }
+          },
+          {
+            "commit": "1fc90f1a37006cec75d1a308757ad0985b77ade4",
+            "scope": "Separate selection and uncertainty outcomes",
+            "observed": "Both publication tests and one selection-specific refusal test passed. It exercises exact replay, failed misuse on a replacement, denied reconciliation as a pre-dispatch failure, and reconciliation as a confirmed outcome.",
+            "local_evidence_sha256": {
+              "root/core-1fc90f1a3.log": "0ad3225c5fb3b16d193b690ef76605790446c22ed3207b2ffde0655a5a6a29d1"
+            }
+          },
+          {
+            "commit": "1d3e689a9977352142e53d8ff2b84cdd4c76667a",
+            "scope": "Exact selected RTP installation with SQLite held",
+            "observed": "301 Store checks passed, five ignored and 1,909 filtered. The original and resumed readers install the correct audio pair, refuse reversed roles, reject a receiver-only proof and refuse an unapproved format. Independently 44 passed and 2,171 were filtered. A supplementary generation-two Store test failed before the change and passed here. This does not establish packet continuity.",
+            "local_evidence_sha256": {
+              "root/verify-1d3e689a-unit.log": "6cffb9330198361ee4030e17b135882ea6f6bf20fb9caf6622be7906c5a54266",
+              "owner/selection-check.log": "f611785d957bd8b47696b4b24d386d6fe8b14042eef136a66ec11d33ad9c15c3",
+              "owner/moved-pre.log": "41f27698c956bcbaf86aba4e85cd2bb1aa749b92e7033fc1ff39dbc7c34a714f",
+              "owner/moved2.log": "1de3babdd2b43206b3fa7e36c4b39c4ab5a994020aefc2cb4d48e1bde7cd18c7"
+            }
+          },
+          {
+            "commit": "7cec51d46b19ef119cedfdf28d94a841e7c6dbc1",
+            "scope": "Membership fixture boundary recovery",
+            "observed": "All 685 executed core checks passed with seven ignored in 45 suites, including the projection boundary. No allowlist change.",
+            "local_evidence_sha256": {
+              "root/core-7cec51d46.log": "ce26c153888e2779a606ce14a99b8fefaec0e5c4e319aee189755b0fee438658"
+            }
+          },
+          {
+            "commit": "88dd97655b5906c93c76b109b4ef7b2ee3d74cd0",
+            "scope": "SIP confirmation and typed v3 catalog effect",
+            "observed": "686 executed core tests passed. Seven ignored in 45 suites. The Session can roll back a vetoed directional grant without retiring an earlier one. The v3 program requires the original catalog authority. The SIP and capability transports are not qualified by this run.",
+            "local_evidence_sha256": {
+              "root/core-88dd97655.log": "f301093adfa76be24f49c109b7014fe913cd501fcfac2250b1e4971625e5b72f"
+            }
+          },
+          {
+            "commit": "a0dda37a669b84fab622cb423ae182a0b226d3f4",
+            "scope": "Catalog receipt shape and missing digest classification",
+            "observed": "Two targeted protocol tests passed with 90 filtered. The Store run passed 30, failed one and filtered 2,185. The original membership digest did not recognize a capability command.",
+            "local_evidence_sha256": {
+              "root/core-a0dda37a6.log": "a2ca389ab3715f512e173eac2b728cc4329e97e605a1006dc81ddef8812e8fd3",
+              "root/verify-a0dda37a6-unit.log": "8d25b086c183a6c7445fa39092ce054c20850460eaa7e943d554fc2c3f0b9b86"
+            }
+          },
+          {
+            "commit": "3c9eab3ad6f0ba4b6b8e3330d6982018e621f063",
+            "scope": "Advertise, replace and withdraw the exact catalog",
+            "observed": "31 targeted Store tests passed with 2,185 filtered. The signed issuer must have the original membership scope and a committed result. Delayed, altered, self-directed, retired and rolled-back observations are refused. Adapter delivery remains open.",
+            "local_evidence_sha256": {
+              "root/verify-3c9eab3a-unit.log": "13f314dc610f66122abbda408b47fb3848cc4c8d7dd7e7afcdc2883abb0d63d5"
+            }
+          },
+          {
+            "commit": "af3a0a435c1cf86c0e31a13c5dd76fe02b86176e",
+            "scope": "Agent observation of signed Session offer SELECT counts",
+            "observed": "Agent Store measurements with active membership supplied by Rust reduced initial signed grant SELECTs from nine to eight. The next two admissions each needed one public-name check. The instrumented fixture excludes SDK, service and durable writer cost. Verification on the integrated revision remains pending.",
+            "local_evidence_sha256": {
+              "journal/storecheck/038a74b77.log": "1ffbc5e9ebc682df11f28325c2c5e1327d9d8d4c2467ff007b1f544c9849149a",
+              "journal/storecheck/af3a0a435.log": "7288bec366942c7119d83761190602369a48982f5d48b12c21252a0cf10917cc"
+            }
+          },
+          {
+            "commit": "e87f0cce6ac41f88b21bacd727962bedc86de590",
+            "scope": "Current service and signed transport pending",
+            "observed": "The service now uses the Session catalog for signed capability declarations, including the delivery check and restart lookup. The quality and catalog handlers share physical ownership validation. The combined service, signed delivery and full-cost measurements have not been verified.",
+            "local_evidence_sha256": {}
           }
         ],
         "open": [
-          "Complete signed public offers, stream changes and End, verify pending callback and cancellation timing on the current integrated service, then remove superseded paths when justified by behavior.",
-          "Verify live moves, permission changes, failed and uncertain dispatch, restart, retained media and the original SQL limits. Remove the over-broad SIP credential withdrawal without weakening its media grants.",
-          "Migrate the remaining library and server commands, remove obsolete tables and polling, and verify the local scale and continuity criteria. Keep G6-058 on hold and preserve all acceptance mappings."
+          "Verify the signed offer, selection, catalog, cancellation, recovery and End paths on current code. Keep all failed Gate 6 checks open until their original protocol and media paths pass.",
+          "Confirm device replacement and SIP/WebRTC custody, retained media, restart and the original SQL budgets with independent checks. Do not infer packet delivery from the Store tests.",
+          "Move the remaining server and library execution paths to the startup model. Remove obsolete SQL, tables and polling after their callers and readers have switched. The G6-058 matrix remains on hold."
         ]
       },
       "as_of_main": "7030e167f89308c1062aaf055b2a5a343edc95f9",
