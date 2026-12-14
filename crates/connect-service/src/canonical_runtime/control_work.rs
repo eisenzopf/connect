@@ -1,6 +1,7 @@
 //! Original native control ownership, bounded by the existing runtime capacity.
 use super::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+mod resume;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,47 +17,43 @@ struct Jobs {
     next: u64,
     closed: bool,
     active: BTreeMap<u64, Job>,
+    abandoned: BTreeSet<u64>,
 }
 /// A running synchronous poll outlives cancellation of its async waiter. Its
 /// actual JoinHandle remains here until joined, including during shutdown.
 #[derive(Default)]
 pub(super) struct Polls {
     jobs: Mutex<Jobs>,
+    available: Arc<Notify>,
     failed: AtomicBool,
 }
 impl Polls {
     pub(super) fn len(&self) -> Option<usize> {
         Some(self.jobs.try_lock().ok()?.active.len())
     }
-    fn reap(&self, jobs: &mut Jobs) {
-        jobs.active.retain(|_, job| {
-            if job.waiting || !job.handle.is_finished() {
-                return true;
-            }
-            match Pin::new(&mut job.handle).poll(&mut Context::from_waker(Waker::noop())) {
-                Poll::Ready(result) => {
-                    if result.is_err() {
-                        self.failed.store(true, Ordering::Release);
-                    }
-                    false
-                }
-                Poll::Pending => true,
-            }
-        });
-    }
     fn submit(
         self: &Arc<Self>,
         limit: usize,
         poll: impl FnOnce() -> Poll<()> + Send + 'static,
     ) -> Result<OwnedPoll> {
+        self.try_submit(limit, &mut Some(poll))?
+            .ok_or_else(Self::busy)
+    }
+
+    fn try_submit<F: FnOnce() -> Poll<()> + Send + 'static>(
+        self: &Arc<Self>,
+        limit: usize,
+        pending: &mut Option<F>,
+    ) -> Result<Option<OwnedPoll>> {
         let mut jobs = self.jobs.lock().map_err(|_| Error::storage())?;
         self.reap(&mut jobs);
-        if jobs.closed || jobs.active.len() >= limit {
-            return Err(Error::new(
-                "busy",
-                "Native control poll custody is unavailable",
-            ));
+        if jobs.closed || limit == 0 {
+            return Err(Self::busy());
         }
+        if jobs.active.len() >= limit {
+            return Ok(None);
+        }
+        let poll = pending.take().ok_or_else(Error::storage)?;
         let id = jobs.next.checked_add(1).ok_or_else(Error::storage)?;
         jobs.next = id;
         jobs.active.insert(
@@ -69,11 +66,11 @@ impl Polls {
                 waiting: true,
             },
         );
-        Ok(OwnedPoll {
+        Ok(Some(OwnedPoll {
             owner: self.clone(),
             id,
             finished: false,
-        })
+        }))
     }
 }
 /// Polling a JoinHandle holds only the short registry mutex. The blocking call
@@ -107,6 +104,7 @@ impl Future for OwnedPoll {
             }
         };
         self.finished = true;
+        self.owner.available.notify_one();
         Poll::Ready(result.map_err(|_| {
             self.owner.failed.store(true, Ordering::Release);
             Error::storage()
@@ -124,6 +122,8 @@ impl Drop for OwnedPoll {
         });
         if let Some(job) = jobs.active.get_mut(&self.id) {
             job.waiting = false;
+            jobs.abandoned.insert(self.id);
+            self.owner.reap(&mut jobs);
         }
     }
 }
@@ -146,33 +146,38 @@ async fn drive(runtime: Arc<Runtime>, worker: OriginalControl) -> Result<()> {
     let original = Arc::new(Mutex::new(Some(worker)));
     let ready = Arc::new(Notify::new());
     let waker = Waker::from(Arc::new(WakeControl(ready.clone())));
+    let limit = runtime.media.store.limits().connections.saturating_mul(2);
+    let mut resumed = false;
     loop {
         let state = original.clone();
         let waker = waker.clone();
-        let outcome = runtime
-            .control_polls
-            .submit(
-                runtime.media.store.limits().connections.saturating_mul(2),
-                move || {
-                    let mut original = state.lock().unwrap_or_else(|p| p.into_inner());
-                    let outcome = original
-                        .as_mut()
-                        .expect("one original control future")
-                        .as_mut()
-                        .poll(&mut Context::from_waker(&waker));
-                    if outcome.is_ready() {
-                        *original = None;
-                    }
-                    outcome
-                },
-            )?
-            .await?;
+        let next = move || {
+            let mut original = state.lock().unwrap_or_else(|p| p.into_inner());
+            let outcome = original
+                .as_mut()
+                .expect("one original control future")
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker));
+            if outcome.is_ready() {
+                *original = None;
+            }
+            outcome
+        };
+        let active = if resumed {
+            runtime.control_polls.resume(limit, next).await?
+        } else {
+            runtime.control_polls.submit(limit, next)?
+        };
+        let outcome = active.await?;
         match outcome {
             Poll::Ready(()) => return Ok(()),
             // Notify retains a wake during the poll or before this await.
             // Join the actual poll before another can start; sending its
             // result alone would race task retirement and capacity accounting.
-            Poll::Pending => ready.notified().await,
+            Poll::Pending => {
+                resumed = true;
+                ready.notified().await;
+            }
         }
     }
 }
@@ -287,6 +292,8 @@ impl Runtime {
                 p.into_inner()
             });
             jobs.closed = true;
+            self.control_polls.available.notify_waiters();
+            jobs.abandoned.clear();
             std::mem::take(&mut jobs.active)
         };
         let mut normal = !self.control_polls.failed.load(Ordering::Acquire);

@@ -2,6 +2,8 @@ use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+mod capacity;
+
 impl Runtime {
     /// A completed worker can already have left the live set when the
     /// requester receives its reply. Count issued polls on this owner only.
