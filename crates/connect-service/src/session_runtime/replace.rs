@@ -342,7 +342,7 @@ pub(crate) struct ReplaceCarriers<S: DurableSink, M: ReplaceMedia> {
     /// The durable lane: durable media effects in order, written on the
     /// blocking pool, never on the media, notice or event call that
     /// returned them (host.rs: storage never blocks media).
-    lane: OnceLock<tokio::sync::mpsc::UnboundedSender<(SlotRef, MediaEffect)>>,
+    lane: OnceLock<tokio::sync::mpsc::UnboundedSender<effects::Write>>,
     /// The target side of each replace (E-b), owner memory only.
     targets: Mutex<HashMap<OriginalId, target::TargetLive>>,
     /// The service runtime the durable lane, the cut send and finish
