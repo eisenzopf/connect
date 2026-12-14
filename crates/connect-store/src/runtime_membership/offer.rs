@@ -40,6 +40,7 @@ pub(crate) struct NativeMember {
     pub presence_role: String,
     pub accepted: Arc<serde_json::Value>,
     pub subjects: Vec<String>,
+    pub memberships: Arc<[(String, u64)]>,
     pub generation: Generation,
     pub reconnect_deadline: Option<i64>,
 }
@@ -86,23 +87,32 @@ impl Index {
                     "Session has not accepted its media intent",
                 ));
             }
-            let mut subjects: Vec<_> = session
+            // The identity list used in the digest and the journal addresses
+            // must be captured from the same generation in the same order.
+            let mut current: Vec<_> = session
                 .original
-                .values()
-                .filter(|m| m.active)
-                .map(|m| m.identity.clone())
+                .iter()
+                .filter(|(_, m)| m.active)
+                .map(|(id, m)| (m.identity.as_str(), id, m.epoch))
                 .collect();
-            subjects.sort_unstable();
-            subjects.dedup();
-            if subjects.is_empty() || subjects.len() > 256 {
+            current.sort_unstable();
+            if current.is_empty() || current.len() > 256 {
                 return Err(Error::new(
                     "capacity-exceeded",
                     "Session audience exceeds Connection bound",
                 ));
             }
-            if !subjects.iter().all(|id| actor.permits_recipient(id)) {
+            if current.windows(2).any(|pair| pair[0].0 == pair[1].0)
+                || current.iter().any(|(identity, id, epoch)| {
+                    id.is_empty() || *epoch == 0 || !actor.permits_recipient(identity)
+                })
+            {
                 return Err(Error::forbidden());
             }
+            let (subjects, memberships): (Vec<_>, Vec<_>) = current
+                .into_iter()
+                .map(|(identity, id, epoch)| (identity.to_owned(), (id.clone(), epoch)))
+                .unzip();
             let actor = MemberView {
                 participant_id: participant.into(),
                 conversation_id: intent.conversation_id.clone(),
@@ -125,6 +135,7 @@ impl Index {
                 presence_role,
                 accepted,
                 subjects,
+                memberships: memberships.into(),
                 generation: session.generation.clone(),
                 reconnect_deadline: session.reconnect_deadline,
             })

@@ -46,6 +46,7 @@ pub(crate) struct Plan {
     pub(in crate::peer_authority) credentials: RuntimeCredentialWitness,
     pub(in crate::peer_authority) generation: crate::runtime_membership::Generation,
     pub(in crate::peer_authority) public_key: Vec<u8>,
+    pub(super) memberships: Arc<[(String, u64)]>,
     reconnect_deadline: Option<i64>,
 }
 
@@ -183,6 +184,7 @@ impl Store {
                 endpoint,
                 credentials,
                 generation: member.generation,
+                memberships: member.memberships,
                 reconnect_deadline: member.reconnect_deadline,
                 public_key: issuer.public_key.clone(),
             })),

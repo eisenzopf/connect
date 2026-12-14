@@ -5,7 +5,7 @@
 //! `journal_fact_metadata` wrote back with `UPDATE journal`: the recipient's
 //! active membership and epoch, the observation time, the original resource
 //! revision, the provenance and the operation correlation. Each of those
-//! UPDATEs re-ran every journal UPDATE trigger. Migrations 139 and 143 replaced
+//! UPDATEs re-ran every journal UPDATE trigger. Migrations 139, 143 and 148 replaced
 //! them with one BEFORE INSERT check that refuses a row missing or misstating
 //! these values and any INSERT not run by this module. The append also reports
 //! the operation names of its rows (the role of the operation-name trigger on
@@ -84,6 +84,10 @@ pub(crate) const APPEND_SQL: &str = "INSERT INTO journal(id,recipient,conversati
   WHEN n.artifact_json IS NOT NULL THEN (SELECT state_revision FROM artifacts WHERE id=json_extract(n.artifact_json,'$.id'))
   WHEN n.call_json IS NOT NULL THEN (SELECT state_revision FROM voice_calls WHERE id=json_extract(n.call_json,'$.id'))
   WHEN n.message_id IS NOT NULL THEN 1
+  WHEN n.kind IN ('connection_ready','connection_retired') AND n.operation_record_id IS NULL
+   AND json_extract(n.source_json,'$.kind')='connect-native-runtime'
+   AND json_extract(n.data_json,'$.source_kind')='session'
+   THEN json_extract(n.data_json,'$.connection.revision')
   WHEN json_extract(n.data_json,'$.source_kind')='session' AND n.operation_record_id IS NULL THEN (SELECT state_revision FROM sessions WHERE id=json_extract(n.data_json,'$.source_id'))
   WHEN json_extract(n.data_json,'$.source_kind')='sip_leg' THEN (SELECT state_revision FROM sip_legs WHERE id=json_extract(n.data_json,'$.source_id'))
   WHEN json_extract(n.data_json,'$.source_kind')='context_delivery' THEN (SELECT state_revision FROM context_deliveries WHERE id=json_extract(n.data_json,'$.source_id'))

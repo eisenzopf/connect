@@ -54,15 +54,15 @@ pub(crate) fn closeout_entry(
         _ => return Err(durable::Error::Invalid("invalid journal close-out")),
     };
     let (data_json, membership) = fact(record, record_id, state, code)?;
-    Ok(RuntimeJournalEntry {
-        id: format!("rt-{record_id}-{}-0", record.revision),
-        recipient: recipient.to_owned(),
-        conversation_id: conversation.to_owned(),
-        kind: "operation_updated".into(),
+    Ok(RuntimeJournalEntry::operation(
+        format!("rt-{record_id}-{}-0", record.revision),
+        recipient.to_owned(),
+        conversation.to_owned(),
+        "operation_updated".into(),
         data_json,
-        resource_revision: record.revision,
-        membership: Some(membership),
-    })
+        record.revision,
+        Some(membership),
+    ))
 }
 
 pub(super) fn entries_of(
@@ -107,15 +107,15 @@ pub(super) fn entries_of(
             {
                 return Err(durable::Error::Invalid("journal membership changed"));
             }
-            Ok(RuntimeJournalEntry {
-                id: format!("rt-{record_id}-{}-{n}", record.revision),
-                recipient: note.recipient.clone(),
-                conversation_id: conversation.to_owned(),
-                kind: note.kind.to_owned(),
-                data_json: data.clone(),
-                resource_revision: record.revision,
-                membership: Some(captured.clone()),
-            })
+            Ok(RuntimeJournalEntry::operation(
+                format!("rt-{record_id}-{}-{n}", record.revision),
+                note.recipient.clone(),
+                conversation.to_owned(),
+                note.kind.to_owned(),
+                data.clone(),
+                record.revision,
+                Some(captured.clone()),
+            ))
         })
         .collect()
 }

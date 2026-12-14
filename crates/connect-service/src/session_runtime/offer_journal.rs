@@ -86,21 +86,20 @@ impl Fact<'_> {
         actor: &durable::OfferAuthority,
         revision: u64,
     ) -> durable::Result<RuntimeJournalEntry> {
-        Ok(RuntimeJournalEntry {
-            id: format!("rt-{}-{revision}-0", self.record_id),
-            recipient: who.into(),
-            conversation_id: conversation.into(),
-            kind: if self.offer_subjects.is_some() {
+        Ok(RuntimeJournalEntry::operation(
+            format!("rt-{}-{revision}-0", self.record_id),
+            who.into(),
+            conversation.into(),
+            if self.offer_subjects.is_some() {
                 "operation_accepted"
             } else {
                 "operation_updated"
             }
             .into(),
-            data_json: serde_json::to_string(self)
-                .map_err(|_| durable::Error::Invalid("offer fact"))?,
-            resource_revision: revision,
-            membership: Some((actor.actor_participant_id.clone(), actor.actor_epoch)),
-        })
+            serde_json::to_string(self).map_err(|_| durable::Error::Invalid("offer fact"))?,
+            revision,
+            Some((actor.actor_participant_id.clone(), actor.actor_epoch)),
+        ))
     }
 }
 

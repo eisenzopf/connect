@@ -203,9 +203,9 @@ fn a_large_result_survives_backup_once_and_every_notification_rechecks_current_a
         .value
         .unwrap();
     for entry in entries_of(&row, &finished, &world.conversation, &notes).unwrap() {
-        let data: serde_json::Value = serde_json::from_str(&entry.data_json).unwrap();
+        let data: serde_json::Value = serde_json::from_str(entry.data_json()).unwrap();
         assert!(data.get("outcome").is_none());
-        assert!(!entry.data_json.contains("private_result"));
+        assert!(!entry.data_json().contains("private_result"));
     }
     drop(sink);
     Arc::try_unwrap(durable).ok().unwrap().close();
