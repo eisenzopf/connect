@@ -378,6 +378,7 @@ impl Runtime {
                 &mut lease,
                 &mut stage,
                 registration,
+                &invocation_stop,
             ));
             if let Some(cancel) = &cancellation {
                 tokio::select! {
@@ -588,6 +589,7 @@ impl Runtime {
         lease_slot: &mut Option<OfferCustody>,
         stage: &mut &'static str,
         registration: Option<&workers::Registration>,
+        invocation_stop: &tokio_util::sync::CancellationToken,
     ) -> Result<Reply> {
         if a.envelope().original()["payload"]
             .get("replacement_preparation")
@@ -784,7 +786,10 @@ impl Runtime {
             .stage_initial_selected_with_held(
                 entry.plan.selected(),
                 deadline,
-                a.invocation_cancellation(),
+                // Each invocation_cancellation() call creates a different
+                // child. The worker must be able to cancel this exact
+                // exchange before it can join the provisional offer.
+                invocation_stop.clone(),
                 invocation.clone(),
             )
             .await
