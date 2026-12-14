@@ -4,6 +4,8 @@
 use connect_session_runtime::*;
 #[path = "runtime/publication.rs"]
 mod publication;
+#[path = "runtime/residency.rs"]
+mod residency;
 
 /// Test fixture: publish a full permit for the participant (as the
 /// membership owner would once it is present), then attach through the
