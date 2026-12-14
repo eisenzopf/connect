@@ -106,3 +106,5 @@ async fn failed_join_keeps_the_same_signed_catalog_and_snapshot() {
         read.target().session.session.revision
     );
 }
+
+mod fences;
