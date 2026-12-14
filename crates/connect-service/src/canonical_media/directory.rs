@@ -1,12 +1,9 @@
 //! The existing writer lock still fences an entire installation or removal.
 //! Immutable packet snapshots now share the unchanged parts of the directory.
-use super::ConnectionId;
-#[cfg(test)]
-use super::Published;
+use super::{ConnectionId, Published};
 
 pub(super) type Entries<V> = connect_media::directory::Directory<ConnectionId, V>;
 
-#[cfg(test)]
 pub(super) fn new<V: Clone>() -> Published<Entries<V>> {
     Published::new(Entries::by_name(ConnectionId::as_str))
 }

@@ -6,7 +6,9 @@ use rvoip_core::staged_streams::local_audio::LocalAudioPurpose;
 use std::hash::{BuildHasher, RandomState};
 
 const SHARDS: usize = 64;
-type Bucket = Published<BTreeMap<ConnectionId, Registration>>;
+// Each shard has a single writer. Retained packet snapshots share all
+// unchanged pages, including the weak references to physical targets.
+type Bucket<V = Registration> = Published<directory::Entries<V>>;
 
 #[derive(Clone)]
 enum Registration {
@@ -64,7 +66,7 @@ impl Default for Targets {
     fn default() -> Self {
         Self {
             hash: RandomState::new(),
-            buckets: (0..SHARDS).map(|_| Bucket::default()).collect(),
+            buckets: (0..SHARDS).map(|_| directory::new()).collect(),
         }
     }
 }
@@ -90,10 +92,7 @@ impl Targets {
             .and_then(Registration::upgrade))
     }
     fn remove(&self, id: &ConnectionId, belongs: impl FnOnce(&Registration) -> bool) {
-        let mut bucket = self.bucket(id).lock().unwrap_or_else(|p| p.into_inner());
-        if bucket.get(id).is_some_and(belongs) {
-            bucket.remove(id);
-        }
+        release(self.bucket(id), id, belongs);
     }
 }
 impl Policy {
@@ -105,16 +104,32 @@ impl Policy {
         {
             return Err(StreamControlError::Authority);
         }
-        // Both adapters share Core's policy and reservation. Never upgrade a
-        // weak reference under the writer. The last drop also unregisters.
-        let mut bucket = self.staged_targets.bucket(id).lock().map_err(denied)?;
-        if bucket.get(id).is_some_and(Registration::live) {
-            return Err(StreamControlError::Authority);
-        }
-        bucket.insert(id.clone(), leg);
-        Ok(())
+        reserve(self.staged_targets.bucket(id), id, leg, Registration::live)
     }
 }
+// Both adapters share Core's policy and reservation. Never upgrade a
+// weak reference under the writer. The last drop also unregisters.
+fn reserve<V: Clone>(
+    bucket: &Bucket<V>,
+    id: &ConnectionId,
+    leg: V,
+    live: impl FnOnce(&V) -> bool,
+) -> ControlResult<()> {
+    let mut entries = bucket.lock().map_err(denied)?;
+    if entries.get(id).is_some_and(live) {
+        return Err(StreamControlError::Authority);
+    }
+    entries.insert(id.clone(), leg);
+    Ok(())
+}
+
+fn release<V: Clone>(bucket: &Bucket<V>, id: &ConnectionId, belongs: impl FnOnce(&V) -> bool) {
+    let mut entries = bucket.lock().unwrap_or_else(|p| p.into_inner());
+    if entries.get(id).is_some_and(belongs) {
+        entries.remove(id);
+    }
+}
+
 impl Start {
     pub(super) fn register(self: &Arc<Self>) -> ControlResult<()> {
         self.policy.register_owner_target(
@@ -152,3 +167,6 @@ impl Drop for Line {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
