@@ -24,7 +24,8 @@ pub(super) async fn activate_signed(
         .record_identity_durable_keys(&identity, principal.tenant().get(), principal.get())
         .unwrap();
     let request = f.native_request_for(idx, 600, &format!("active-{idx}"));
-    activate_request(f, writer, principal, idx, &request).await
+    let lease = activate_request(f, writer, principal, idx, &request).await;
+    (lease, request)
 }
 
 async fn activate_request(
@@ -53,7 +54,7 @@ async fn activate_request(
         .unwrap()
         .value;
     lease.publish_ready(&result).unwrap();
-    (lease, request)
+    lease
 }
 
 async fn pair(f: &Fixture, writer: &Arc<durable::Durable>) -> [crate::SessionOfferLease; 2] {
