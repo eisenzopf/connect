@@ -9,6 +9,7 @@ use rvoip_uctp::v2::payloads::ConnectionAnswer;
 pub(super) fn start(
     p: ReplacementPreparation,
     config: WebRtcConfig,
+    #[cfg(feature = "test-support")] replacement_join: Arc<std::sync::atomic::AtomicU8>,
 ) -> Result<Arc<dyn ReplacementAttempt>> {
     if p.deadline <= Instant::now()
         || p.deadline > Instant::now() + Duration::from_secs(30)
@@ -43,9 +44,13 @@ pub(super) fn start(
         completion,
         av,
         reserved_video,
+        #[cfg(feature = "test-support")]
+        replacement_join,
     }))
 }
 struct Owned {
+    #[cfg(feature = "test-support")]
+    replacement_join: Arc<std::sync::atomic::AtomicU8>,
     source: Arc<dyn ReplacementSource>,
     stop: CancellationToken,
     state: watch::Receiver<State>,
@@ -87,7 +92,22 @@ impl ReplacementAttempt for Owned {
     async fn shutdown(&self) -> Result<()> {
         self.source.release_invocation();
         self.stop.cancel();
-        self.completion.clone().await
+        self.completion.clone().await?;
+        #[cfg(feature = "test-support")]
+        {
+            use std::sync::atomic::Ordering;
+            if self
+                .replacement_join
+                .compare_exchange(1, 2, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                return Err(Error::new(
+                    "cleanup-unconfirmed",
+                    "RTC replacement join receipt lost",
+                ));
+            }
+        }
+        Ok(())
     }
     async fn closed(&self) -> Result<()> {
         self.completion.clone().await
@@ -129,7 +149,10 @@ async fn run(
         if !answer.starts_with("v=0\r\n") || answer.len()>512*1024 || answer.contains('\0') {return Err(engine_error());}
         diagnostic_stage = "source-current-before-answer";
         bounded_read(&stop,p.deadline,||p.source.current()).await?;
-        state.send_replace(State::Answered(answer.clone()));
+        // The replacement has one SDP reader. Its signed readiness is
+        // established separately on the original physical binding. A
+        // connectivity tick cannot give this reader a different answer.
+        state.send_replace(State::Answered(answer));
         let mut interval=tokio::time::interval(Duration::from_millis(50));interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {biased;
@@ -141,7 +164,6 @@ async fn run(
                         Err(error) if matches!(error.code.as_str(),"authority-busy"|"storage-unavailable"|"handoff-pending")=>continue,
                         Err(error)=>{diagnostic_stage="source-current-lifetime";return Err(error);},
                     }
-                    if peer.is_connected(){state.send_if_modified(|s|if matches!(s,State::Connected(_)){false}else{*s=State::Connected(answer.clone());true});}
                 }
             }
         }

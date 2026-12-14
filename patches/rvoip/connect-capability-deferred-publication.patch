@@ -1,0 +1,255 @@
+diff --git a/crates/uctp/rvoip-uctp/src/v2/native_negotiation/mod.rs b/crates/uctp/rvoip-uctp/src/v2/native_negotiation/mod.rs
+--- a/crates/uctp/rvoip-uctp/src/v2/native_negotiation/mod.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/native_negotiation/mod.rs
+@@ -15,6 +15,8 @@
+ use tokio::time::Instant;
+ use tokio_util::sync::CancellationToken;
+ mod activation;
++mod declaration;
++pub use declaration::PreparedNativeCapability;
+ mod replacement_readiness;
+ pub use activation::NativeMediaActivation;
+ pub use replacement_readiness::ReplacementReadinessChallenge;
+@@ -432,30 +434,6 @@
+         };
+         let substrate = offer.substrate.clone();
+         self.begin_plan(invocation, expected, plan, substrate)
+-    }
+-    /// Leaf commit, serialized by the actual controller and request slot. Only
+-    /// a validated declaration may replace this future-negotiation snapshot.
+-    pub(crate) fn declare_capabilities(
+-        &self,
+-        remote: EndpointMediaCapabilities,
+-        current: impl FnOnce() -> bool,
+-    ) -> Result<(), NativeOfferError> {
+-        let mut guard = self
+-            .retained
+-            .try_lock()
+-            .map_err(|_| NativeOfferError::NotReady)?;
+-        let retained = guard.as_mut().ok_or(NativeOfferError::NotReady)?;
+-        if retained.declaration_generation >= super::MAX_SAFE_REVISION {
+-            return Err(NativeOfferError::Capacity);
+-        }
+-        if !current() {
+-            return Err(NativeOfferError::Authority);
+-        }
+-        retained.declared = Some(remote);
+-        retained.declaration_generation += 1;
+-        drop(guard);
+-        self.subscription_changed.notify_waiters();
+-        Ok(())
+     }
+     fn stamp_declaration(mut plan: NativeOfferPlan, generation: u64) -> NativeOfferPlan {
+         plan.declaration_generation = Some(generation);
+diff --git a/crates/uctp/rvoip-uctp/src/v2/native.rs b/crates/uctp/rvoip-uctp/src/v2/native.rs
+--- a/crates/uctp/rvoip-uctp/src/v2/native.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/native.rs
+@@ -1866,6 +1866,21 @@
+         super::native_capability_delivery::NativeCapabilityDeclaration,
+         super::native_negotiation::NativeOfferError,
+     > {
++        self.prepare_native_capabilities(core, id, a, policy)
++            .map(super::native_negotiation::PreparedNativeCapability::publish)
++    }
++    /// Confirm the current controller and disclosure now, but keep the
++    /// proposed catalog private until the host publishes its durable outcome.
++    pub fn prepare_native_capabilities(
++        &self,
++        core: &Arc<rvoip_core::Orchestrator>,
++        id: &ConnectionId,
++        a: &super::auth_dispatch::AuthorizedEnvelope,
++        policy: &dyn super::native_capabilities::NativeCapabilityDeclarationPolicy,
++    ) -> std::result::Result<
++        super::native_negotiation::PreparedNativeCapability,
++        super::native_negotiation::NativeOfferError,
++    > {
+         use super::{native_negotiation::NativeOfferError, payloads::Payload, Scope};
+         let route = self.data_route(id, a)?;
+         let installed = route.installation.lock().unwrap_or_else(|p| p.into_inner());
+@@ -1914,13 +1929,7 @@
+         {
+             return Err(NativeOfferError::Conflict);
+         }
+-        // This same slot serializes real parameter requests and their final
+-        // retained-snapshot commit. A racing old negotiation cannot overwrite
+-        // the newly declared descriptor after this local call returns.
+-        let _slot = broker
+-            .request_slot
+-            .clone()
+-            .try_acquire_owned()
++        let slot = super::native_requests::NativeRequestSlot::acquire(&broker.request_slot)
+             .map_err(|_| NativeOfferError::Conflict)?;
+         let remote = super::native_negotiation::NativeOfferPlan::declaration(
+             &declaration.capabilities,
+@@ -1964,7 +1973,7 @@
+                 a.principal(),
+                 expected,
+                 || {
+-                    broker.declare_capabilities(remote, || {
++                    broker.stage_declaration(slot, remote, || {
+                         authority.current()
+                             && a.retain_authority().current()
+                             && !a.invocation_cancellation().is_cancelled()
+@@ -1972,16 +1981,16 @@
+                 },
+             )
+             .map_err(super::native_subscriptions::core_error)?;
+-        result?;
+-        Ok(
+-            super::native_capability_delivery::NativeCapabilityDeclaration::new(
++        Ok(super::native_negotiation::PreparedNativeCapability {
++            change: result?,
++            original: super::native_capability_delivery::NativeCapabilityDeclaration::new(
+                 a.envelope().clone(),
+                 scope,
+                 origin,
+                 core,
+                 disclosure,
+             ),
+-        )
++        })
+     }
+     /// Seal metadata for a listener on its actual successfully confirmed offer.
+     pub fn native_capability_registration(
+diff --git a/crates/uctp/rvoip-uctp/src/v2/native_negotiation/tests.rs b/crates/uctp/rvoip-uctp/src/v2/native_negotiation/tests.rs
+--- a/crates/uctp/rvoip-uctp/src/v2/native_negotiation/tests.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/native_negotiation/tests.rs
+@@ -358,7 +358,21 @@
+         &principal,
+     )
+     .unwrap();
+-    broker.declare_capabilities(changed, || true).unwrap();
++    let prepare = || {
++        let slot = super::super::native_requests::NativeRequestSlot::acquire(&broker.request_slot).unwrap();
++        broker.stage_declaration(slot, changed.clone(), || true).unwrap()
++    };
++    let rejected = prepare();
++    assert!(broker.is_busy());
++    assert!(broker.retained.lock().unwrap().as_ref().unwrap().declared.is_none());
++    broker.require_declaration_generation(&old).unwrap();
++    drop(rejected);
++    assert!(!broker.is_busy());
++    broker.require_declaration_generation(&old).unwrap();
++    let confirmed = prepare();
++    assert!(super::super::native_requests::NativeRequestSlot::acquire(&broker.request_slot).is_err());
++    confirmed.publish();
++    assert!(!broker.is_busy());
+     assert!(matches!(
+         broker.require_declaration_generation(&old),
+         Err(NativeOfferError::Conflict)
+@@ -371,6 +385,17 @@
+         vec![audio("pcma")]
+     );
+     drop(retained);
++    let withdrawal = broker.stage_declaration(
++        super::super::native_requests::NativeRequestSlot::acquire(&broker.request_slot).unwrap(),
++        NativeOfferPlan::declaration(&json!({}), &profile, &principal).unwrap(),
++        || true,
++    ).unwrap();
++    assert_eq!(
++        broker.retained.lock().unwrap().as_ref().unwrap().future_capabilities().send[0].formats,
++        vec![audio("pcma")]
++    );
++    drop(withdrawal);
++    broker.require_declaration_generation(&now).unwrap();
+     assert!(matches!(
+         broker.declare_capabilities(
+             NativeOfferPlan::declaration(&json!({}), &profile, &principal).unwrap(),
+diff --git a/crates/uctp/rvoip-uctp/src/v2/native_negotiation/declaration.rs b/crates/uctp/rvoip-uctp/src/v2/native_negotiation/declaration.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/uctp/rvoip-uctp/src/v2/native_negotiation/declaration.rs
+@@ -0,0 +1,93 @@
++//! Reserve the broker's existing request slot until the host confirms the
++//! declaration. Dropping an unpublished reservation leaves the exact previous
++//! descriptor and generation untouched. Nothing holds a mutex across storage.
++use super::*;
++use crate::v2::native_capability_delivery::NativeCapabilityDeclaration;
++use crate::v2::native_requests::NativeRequestSlot;
++
++#[must_use]
++pub struct PreparedNativeCapability {
++    pub(crate) original: NativeCapabilityDeclaration,
++    pub(crate) change: CatalogChange,
++}
++
++impl PreparedNativeCapability {
++    pub fn payload(&self) -> &Value {
++        self.original.payload()
++    }
++
++    /// Consume this unique reservation only after the host's durable commit.
++    pub fn publish(self) -> NativeCapabilityDeclaration {
++        self.change.publish();
++        self.original
++    }
++}
++
++pub(crate) struct CatalogChange {
++    broker: Arc<NativeNegotiation>,
++    slot: Arc<NativeRequestSlot>,
++    remote: EndpointMediaCapabilities,
++}
++
++impl NativeNegotiation {
++    pub(crate) fn stage_declaration(
++        self: &Arc<Self>,
++        slot: Arc<NativeRequestSlot>,
++        remote: EndpointMediaCapabilities,
++        current: impl FnOnce() -> bool,
++    ) -> Result<CatalogChange, NativeOfferError> {
++        if !slot.belongs_to(&self.request_slot) {
++            return Err(NativeOfferError::Authority);
++        }
++        let guard = self
++            .retained
++            .try_lock()
++            .map_err(|_| NativeOfferError::NotReady)?;
++        let peer = guard.as_ref().ok_or(NativeOfferError::NotReady)?;
++        if peer.declaration_generation >= super::super::MAX_SAFE_REVISION {
++            return Err(NativeOfferError::Capacity);
++        }
++        if !current() {
++            return Err(NativeOfferError::Authority);
++        }
++        Ok(CatalogChange {
++            broker: self.clone(),
++            slot,
++            remote,
++        })
++    }
++
++    #[cfg(test)]
++    pub(crate) fn declare_capabilities(
++        self: &Arc<Self>,
++        remote: EndpointMediaCapabilities,
++        current: impl FnOnce() -> bool,
++    ) -> Result<(), NativeOfferError> {
++        let slot = NativeRequestSlot::acquire(&self.request_slot)
++            .map_err(|_| NativeOfferError::Conflict)?;
++        self.stage_declaration(slot, remote, current)?.publish();
++        Ok(())
++    }
++}
++
++impl CatalogChange {
++    pub(super) fn publish(self) {
++        let Self {
++            broker,
++            slot,
++            remote,
++        } = self;
++        {
++            // A broker never uninstalls its RetainedPeer. All changes to
++            // this entry require the same exclusive request slot.
++            let mut retained = broker.retained.lock().unwrap_or_else(|p| p.into_inner());
++            let peer = retained
++                .as_mut()
++                .expect("retained peer under its own request slot");
++            peer.declared = Some(remote);
++            peer.declaration_generation += 1;
++        }
++        drop(slot);
++        broker.subscription_changed.notify_waiters();
++    }
++}

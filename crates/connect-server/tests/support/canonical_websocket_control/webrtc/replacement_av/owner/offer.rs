@@ -23,13 +23,14 @@ pub(super) async fn start(
     initiator: &str,
     operation: &str,
     bridge: bool,
+    may_end: bool,
 ) -> Target {
     f.server
         .service
         .provision_identity_durable_keys(&f.client.identity_id)
         .await
         .unwrap();
-    let (target_config, endpoint) = target_av(f).await;
+    let (target_config, endpoint) = target_av(f, may_end).await;
     let mut scope = Scope::collaboration(vec!["*".into()]);
     scope
         .operations

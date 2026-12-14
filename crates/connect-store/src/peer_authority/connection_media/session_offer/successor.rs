@@ -91,6 +91,7 @@ impl SignedRole {
         let active = Arc::new(Active {
             record: record.into(),
             actor: self.actor.clone(),
+            signed: None,
             view,
             endpoint,
             until: credentials.deadline(),

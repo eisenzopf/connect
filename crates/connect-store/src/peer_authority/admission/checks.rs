@@ -80,14 +80,24 @@ pub(super) fn checked_for_admission(
             meta.tenant_id.clone(),
             meta.installation_id.clone(),
         ));
-        device(c, &meta, &req.device)?;
-        let key = crate::peer_credentials::peer_signing_key(
-            c,
-            credential,
-            &meta.tenant_id,
-            &req.key_id,
-            &req.algorithm,
-        )?;
+        let key = if session_offer {
+            crate::peer_credentials::session_offer_key(
+                c,
+                &meta,
+                &req.device,
+                &req.key_id,
+                &req.algorithm,
+            )?
+        } else {
+            device(c, &meta, &req.device)?;
+            crate::peer_credentials::peer_signing_key(
+                c,
+                credential,
+                &meta.tenant_id,
+                &req.key_id,
+                &req.algorithm,
+            )?
+        };
         if key.identity_id != meta.actor.identity_id || key.device_id != req.device.id {
             return Err(Error::forbidden());
         }

@@ -16,6 +16,20 @@ impl std::fmt::Debug for SessionInvitationCancellation {
         f.write_str("SessionInvitationCancellation(redacted)")
     }
 }
+impl SessionInvitationSource {
+    /// Listen without holding a Store reader. None means the Session may
+    /// already be terminal or its projection is unavailable. In either case
+    /// the caller must consult the original cancellation journal. This hint
+    /// cannot authorize a reply, change its scope or carry the reason.
+    pub fn cancellation_hint(
+        &self,
+        session_id: &str,
+    ) -> Option<impl std::future::Future<Output = ()> + Send + 'static> {
+        let generation = self.owner.memberships.invitation_generation(session_id)?;
+        Some(async move { generation.invalidated().await })
+    }
+}
+
 pub(crate) fn freeze(c: &Connection, r: &Request, by: &MemberView) -> Result<()> {
     let connect_protocol::session_control::Action::Cancel {
         reason_code,
@@ -24,7 +38,21 @@ pub(crate) fn freeze(c: &Connection, r: &Request, by: &MemberView) -> Result<()>
     else {
         return Err(Error::storage());
     };
-    c.execute("INSERT INTO session_invitation_cancellations(source_id,participant_id,membership_epoch,by_participant_id,by_membership_epoch,reason_code,reason,cancelled_at) SELECT slot.source_id,slot.participant_id,slot.membership_epoch,?2,?3,?4,?5,?6 FROM session_invitation_slots slot JOIN session_participants presence ON presence.session_id=slot.session_id AND presence.participant_id=slot.participant_id AND presence.membership_epoch=slot.membership_epoch AND presence.state='invited' WHERE slot.session_id=?1",params![r.session_id,by.participant_id,by.membership_epoch,reason_code,reason,crate::now()]).map_err(|_|Error::storage())?;
+    c.execute(
+        "INSERT INTO session_invitation_cancellations(source_id,participant_id,membership_epoch,
+         by_participant_id,by_membership_epoch,reason_code,reason,cancelled_at)
+         SELECT source_id,participant_id,membership_epoch,?2,?3,?4,?5,?6
+         FROM pending_session_invitations WHERE session_id=?1",
+        params![
+            r.session_id,
+            by.participant_id,
+            by.membership_epoch,
+            reason_code,
+            reason,
+            crate::now()
+        ],
+    )
+    .map_err(|_| Error::storage())?;
     Ok(())
 }
 fn load(

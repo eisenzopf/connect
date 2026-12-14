@@ -3,6 +3,8 @@
 //! adapter observation is supplied here. No transport or SDK is exercised.
 use super::*;
 use crate::native_handoff_pilot_for_test::{exclusive_unit_test, thread_snapshot, PilotRun};
+mod displacement;
+mod changes;
 
 #[test]
 fn ordinary_offer_reads_during_admission_and_not_during_media_or_publication() {
@@ -51,7 +53,8 @@ fn ordinary_offer_reads_during_admission_and_not_during_media_or_publication() {
             let _scope = crate::sql_scope("session.offer.admit");
             store.admit_session_offer_peer(&request, &wait()).unwrap()
         };
-        phase("signed grant");
+        let reads = phase("signed grant");
+        assert!(reads <= if name == "first" { 6 } else { 1 });
         assert_eq!(proof.native_member(), Some((f.pids[1].as_str(), 1)));
         let plan = store.plan_session_offer(&f.keys[1], &proof).unwrap();
         plan.check_session_admission(store, &proof).unwrap();
@@ -110,7 +113,9 @@ fn ordinary_offer_reads_during_admission_and_not_during_media_or_publication() {
         .collect();
     eprintln!("Store offer admission shapes={shapes:?}");
     assert!(!shapes.is_empty());
-    assert!(!shapes
-        .iter()
-        .any(|(_, sql, _)| sql.contains("FROM participants p")));
+    for (_, sql, _) in shapes {
+        assert!(!sql.contains("FROM participants p"));
+        assert!(!sql.contains("FROM devices WHERE"));
+        assert!(!sql.contains("AND key_id!="));
+    }
 }

@@ -488,11 +488,29 @@ fn pending_and_completed_revocation_are_terminal_and_replay_is_current() {
     );
 }
 
+/// Exercise the offer-specific lookup against the same current enrollment
+/// metadata as the signed path, independently of Session eligibility.
+fn offer_key(f: &Fixture, credential: &str, key: &str, algorithm: SigningAlgorithm) -> Result<()> {
+    let device = crate::PeerDeviceClaim {
+        id: f.request.device.id.clone(),
+        kind: f.request.device.kind.clone(),
+        platform: f.request.device.platform.clone(),
+    };
+    let c = f.store.connection()?;
+    crate::authority_facts::steady(&c, |tx| {
+        let meta = crate::peer_credentials::credential_metadata(tx, credential)?;
+        crate::peer_credentials::session_offer_key(tx, &meta, &device, key, algorithm.as_str())?;
+        Ok(())
+    })
+}
+
 #[test]
 fn rotation_reuses_exact_endpoint_and_old_retirement_preserves_the_new_binding() {
     let mut f = Fixture::new(SigningAlgorithm::EdDSA, EnrollmentTransport::Quic);
     let first = f.offer();
     let old = f.complete(&first);
+    let old_id = &old.credential.credential_id;
+    offer_key(&f, old_id, &first.request.key_id, first.request.algorithm).unwrap();
     f.request.operation_id = "approve-rotation".into();
     f.request.completion_operation_id = "claim-rotation".into();
     f.request.key_id = "key-rotation".into();
@@ -503,6 +521,10 @@ fn rotation_reuses_exact_endpoint_and_old_retirement_preserves_the_new_binding()
     assert_eq!(first.endpoint_id, next.endpoint_id);
     let new = f.complete(&next);
     assert_ne!(old.credential.credential, new.credential.credential);
+    let new_id = &new.credential.credential_id;
+    offer_key(&f, new_id, &next.request.key_id, next.request.algorithm).unwrap();
+    assert!(offer_key(&f, new_id, &first.request.key_id, first.request.algorithm).is_err());
+    assert!(offer_key(&f, old_id, &next.request.key_id, next.request.algorithm).is_err());
     f.store
         .revoke_enrollment(
             &f.admin.credential_id,
@@ -512,6 +534,8 @@ fn rotation_reuses_exact_endpoint_and_old_retirement_preserves_the_new_binding()
         .unwrap();
     assert!(f.store.authenticate(&old.credential.credential).is_err());
     assert!(f.store.authenticate(&new.credential.credential).is_ok());
+    assert!(offer_key(&f, old_id, &first.request.key_id, first.request.algorithm).is_err());
+    offer_key(&f, new_id, &next.request.key_id, next.request.algorithm).unwrap();
     assert!(f
         .store
         .enrollment_credential_binding(&new.credential.credential_id)
@@ -829,6 +853,11 @@ fn enrolled_metadata_origin_and_exact_key_remain_current_after_endpoint_revocati
             )
             .unwrap();
         let tenant = f.store.credential_metadata(id).unwrap().tenant_id;
+        offer_key(&f, id, &f.request.key_id, algorithm).unwrap();
+        assert_eq!(
+            offer_key(&f, id, "other-active-key", algorithm).unwrap_err().code,
+            "forbidden"
+        );
         f.store
             .resolve_peer_signing_key(id, &tenant, &f.request.key_id, algorithm.as_str())
             .unwrap();

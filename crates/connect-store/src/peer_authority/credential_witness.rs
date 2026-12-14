@@ -110,6 +110,14 @@ impl Sources {
         self.add("signing-key", &req.key_id);
         self.add("device", &req.device.id);
     }
+    /// Supplement the media loss pins when the exact data (including
+    /// extensions) must still be current for a new signed command.
+    /// Signing key and device fields are immutable (migration 028).
+    /// Their revocations already withdraw the media witness.
+    pub(super) fn exact_metadata(&mut self, actor: &crate::Actor) {
+        self.add("signed-credential", &actor.credential_id);
+        self.add("signed-principal", &actor.identity_id);
+    }
     fn add(&mut self, relation: &str, id: &str) {
         self.0.insert(Key::new(relation, id, None));
     }

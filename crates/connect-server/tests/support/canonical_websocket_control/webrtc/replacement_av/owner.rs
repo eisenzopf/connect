@@ -8,25 +8,27 @@ use tokio::time::{timeout, Instant};
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "explicit local VP8 decoder and fixture set"]
 async fn a_signed_owner_decodes_private_and_public_video() {
-    scenario(false, false).await;
+    scenario(false, false, None).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "explicit local VP8 decoder and fixture set"]
 async fn a_signed_owner_bridges_the_same_receiver_across_the_cut() {
-    scenario(true, false).await;
+    scenario(true, false, None).await;
 }
 
 #[cfg(feature = "test-support")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "explicit local VP8 decoder and fixture set"]
 async fn a_signed_owner_cancels_after_old_video_seal_and_resumes_the_same_receivers() {
-    scenario(false, true).await;
+    scenario(false, true, None).await;
 }
 
 #[cfg(feature = "test-support")]
 #[path = "owner/cancellation.rs"]
 mod cancellation;
+#[path = "owner/end.rs"]
+mod end;
 #[cfg(feature = "test-support")]
 #[path = "owner/generations.rs"]
 mod generations;
@@ -37,7 +39,20 @@ mod pre_cut;
 #[path = "owner/receipt.rs"]
 mod receipt;
 
-async fn scenario(bridge: bool, cancel: bool) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit local VP8 decoder and fixture set"]
+async fn a_signed_owner_ends_only_the_adopted_webrtc_successor() {
+    scenario(false, false, Some(end::Release::Joined)).await;
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit local VP8 decoder and fixture set"]
+async fn a_signed_owner_cannot_confirm_end_after_losing_the_driver_join() {
+    scenario(false, false, Some(end::Release::Lost)).await;
+}
+
+async fn scenario(bridge: bool, cancel: bool, release: Option<end::Release>) {
     let pair::Pair {
         f,
         host,
@@ -72,7 +87,17 @@ async fn scenario(bridge: bool, cancel: bool) {
         media,
         allocation,
         public_intent,
-    } = offer::start(&f, &host, &mut first, &cid, &initiator, operation, bridge).await;
+    } = offer::start(
+        &f,
+        &host,
+        &mut first,
+        &cid,
+        &initiator,
+        operation,
+        bridge,
+        release.is_some(),
+    )
+    .await;
     #[cfg(feature = "test-support")]
     original.retained(&f, &candidate);
     senders.push(opus::producer(&replacement, 660.0));
@@ -212,6 +237,30 @@ async fn scenario(bridge: bool, cancel: bool) {
         .expect("Retained and successor streams stay open during signed replay");
         #[cfg(feature = "test-support")]
         original.published(&f, &candidate);
+        // Refuse the sibling and the stale revision BEFORE selecting fresh
+        // audio/video markers. A still-open WSS socket is not media proof.
+        let control = if let Some(release) = release {
+            Some(
+                private_marker::with_original_playout(
+                    [&mut b.audio, &mut b.video, &mut c.audio, &mut c.video],
+                    end::Control::admit(
+                        &f,
+                        &target_config,
+                        &mut target_peer,
+                        &cid,
+                        operation,
+                        &record,
+                        &candidate,
+                        &host,
+                        release,
+                    ),
+                )
+                .await
+                .expect("Refused controls must preserve both active media paths"),
+            )
+        } else {
+            None
+        };
         drain(&mut b);
         drain(&mut c);
         let green = green.unwrap();
@@ -236,6 +285,11 @@ async fn scenario(bridge: bool, cancel: bool) {
         )
         .await;
         eprintln!("after replacement: retained decoded 660Hz/red, B decoded fresh 1230Hz/green from the same original source, 2 live routes and 3 total allocations");
+        if let Some(control) = control {
+            control
+                .issue(&f, &host, &mut target_peer, &mut second, &initiator)
+                .await;
+        }
     }
     for received in [a, b, c] {
         for stream in received.streams {
@@ -254,7 +308,17 @@ async fn scenario(bridge: bool, cancel: bool) {
     second.socket.close(None).await.unwrap();
     target_peer.socket.close(None).await.unwrap();
     drop((first, second, target_peer));
-    f.server.shutdown().await.unwrap();
+    let shutdown = f.server.shutdown().await;
+    if release.is_some_and(end::Release::lost) {
+        assert_eq!(
+            shutdown
+                .expect_err("Lost driver receipt must fail drain")
+                .to_string(),
+            "Canonical shutdown failed: canonical runtime retirement; public Session failure: None"
+        );
+    } else {
+        shutdown.unwrap();
+    }
     assert_eq!(host.adapter().route_count(), 0);
     assert_eq!(host.available_slots(), 3);
 }

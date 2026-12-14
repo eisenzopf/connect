@@ -369,19 +369,17 @@ impl Store {
                 drop(guard);
                 continue;
             };
-            let offer_record = match replacement {
-                Some(runtime_replacement::Subject::Offer(o)) => Some(o.record.clone()),
+            let offer_access = match replacement {
                 Some(runtime_replacement::Subject::Control(origin)) => {
-                    Some(origin.offer_record_id().to_owned())
+                    Some(OfferAccess::Fresh(origin.clone()))
                 }
-                _ => None,
-            };
-            let control_audience = match replacement {
-                Some(runtime_replacement::Subject::Offer(o))
-                    if matches!(&request.command, PeerCommand::NativeStream(_)) =>
-                {
-                    o.audience.as_ref().map(Arc::downgrade)
-                }
+                Some(runtime_replacement::Subject::Offer(o)) => Some(OfferAccess::Receipt {
+                    record: o.record.clone(),
+                    audience: match &request.command {
+                        PeerCommand::NativeStream(_) => o.audience.as_ref().map(Arc::downgrade),
+                        _ => None,
+                    },
+                }),
                 _ => None,
             };
             let replacement = replacement.and_then(|r| r.original());
@@ -400,8 +398,7 @@ impl Store {
                 credential_witness,
                 membership,
                 replacement_record: replacement.map(|r| r.record.clone()),
-                offer_record,
-                control_audience,
+                offer_access,
                 native_member,
                 _owner: owner,
                 _scopes: guard,

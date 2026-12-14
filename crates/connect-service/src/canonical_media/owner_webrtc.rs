@@ -1,6 +1,7 @@
 //! WebRTC transport of the same signed Session target. One worker owns
 //! the original physical lease from before SDP through terminal release.
 //! The Session gate still owns readiness, activation and publication.
+mod adoption;
 mod lifecycle;
 mod receipt;
 use super::{

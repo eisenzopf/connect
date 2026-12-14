@@ -4,7 +4,7 @@ use super::*;
 use crate::canonical_native_streams::end::{Claim, Custody};
 use connect_store::ControlOrigin;
 
-pub(super) struct End {
+pub(in crate::canonical_media) struct End {
     claim: Box<dyn Claim>,
     reference: ControlOrigin,
     runtime: connect_session_runtime::ConnectionId,
@@ -55,7 +55,12 @@ impl End {
         })
     }
 
-    pub(super) fn release(self, host: &Runtime, id: &ConnectionId, entry: &Arc<Connection>) {
+    pub(in crate::canonical_media) fn release(
+        self,
+        host: &Runtime,
+        id: &ConnectionId,
+        entry: &Arc<Connection>,
+    ) {
         // The successful Core response must agree with every adapter.
         if host.native_connection_live(id) {
             host.retirement_failed.store(true, Ordering::Release);
@@ -81,17 +86,25 @@ impl End {
 }
 
 impl Runtime {
-    pub(super) async fn await_successor_end(
+    pub(in crate::canonical_media) async fn await_successor_end(
         &self,
         id: &ConnectionId,
         entry: &Arc<Connection>,
         physical: &Physical,
+        terminal: impl std::future::Future<Output = ()> + Send,
     ) -> Option<End> {
         // Close on every exit, including task cancellation. A posted but
         // unclaimed request then settles without reporting an adapter call.
         let custody = Custody(entry.physical_retirement.clone());
+        tokio::pin!(terminal);
         loop {
-            self.follow_installed_successor(id, entry, physical).await;
+            // Only the idle wait can lose to spontaneous driver closure.
+            // After begin, our own End can wake that closure before Core
+            // has returned its result. Keep custody until the join finishes.
+            tokio::select! { biased;
+                _ = &mut terminal => return None,
+                _ = self.follow_installed_successor(id, entry, physical) => {},
+            }
             let claim = custody.0.end.take()?;
             let Some(mut pending) = End::prepare(self, entry, claim) else {
                 continue;

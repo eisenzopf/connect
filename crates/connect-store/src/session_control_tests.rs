@@ -5,6 +5,12 @@ use connect_protocol::{
 };
 use serde_json::json;
 
+#[path = "session_control_tests/invitation_wake.rs"]
+mod invitation_wake;
+#[cfg(feature = "test-support")]
+#[path = "session_control_tests/invitation_writes.rs"]
+mod invitation_writes;
+
 struct Fixture {
     dir: tempfile::TempDir,
     store: Store,
@@ -1836,7 +1842,7 @@ fn invitation_capture_rolls_back_with_failed_journal_and_retries_one_original_in
     for table in [
         "session_invitation_sources",
         "session_invitation_targets",
-        "session_invitation_slots",
+        "pending_session_invitations",
     ] {
         let count: u64 = c
             .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
@@ -1850,6 +1856,14 @@ fn invitation_capture_rolls_back_with_failed_journal_and_retries_one_original_in
     assert_eq!(f.apply(0, request), first);
     assert_eq!(invitation_sources(&f, "invite").len(), 3);
     let c = f.store.connection().unwrap();
+    let pending: u64 = c
+        .query_row(
+            "SELECT COUNT(*) FROM pending_session_invitations WHERE session_id='main-session'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(pending, 3);
     assert!(c
         .execute("UPDATE session_invitation_sources SET intent='changed'", [])
         .is_err());

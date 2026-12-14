@@ -46,9 +46,8 @@ impl Runtime {
         let store = self.media.store.clone();
         #[cfg(feature = "test-support")]
         armed.open.observe_catalog_call_for_test(self);
-        let declared = match native.declare_native_capabilities(&self.core, &id, &signed, &received)
-        {
-            Ok(observed) => Arc::new(observed),
+        let staged = match native.prepare_native_capabilities(&self.core, &id, &signed, &received) {
+            Ok(observed) => observed,
             // All synchronous refusals precede the local adapter change.
             Err(NativeOfferError::Conflict) => {
                 let pending = armed.open.advertisement_conflict(store)?;
@@ -58,17 +57,16 @@ impl Runtime {
         };
         let Ok(pending) = armed
             .open
-            .advertised(store, &armed.prepared, declared.payload())
+            .advertised(store, &armed.prepared, staged.payload())
         else {
             return armed.fail(self, OfferOutcome::Unknown).await;
         };
         let entry = received.entry();
         drop(received);
-        let reply = armed.finish(self, pending).await?;
-        if reply.record.state == OperationState::Completed {
-            self.publish_capability(declared, entry, reply.record.record_id.clone())
-                .await;
-        }
+        let (reply, published) = armed.settle(self, pending, Some(staged)).await?;
+        let declared = published.ok_or_else(Error::storage)?;
+        self.publish_capability(Arc::new(declared), entry, reply.record.record_id.clone())
+            .await;
         Ok(reply)
     }
 }

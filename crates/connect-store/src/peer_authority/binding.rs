@@ -117,7 +117,7 @@ impl Store {
             return Err(Error::forbidden());
         };
         if proof.replacement_record.is_some()
-            || proof.offer_record.is_some()
+            || proof.offer_access.is_some()
             || &claim.action != action
         {
             return Err(Error::forbidden());
@@ -137,7 +137,7 @@ impl Store {
     ) -> Result<()> {
         self.require_peer_source(c, proof, credential)?;
         if proof.replacement_record.is_some()
-            || proof.offer_record.is_some()
+            || proof.offer_access.is_some()
             || proof.membership.is_some()
             || !matches!(&proof.request.command, PeerCommand::Transition(bound) if bound == command)
         {

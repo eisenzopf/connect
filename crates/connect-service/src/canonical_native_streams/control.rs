@@ -1,6 +1,10 @@
 //! Stage one command against the published Session connection. Replaying
 //! an original never reserves another slot or obtains an engine handle.
 use super::*;
+use rvoip_uctp::v2::{
+    native_capability_delivery::NativeCapabilityDeclaration,
+    native_negotiation::PreparedNativeCapability,
+};
 mod chart;
 use crate::{
     canonical_native::{finish_journal, Reply},
@@ -74,19 +78,28 @@ fn physical_owner(
             .ok_or_else(Error::forbidden)?,
     )?;
     let id = ConnectionId::from_string(prepared.origin().runtime_connection_id());
-    let adapter = runtime.native_adapter(physical.binding.transport())?;
-    let binding = adapter
-        .physical_source(&id)
-        .map_err(|_| Error::forbidden())?;
-    if !Arc::ptr_eq(&binding, &physical.binding)
-        || !Arc::ptr_eq(
-            &runtime
-                .media
-                .entry(&id)
-                .map_err(|_| Error::forbidden())?
-                .origin,
-            prepared.origin(),
-        )
+    let entry = runtime.media.entry(&id).map_err(|_| Error::forbidden())?;
+    let transport = physical.binding.transport();
+    let owns = if transport == rvoip_core::Transport::WebSocket {
+        let peer = a.peer_admission().ok_or_else(Error::forbidden)?;
+        prepared.intent().command == Command::End
+            && entry.original_view.endpoint_transport
+                == connect_protocol::provisioning::EndpointTransport::Webrtc
+            && entry.origin.runtime_successor_current() == Some(true)
+            && entry.origin.session_offer_live() == Some(true)
+            && runtime
+                .webrtc
+                .get()
+                .is_some_and(|host| host.adapter().is_peer_webrtc_preparation_current(&id, peer))
+    } else {
+        let binding = runtime
+            .native_adapter(transport)?
+            .physical_source(&id)
+            .map_err(|_| Error::forbidden())?;
+        Arc::ptr_eq(&binding, &physical.binding)
+    };
+    if !owns
+        || !Arc::ptr_eq(&entry.origin, prepared.origin())
         || physical.lifetime.is_cancelled()
         || runtime.stop.is_cancelled()
         || a.invocation_cancellation().is_cancelled()
@@ -144,14 +157,33 @@ impl Armed {
     }
 
     pub(crate) async fn finish(
-        mut self,
+        self,
         runtime: &Runtime,
         pending: Pending<durable::OperationRecord>,
     ) -> Result<Reply> {
+        self.settle(runtime, pending, None)
+            .await
+            .map(|(reply, _)| reply)
+    }
+
+    pub(super) async fn settle(
+        mut self,
+        runtime: &Runtime,
+        pending: Pending<durable::OperationRecord>,
+        catalog: Option<PreparedNativeCapability>,
+    ) -> Result<(Reply, Option<NativeCapabilityDeclaration>)> {
         let committed = finish_journal(runtime, &self.open, pending).await?;
         self.observe_applied(&committed)?;
-        self.registered
-            .publish_control(committed, &self.prepared, &mut self.slot)?;
+        let mut installed = None;
+        if let Some(prepared) = catalog {
+            self.registered
+                .publish_catalog(committed, &self.prepared, &mut self.slot, || {
+                    installed = Some(prepared.publish())
+                })?;
+        } else {
+            self.registered
+                .publish_control(committed, &self.prepared, &mut self.slot)?;
+        }
         let result = self
             .registered
             .status(&query(&self.prepared.intent().operation_id))?;
@@ -162,7 +194,7 @@ impl Armed {
         }
         self.capacity
             .completed(result.state == OperationState::Unknown)?;
-        Ok(reply(result))
+        Ok((reply(result), installed))
     }
 
     pub(crate) async fn fail(self, runtime: &Runtime, outcome: OfferOutcome) -> Result<Reply> {

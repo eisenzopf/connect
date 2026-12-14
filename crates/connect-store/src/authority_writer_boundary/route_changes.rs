@@ -1,6 +1,7 @@
 //! Exact candidate stop notifications on coordinated Store writes.
 use super::*;
 mod credential;
+pub(crate) use credential::signed_metadata_change;
 mod private;
 
 pub(super) const CHANGE: &str = "connect_store_established_route_change_v1";

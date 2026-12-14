@@ -329,7 +329,12 @@ pub(crate) fn apply(c: &Connection, actor: &Actor, r: &Request, store: &Store) -
                     "invited"
                 };
                 c.execute("INSERT INTO sessions(id,conversation_id,initiator_id,participant_id,state,media,created_at,updated_at,audience_mode) VALUES(?1,?2,?3,?4,?7,?5,?6,?6,'explicit')",params![r.session_id,r.conversation_id,actor.identity_id,participant,serde_json::to_string(&kinds).map_err(|_|Error::storage())?,crate::now(),state]).map_err(|error|if matches!(error,rusqlite::Error::SqliteFailure(ref code,_) if code.code==rusqlite::ErrorCode::ConstraintViolation){conflict()}else{Error::storage()})?;
-                insert_presence(c, r, &own, "present")?;
+                crate::session_invitations::insert_presence(
+                    c,
+                    r,
+                    std::slice::from_ref(&own),
+                    "present",
+                )?;
                 set_caps(
                     c,
                     r,
@@ -357,10 +362,8 @@ pub(crate) fn apply(c: &Connection, actor: &Actor, r: &Request, store: &Store) -
                     return Err(conflict());
                 }
             }
-            for target in &targets {
-                insert_presence(c, r, target, "invited")?;
-            }
             if !targets.is_empty() {
+                crate::session_invitations::insert_presence(c, r, &targets, "invited")?;
                 crate::session_invitations::freeze(
                     c,
                     store,
@@ -572,26 +575,6 @@ fn require_idle_media(c: &Connection, r: &Request) -> Result<()> {
             "Live capability changes require the media coordinator",
         ));
     }
-    Ok(())
-}
-fn insert_presence(
-    c: &Connection,
-    r: &Request,
-    member: &connect_protocol::membership::MemberView,
-    state: &str,
-) -> Result<()> {
-    c.execute("INSERT INTO session_participants(session_id,conversation_id,tenant_id,participant_id,membership_epoch,role,state) SELECT ?1,p.conversation_id,p.tenant_id,p.participant_id,p.membership_epoch,'participant',?2 FROM participants p WHERE p.participant_id=?3 AND p.membership_epoch=?4 AND p.active=1 ON CONFLICT(session_id,participant_id,membership_epoch) DO UPDATE SET state=excluded.state,role=excluded.role",params![r.session_id,state,member.participant_id,member.membership_epoch]).map_err(|_|Error::storage())?;
-    c.execute(
-        "INSERT OR IGNORE INTO resource_audiences VALUES('session',?1,?2,?3,?4)",
-        params![
-            r.session_id,
-            r.conversation_id,
-            member.participant_id,
-            member.membership_epoch
-        ],
-    )
-    .map_err(|_| Error::storage())?;
-    c.execute("DELETE FROM session_presence_capabilities WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3",params![r.session_id,member.participant_id,member.membership_epoch]).map_err(|_|Error::storage())?;
     Ok(())
 }
 fn emit(

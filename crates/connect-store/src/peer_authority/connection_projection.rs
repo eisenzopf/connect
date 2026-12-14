@@ -6,7 +6,7 @@ mod session_offer;
 mod delivery;
 mod control;
 pub(super) use control::ControlAudience;
-pub(super) use session_offer::Issuer;
+pub(super) use session_offer::{DirectSignature, Issuer};
 pub(crate) enum PreparedSource {
     Ledger(String),
     Session(Box<session_offer::Plan>),

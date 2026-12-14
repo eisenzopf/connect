@@ -118,7 +118,11 @@ pub(super) fn admit(
             .token_id
             .as_deref()
             .ok_or_else(Error::forbidden)?;
-        let meta = store.runtime_credential_metadata(id, wait)?;
+        let meta = if matches!(request.command, PeerCommand::NativeStream(_)) {
+            store.session_control_metadata(id, request, wait)?
+        } else {
+            store.runtime_credential_metadata(id, wait)?
+        };
         StoreCredentialBinding::from_metadata(&meta, credential)
     };
     let source = match (&request.command, replacer) {

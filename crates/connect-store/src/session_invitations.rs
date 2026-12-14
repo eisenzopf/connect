@@ -1,4 +1,4 @@
-//! Original invitation slots for owned Session exchanges. A source is metadata,
+//! Original invitation facts for owned Session exchanges. A source is metadata,
 //! never a command, Device, media or historical-content authorization grant.
 use crate::{
     Actor, AuthorityGuardSet, AuthorityMode, AuthorityScope, InstallationOwnership, Store,
@@ -12,7 +12,9 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 use std::sync::Arc;
 pub(crate) mod cancellations;
+mod capture;
 pub use cancellations::SessionInvitationCancellation;
+pub(crate) use capture::{freeze, insert_presence};
 pub(crate) mod decisions;
 pub(crate) mod relays;
 
@@ -110,35 +112,6 @@ impl SessionInvitationRead {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn freeze(
-    c: &Connection,
-    store: &Store,
-    actor: &Actor,
-    r: &Request,
-    from: &MemberView,
-    targets: &[MemberView],
-    medium: &str,
-    intent: &str,
-    capabilities: &Value,
-) -> Result<()> {
-    let tenant: String = c
-        .query_row(
-            "SELECT tenant_id FROM conversations WHERE id=?1",
-            [&r.conversation_id],
-            |r| r.get(0),
-        )
-        .map_err(|_| Error::storage())?;
-    let source = format!("sinv_{}", uuid::Uuid::new_v4().simple());
-    c.execute("INSERT INTO session_invitation_sources(id,tenant_id,owner_id,operation_id,conversation_id,session_id,from_participant_id,from_epoch,medium,intent,capabilities_json,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",params![source,tenant,actor.identity_id,r.operation_id,r.conversation_id,r.session_id,from.participant_id,from.membership_epoch,medium,intent,crate::provisioning::canonical_json(capabilities)?,crate::now()]).map_err(|_|Error::storage())?;
-    for target in targets {
-        c.execute("INSERT INTO session_invitation_targets(source_id,participant_id,identity_id,membership_epoch) VALUES(?1,?2,?3,?4)",params![source,target.participant_id,target.identity_id,target.membership_epoch]).map_err(|_|Error::storage())?;
-        c.execute("INSERT INTO session_invitation_slots(session_id,participant_id,membership_epoch,source_id) VALUES(?1,?2,?3,?4) ON CONFLICT(session_id,participant_id,membership_epoch) DO UPDATE SET source_id=excluded.source_id",params![r.session_id,target.participant_id,target.membership_epoch,source]).map_err(|_|Error::storage())?;
-    }
-    crate::session_gateways::freeze(c, store, &source, r, targets)?;
-    Ok(())
-}
-
 fn metadata(
     c: &Connection,
     actor: &Actor,
@@ -159,9 +132,8 @@ fn metadata_state(
     {
         return Err(Error::forbidden());
     }
-    // Pending slots are mutable ownership, while original sources/targets never
-    // change. A newer invitation, terminal Session or changed epoch cannot be
-    // adopted through a cached descriptor from a former invitation.
+    // Only the newest immutable target for this invited presence can be pending.
+    // A resolved decision still refers to its own original target.
     let row:Option<(SessionInvitationMetadata,String)>=c.query_row(r#"
 SELECT s.id,s.conversation_id,s.session_id,s.owner_id,s.from_participant_id,s.from_epoch,
  t.participant_id,t.membership_epoch,s.medium,s.intent,s.capabilities_json,s.created_at,s.tenant_id
@@ -177,8 +149,9 @@ JOIN operations op ON op.tenant_id=s.tenant_id AND op.owner_id=s.owner_id AND op
 JOIN operation_control_receipts receipt ON receipt.operation_record_id=op.record_id AND receipt.actor_participant_id=s.from_participant_id AND receipt.actor_membership_epoch=s.from_epoch AND receipt.actor_authority='member' AND receipt.task_id IS NULL AND receipt.grant_id IS NULL
 WHERE s.id=?1 AND t.participant_id=?2 AND t.identity_id=?3 AND t.membership_epoch=?4
  AND (?5 OR (live.state NOT IN ('ended','rejected','cancelled','failed') AND room.closed=0
- AND EXISTS(SELECT 1 FROM session_invitation_slots slot JOIN session_participants presence ON presence.session_id=slot.session_id AND presence.participant_id=slot.participant_id AND presence.membership_epoch=slot.membership_epoch AND presence.state='invited'
- WHERE slot.session_id=s.session_id AND slot.participant_id=t.participant_id AND slot.membership_epoch=t.membership_epoch AND slot.source_id=s.id)))
+ AND EXISTS(SELECT 1 FROM pending_session_invitations pending
+ WHERE pending.session_id=s.session_id AND pending.participant_id=t.participant_id
+ AND pending.membership_epoch=t.membership_epoch AND pending.source_id=s.id)))
 "#,params![source.source,source.participant,source.identity,source.epoch,resolved],|r| {
     let text:String=r.get(10)?;
     let offer=serde_json::from_str(&text).map_err(|_|rusqlite::Error::InvalidQuery)?;
