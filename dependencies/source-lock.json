@@ -3992,6 +3992,12 @@
       "path": "patches/rvoip/connect-capability-write-admission.patch",
       "sha256": "e400cb5015bac3ce6711158924a0fcb3da45f48e504381e9cd84c0bb9d6ee9b2",
       "source": "Check the latest native capability declaration until the first reliable sink poll. Keep current joint authorization and the original private audience through the entire signed frame."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-capability-deferred-publication.patch",
+      "sha256": "9590dd708a78808b9569b6e4693fee8501d3cfc294b8ef3dfb9a5275ee938626",
+      "source": "Hold the original negotiated request slot through Session settlement. Expose a new capability catalog only on positive durable publication, preserving the previous declaration on drop."
     }
   ]
 }
