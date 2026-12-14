@@ -12903,11 +12903,109 @@
             "local_evidence_sha256": {
               "root/core-7e22b5f6e.log": "3b505095df6fadc8a3e82845c28b7c822caf021203b9ab70ef086aa4050efe7f"
             }
+          },
+          {
+            "commit": "194f2dd7544fc4dd374bca4f47d10f9bb476849e",
+            "scope": "Active end authority and committed invitation wakes before correcting the receipt measurement",
+            "observed": "204 focused Store checks passed and 1 failed, 2,051 filtered. Reusing an operation ID allowed a warm receipt to mask the expected one-read cost. The earlier comparison measured 10 SELECTs before activation and zero after. This was not evidence for a new command.",
+            "local_evidence_sha256": {
+              "root/verify-194f2dd75-unit.log": "7feec7f2c0d6de61545c1e2b508249b341c55788ba64f99c6ed20c676bd2033d"
+            }
+          },
+          {
+            "commit": "80c0ee2a19bcaf6d19e32601df6f8396e54ce5ef",
+            "scope": "Distinct cold end requests, shared invitation delivery and runtime journal grants",
+            "observed": "211 Store checks passed, 2,048 filtered. Unseen operation IDs before and after activation required 10 and 1 SELECTs for end scope. Repeating that receipt required zero. Includes live invitation originals after commit, cold and incomplete delivery, original actor and recipient ceilings on the end journal.",
+            "local_evidence_sha256": {
+              "root/verify-80c0ee2a1-unit.log": "7e3de9142dc2b7feba1f7084719ce92bdfc42dbddf15d2279ef4f66b72674e3a",
+              "journal/owner-probe-d14f9258a.log": "7d7029d8759a52593904839fe3dd5ab4b1fdb51d4b07771f3673e3540997b5c2",
+              "journal/store-invitation-writer-owner-terminal-draft.log": "a106c2e68a805da5c5ea5ca5cfd260ad7d8237af4ebc6153ea43197264c84b9e",
+              "journal/store-invitation-writer-owner-issue-draft.log": "4279d193b46d2d91cfa34672a03f0ce55fcbbf7cdab2e8f093c92c7c95a7f63b"
+            }
+          },
+          {
+            "commit": "8df6d82eb39b7ba316759840677f68b5a43cd373",
+            "scope": "Single invitation decision interval and malformed Session end updates",
+            "observed": "212 focused Store checks passed, 2,048 filtered. The exact invitation decision used 12 reads and six writes, its replay four reads, and the relay two reads, versus 15, five and four reads before the change. Alternate Session audience and Connection metadata were rejected. Other invitation and receipt SQL remains. This run did not exercise service reply changes.",
+            "local_evidence_sha256": {
+              "root/verify-8df6d82eb-unit.log": "169669fbf28e6b2a205d4e4cbf2f0458812bb3844378a30844f4ba698b772e5a",
+              "journal/store-invitation-writer-projection-red-b885f1013.log": "7de4a690ef0dc9551b07d4fe8125dc3e82458d603bcea33d1ce3fecde4d992c6",
+              "journal/store-invitation-writer-projection-green-b885f1013.log": "a61cef8fb74412d5ecc2606248e8a6810f10cb4dbeb1dba521174a0660cc5c81"
+            }
+          },
+          {
+            "commit": "a053e85434450d04706aca8384f9e7b055c7c411",
+            "scope": "Local service offer, reoffer and Session owner subset",
+            "observed": "344 targeted service tests passed, 271 filtered. This predates the new teardown binding and does not establish a signed command pass.",
+            "local_evidence_sha256": {
+              "root/service-proof-a053e8543.log": "f56310497be65c3df00f878f51d82207fc8dc629efa9b21846ba34714713bdca"
+            }
+          },
+          {
+            "commit": "c4c68fab66cf011798fe6edeb099e9e00e99950c",
+            "scope": "Signed local server controls, offers and replacement before the lifecycle wake change",
+            "observed": "30 passed, 10 failed, 2 filtered across nine binaries. All 13 offer checks passed. Two of 12 replacement checks missed media thresholds. Three control failures, two delivery failures and two future selection failures remain. The separate replacement cost check failed with 72 executed statements, six heard packets and 38.73925 ms maximum gap. The positive camera diagnostic observed an earlier empty selection before the later camera commit.",
+            "local_evidence_sha256": {
+              "root/moves-c4c68fab6.log": "0cdfad16d979dceaa994013d0e25701c9c232e66e85bbcced90bf2f5e5bfc523",
+              "owner/positive-c4c68fab6-journal.log": "b1a08d9f7b4393f11d9d56d4b40cf0b5dd99acdbf1df532cd539600c7553d622",
+              "owner/positive-c4c68fab6-journal-facts.log": "284c599f84ab6a7f743c870bd79b9c5707bc98d61c33411c4801b8ac60f3be19",
+              "owner/positive-c4c68fab6-journal-bindings.log": "c3b82b4f9c518518dca325d576bfc762d1381a9c073b4eb9cbdbd19283c42e01"
+            }
+          },
+          {
+            "commit": "8203cffe70647964e30f6e21b437cce4c2060f33",
+            "scope": "Independent stale selection reply diagnosis",
+            "observed": "The device received a refusal for an operation whose committed source and bindings showed a successful camera update. This is a failure. The later grant refresh and empty selection changes require new signed verification.",
+            "local_evidence_sha256": {
+              "owner/stale-8203cffe7-journal.log": "8869c9d56dc96bb126fc9d4da604f78db8bc5651287bc92c9907ccdead03420f",
+              "owner/stale-8203cffe7-journal-facts.log": "8ab6f2b0ddca0d4305b486a525dc0c1fd5a03aa7315138b0442456fa84b4ad9f",
+              "owner/stale-8203cffe7-journal-bindings.log": "9b3d24c09ff94413a26431aa2fd8140a2a1a8b00c89ede52c1a686e7a2c6ab0b"
+            }
+          },
+          {
+            "commit": "0ddfe5d1bb5fcef982883fbb05b3c19cf2c13b7e",
+            "scope": "Signed local server and additional diagnostic cases before the new grant refresh",
+            "observed": "35 passed, 10 failed across nine binaries. Both retained audio and candidate windows failed. Catalog replay got a joined event, the quality interval lacked received packets, three delivery cases got participant joined before ack, the codec case failed, and stale selection returned Refused. The separate cost check used 72 statements, seven heard packets and a 60.960458 ms gap. A runtime drop panic was also logged. The suite changed since c4c68fab6, so compare individual cases.",
+            "local_evidence_sha256": {
+              "root/moves-0ddfe5d1b.log": "78a58fbb3862e39674a71b1ab0ad754f68289ef1270351f45e250eaf7a297e39"
+            }
+          },
+          {
+            "commit": "af141b7b2e6ec30b0a8ed7ec4975a68802b3e0be",
+            "scope": "Ordered writer with a borrowed projection connection",
+            "observed": "167 durable checks passed and 4 were ignored. The SQLite rollback and original writer checks here cover the callback boundary.",
+            "local_evidence_sha256": {
+              "root/core-af141b7b2.log": "573d00492b167a5a6ccb89b924f9568fc6ac8a7a258f2bc6244f35aa908db729"
+            }
+          },
+          {
+            "commit": "471ace5d77bf7e5caef7110b0ca847d4dcf6078b",
+            "scope": "Original Store terminal fact and journal rollback on the shared file",
+            "observed": "16 Store checks passed, 2,245 filtered. With an issued test signal, failure to build the terminal event rolled back the Session projection, receipt and terminal fact. A retry on that same signal produced one terminal fact with the original participant, epoch and reason. No physical adapter ran.",
+            "local_evidence_sha256": {
+              "root/verify-471ace5d7-unit.log": "7ae7962631ac815c3d89eb4535a615cdc8e17de1dd1821a36d2499904b5d007b"
+            }
+          },
+          {
+            "commit": "d4a1b857770f1097f91b43549ccba3251e554474",
+            "scope": "Terminal quota lifetime at acceptance, rollback and commit",
+            "observed": "168 durable tests passed, 4 ignored. The one-slot budget rejected an additional operation. A refused acceptance released provisional space, a failed finish retained space for its original operation and the terminal commit released it. Shared Store delivery counts are a separate check.",
+            "local_evidence_sha256": {
+              "root/core-d4a1b8577.log": "64211e502e6e5fe43b60ea0bed84e1a6f3fd82bb512710b3a45d2f7e69bbbde8"
+            }
+          },
+          {
+            "commit": "a51c0ddc77635dc6d241e1b431b7d81ee297c6ac",
+            "scope": "Store terminal journal with exactly six remaining events",
+            "observed": "Five targeted Store tests passed, 2,256 filtered. One acceptance, four recipients and one terminal update consumed the reserved space. A competing Store operation and unrelated durable append were refused. A failed settlement kept the original five remaining units until the same signal retried successfully. Joined participant and history-share scenarios still require dedicated tests.",
+            "local_evidence_sha256": {
+              "root/verify-a51c0ddc7-unit.log": "518b88e20c8f2e6bba1467d505540ee407eef779efbde5be40712dcd2ce4122a"
+            }
           }
         ],
         "open": [
-          "Confirm the signed reoffer after answer and cancellation, delivery ordering, codec-specific grants and conflicts. Keep original media thresholds, failures and diagnostic windows separately mapped.",
-          "Bind the v3 Session end and its durable operation to HTTP, native clients, current owner authority, exact teardown and one terminal journal fact. Cover restart, refusal and recovery of an interrupted response.",
+          "Resolve signed audio, quality, ACK ordering, codec and stale selection failures. Keep existing decoder thresholds, exact test IDs and the runtime drop panic visible.",
+          "Require a shared operation namespace and verify journal quota and departure coverage. Connect v3 Session end to HTTP and signed paths with fresh authority, exact teardown and restart evidence.",
           "Complete invitation owner publication and cold replay. Remove ordinary live decision queries and remaining event timers, then retire the original writers and tables as the callers switch.",
           "Complete the server and library paths and measure realistic resource and media load. No full G6-058 matrix run is authorized."
         ]
