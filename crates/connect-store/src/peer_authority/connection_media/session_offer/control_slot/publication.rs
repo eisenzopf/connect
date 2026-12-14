@@ -4,7 +4,7 @@ use super::*;
 use connect_protocol::native_streams::QualityObservation;
 
 impl PreparedControl {
-    fn next_revision(&self, row: &durable::OperationRecord) -> Result<u64> {
+    pub(super) fn require_acceptance(&self, row: &durable::ControlAcceptance) -> Result<()> {
         let wire = self.intent();
         let original = self.reference()?;
         let ceiling = self.audience();
@@ -14,16 +14,23 @@ impl PreparedControl {
             ceiling.recipients(),
             ceiling.control_memberships(),
         )?;
-        let source = row.source.as_ref().ok_or_else(Error::forbidden)?;
+        let source = &row.source;
         let actor = source.control(row.command).ok_or_else(Error::forbidden)?;
+        let command = match wire.command {
+            Command::End => durable::Command::ConnectionEnd,
+            Command::Update => durable::Command::ConnectionUpdate,
+            Command::Subscribe => durable::Command::StreamSubscribe,
+            Command::Unsubscribe => durable::Command::StreamUnsubscribe,
+            _ => return Err(Error::forbidden()),
+        };
         if row.digest != seal
-            || row.operation_id != wire.operation_id.as_bytes()
+            || row.command != command
             || (row.owner.tenant().get(), row.owner.get()) != self.keys()
-            || row.journal != Some(self.conversation_key())
+            || row.journal != self.conversation_key()
+            || Some(row.expires_at) != self.expires_at().checked_mul(1000)
             || source.session_id != wire.session_id
             || source.conversation_id != wire.conversation_id
             || source.connection_id.as_deref() != Some(wire.connection_id.as_str())
-            || source.expected_revision != Some(self.stream_revision())
             || wire.expected_revision != source.expected_revision
             || actor.actor_participant_id != self.origin().participant_id()
             || actor.actor_epoch != self.origin().membership_epoch()
@@ -31,6 +38,11 @@ impl PreparedControl {
         {
             return Err(Error::forbidden());
         }
+        Ok(())
+    }
+
+    fn next_revision(&self, row: &durable::OperationRecord) -> Result<u64> {
+        let wire = self.intent();
         let bytes = row.outcome.as_deref().ok_or_else(Error::forbidden)?;
         match (wire.command, row.command) {
             (Command::Subscribe, durable::Command::StreamSubscribe)

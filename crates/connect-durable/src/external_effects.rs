@@ -115,6 +115,7 @@ impl Tx<'_> {
         let mut next = Accepted {
             issuance: operation.issuance.clone(),
             offer: operation.offer.clone(),
+            control: operation.control.clone(),
             device_signal: operation.device_signal,
             op: operation.op,
             revision: operation.revision,

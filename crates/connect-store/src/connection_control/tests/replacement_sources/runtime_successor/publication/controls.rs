@@ -235,3 +235,40 @@ async fn readmission_of_the_same_publisher_cannot_reuse_the_original_selection_c
     let proof = grant(&s, &request(&s, Command::End)).unwrap().unwrap();
     assert!(store.prepare_session_control(&proof).is_ok());
 }
+
+#[tokio::test]
+async fn the_device_signal_must_belong_to_this_exact_control_before_dispatch() {
+    let mut s = scene();
+    let draft = Move::accepted(&mut s).await;
+    let writer = draft.db.clone();
+    let origin = draft.origin.clone();
+    origin
+        .confirm_runtime_successor(draft.commit().await)
+        .unwrap();
+    let first = request(&s, Command::End);
+    let store = &s.f.store;
+    let proof = grant(&s, &first).unwrap().unwrap();
+    let plan = store.prepare_session_control(&proof).unwrap();
+    let issued = Attempt::begin(&writer, &plan).await;
+    let mut changed = first.clone();
+    let PeerCommand::NativeStream(input) = &mut changed.command else {
+        unreachable!()
+    };
+    input.payload["reason"] = json!("different");
+    let other_proof = grant(&s, &changed).unwrap().unwrap();
+    let other = store.prepare_session_control(&other_proof).unwrap();
+    assert_eq!(other.reference().unwrap(), plan.reference().unwrap());
+    assert_eq!(other.intent().operation_id, plan.intent().operation_id);
+    assert_ne!(
+        other.audience().request_digest(),
+        plan.audience().request_digest()
+    );
+    let mut slot = other.reserve(store, &other_proof).unwrap();
+    assert!(
+        issued.dispatch(&mut slot, &other).is_err(),
+        "A fresh signed End with different intent borrowed another committed device begin"
+    );
+    drop(slot);
+    let mut actual = plan.reserve(store, &proof).unwrap();
+    issued.dispatch(&mut actual, &plan).unwrap();
+}
