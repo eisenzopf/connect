@@ -77,6 +77,7 @@ struct Slot {
     facts_change: Option<crate::authority_facts::Change>,
     /// This Unit reached COMMIT; state facts are kept again when it ends.
     state_change: Option<crate::authority_facts::Change>,
+    endpoint_changes: crate::endpoint_directory::Suspended,
     established_suspended: Vec<Arc<established::Route>>,
     owner_suspended: Vec<Arc<crate::NativeSessionOwner>>,
     owner_tokens: std::collections::BTreeMap<established::Key, i64>,
@@ -498,7 +499,7 @@ impl Unit {
                 registry.invalidate_all();
             }
         }
-        let (proofs, phase, owner, established, owners, tokens, changes, mut facts) =
+        let (proofs, phase, owner, established, endpoints, owners, tokens, changes, mut facts) =
             if let Ok(mut slot) = self.state.slot.lock() {
                 if let Some(owner) = &slot.owner {
                     let rows = connection
@@ -524,6 +525,7 @@ impl Unit {
                     phase,
                     owner,
                     established,
+                    std::mem::take(&mut slot.endpoint_changes),
                     std::mem::take(&mut slot.owner_suspended),
                     std::mem::take(&mut slot.owner_tokens),
                     std::mem::take(&mut slot.committed_changes),
@@ -535,6 +537,7 @@ impl Unit {
                     None,
                     None,
                     Vec::new(),
+                    Default::default(),
                     Vec::new(),
                     Default::default(),
                     Vec::new(),
@@ -571,6 +574,9 @@ impl Unit {
         }
         // Reconcile exact facts while the original writer and sole SQL Unit
         // still own custody. No callback runs on a packet executor.
+        if !endpoints.is_empty() {
+            store.media_authorization.endpoints.settle(connection, endpoints, clean);
+        }
         for route in established {
             if let Some(owner) = owner.as_ref().filter(|owner| clean && owner.current()) {
                 route.reconcile(store, connection, owner);

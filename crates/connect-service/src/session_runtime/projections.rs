@@ -12,11 +12,14 @@ pub(crate) struct Attached {
     pub(crate) slot: SlotRef,
     pub(crate) conversation: Arc<str>,
     pub(crate) conversation_k: Option<i64>,
+    pub(crate) initiator: Option<Arc<str>>,
+    pub(crate) membership_epoch: Option<u64>,
 }
 
 struct Projected {
     identity: Arc<str>,
     public: Arc<str>,
+    origin: Option<(Arc<str>, u64)>,
     slot: SlotRef,
     conversation: Arc<str>,
 }
@@ -82,11 +85,52 @@ impl SessionRuntime {
             connection,
             Projected {
                 identity: identity.into(),
+                origin: None,
                 public,
                 slot,
                 conversation,
             },
         );
+    }
+
+    /// Fill the immutable authorization source from the same signed
+    /// attachment projection. Never bind a delayed read to a reused slot.
+    pub(crate) fn project_origin(
+        &self,
+        connection: &ConnectionId,
+        slot: SlotRef,
+        conversation: &str,
+        key: i64,
+        initiator: &str,
+        epoch: u64,
+    ) -> bool {
+        if key <= 0 || initiator.is_empty() || epoch == 0 {
+            return false;
+        }
+        let mut owners = self.owners.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(entry) = owners.by_runtime.get(connection) else {
+            return false;
+        };
+        if entry.slot != slot || &*entry.conversation != conversation {
+            return false;
+        }
+        let Some(loaded) = owners.conversations.get(conversation) else {
+            return false;
+        };
+        if *loaded.key.get_or_init(|| Some(key)) != Some(key) {
+            return false;
+        }
+        let Some(entry) = owners.by_runtime.get_mut(connection) else {
+            return false;
+        };
+        let origin = (Arc::from(initiator), epoch);
+        match &entry.origin {
+            Some(current) => *current == origin,
+            None => {
+                entry.origin = Some(origin);
+                true
+            }
+        }
     }
 
     /// A failed activation closes admission for this load. A fresh
@@ -189,6 +233,11 @@ impl SessionRuntime {
         Some(Attached {
             runtime: runtime.clone(),
             identity: projected.identity.clone(),
+            initiator: projected
+                .origin
+                .as_ref()
+                .map(|(initiator, _)| initiator.clone()),
+            membership_epoch: projected.origin.as_ref().map(|(_, epoch)| *epoch),
             slot: projected.slot,
             conversation: projected.conversation.clone(),
             conversation_k: projections

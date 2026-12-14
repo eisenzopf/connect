@@ -92,13 +92,43 @@ impl Service {
         &self,
         credential: String,
         caller: Option<crate::session_runtime::replace_submit::Caller>,
+        http_guard: &mut Option<connect_store::RuntimeOperationGuard>,
         claim: connect_store::PeerOperationClaim,
         authority: Option<StoreInvocationAuthority>,
     ) -> Result<OperationObservation> {
-        // One dispatch: a replace is answered by its live owner or its
-        // connect-durable record; other operations by their Store path.
+        // The signed path already holds the exact resource fence. HTTP
+        // obtains the same grant here and retains it through serialization.
         if let Some(caller) = &caller {
-            if let Some(record) = self.replace_operation(caller, &claim).await? {
+            let peer = authority
+                .as_ref()
+                .map(|a| a.peer_guard().ok_or_else(Error::forbidden))
+                .transpose()?;
+            if peer.is_none() {
+                if let Some(runtime) = self.canonical_runtime.get() {
+                    let binding = caller.binding.as_ref().ok_or_else(Error::forbidden)?;
+                    *http_guard = runtime
+                        .authorize_replacement_operation(binding, &claim)
+                        .await?;
+                }
+            }
+            let permitted = peer
+                .and_then(|p| p.replacement_record())
+                .or_else(|| http_guard.as_ref().map(|guard| guard.replacement_record()));
+            if let Some(id) = permitted {
+                let current = || {
+                    peer.is_none_or(|p| p.current())
+                        && http_guard.as_ref().is_none_or(|g| g.current())
+                };
+                if !current() {
+                    return Err(Error::forbidden());
+                }
+                let record = self
+                    .replace_operation(caller, &claim, id)
+                    .await?
+                    .ok_or_else(Error::forbidden)?;
+                if !current() {
+                    return Err(Error::forbidden());
+                }
                 if !matches!(claim.action, OperationAction::Get { .. }) {
                     self.notify_changed();
                 }
@@ -178,6 +208,7 @@ impl Service {
         &self,
         caller: &crate::session_runtime::replace_submit::Caller,
         claim: &connect_store::PeerOperationClaim,
+        permitted_record: &str,
     ) -> Result<Option<OperationRecord>> {
         use crate::session_runtime::replace_submit as submit;
         let (target, cancel) = match &claim.action {
@@ -208,6 +239,9 @@ impl Service {
                     "Replacement admission is pending",
                 ));
             };
+            if view.record_id != permitted_record {
+                return Err(Error::forbidden());
+            }
             let status = match cancel {
                 Some(_) => replacer.cancel(slot, &original),
                 None => replacer.status(slot, &original),
@@ -227,6 +261,9 @@ impl Service {
         let Some(stored) = stored else {
             return Ok(None);
         };
+        if stored.accepted.record_id != permitted_record {
+            return Err(Error::forbidden());
+        }
         let record = submit::stored_record(target, &stored);
         caller.authorize_status(
             claim,
@@ -257,9 +294,14 @@ impl Service {
         credential_id: &str,
         action: OperationAction,
     ) -> Result<Option<OperationRecord>> {
-        let meta = self.store.credential_metadata(credential_id)?;
+        let store = self.store.clone();
+        let lookup = credential_id.to_owned();
+        let meta = tokio::task::spawn_blocking(move || store.credential_metadata(&lookup))
+            .await
+            .map_err(|_| Error::storage())??;
         let caller = crate::session_runtime::replace_submit::Caller {
             credential: credential_id.to_owned(),
+            binding: None,
             identity: meta.actor.identity_id.clone(),
             tenant: meta.tenant_id.clone(),
             may_replace: meta.actor.permits("connection.replace"),
@@ -270,15 +312,52 @@ impl Service {
             }),
             expires_at: Some(meta.actor.expires_at),
         };
-        self.replace_operation(
-            &caller,
-            &connect_store::PeerOperationClaim {
-                action,
-                conversation_id: None,
-                session_id: None,
-                connection_id: None,
-            },
-        )
+        let Some(replacer) = self.canonical_runtime.get().and_then(|r| r.replacer.get()) else {
+            return Ok(None);
+        };
+        let target = match &action {
+            OperationAction::Get { operation_id } => operation_id,
+            OperationAction::Cancel {
+                target_operation_id,
+                ..
+            } => target_operation_id,
+            OperationAction::Reconcile { .. } => return Ok(None),
+        };
+        let key = caller.key(target)?;
+        let replacer = replacer.clone();
+        let claim = connect_store::PeerOperationClaim {
+            action,
+            conversation_id: None,
+            session_id: None,
+            connection_id: None,
+        };
+        let wait = connect_store::AuthorityWait::new(std::time::Duration::from_secs(2));
+        let store = self.store.clone();
+        let admission = claim.clone();
+        let _cancel = wait.cancel_on_drop();
+        let guard = tokio::task::spawn_blocking(move || {
+            let Some(original) = replacer.operation_resources(&key)? else {
+                return Ok(None);
+            };
+            store
+                .admit_runtime_operation(
+                    &meta.actor.credential_id,
+                    meta.actor.expires_at,
+                    &admission,
+                    &original,
+                    &wait,
+                )
+                .map(Some)
+        })
         .await
+        .map_err(|_| Error::storage())??;
+        let Some(guard) = guard else { return Ok(None) };
+        let record = self
+            .replace_operation(&caller, &claim, guard.replacement_record())
+            .await?;
+        if !guard.current() {
+            return Err(Error::forbidden());
+        }
+        Ok(record)
     }
 }

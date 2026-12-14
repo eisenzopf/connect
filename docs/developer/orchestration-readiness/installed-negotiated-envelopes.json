@@ -1,0 +1,30 @@
+{
+  "scope": "Static UCTP v2 registrations and reviewed adapter boundaries on the current source lock. The original audit remains a historical snapshot. Runtime delivery, presentation and permission checks require separate behavioral evidence.",
+  "sources": {
+    "auth_peer/exchange.rs": "724a3b5e4b3d1f6c7c5d6b1e1616de09ee8680593ed6c1769a0f548cf5e2b952",
+    "auth_dispatch/receiver_video_release/publication_receipt.rs": "40bf3db04c576a001024cd98aa0376b2565cbf089065d311af7abe953181fe2f"
+  },
+  "installed": {
+    "handoff.published": {
+      "direction": "server to original target",
+      "rule": "ORCH-NOTIFY",
+      "rows": ["ORCH-NOTIFY/after-cut", "ORCH-NOTIFY/after-cut-no-drain", "ORCH-NOTIFY/repeat-notice"],
+      "adapter": "publication_attempt",
+      "effect": "notify.originalPublication"
+    },
+    "handoff.received": {
+      "direction": "target to server",
+      "rule": "ORCH-NOTIFY",
+      "rows": ["ORCH-NOTIFY/ack"],
+      "adapter": "accept",
+      "event": "publication-receipt"
+    },
+    "handoff.presented": {
+      "direction": "target to server",
+      "rule": "ORCH-REPLACE",
+      "rows": ["ORCH-REPLACE/move.presented"],
+      "adapter": "accept_presented",
+      "event": "move.presented"
+    }
+  }
+}

@@ -24,6 +24,7 @@ pub(crate) mod public_continuation;
 mod publication_fixture;
 pub(crate) mod reconciliation;
 pub(crate) mod replacement;
+pub(crate) mod owner_move;
 #[cfg(feature = "test-support")]
 pub(crate) mod route_enrollment_fixture;
 pub(crate) mod sip_installed;
@@ -80,6 +81,9 @@ pub(crate) type PrivateRouteEntries = [Option<Arc<Connection>>; 3];
 pub(crate) struct Connection {
     domain: crate::back_reference::BackRef<Policy>,
     pub origin: Arc<NativeMediaOrigin>,
+    /// Original negotiated input to owner-driven media changes. Current
+    /// lifetime, credential and exact registry generation are checked at use.
+    pub(crate) original_view: Arc<PeerConnectionProjection>,
     pub principal: AuthenticatedPrincipal,
     pub profile: Arc<NativeMediaProfile>,
     pub plan: NativeOfferPlan,
@@ -1001,6 +1005,7 @@ impl Policy {
         }
         let negotiated_remote = Published::new(plan.remote_capabilities().clone());
         let connection = Arc::new(Connection {
+            original_view: Arc::new(read.target().clone()),
             domain: Arc::downgrade(self).into(),
             origin,
             principal,
@@ -1024,15 +1029,13 @@ impl Policy {
             .map_err(packet_authority_error)?;
         entries.insert(id, connection.clone());
         drop(entries);
-        self.project_attach(
-            &connection,
-            &read.target().presence_role,
-            read.target().session.session.topology_revision,
-        );
+        self.project_attach(&connection, read.target());
         Ok(connection)
     }
-    /// Shadow projection only: the Store path still decides every move.
-    fn project_attach(&self, connection: &Connection, role: &str, topology_revision: u64) {
+
+    fn project_attach(&self, connection: &Connection, view: &PeerConnectionProjection) {
+        let role = &view.presence_role;
+        let topology_revision = view.session.session.topology_revision;
         let Some(owner) = self.session_owner.get().and_then(Weak::upgrade) else {
             return;
         };
@@ -1059,17 +1062,16 @@ impl Policy {
             role,
         }) {
             Ok(slot) => {
-                // Load the conversation key once on activation, outside
-                // any owner turn or projection lock (boundary entry 3).
-                let conversation = origin.conversation_id();
-                if owner
-                    .load_conversation(conversation, || {
-                        self.store.conversation_key(conversation).ok().flatten()
-                    })
-                    .is_none()
-                {
+                if !owner.project_origin(
+                    &id,
+                    slot,
+                    origin.conversation_id(),
+                    view.session.conversation_k,
+                    &view.session.initiator_identity,
+                    origin.membership_epoch(),
+                ) {
                     tracing::warn!(target: "connect_service::session_runtime",
-                        "Session conversation key unavailable");
+                        "Session authorization projection unavailable");
                 }
                 if let Ok(Some(generation)) =
                     owner.read(slot, |s| s.attachment(&id).map(|a| a.generation))

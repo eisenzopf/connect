@@ -69,7 +69,7 @@ dev = ["connect-durable", "rusqlite"]
 
 [crate.connect-store]
 normal = ["connect-connector-api", "connect-orchestration", "connect-protocol", "rusqlite"]
-dev = ["connect-durable", "connect-session-runtime"]
+dev = ["connect-durable", "connect-session-runtime", "connect-store"]
 [crate.connect-store.why]
 "normal:rusqlite" = "Legacy persistence being retired by the migration (D6). Remove with the crate."
 "normal:connect-orchestration" = "exception: run-time use of the chart (transitions/handoff_model.rs); goes when the runtime generates transitions from connect.yaml and the Store handoff path is deleted."

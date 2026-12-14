@@ -33,12 +33,14 @@ pub use enrollment::{EnrollmentCredentialBinding, OwnedEnrollment};
 mod identity;
 pub use credential_issuance::IssuedScopedCredential;
 mod database;
+mod ephemeral_journal;
+pub use ephemeral_journal::EphemeralJournal;
 mod installation_ownership;
 mod media_authorization;
 #[cfg(feature = "test-support")]
 pub mod native_handoff_pilot_for_test;
 pub use installation_ownership::{
-    InstallationOwnership, ProviderWorkerOwnership, RuntimeRetirementSignal,
+    InstallationOwnership, OfflineInstallation, ProviderWorkerOwnership, RuntimeRetirementSignal,
 };
 pub use media_authorization::OwnedWatcher as MediaAuthorizationWatcher;
 mod media_end;
@@ -156,6 +158,7 @@ pub use peer_authority::{
     SipAudienceOrigin, SipAudienceRead,
 };
 pub use peer_authority::{NativeSessionOwner, NativeSessionReservation};
+pub use peer_authority::{RuntimeOperationGuard, RuntimeReplacement, RuntimeTarget};
 pub use user_delegation::{IssuedUserDelegation, UserAuthorization};
 mod private_provider;
 mod provider_chat_context;
@@ -174,6 +177,10 @@ mod provider_message_endpoints;
 mod providers;
 pub use provider_message_endpoints::ProviderMessageEndpoint;
 mod provisioning;
+mod endpoint_directory;
+pub use endpoint_directory::{EndpointDirectory, VerifiedEndpoint};
+#[cfg(feature = "test-support")]
+pub mod provisioning_fixture;
 pub use peer_credentials::{CredentialMetadata, PeerSigningKey};
 mod recipient_receipts;
 mod sms_eligibility;
@@ -233,6 +240,8 @@ pub use authority_writer_boundary::history_retention::RuntimeHistoryCursor;
 pub use authority_writer_boundary::{OperationStateChange, StoreChange, StoreChangeSignal};
 pub use connection_control::sip_consultation::SipConsultationReservation;
 pub use identity::{Actor, IssuedCredential, Scope};
+#[cfg(feature = "test-support")]
+pub use recovery::schema_fixture::SchemaStep;
 pub use recovery::{Snapshot, SnapshotBlob};
 pub use sessions::{RoutedInboundSession, VapiSessionRoute};
 pub use sip_legs::{SipConnectionEnd, SipLegAction, SipLegJob};
@@ -297,6 +306,7 @@ pub struct Store {
     blob_directory: PathBuf,
     uploads: artifacts::verification::Uploads,
     ephemeral: bool,
+    ephemeral_writer: Option<ephemeral_journal::Claim>,
 }
 impl Store {
     pub(crate) fn media_authorization_registry(
@@ -976,6 +986,7 @@ impl Store {
             limits,
             path: path.into(),
             blob_directory,
+            ephemeral_writer: ephemeral_journal::Claim::new(&database),
             uploads: artifacts::verification::Uploads::new(database),
             ephemeral,
         })

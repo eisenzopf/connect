@@ -13,6 +13,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(super) const INSTALLATION: &str = "state.sqlite3.durable-installation";
 const FILES: &[&str] = &[
     "state.sqlite3",
     "certificate.der",
@@ -24,6 +25,7 @@ const FILES: &[&str] = &[
     "human.toml",
     "setup.json",
     "secret-references.toml",
+    INSTALLATION,
 ];
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -63,6 +65,19 @@ fn portable_client(path: &Path, endpoint: SocketAddr) -> Result<Vec<u8>> {
     config.endpoint = endpoint;
     Ok(toml::to_string_pretty(&config)?.into_bytes())
 }
+pub(super) fn verify_installation(
+    directory: &Path,
+    files: &BTreeMap<String, String>,
+) -> Result<()> {
+    let installation =
+        connect_service::durable_installation_for_backup(&directory.join("state.sqlite3"))?;
+    anyhow::ensure!(
+        installation.is_some() == files.contains_key(INSTALLATION),
+        "Incomplete or unrelated durable installation material"
+    );
+    Ok(())
+}
+
 pub fn verified_manifest(directory: &Path) -> Result<BackupManifest> {
     let manifest: BackupManifest =
         serde_json::from_slice(&bounded_read(&directory.join("manifest.json"))?)
@@ -110,6 +125,7 @@ pub fn verified_manifest(directory: &Path) -> Result<BackupManifest> {
         Store::inspect_snapshot(&directory.join("state.sqlite3"))? == manifest.snapshot,
         "Backup database does not match its manifest"
     );
+    verify_installation(directory, &manifest.files)?;
     Ok(manifest)
 }
 
@@ -159,6 +175,9 @@ pub fn backup(server_path: &Path, operator_path: &Path, output: &Path) -> Result
             }
             private_write(&output.join(name), &bounded_read(&source)?)?;
         }
+    }
+    if let Some(file) = connect_service::durable_installation_for_backup(&server.database)? {
+        copy_private_file(&file, &output.join(INSTALLATION))?;
     }
     let mut files = BTreeMap::new();
     for name in FILES {
@@ -246,6 +265,7 @@ pub fn restore(
             )?;
         }
     }
+    verify_installation(directory, &manifest.files)?;
     private_write(
         &directory.join("server.toml"),
         toml::to_string_pretty(&server)?.as_bytes(),

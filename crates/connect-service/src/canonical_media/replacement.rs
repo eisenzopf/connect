@@ -651,6 +651,7 @@ impl super::Policy {
             })
             .transpose()?;
         let entry = Arc::new(super::Connection {
+            original_view: Arc::new(metadata.target().clone()),
             domain: Arc::downgrade(self).into(),
             origin,
             principal: target.principal.clone(),

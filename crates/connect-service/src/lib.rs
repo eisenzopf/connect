@@ -76,6 +76,7 @@ mod session_runtime;
 pub use connect_orchestration::compiler::MODEL_YAML;
 pub use connect_session_runtime::RuntimeModel;
 pub use session_runtime::durable_keys::provision_identity_durable_keys_offline;
+pub use session_runtime::durable_open::durable_installation_for_backup;
 #[cfg(test)]
 mod canonical_session_decisions;
 mod canonical_sessions;
@@ -332,7 +333,7 @@ impl Service {
     pub fn canonical_session_metadata_for_test(
         &self,
         session_id: &str,
-    ) -> Result<Arc<std::sync::RwLock<rvoip_core::session::Session>>> {
+    ) -> Result<Arc<rvoip_core::staged_streams::metadata_release::ReleaseRwLock<rvoip_core::session::Session>>> {
         let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
         let session = runtime
             .core

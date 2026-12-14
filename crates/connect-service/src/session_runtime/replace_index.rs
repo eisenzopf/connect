@@ -1,0 +1,147 @@
+//! Live replacement lookups. A target receives the public durable record ID
+//! while the executor uses a tenant and principal scoped original. Publish
+//! the association under the same lock as acceptance, before waking waiters.
+use super::*;
+use crate::session_runtime::replace_submit::Named;
+
+#[derive(Default)]
+pub(super) struct Index {
+    originals: HashMap<OriginalId, Live>,
+    by_record: HashMap<String, OriginalId>,
+    by_incumbent: HashMap<ConnectionId, std::collections::HashSet<OriginalId>>,
+    by_target: HashMap<(SlotRef, ConnectionId), std::collections::HashSet<OriginalId>>,
+}
+
+impl std::ops::Deref for Index {
+    type Target = HashMap<OriginalId, Live>;
+    fn deref(&self) -> &Self::Target {
+        &self.originals
+    }
+}
+
+impl Index {
+    pub(super) fn get_mut(&mut self, original: &OriginalId) -> Option<&mut Live> {
+        self.originals.get_mut(original)
+    }
+
+    pub(super) fn insert(&mut self, original: OriginalId, entry: Live) {
+        debug_assert!(!self.originals.contains_key(&original));
+        self.by_incumbent
+            .entry(entry.old.clone())
+            .or_default()
+            .insert(original.clone());
+        self.by_target
+            .entry((entry.slot, entry.new.clone()))
+            .or_default()
+            .insert(original.clone());
+        self.originals.insert(original, entry);
+    }
+
+    pub(super) fn moving(
+        &self,
+        connection: &ConnectionId,
+    ) -> Vec<(OriginalId, SlotRef, ParticipantId)> {
+        self.by_incumbent
+            .get(connection)
+            .into_iter()
+            .flatten()
+            .filter_map(|id| {
+                let entry = self.get(id)?;
+                (entry.finished.is_none() && entry.replayed.is_none())
+                    .then(|| (id.clone(), entry.slot, entry.participant.clone()))
+            })
+            .collect()
+    }
+
+    pub(super) fn successors(&self, slot: SlotRef, connection: &ConnectionId) -> Vec<OriginalId> {
+        self.by_target
+            .get(&(slot, connection.clone()))
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect()
+    }
+
+    pub(super) fn accept(
+        &mut self,
+        original: &OriginalId,
+        accepted: AcceptedRef,
+    ) -> DurableOutcome {
+        let Some(entry) = self.originals.get_mut(original) else {
+            return DurableOutcome::Refused;
+        };
+        if accepted.key != entry.record.key
+            || accepted.record_id.is_empty()
+            || self
+                .by_record
+                .get(&accepted.record_id)
+                .is_some_and(|id| id != original)
+        {
+            entry.settle_accept(Some(ReplaceRefusal::Conflict));
+            return DurableOutcome::Refused;
+        }
+        self.by_record
+            .insert(accepted.record_id.clone(), original.clone());
+        entry.created_at = accepted.created_at;
+        entry.accepted = Some(accepted);
+        entry.settle_accept(None);
+        DurableOutcome::Committed
+    }
+
+    pub(super) fn target(&self, record: &str) -> Option<(&OriginalId, &Live)> {
+        let original = self.by_record.get(record)?;
+        let entry = self.originals.get(original)?;
+        if entry.accepted.as_ref()?.record_id != record
+            || entry.finished.is_some()
+            || entry.replayed.is_some()
+            || entry.cancel_requested
+            || entry.finishing
+            || entry.owed.is_some()
+            || entry.record.expires_at? <= i64::try_from(wall_ms()?).ok()?
+        {
+            return None;
+        }
+        Some((original, entry))
+    }
+
+    pub(super) fn remove(&mut self, original: &OriginalId) {
+        fn unlink<K: std::hash::Hash + Eq>(
+            map: &mut HashMap<K, std::collections::HashSet<OriginalId>>,
+            key: K,
+            id: &OriginalId,
+        ) {
+            if let std::collections::hash_map::Entry::Occupied(mut entry) = map.entry(key) {
+                entry.get_mut().remove(id);
+                if entry.get().is_empty() {
+                    entry.remove();
+                }
+            }
+        }
+        let Some(entry) = self.originals.remove(original) else {
+            return;
+        };
+        unlink(&mut self.by_incumbent, entry.old, original);
+        unlink(&mut self.by_target, (entry.slot, entry.new), original);
+        if let Some(accepted) = entry.accepted {
+            self.by_record.remove(&accepted.record_id);
+        }
+    }
+}
+
+impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
+    /// Resolve only a live target. The record ID is a selector, never proof
+    /// of the signing participant, device, credential or Session.
+    pub(crate) fn find_record(
+        &self,
+        record: &str,
+    ) -> Option<(OperationKey, OriginalId, SlotRef, Named)> {
+        let live = self.carriers.lock();
+        let (original, entry) = live.target(record)?;
+        Some((
+            entry.record.key.clone(),
+            original.clone(),
+            entry.slot,
+            entry.named.clone(),
+        ))
+    }
+}

@@ -120,6 +120,7 @@ impl CanonicalHandler {
             Some(authority),
             Some(authorized),
             Some(&binding),
+            &mut None,
         )
         .await
     }
@@ -131,6 +132,7 @@ impl CanonicalHandler {
         authority: Option<&crate::StoreInvocationAuthority>,
         authorized: Option<&AuthorizedEnvelope>,
         binding: Option<&crate::StoreCredentialBinding>,
+        http_guard: &mut Option<connect_store::RuntimeOperationGuard>,
     ) -> connect_protocol::Result<Vec<Envelope>> {
         // Switched commands authorize from the caller's binding, in memory.
         let caller =
@@ -186,6 +188,7 @@ impl CanonicalHandler {
                 .canonical_operation_held(
                     credential,
                     caller.clone(),
+                    http_guard,
                     connect_store::PeerOperationClaim {
                         action,
                         conversation_id: request.scope(Scope::Conversation).map(str::to_owned),

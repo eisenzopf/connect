@@ -137,9 +137,18 @@ pub fn provision_identity_durable_keys_offline(
     store: &Store,
     identity_id: &str,
 ) -> connect_protocol::Result<()> {
-    let held = store.hold_installation_offline()?;
-    let durable = super::durable_open::open(store.path(), false)
-        .map_err(|_| connect_protocol::Error::storage())?;
+    // The ephemeral bootstrap already holds the exclusive owner. Its
+    // memory writer requires the same exclusive lease as the later runtime.
+    let held = (!store.is_ephemeral())
+        .then(|| store.hold_installation_offline())
+        .transpose()?;
+    let durable = super::durable_open::open_for_store(store, false).map_err(|e| {
+        if e == durable::Error::Busy {
+            connect_protocol::Error::new("installation-busy", "Installation already has a writer")
+        } else {
+            connect_protocol::Error::storage()
+        }
+    })?;
     // Callers may be inside a tokio runtime; the write runs on its own
     // thread with a current-thread runtime.
     let provisioned = std::thread::scope(|scope| {
@@ -198,6 +207,12 @@ mod offline_tests {
             InstallationOwnership::acquire(&path).unwrap_err().code,
             "installation-busy"
         );
+        let joined = Store::open(&path, Limits::default()).unwrap();
+        let writer = store.hold_installation_offline().unwrap();
+        let refused = super::provision_identity_durable_keys_offline(&joined, &alice).unwrap_err();
+        assert_eq!(refused.code, "installation-busy");
+        assert_eq!(joined.identity_durable_keys(&alice).unwrap().keys, None);
+        drop((writer, joined));
         super::provision_identity_durable_keys_offline(&store, &alice).unwrap();
         assert!(store.identity_durable_keys(&alice).unwrap().keys.is_some());
         // Released once the Store is gone.

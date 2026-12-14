@@ -15,6 +15,10 @@ pub(crate) struct Key {
     format: Option<(String, Option<String>)>,
 }
 impl Key {
+    pub(crate) fn endpoint_id(&self) -> Option<&str> {
+        (self.relation == "endpoint").then_some(&self.id)
+    }
+
     /// Facts a signed peer's credential binding is derived from.
     pub(crate) fn peer_binding(&self) -> bool {
         matches!(

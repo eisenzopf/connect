@@ -26,6 +26,7 @@ pub(crate) const COMMAND_TYPE: &str = "connection.replace";
 pub(crate) struct Caller {
     /// The credential the fresh check at the switch revalidates.
     pub(crate) credential: String,
+    pub(crate) binding: Option<crate::StoreCredentialBinding>,
     pub(crate) identity: String,
     pub(crate) tenant: String,
     pub(crate) may_replace: bool,
@@ -42,6 +43,7 @@ impl Caller {
         let principal = binding.principal();
         Self {
             credential: credential.to_owned(),
+            binding: Some(binding.clone()),
             identity: principal.subject.clone(),
             tenant: binding.tenant_id.clone(),
             may_replace: binding.may_replace,
@@ -143,16 +145,22 @@ pub(crate) fn admission(
     let retained = owner
         .attached(retained_connid)
         .ok_or_else(Error::forbidden)?;
-    if retained.slot != old.slot || retained.conversation != old.conversation {
+    if retained.slot != old.slot
+        || retained.conversation != old.conversation
+        || retained.initiator != old.initiator
+    {
         return Err(Error::forbidden());
     }
     let (participant, peer) = owner
         .read(old.slot, |s| {
-            (
-                s.attachment(&old.runtime).map(|a| a.participant.clone()),
-                s.attachment(&retained.runtime)
-                    .map(|a| a.participant.clone()),
-            )
+            let current = |view: &super::projections::Attached| {
+                let attachment = s.attachment(&view.runtime)?;
+                let permit = s.permit_of(&attachment.participant)?;
+                (view.membership_epoch == Some(permit.epoch)
+                    && attachment.state == connect_session_runtime::AttachmentState::Active)
+                    .then(|| attachment.participant.clone())
+            };
+            (current(&old), current(&retained))
         })
         .map_err(|_| Error::forbidden())?;
     let (Some(participant), Some(peer)) = (participant, peer) else {
@@ -204,6 +212,19 @@ pub(crate) fn admission(
             digest: digest(command)?,
             conversation: old.conversation.to_string(),
             conversation_k,
+            authority: Some(super::durable_sink::ReplacementAuthority {
+                actor_participant_id: participant.as_str().to_owned(),
+                actor_epoch: old.membership_epoch.ok_or_else(Error::forbidden)?,
+                initiator_identity: old
+                    .initiator
+                    .as_deref()
+                    .ok_or_else(Error::forbidden)?
+                    .to_owned(),
+                retained_identity: retained.identity.to_string(),
+                source_connection_id: source.to_owned(),
+                retained_connection_id: retained_connid.clone(),
+                candidate_connection_id: candidate_connid.clone(),
+            }),
             session: command.session_id.clone(),
             participant,
             old: old.runtime,
@@ -214,6 +235,7 @@ pub(crate) fn admission(
             recipients: vec![caller.identity.clone()],
             named: Named::of(command),
             scope: ReplaceScope {
+            native: None,
                 request: Some(command.with_expiry(expires_at(within))),
                 retained: Some(retained.runtime),
                 candidate: candidate_connid.clone(),

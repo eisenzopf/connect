@@ -10,6 +10,12 @@
 //! Authorization is granted from owner state at admission. One fresh durable
 //! check runs at the switch, and only when the credential may have been
 //! revoked by another process ([`ReplaceGrant::revocable_elsewhere`]).
+#[path = "replace_adapter.rs"]
+pub(crate) mod adapter;
+#[path = "replace_index.rs"]
+mod index;
+#[path = "replace_peer.rs"]
+mod peer;
 use super::durable_sink::{
     Accept, AcceptRecord, AcceptedRef, DurableError, DurableKeys, DurableRecord, DurableSink,
     DurableState, ExternalAttempt, Finish, JournalNote, OperationKey,
@@ -87,6 +93,7 @@ pub(crate) struct ReplaceGrant {
 /// Session owner; none of it is read back from the Store.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ReplaceScope {
+    pub(crate) native: Option<Arc<crate::canonical_media::owner_move::NativeMove>>,
     pub(crate) request: Option<connect_protocol::transitions::TransitionRequest>,
     pub(crate) retained: Option<ConnectionId>,
     pub(crate) candidate: Option<String>,
@@ -99,6 +106,7 @@ pub(crate) struct ReplaceSubmit {
     pub(crate) conversation: String,
     /// The conversation's integer key, from the Session owner.
     pub(crate) conversation_k: i64,
+    pub(crate) authority: Option<super::durable_sink::ReplacementAuthority>,
     pub(crate) session: String,
     pub(crate) participant: ParticipantId,
     pub(crate) old: ConnectionId,
@@ -287,7 +295,7 @@ pub(crate) struct ReplaceCarriers<S: DurableSink, M: ReplaceMedia> {
     media: Arc<M>,
     fresh: Arc<dyn FreshAuthority>,
     owner: OnceLock<Weak<SessionRuntime>>,
-    live: Mutex<HashMap<OriginalId, Live>>,
+    live: Mutex<index::Index>,
     /// Protected room for every admitted replace's terminal facts.
     capacity: Mutex<CapacityLedger<OriginalId>>,
     budgets: Arc<dyn CapacityBudgets>,
@@ -320,7 +328,7 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
             media,
             fresh,
             owner: OnceLock::new(),
-            live: Mutex::new(HashMap::new()),
+            live: Mutex::new(index::Index::default()),
             capacity: Mutex::new(CapacityLedger::new()),
             budgets,
             leases: Mutex::new(LiveGenerations::default()),
@@ -340,7 +348,7 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
         let Some(held) = held else {
             return ReplaceLive::assemble(OwnerSnapshot {
                 original: original.as_str().to_owned(),
-                leases: self.lease_snapshot(),
+                leases: self.lease_snapshot(original),
                 ..OwnerSnapshot::default()
             });
         };
@@ -355,7 +363,7 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
         assemble(
             original,
             &held,
-            self.lease_snapshot(),
+            self.lease_snapshot(original),
             membership,
             scope,
             side,
@@ -364,11 +372,12 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
 
     fn lease_snapshot(
         &self,
+        original: &OriginalId,
     ) -> std::collections::BTreeMap<(connect_media::replace::LeaseKind, String), u64> {
         self.leases
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .snapshot()
+            .for_original(original.as_str())
     }
 
     /// The owner-held half of the context: the participant's current
@@ -682,7 +691,7 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
         self.capacity().held(Scope::Tenant(tenant))
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<OriginalId, Live>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, index::Index> {
         self.live.lock().unwrap_or_else(|p| p.into_inner())
     }
 
@@ -950,14 +959,7 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
                     return DurableOutcome::Refused;
                 };
                 match self.sink.accept(&record) {
-                    Ok(Accept::New(accepted)) => {
-                        if let Some(entry) = self.lock().get_mut(original) {
-                            entry.created_at = accepted.created_at;
-                            entry.accepted = Some(accepted);
-                            entry.settle_accept(None);
-                        }
-                        DurableOutcome::Committed
-                    }
+                    Ok(Accept::New(accepted)) => self.lock().accept(original, accepted),
                     Ok(Accept::Replay(existing)) => {
                         self.capacity().release(original);
                         if let Some(entry) = self.lock().get_mut(original) {
@@ -1209,6 +1211,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                             session: submit.session.clone(),
                             connection: submit.named.connection_id.clone(),
                             expected_revision: submit.named.expected_revision,
+                            authority: submit.authority.clone(),
                             terminal_reserve: reserve,
                             expires_at: wall_ms()
                                 .and_then(|now| now.checked_add(submit.within))
@@ -1239,7 +1242,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                         tenant: submit.key.tenant.clone(),
                         may_replace: grant.may_replace,
                         credential_expires_at: grant.credential_expires_at,
-                        target: None,
+                        target: submit.scope.native.as_ref().map(|plan| plan.target()),
                         route: None,
                         created_at: wall_ms().map_or(0, |ms| i64::try_from(ms / 1000).unwrap_or(0)),
                         accept_settled: false,
@@ -1261,7 +1264,17 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                 new: submit.new,
             },
             required: submit.required,
-            deadline: self.owner.now().saturating_add(submit.within),
+            deadline: self
+                .owner
+                .now()
+                .saturating_add(submit.scope.native.as_ref().map_or(submit.within, |plan| {
+                    let remaining = plan
+                        .deadline
+                        .saturating_duration_since(tokio::time::Instant::now());
+                    submit
+                        .within
+                        .min(u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX))
+                })),
             drain: None,
             durable: true,
             successor_may_receive: Default::default(),
@@ -1505,13 +1518,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         {
             return;
         }
-        let moving: Vec<(OriginalId, SlotRef, ParticipantId)> = self
-            .carriers
-            .lock()
-            .iter()
-            .filter(|(_, l)| &l.old == connection && l.finished.is_none())
-            .map(|(o, l)| (o.clone(), l.slot, l.participant.clone()))
-            .collect();
+        let moving = self.carriers.lock().moving(connection);
         for (original, slot, participant) in moving {
             self.carriers.deliver(
                 slot,
@@ -1528,7 +1535,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
     pub(crate) fn target_lost(&self, slot: SlotRef, connection: &ConnectionId) {
         // The target memory goes with it: a later readiness or start finds
         // no allocation, and the leases it held are no longer current.
-        self.carriers.forget_target(connection);
+        self.carriers.forget_target(slot, connection);
         let _ = self.owner.project_detach(slot, connection);
     }
 
@@ -1582,10 +1589,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
             live.remove(original);
             drop(live);
             self.carriers
-                .targets
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .remove(original);
+                .release_targets(std::iter::once(original.clone()));
         }
     }
 }

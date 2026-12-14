@@ -12,34 +12,14 @@ use super::replace_recovery::{recover_unfinished, Recovered};
 use super::routed_carriers::RoutedCarriers;
 use super::{SessionRuntime, ShadowCarriers};
 use connect_durable as durable;
-use connect_media::replace::{MediaEffect, MediaReports, OwnerEvent, ReplaceLive, ReplaceMedia};
+use connect_media::replace::{MediaEffect, MediaReports};
 use connect_session_runtime::capacity::Budget;
-use connect_session_runtime::{CutPlan, Effect, SlotRef, TenantId};
+use connect_session_runtime::{SlotRef, TenantId};
 use connect_store::Store;
 use std::sync::{Arc, OnceLock, Weak};
 use tokio_util::sync::CancellationToken;
 
-/// The media path until C1–C4 land in connect-media: it returns no effect,
-/// so nothing is prepared or sent. No handler submits to the [`Replacer`]
-/// before step D, so service paths never reach it.
-pub(crate) struct UnwiredMedia;
-
-impl ReplaceMedia for UnwiredMedia {
-    fn media(&self, _: SlotRef, _: Effect, _: &ReplaceLive) -> Vec<MediaEffect> {
-        Vec::new()
-    }
-    fn cut(&self, _: SlotRef, _: CutPlan, _: &ReplaceLive) -> Vec<MediaEffect> {
-        Vec::new()
-    }
-    fn notice(&self, _: SlotRef, _: Effect, _: &ReplaceLive) -> Vec<MediaEffect> {
-        Vec::new()
-    }
-    fn event(&self, _: SlotRef, _: OwnerEvent, _: &ReplaceLive) -> Vec<MediaEffect> {
-        Vec::new()
-    }
-}
-
-pub(crate) type ServiceMedia = UnwiredMedia;
+pub(crate) use super::replace::adapter::ServiceMedia;
 pub(crate) type ServiceReplacer = Replacer<DurableBinding, ServiceMedia>;
 
 /// Late media effects go back to the carriers once they exist.
@@ -106,7 +86,10 @@ fn now_ms() -> u64 {
 pub(crate) fn open_and_recover(
     store: &Arc<Store>,
 ) -> Result<(Arc<durable::Durable>, Recovered), durable::Error> {
-    let durable = Arc::new(super::durable_open::open(store.path(), false)?);
+    store
+        .verify_durable_bindings()
+        .map_err(|_| durable::Error::Storage)?;
+    let durable = Arc::new(super::durable_open::open_for_store(store, false)?);
     let recovered = std::thread::scope(|scope| {
         scope
             .spawn(|| {
@@ -152,9 +135,9 @@ pub(crate) fn start_owner(
     // Late effects (MediaReports) come back to the carriers once C1–C4
     // hand the reporter to their paths.
     let reports = Arc::new(LateReports::default());
-    let media = Arc::new(UnwiredMedia);
+    let media = Arc::new(ServiceMedia::default());
     let fresh = Arc::new(StoreFreshAuthority(store));
-    let replace = ReplaceCarriers::new(sink, media, fresh, budgets, runtime);
+    let replace = ReplaceCarriers::new(sink, media.clone(), fresh, budgets, runtime);
     let _ = reports.0.set(Arc::downgrade(&replace));
     if let Err(error) = replace.rehold(rehold) {
         // Capacity that cannot be held again stays owed to its deadline;
@@ -167,6 +150,7 @@ pub(crate) fn start_owner(
     });
     let owner = SessionRuntime::with_model(model, 32, 1024, carriers, stop);
     let replacer = Arc::new(Replacer::new(owner.clone(), replace));
+    media.install(&replacer);
     (owner, replacer)
 }
 

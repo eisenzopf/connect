@@ -1,6 +1,7 @@
 //! Stopped-state recovery for the signed canonical installation. A backup is
 //! private credential material; only a completely verified directory is published.
 use super::init::{private_directory, private_write};
+use super::recovery::{verify_installation, INSTALLATION};
 use crate::{canonical::CanonicalServerConfig, installation::InstallationLock};
 use anyhow::{ensure, Context, Result};
 use connect_client::canonical::CanonicalClientConfig;
@@ -178,7 +179,10 @@ pub fn verified_manifest(directory: &Path) -> Result<Manifest> {
         );
     }
     for (name, expected) in &manifest.files {
-        ensure!(allowed(name), "Unsafe recovery path");
+        ensure!(
+            allowed(name) || name == INSTALLATION,
+            "Unsafe recovery path"
+        );
         let path = directory.join(name);
         regular(&path)?;
         ensure!(hash(&path)? == *expected, "Recovery checksum mismatch");
@@ -249,6 +253,7 @@ pub fn verified_manifest(directory: &Path) -> Result<Manifest> {
         );
         ensure!(hash(&path)? == *expected, "Recovery blob checksum mismatch");
     }
+    verify_installation(directory, &manifest.files)?;
     Ok(manifest)
 }
 struct Assets<'a> {
@@ -302,6 +307,12 @@ pub fn backup(server_path: &Path, operator_path: &Path, output: &Path) -> Result
         "state.sqlite3".into(),
         hash(&stage.0.join("state.sqlite3"))?,
     );
+    if let Some(file) = connect_service::durable_installation_for_backup(&server.database)? {
+        copy(&file, &stage.0.join(INSTALLATION))?;
+        assets
+            .files
+            .insert(INSTALLATION.into(), hash(&stage.0.join(INSTALLATION))?);
+    }
     server.certificate = assets.import(&server.certificate)?;
     server.private_key = assets.import(&server.private_key)?;
     server.signing_private_key = assets.import(&server.signing_private_key)?;
@@ -387,6 +398,7 @@ pub fn restore(backup: &Path, directory: &Path) -> Result<()> {
         std::fs::File::open(Store::blob_directory_for(&stage.0.join("state.sqlite3")))?
             .sync_all()?;
     }
+    verify_installation(&stage.0, &manifest.files)?;
     // Rehash copied configuration to catch source replacement during restore.
     for (name, expected) in &manifest.files {
         if name != "state.sqlite3" {

@@ -23,6 +23,7 @@ fn registered() -> Config {
                 }
                 Ok(rows)
             },
+            std::mem::size_of_val,
         )),
         ..metered()
     }
@@ -108,6 +109,15 @@ async fn a_restarted_status_and_replay_retain_the_source_and_actual_times() {
         session_id: "session".into(),
         connection_id: Some("conn".into()),
         expected_revision: Some(25),
+        authority: Some(ReplacementAuthority {
+            actor_participant_id: "part-owner".into(),
+            actor_epoch: 5,
+            initiator_identity: "initiator".into(),
+            retained_identity: "retained".into(),
+            source_connection_id: "conn".into(),
+            retained_connection_id: "other".into(),
+            candidate_connection_id: Some("candidate".into()),
+        }),
     };
     let intended = source.clone();
     let accept = durable
@@ -190,4 +200,216 @@ async fn a_restarted_status_and_replay_retain_the_source_and_actual_times() {
         panic!("replay accepted twice")
     };
     assert_eq!(record, done);
+}
+
+#[tokio::test]
+async fn another_installation_or_secret_cannot_reinterpret_an_existing_operation() {
+    let path = db("installation");
+    let durable = open(&path);
+    let fx = fixture(&durable).await;
+    let handle = accept(&durable, fx, "op-address").await;
+    let id = durable.ids().encode(handle.op());
+    let counters = durable.counters();
+    durable.close();
+    let binding = installation_fingerprint(&path).unwrap().unwrap();
+    for config in [
+        Config {
+            installation_id: [21; 16],
+            ..metered()
+        },
+        Config {
+            id_secret: [23; 32],
+            ..metered()
+        },
+    ] {
+        let refused = Durable::open(&path, config);
+        assert!(matches!(
+            refused,
+            Err(Error::Invalid("installation does not match durable state"))
+        ));
+        assert_eq!(installation_fingerprint(&path).unwrap(), Some(binding));
+    }
+    let durable = open(&path);
+    assert_eq!(durable.ids().encode(handle.op()), id);
+    assert_eq!(durable.counters(), counters);
+    assert_eq!(
+        durable
+            .read(move |r| r.principal_id(fx.owner))
+            .await
+            .expect("mapped owner")
+            .value
+            .is_some(),
+        true
+    );
+}
+
+#[test]
+fn a_file_path_or_extra_uri_parameter_cannot_be_opened_as_an_ephemeral_database() {
+    for uri in [
+        "state.sqlite3",
+        "file:/connect-abcdefgh?vfs=memdb",
+        "file:/connect-0123456789abcdef0123456789abcdef?vfs=memdb&mode=rwc",
+    ] {
+        assert!(matches!(
+            Durable::open_ephemeral(uri, metered(), ()),
+            Err(Error::Invalid("invalid ephemeral database name"))
+        ));
+    }
+}
+
+#[tokio::test]
+async fn large_journal_entries_stop_the_group_at_the_actual_binding_size() {
+    let config = Config {
+        transition_journal: Some(TransitionJournal::new(
+            |sql| sql.execute_batch("CREATE TABLE events(body BLOB)").is_ok(),
+            |_, _| Ok(None),
+            |sql, entries: &[Vec<u8>]| {
+                sql.execute("INSERT INTO events VALUES(?1)", [&entries[0]])
+                    .map_err(|_| Error::Storage)
+            },
+            Vec::len,
+        )),
+        group_bytes: 2048,
+        ..metered()
+    };
+    let db_path = db("group-body");
+    let worker = Durable::open(&db_path, config).unwrap();
+    let (release, wait) = std::sync::mpsc::channel();
+    let blocker = worker
+        .try_write(move |_| {
+            wait.recv().unwrap();
+            Ok(())
+        })
+        .unwrap();
+    let jobs: Vec<_> = (0..4)
+        .map(|_| {
+            worker
+                .try_write(|tx| tx.append_transition_journal(&[vec![8u8; 4096]]))
+                .unwrap()
+        })
+        .collect();
+    release.send(()).unwrap();
+    blocker.wait().await.unwrap();
+    for (i, job) in jobs.into_iter().enumerate() {
+        // The first write may share the blocker's zero-byte transaction.
+        let group = job.wait().await.unwrap().group;
+        if i == 0 {
+            assert!(group <= 2)
+        } else {
+            assert_eq!(group, 1)
+        }
+    }
+    assert_eq!(count(&db_path, "events"), 4);
+}
+
+#[test]
+fn immediate_same_process_reopens_get_distinct_default_owner_epochs() {
+    let epochs = (0..64)
+        .map(|_| Config::default().owner_epoch)
+        .collect::<Vec<_>>();
+    assert!(epochs.windows(2).all(|pair| pair[1] > pair[0]));
+}
+
+#[tokio::test]
+async fn immutable_authority_is_bounded_and_corrupt_membership_is_never_a_missing_grant() {
+    let path = db("authority");
+    let durable = open(&path);
+    let fx = fixture(&durable).await;
+    let source = OperationSource {
+        conversation_id: "conversation".into(),
+        session_id: "session".into(),
+        connection_id: Some("source".into()),
+        expected_revision: Some(7),
+        authority: Some(ReplacementAuthority {
+            actor_participant_id: "participant".into(),
+            actor_epoch: 4,
+            initiator_identity: "initiator".into(),
+            retained_identity: "retained".into(),
+            source_connection_id: "source".into(),
+            retained_connection_id: "peer".into(),
+            candidate_connection_id: None,
+        }),
+    };
+    for variant in 0..5 {
+        let mut invalid = source.clone();
+        let scope = invalid.authority.as_mut().unwrap();
+        match variant {
+            0 => scope.actor_epoch = 0,
+            1 => scope.actor_participant_id.clear(),
+            2 => scope.source_connection_id = "another".into(),
+            3 => scope.candidate_connection_id = Some("peer".into()),
+            _ => scope.retained_identity = "i".repeat(257),
+        }
+        let result = durable
+            .write(move |tx| tx.accept_with_source(intent(fx, b"bound"), Some(&invalid)))
+            .await;
+        assert!(matches!(result, Err(Error::Invalid(_))), "{result:?}");
+    }
+    assert_eq!(count(&path, "durable_operations"), 0);
+    let accepted_source = source.clone();
+    let operation = durable
+        .write(move |tx| {
+            tx.accept_with_source(intent(fx, b"bound"), Some(&accepted_source))
+                .map(accepted)
+        })
+        .await
+        .unwrap();
+    assert_eq!(operation.cost.data_statements(), 1);
+    let mut changed = source.clone();
+    changed.authority.as_mut().unwrap().actor_epoch += 1;
+    let replay = durable
+        .write(move |tx| tx.accept_with_source(intent(fx, b"bound"), Some(&changed)))
+        .await;
+    assert!(matches!(replay, Err(Error::Conflict(_))));
+    let stored = durable
+        .read(move |reads| reads.operation(fx.owner, b"bound"))
+        .await
+        .unwrap()
+        .value
+        .unwrap();
+    assert_eq!(stored.source.as_ref(), Some(&source));
+    let key = stored.op;
+    // Corrupt a test copy directly. The ordinary reader and the startup
+    // projection must both fail rather than treating partial authority as
+    // the absence of authority.
+    let db = Connection::open(&path).unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE durable_operations SET actor_participant_id=NULL WHERE op_k=?1",
+            [key.get()]
+        )
+        .unwrap(),
+        1
+    );
+    assert!(matches!(
+        durable.read(move |r| r.operation_by_key(key)).await,
+        Err(Error::Storage)
+    ));
+    assert!(matches!(
+        durable.read(|r| r.unfinished_operations()).await,
+        Err(Error::Storage)
+    ));
+}
+
+#[test]
+fn recovery_reads_the_ordered_open_index_without_a_temporary_sort() {
+    let path = db("recovery-index");
+    open(&path).close();
+    let c = Connection::open(&path).unwrap();
+    let mut plan=c.prepare("EXPLAIN QUERY PLAN SELECT * FROM durable_operations o INDEXED BY durable_operations_open WHERE o.state<=2 OR o.state=6 ORDER BY o.op_k").unwrap();
+    let details = plan
+        .query_map([], |row| row.get::<_, String>(3))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert!(
+        details
+            .iter()
+            .any(|s| s.contains("USING INDEX durable_operations_open")),
+        "{details:?}"
+    );
+    assert!(
+        !details.iter().any(|s| s.contains("TEMP B-TREE")),
+        "{details:?}"
+    );
 }

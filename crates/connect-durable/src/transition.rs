@@ -5,7 +5,10 @@ use crate::{Error, Result, Tx};
 use rusqlite::Connection;
 use std::{any::Any, sync::Arc};
 
-type Append<Entry> = fn(&Connection, &[Entry]) -> Result<usize>;
+struct Appender<Entry> {
+    write: fn(&Connection, &[Entry]) -> Result<usize>,
+    bytes: fn(&Entry) -> usize,
+}
 
 /// The journal's concrete entry type belongs to its existing writer. The
 /// durable crate need not depend on that writer or copy its entry format.
@@ -26,12 +29,13 @@ impl TransitionJournal {
     pub fn new<Entry: 'static>(
         register: fn(&Connection) -> bool,
         conversation: fn(&Connection, i64) -> Result<Option<String>>,
-        append: Append<Entry>,
+        write: fn(&Connection, &[Entry]) -> Result<usize>,
+        bytes: fn(&Entry) -> usize,
     ) -> Self {
         Self {
             register,
             conversation,
-            append: Arc::new(append),
+            append: Arc::new(Appender { write, bytes }),
         }
     }
 }
@@ -46,15 +50,20 @@ impl Tx<'_> {
         }
         let Some(append) = self
             .transition
-            .and_then(|journal| journal.append.downcast_ref::<Append<Entry>>())
+            .and_then(|journal| journal.append.downcast_ref::<Appender<Entry>>())
         else {
             return self.poison(Error::Invalid(
                 "journal writer not registered for this entry",
             ));
         };
-        match append(self.sql, entries) {
+        match (append.write)(self.sql, entries) {
             Ok(count) if count == entries.len() => {
-                self.bytes = self.bytes.saturating_add(512usize.saturating_mul(count));
+                // Count variable bodies too. A single large outcome can spend
+                // the group budget even when there is only one journal row.
+                self.bytes = entries
+                    .iter()
+                    .map(append.bytes)
+                    .fold(self.bytes, usize::saturating_add);
                 Ok(())
             }
             Ok(_) => self.poison(Error::Conflict("journal ID already in use")),
