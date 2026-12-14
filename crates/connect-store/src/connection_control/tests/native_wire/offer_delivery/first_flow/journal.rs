@@ -300,3 +300,5 @@ async fn only_an_original_present_roster_can_receive_the_observed_connection() {
     assert!(!offer.current());
     Arc::try_unwrap(db).ok().unwrap().close();
 }
+
+mod recovery;
