@@ -15,6 +15,14 @@ pub(crate) enum Physical {
     Uncertain,
 }
 
+// Publication is a distinct physical result. A generic task reply can
+// report cleanup but never manufacture a successful handoff.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ResultOfCall {
+    Closed(Physical),
+    Published,
+}
+
 struct Waiting {
     // Kept through a delayed callback AND all write failures and retries.
     _ticket: Ticket,
@@ -26,7 +34,9 @@ struct Waiting {
 pub(crate) struct Settlement {
     pub(super) stop: CancellationToken,
     pub(super) running: Option<Registration>,
-    pub(super) physical: Option<Physical>,
+    pub(super) physical: Option<ResultOfCall>,
+    pub(super) delivery: Option<tokio::sync::oneshot::Sender<super::handoff::Issued>>,
+    pub(super) armed: bool,
     pub(super) attempts: super::begin::Attempts,
     waiting: Option<Waiting>,
     writing: Option<Finish>,
@@ -100,7 +110,7 @@ impl Live {
             });
             call.stop.cancel();
             if call.running.is_none() {
-                call.physical = Some(Physical::Gone);
+                call.physical = Some(ResultOfCall::Closed(Physical::Gone));
             }
         }
         if call.writing_begin() {
@@ -108,14 +118,16 @@ impl Live {
         }
         let physical = call.physical.ok_or(DurableOutcome::Deferred)?;
         let finish = &call.waiting.as_ref().ok_or(DurableOutcome::Refused)?.finish;
+        use ResultOfCall::*;
         let decided = match (physical, finish) {
-            (Physical::Gone, Finish::Completed { .. }) | (Physical::Uncertain, _) => {
-                Finish::Unknown
-            }
-            (Physical::Gone, finish) if *finish == Finish::expired() => {
+            (Published, Finish::Completed { .. }) => finish.clone(),
+            (Published, _) => Finish::Unknown,
+            (Closed(Physical::Gone), Finish::Completed { .. })
+            | (Closed(Physical::Uncertain), _) => Finish::Unknown,
+            (Closed(Physical::Gone), finish) if *finish == Finish::expired() => {
                 Finish::ExpiredAfterTeardown
             }
-            (Physical::Gone, finish) => finish.clone(),
+            (Closed(Physical::Gone), finish) => finish.clone(),
         };
         call.writing = Some(decided.clone());
         Ok(decided)
@@ -126,6 +138,17 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
     /// The owner can already have retired its Session slot. Only the matching
     /// accepted record and candidate can resume a parked settlement.
     pub(crate) fn telephone_done(&self, stamp: &Registration, proof: Physical) -> bool {
+        self.join_telephone(stamp, ResultOfCall::Closed(proof), None)
+    }
+    pub(crate) fn telephone_published(&self, stamp: &Registration, attempt: &CutAttempt) -> bool {
+        self.join_telephone(stamp, ResultOfCall::Published, Some(attempt))
+    }
+    fn join_telephone(
+        &self,
+        stamp: &Registration,
+        proof: ResultOfCall,
+        attempt: Option<&CutAttempt>,
+    ) -> bool {
         let effect = {
             let mut live = self.lock();
             let Some(entry) = live.get_mut(&stamp.original) else {
@@ -139,7 +162,10 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
             };
             if call.running.as_ref() != Some(stamp)
                 || call.physical.is_some()
-                || (call.writing_begin() && proof != Physical::Uncertain)
+                || (call.writing_begin() && proof != ResultOfCall::Closed(Physical::Uncertain))
+                || (proof == ResultOfCall::Published
+                    && (!attempt.is_some_and(|a| call.issued(a))
+                        || entry.result_json.get().is_none()))
             {
                 return false;
             }
