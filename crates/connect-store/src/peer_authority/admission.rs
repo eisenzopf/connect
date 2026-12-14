@@ -12,6 +12,7 @@ struct Checked {
     scopes: Vec<AuthorityScope>,
     expires_at: i64,
     membership: Option<crate::runtime_membership::Generation>,
+    offer_member: Option<(String, u64)>,
 }
 
 impl Store {
@@ -112,6 +113,7 @@ impl Store {
                 mut scopes,
                 expires_at,
                 membership,
+                offer_member,
             } = checked_for_admission(
                 self,
                 c,
@@ -185,6 +187,7 @@ impl Store {
                 scopes,
                 expires_at,
                 membership,
+                offer_member,
             })
         };
         let owner = self.require_runtime_owner()?;
@@ -262,6 +265,7 @@ impl Store {
                     scopes,
                     expires_at,
                     membership,
+                    offer_member,
                 } = match bounded_read {
                     Some(command) => observe_peer_read_admission(command, "exact-recheck", || {
                         let facts = current(tx)?;
@@ -312,7 +316,14 @@ impl Store {
                     PeerCommand::NativeStream(intent) => Some(&intent.conversation_id),
                     _ => None,
                 };
-                let native_member = if let (Some(original), Some(_)) =
+                let native_member = if matches!(mode, PeerAdmissionMode::SessionOffer) {
+                    // The final signed scope check just found this exact
+                    // member under the actor and conversation fences.
+                    if membership.as_ref().is_none_or(|g| !g.current()) {
+                        return Err(Error::forbidden());
+                    }
+                    Some(offer_member.ok_or_else(Error::forbidden)?)
+                } else if let (Some(original), Some(_)) =
                     (replacement.and_then(|r| r.original()), native_cid)
                 {
                     // The signed target proved this exact epoch above.

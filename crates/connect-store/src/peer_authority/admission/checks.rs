@@ -55,6 +55,7 @@ pub(super) fn checked_for_admission(
     session_offer: bool,
 ) -> Result<Checked> {
     let mut membership = None;
+    let mut offer_member = None;
     let mut credential_sources = credential_witness::Sources::default();
     if req.credentials.is_empty() || req.credentials.len() > 2 {
         return Err(Error::forbidden());
@@ -236,12 +237,13 @@ pub(super) fn checked_for_admission(
             }
             PeerCommand::NativeConnectionOffer(intent) if session_offer => {
                 let owner = store.require_runtime_owner()?;
-                let (generation, required) =
+                let exact =
                     owner
                         .memberships
                         .signed_offer_scope(&meta.actor, &meta.tenant_id, intent)?;
-                membership = Some(generation);
-                scopes.extend(required);
+                membership = Some(exact.generation);
+                offer_member = Some(exact.participant);
+                scopes.extend(exact.scopes);
             }
             PeerCommand::NativeConnectionOffer(intent) => {
                 scopes.push(AuthorityScope::connection(
@@ -366,6 +368,7 @@ pub(super) fn checked_for_admission(
         scopes: AuthorityScope::merged(&scopes)?,
         expires_at,
         membership,
+        offer_member,
     })
 }
 

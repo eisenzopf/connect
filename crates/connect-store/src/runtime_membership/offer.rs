@@ -106,6 +106,13 @@ pub(crate) struct NativeMember {
     pub reconnect_deadline: Option<i64>,
 }
 
+/// All fields are from the same installed, active Session audience.
+pub(crate) struct SignedOfferScope {
+    pub(crate) generation: Generation,
+    pub(crate) participant: (String, u64),
+    pub(crate) scopes: Vec<crate::AuthorityScope>,
+}
+
 impl Index {
     /// Determine the exact signed scope without a preparation or a ledger
     /// read. A history share never expands an offer's original audience.
@@ -114,7 +121,7 @@ impl Index {
         actor: &Actor,
         tenant: &str,
         intent: &OfferIntent,
-    ) -> Result<(Generation, Vec<crate::AuthorityScope>)> {
+    ) -> Result<SignedOfferScope> {
         use crate::{AuthorityMode::Read, AuthorityScope};
         actor.require("connection.offer")?;
         self.inspect(&intent.session_id, |session| {
@@ -128,7 +135,7 @@ impl Index {
             {
                 return Err(Error::forbidden());
             }
-            let mut found = false;
+            let mut participant = None;
             let mut scopes = vec![
                 AuthorityScope::conversation(&intent.conversation_id, Read)?,
                 AuthorityScope::connection(&intent.connection_id, Read)?,
@@ -138,17 +145,22 @@ impl Index {
                     return Err(Error::forbidden());
                 }
                 if m.identity == actor.identity_id {
-                    if found || intent.by_participant.as_deref().is_some_and(|by| by != id) {
+                    if id.is_empty()
+                        || m.epoch == 0
+                        || participant.is_some()
+                        || intent.by_participant.as_deref().is_some_and(|by| by != id)
+                    {
                         return Err(Error::forbidden());
                     }
-                    found = true;
+                    participant = Some((id.clone(), m.epoch));
                 }
                 scopes.push(AuthorityScope::identity(&m.identity, Read)?);
             }
-            if !found {
-                return Err(Error::forbidden());
-            }
-            Ok((session.generation.clone(), scopes))
+            Ok(SignedOfferScope {
+                generation: session.generation.clone(),
+                participant: participant.ok_or_else(Error::forbidden)?,
+                scopes,
+            })
         })?
         .ok_or_else(Error::forbidden)
     }
