@@ -71,6 +71,7 @@ impl SessionMembership {
         actor: &Actor,
         expected: Option<u64>,
     ) -> Result<Answer, Refusal> {
+        self.require_routes(session)?;
         if let Some(revision) = self.begin(original, expected, false)? {
             return Ok(Answer::Replay { revision });
         }
@@ -107,6 +108,7 @@ impl SessionMembership {
         expected: Option<u64>,
         reason: &str,
     ) -> Result<Answer, Refusal> {
+        self.require_routes(session)?;
         let optional = self.phase == Phase::Invited;
         if let Some(revision) = self.begin(original, expected, optional)? {
             return Ok(Answer::Replay { revision });

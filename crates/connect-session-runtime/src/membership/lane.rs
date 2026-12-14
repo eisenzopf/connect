@@ -256,7 +256,7 @@ mod tests {
         let Some(Next::Urgent(r)) = inbox.take_next() else {
             panic!("the revocation must run before queued commands");
         };
-        let d = m.revoke(&mut s, &r);
+        let d = m.revoke(&mut s, &r).unwrap();
         let fenced: Vec<&Effect> = d
             .effects
             .iter()

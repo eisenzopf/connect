@@ -76,6 +76,7 @@ impl SessionMembership {
         expected: Option<u64>,
         request: CancelInvitation<'_>,
     ) -> Result<Answer, Refusal> {
+        self.require_routes(session)?;
         if !self.is_manager(actor) || self.actor(actor) != Some(request.by) {
             return Err(Refusal::Forbidden);
         }

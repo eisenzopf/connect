@@ -120,7 +120,10 @@ fn a_reserved_owner_refuses_everything_but_open_and_records_revocations() {
         Err(Refusal::WrongState)
     );
     assert_eq!(m.attach(&mut s, &a("bob"), c("b")), Err(Refusal::Forbidden));
-    assert_eq!(m.revoke(&mut s, &revocation("bob", 1)).intent, None);
+    assert_eq!(
+        m.revoke(&mut s, &revocation("bob", 1)).unwrap().intent,
+        None
+    );
     assert_eq!(m.closed_epoch(&p("bob")), 1);
     assert_eq!(
         m.open(&mut s, &orig("o"), grant("alice", 1), vec![grant("bob", 1)]),
@@ -191,7 +194,7 @@ fn stale_expected_revision_and_digest_conflicts_are_refused() {
 #[test]
 fn unguarded_callers_cannot_restore_a_revoked_route() {
     let (mut m, mut s) = call();
-    m.revoke(&mut s, &revocation("bob", 1));
+    m.revoke(&mut s, &revocation("bob", 1)).unwrap();
     // Bob's attachment was retired; a caller holding an old programme
     // (as handoff restoration does) tries to put Bob's routes back.
     assert_eq!(
@@ -207,7 +210,7 @@ fn unguarded_callers_cannot_restore_a_revoked_route() {
     // Bob's second device reached the route owner directly; this owner
     // does not record it, so it stays live after the revocation.
     s.attach(c("bob-side"), p("bob")).unwrap();
-    m.revoke(&mut s, &revocation("bob", 1));
+    m.revoke(&mut s, &revocation("bob", 1)).unwrap();
     s.set_programme(
         &c("alice-1"),
         &[(c("bob-side"), audio()), (c("carol-1"), audio())],
@@ -287,7 +290,7 @@ fn leave_fences_the_leaver_in_the_same_turn_and_spares_others() {
 fn revocation_removes_and_fences_at_once_and_closes_the_epoch() {
     let (mut m, mut s) = call();
     let r = revocation("bob", 1);
-    let d = m.revoke(&mut s, &r);
+    let d = m.revoke(&mut s, &r).unwrap();
     assert_eq!(m.presence(&p("bob")).unwrap().state, PresenceState::Removed);
     assert!(removed_edges(&d.effects).contains(&edge("alice-1", "bob-1")));
     assert!(matches!(
@@ -297,7 +300,11 @@ fn revocation_removes_and_fences_at_once_and_closes_the_epoch() {
     assert!(d.releases.is_empty(), "the conversation already dropped it");
     s.publish_routes();
     assert!(s.route_view().current().fences_send("bob-1"));
-    assert_eq!(m.revoke(&mut s, &r).intent, None, "repeat changes nothing");
+    assert_eq!(
+        m.revoke(&mut s, &r).unwrap().intent,
+        None,
+        "repeat changes nothing"
+    );
     let rev = m.revision();
     assert_eq!(
         m.invite(&orig("re"), &a("alice"), Some(rev), vec![grant("bob", 1)]),
@@ -345,7 +352,7 @@ fn revocation_during_a_cut_in_flight_fences_the_sender_now() {
         .unwrap();
     s.observe_ready(&orig("mv").id, &rx, generation);
     s.begin_cut(&orig("mv").id, 10).unwrap();
-    let d = m.revoke(&mut s, &revocation("bob", 1));
+    let d = m.revoke(&mut s, &revocation("bob", 1)).unwrap();
     assert!(
         d.effects.iter().any(|e| matches!(
             e,
@@ -365,7 +372,7 @@ fn revocation_fences_attachments_this_owner_did_not_record() {
     s.attach(c("bob-side"), p("bob")).unwrap();
     s.subscribe(edge("alice-1", "bob-side")).unwrap();
     s.subscribe(edge("bob-side", "alice-1")).unwrap();
-    let d = m.revoke(&mut s, &revocation("bob", 1));
+    let d = m.revoke(&mut s, &revocation("bob", 1)).unwrap();
     let removed = removed_edges(&d.effects);
     assert!(removed.contains(&edge("alice-1", "bob-side")));
     assert!(removed.contains(&edge("bob-side", "alice-1")));
@@ -380,7 +387,7 @@ fn revocation_fences_attachments_this_owner_did_not_record() {
 fn removing_the_last_live_participant_fences_now_and_ends_only_after_grace_and_join() {
     let (mut m, mut s, _) = opened("alice", &[]);
     m.attach(&mut s, &a("alice"), c("alice-1")).unwrap();
-    let d = m.revoke(&mut s, &revocation("alice", 1));
+    let d = m.revoke(&mut s, &revocation("alice", 1)).unwrap();
     assert_eq!(m.phase(), Phase::Accepted);
     assert!(d.intent.is_some());
     let timer = m.grace_timer().unwrap().clone();
@@ -554,23 +561,23 @@ fn membership_is_not_public_presence_and_duplicates_never_restart_grace() {
     assert!(!m.public_flow(&mut s, &c("b"), other).unwrap());
     assert_eq!(s.public_devices(&participant), 2);
     assert_eq!(s.public_participants(), 1);
-    m.detach(&mut s, &c("a"));
+    m.detach(&mut s, &c("a")).unwrap();
     assert_eq!(s.public_devices(&participant), 1);
     assert!(m.grace_timer().is_none());
     s.at(100);
-    m.detach(&mut s, &c("b"));
+    m.detach(&mut s, &c("b")).unwrap();
     let first = m.grace_timer().unwrap().clone();
     assert_eq!(first.at, 30_100);
     assert_eq!(s.public_devices(&participant), 0);
     assert!(m.public_flow(&mut s, &c("b"), other).is_err());
     s.at(101);
-    m.detach(&mut s, &c("b"));
+    m.detach(&mut s, &c("b")).unwrap();
     assert_eq!(m.grace_timer(), Some(&first));
     m.attach(&mut s, &actor, c("new")).unwrap();
     let new = s.attachment(&c("new")).unwrap().generation;
     assert!(m.public_flow(&mut s, &c("new"), new).unwrap());
     assert!(m.grace_timer().is_none());
-    m.detach(&mut s, &c("new"));
+    m.detach(&mut s, &c("new")).unwrap();
     let next = m.grace_timer().unwrap().clone();
     s.at(next.at);
     assert!(m.grace_expiry(&mut s, &first, false).is_err());
@@ -589,7 +596,7 @@ fn rejoining_before_the_deadline_still_requires_verified_flow_in_time() {
     m.attach(&mut s, &a("alice"), c("old")).unwrap();
     let g = s.attachment(&c("old")).unwrap().generation;
     m.public_flow(&mut s, &c("old"), g).unwrap();
-    m.detach(&mut s, &c("old"));
+    m.detach(&mut s, &c("old")).unwrap();
     let timer = m.grace_timer().unwrap().clone();
     s.at(timer.at - 1);
     m.attach(&mut s, &a("alice"), c("new")).unwrap();

@@ -126,6 +126,7 @@ impl SessionMembership {
         reason_code: u16,
         reason: &str,
     ) -> Result<EndDispatch, Refusal> {
+        self.require_routes(session)?;
         if let Some(Joining::Requested(held)) = &self.joining {
             if held.original.id == original.id && held.issuer == actor.identity {
                 return Err(if held.original == *original {
@@ -141,7 +142,10 @@ impl SessionMembership {
                 .end_issuer
                 .as_deref()
                 .is_none_or(|(id, owner)| *id != original.id || *owner != actor.identity)
-                || (self.actor(actor).is_none() && !actor.admin && !actor.manage_sessions)
+                || self
+                    .actor(actor)
+                    .and_then(|id| self.end_member(id))
+                    .is_none()
             {
                 return Err(Refusal::Forbidden);
             }
@@ -151,12 +155,10 @@ impl SessionMembership {
             return Err(Refusal::InvalidRequest);
         }
         let member = self.actor(actor).and_then(|id| self.end_member(id));
-        let authorized = actor.admin
-            || actor.manage_sessions
-            || member.as_ref().is_some_and(|by| {
-                self.state_of(&by.participant) == Some(PresenceState::Accepted)
-                    || self.is_manager(actor)
-            });
+        let authorized = member.as_ref().is_some_and(|by| {
+            self.state_of(&by.participant) == Some(PresenceState::Accepted)
+                || self.is_manager(actor)
+        });
         let from = match self.phase {
             Phase::Invited => EndFrom::Inviting,
             Phase::Accepted if self.grace.is_some() => EndFrom::Grace,

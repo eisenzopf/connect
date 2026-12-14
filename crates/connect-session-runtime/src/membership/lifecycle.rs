@@ -117,6 +117,7 @@ pub struct SessionMembership {
     session: SessionId,
     creator: Option<(ParticipantId, IdentityId)>,
     phase: Phase,
+    routes: std::sync::Weak<crate::RouteView>,
     grace: Option<GraceTimer>,
     grace_generation: u64,
     joining: Option<Joining>,
@@ -144,6 +145,7 @@ impl SessionMembership {
             session,
             creator: None,
             phase: Phase::Reserved,
+            routes: std::sync::Weak::new(),
             grace: None,
             grace_generation: 0,
             joining: None,
@@ -173,6 +175,7 @@ impl SessionMembership {
         invited: Vec<Grant>,
     ) -> Result<Answer, Refusal> {
         if let Some(revision) = self.originals.check(&original.id, &original.digest)? {
+            self.require_routes(session)?;
             return Ok(Answer::Replay { revision });
         }
         if self.phase != Phase::Reserved {
@@ -193,6 +196,10 @@ impl SessionMembership {
         } else {
             Phase::Invited
         };
+        if !session.claim_membership(self.conversation.as_str()) {
+            return Err(Refusal::WrongScope);
+        }
+        self.routes = Arc::downgrade(&session.route_view());
         self.phase = phase;
         self.creator = Some((creator.participant.clone(), creator.identity.clone()));
         let creator_id = creator.participant.clone();
@@ -222,6 +229,16 @@ impl SessionMembership {
             effects,
             ..Decision::default()
         }))
+    }
+
+    fn require_routes(&self, session: &Session) -> Result<(), Refusal> {
+        if session.has_membership(&self.routes) {
+            Ok(())
+        } else if self.phase == Phase::Reserved {
+            Err(Refusal::WrongState)
+        } else {
+            Err(Refusal::WrongScope)
+        }
     }
 
     // ---- reads ------------------------------------------------------------

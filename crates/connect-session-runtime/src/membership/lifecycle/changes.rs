@@ -12,6 +12,7 @@ impl SessionMembership {
         expected: Option<u64>,
         target: &ParticipantId,
     ) -> Result<Answer, Refusal> {
+        self.require_routes(session)?;
         if let Some(revision) = self.begin(original, expected, false)? {
             return Ok(Answer::Replay { revision });
         }
@@ -57,6 +58,7 @@ impl SessionMembership {
         target: &ParticipantId,
         role: Role,
     ) -> Result<Answer, Refusal> {
+        self.require_routes(session)?;
         if let Some(revision) = self.begin(original, expected, false)? {
             return Ok(Answer::Replay { revision });
         }
@@ -94,10 +96,21 @@ impl SessionMembership {
     /// first, so a grant of it that arrives later is refused. Repeated or
     /// older revocations change nothing. Unrelated participants keep their
     /// routes. Losing the final participant starts rejoin grace.
-    pub fn revoke(&mut self, session: &mut Session, revocation: &Revocation) -> Decision {
+    pub fn revoke(
+        &mut self,
+        session: &mut Session,
+        revocation: &Revocation,
+    ) -> Result<Decision, Refusal> {
+        // Priority revocations can arrive before the opening grants.
+        if self.phase != Phase::Reserved {
+            self.require_routes(session)?;
+        }
+        Ok(self.revoke_current(session, revocation))
+    }
+
+    fn revoke_current(&mut self, session: &mut Session, revocation: &Revocation) -> Decision {
         let participant = &revocation.participant;
         if revocation.conversation != self.conversation
-            || matches!(self.phase, Phase::Ended(_))
             || revocation.epoch <= self.closed_epoch(participant)
         {
             return Decision {

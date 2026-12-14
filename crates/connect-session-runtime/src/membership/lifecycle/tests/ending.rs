@@ -1,6 +1,38 @@
 use super::*;
 
 #[test]
+fn administrative_scope_does_not_restore_a_closed_membership() {
+    let (mut m, mut routes) = call();
+    let external = crate::membership::tests::admin("other");
+    assert!(matches!(
+        m.begin_end(&mut routes, &orig("end"), &external, Some(1), 486, "done"),
+        Err(Refusal::Forbidden)
+    ));
+    let ticket = begin(&mut m, &mut routes);
+    applied(m.end_joined(&mut routes, &ticket, true));
+    let revision = m.revision();
+    m.revoke(&mut routes, &revocation("bob", 1)).unwrap();
+    assert_eq!(m.revision(), revision);
+    let elevated = crate::membership::tests::admin("bob");
+    assert!(matches!(
+        m.begin_end(&mut routes, &orig("end"), &elevated, Some(1), 486, "done"),
+        Err(Refusal::Forbidden)
+    ));
+}
+
+#[test]
+fn a_second_membership_cannot_claim_an_open_owner() {
+    let (_, mut first) = call();
+    let mut another = SessionMembership::new(cid("c1"), sid("s1"), SessionLimits::default());
+    assert!(matches!(
+        another.open(&mut first, &orig("second"), grant("alice", 1), vec![]),
+        Err(Refusal::WrongScope)
+    ));
+    assert_eq!(another.phase(), Phase::Reserved);
+    assert_eq!(first.edges().count(), 2);
+}
+
+#[test]
 fn matching_public_names_cannot_fence_a_sibling_route_owner() {
     let (mut m, mut first) = call();
     let (other, mut second) = call();
@@ -24,7 +56,7 @@ fn equal_grace_clocks_are_not_the_same_owner_or_deadline() {
     let expiring = || {
         let (mut m, mut routes, _) = opened("alice", &[]);
         m.attach(&mut routes, &a("alice"), c("a")).unwrap();
-        m.revoke(&mut routes, &revocation("alice", 1));
+        m.revoke(&mut routes, &revocation("alice", 1)).unwrap();
         let timer = m.grace_timer().unwrap().clone();
         routes.at(timer.at);
         (m, routes, timer)
@@ -121,7 +153,7 @@ fn only_joining_the_exact_original_produces_the_end_fact() {
 fn a_closing_session_drops_revoked_epochs_without_rearming_grace() {
     let (mut m, mut routes) = call();
     let ticket = begin(&mut m, &mut routes);
-    let removed = m.revoke(&mut routes, &revocation("alice", 1));
+    let removed = m.revoke(&mut routes, &revocation("alice", 1)).unwrap();
     assert_eq!(removed.revision, 2);
     assert!(m.grace_timer().is_none());
     let done = applied(m.end_joined(&mut routes, &ticket, true));

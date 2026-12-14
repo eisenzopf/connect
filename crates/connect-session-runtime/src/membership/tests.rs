@@ -647,7 +647,7 @@ impl World {
             19 => {
                 if let Some((c, _)) = pair {
                     if self.rng.chance(30) {
-                        m.detach(&mut l.routes, &c);
+                        m.detach(&mut l.routes, &c).unwrap();
                     }
                 }
                 return;
@@ -738,7 +738,7 @@ impl World {
                     .find(|l| *l.membership.session() == s)
                 {
                     let before = l.membership.revision();
-                    let d = l.membership.revoke(&mut l.routes, &r);
+                    let d = l.membership.revoke(&mut l.routes, &r).unwrap();
                     self.revocations_delivered += 1;
                     self.routes_fenced += fenced(&d.effects);
                     if let Some(intent) = &d.intent {
