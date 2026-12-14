@@ -66,7 +66,13 @@ fn owner() -> (Arc<SessionRuntime>, SlotRef, CancellationToken) {
         .unwrap();
     owner.project_owner(c("rt-laptop"), "conn-laptop", "idn-alice", slot, "cnv");
     owner.project_owner(c("rt-bob"), "conn-bob", "idn-bob", slot, "cnv");
-    assert_eq!(owner.load_conversation("cnv", || Some(7)), Some(7));
+    for name in ["rt-laptop", "rt-bob"] {
+        assert!(owner.project_origin(&c(name), slot, "cnv", 7, "idn-initiator", 1));
+    }
+    assert_eq!(
+        owner.load_conversation("cnv", || panic!("already projected")),
+        Some(7)
+    );
     (owner, slot, stop)
 }
 
@@ -82,6 +88,14 @@ async fn the_submit_maps_public_connections_to_the_owners_attachments() {
     assert_ne!(submit.new, submit.old);
     assert_eq!(submit.key.owner, "idn-alice");
     assert_eq!(submit.key.operation, "op-1");
+    let proof = submit.authority.as_ref().unwrap();
+    assert_eq!(proof.initiator_identity, "idn-initiator");
+    assert_eq!(proof.actor_participant_id, "alice");
+    assert_eq!(proof.actor_epoch, 1);
+    assert_eq!(proof.retained_identity, "idn-bob");
+    assert_eq!(proof.source_connection_id, "conn-laptop");
+    assert_eq!(proof.retained_connection_id, "conn-bob");
+    assert_eq!(proof.candidate_connection_id, None);
     assert_eq!(submit.recipients, vec!["idn-alice".to_owned()]);
     assert_eq!(submit.digest, digest(&command).unwrap());
     assert_eq!(submit.digest.len(), 64);
@@ -329,6 +343,40 @@ fn original_is_stable_across_refresh_and_distinct_across_tenants_and_people() {
         assert_ne!(target_id(&other).unwrap(), target_id(&first).unwrap());
     }
     assert!(caller().key("invalid id").is_err());
+}
+
+#[tokio::test]
+async fn an_origin_cannot_be_rebound_or_used_after_membership_rollover() {
+    let (owner, slot, stop) = owner();
+    let laptop = c("rt-laptop");
+    for (conv, key, identity, epoch) in [
+        ("other", 7, "idn-initiator", 1),
+        ("cnv", 8, "idn-initiator", 1),
+        ("cnv", 7, "foreign", 1),
+        ("cnv", 7, "idn-initiator", 2),
+    ] {
+        assert!(!owner.project_origin(&laptop, slot, conv, key, identity, epoch));
+    }
+    let request = command("conn-laptop", "conn-bob", None);
+    assert!(admission(&owner, &caller(), &request).is_ok());
+    owner
+        .turn(slot, |s| {
+            let effects = s.permit_for_test(
+                &ParticipantId::new("alice").unwrap(),
+                Some(connect_session_runtime::Permit {
+                    epoch: 2,
+                    may_send: true,
+                    may_receive: true,
+                }),
+            );
+            ((), effects)
+        })
+        .unwrap();
+    assert_eq!(
+        admission(&owner, &caller(), &request).unwrap_err().code,
+        "forbidden"
+    );
+    stop.cancel();
 }
 
 #[test]

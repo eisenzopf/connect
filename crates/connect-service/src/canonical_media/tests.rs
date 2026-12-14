@@ -303,7 +303,7 @@ fn view() -> PeerConnectionProjection {
         session:connect_store::PeerSessionProjection {
             session:serde_json::from_value(json!({"id":"session","conversation_id":"conversation","state":"accepted","media":["audio"],"intent":"conference","capabilities_offer":{"audio":["g.711-mu","opus"]},"codec_preferences":[],"is_main":true,"revision":3,"topology_revision":3,"created_at":1,"updated_at":1,"ended_reason":null})).unwrap(),
             actor:serde_json::from_value(json!({"participant_id":"participant","conversation_id":"conversation","identity_id":"identity","kind":"human","role":"participant","membership_epoch":1,"active":true,"removal_reason":null})).unwrap(),
-            conversation_revision:1,present:true,
+            conversation_revision:1,conversation_k:1,initiator_identity:"identity".into(),present:true,
         },
         connection:serde_json::from_value(json!({"connection_id":"wire-connection","conversation_id":"conversation","session_id":"session","participant_id":"participant","membership_epoch":1,"endpoint_id":"endpoint","generation":1,"revision":0,"state":"preparing"})).unwrap(),
         runtime_connection_id:"core-connection".into(),device_id:"device".into(),endpoint_address:"quic://localhost:4440".into(),endpoint_capabilities:vec!["audio".into()],
