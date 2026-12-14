@@ -321,6 +321,14 @@ The reverse view groups by function label and module. Scope associations are
 candidates, including SQL references in shared helper bodies. A missing static
 reference cannot establish that a table is unused.
 
+The [SDK transaction list](connect-journal-validation-plan.md#sdk-transactions)
+and [interactive SDK view](connect-contract-master.html#sdk) show the 25 frozen
+methods in contract order. The checker compares the displayed list with the
+frozen targets, commands, awaited results and reviewed primary assignments.
+`--write` refreshes only the marked table and coverage text inside the plan.
+Use [SDK declarations](connect-contract-master.html#bindings) for additional
+entry points and profile-specific behavior.
+
 Follow the [top-down plan](connect-journal-validation-plan.md). The
 [action expectations](connect-action-expectations.json) pin model scope,
 reviewed contract files, SDK command and result shapes, chart and checkpoint

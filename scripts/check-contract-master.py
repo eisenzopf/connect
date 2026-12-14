@@ -246,6 +246,8 @@ def graph():
         src=FROZEN+'#/methods/'+str(n)
         add('SDK/'+key,'SDK method',m['target_typescript']+' → '+m['canonical_type'],src,[key],[flow],
             'Source',binding['assessment']+' '+route['gap'],public)
+        rows['SDK/'+key].update(target=m['target_typescript'],wire=m['canonical_type'],
+                                await_result=m['await_result'],logical_id=m['logical_operation_id_required'])
         bridge=[route['managed']]
         if key=='session.invite':
             bridge.append(SDK+'helper/session.rs:169')
@@ -975,11 +977,52 @@ def fingerprint(data):
     return hashlib.sha256(json.dumps(data,sort_keys=True,separators=(',',':')).encode()).hexdigest()
 
 
+PLAN = DOC/'connect-journal-validation-plan.md'
+
+
+def sdk_index(rows):
+    """Render the public list in contract order with stable drill-down links."""
+    methods=[r for r in rows.values() if r['kind']=='SDK method']
+    primary={m['flows'][0] for m in methods}
+    mutations=sum(m['logical_id'] for m in methods)
+    def link(view, key):
+        return f'[`{key}`](connect-contract-master.html#{view}={key})'
+    lines=[f'**{len(methods)} methods map to {len(primary)} primary transaction groups.** '
+           f'{mutations} require a logical operation ID. The remaining calls are '
+           +', '.join('`'+m['methods'][0]+'`' for m in methods if not m['logical_id'])+'.',
+           '', '| Frozen method ID | TypeScript target | UCTP command | Primary group | Awaited result |',
+           '| --- | --- | --- | --- | --- |']
+    for m in methods:
+        route=link('route',m['methods'][0])
+        group=link('review',m['flows'][0])
+        lines.append(f"| {route} | `{m['target']}` | `{m['wire']}` | {group} | `{m['await_result']}` |")
+    return '\n'.join(lines)
+
+
+def check_sdk_index(rows, write):
+    plan=PLAN.read_text()
+    start='<!-- sdk-transactions:start -->'
+    end='<!-- sdk-transactions:end -->'
+    require(plan.count(start)==plan.count(end)==1 and plan.index(start)<plan.index(end),
+            'Expected one SDK transaction index in the plan')
+    left,body=plan.split(start)
+    _,right=body.split(end)
+    unassigned=Counter(r['flows'][0] for r in rows.values() if r['kind']=='Transaction' and not r['methods'])
+    remaining=right.split('### SDK acceptance',1)[0]
+    referrals=re.findall(r'^\| \[`(\w+)`\]\(connect-contract-master\.html#review=\1\) \| .+ \|$',remaining,re.M)
+    require(Counter(referrals)==unassigned,'Review all groups without a primary frozen method')
+    updated=left+start+'\n\n'+sdk_index(rows)+'\n\n'+end+right
+    if write and updated!=plan:
+        PLAN.write_text(updated)
+    require(PLAN.read_text()==updated,'Stale SDK transaction list. Review the mapping before --write.')
+
+
 def verify_actions(expected, rows, mapping, journal, paths):
     """Review inputs are independent of --write. Stable associations alone cannot prove runtime behavior."""
-    plan_path='docs/developer/connect-journal-validation-plan.md'
-    paths.add(plan_path)
-    plan=(ROOT/plan_path).read_text()
+    paths.add(str(PLAN.relative_to(ROOT)))
+    plan=PLAN.read_text()
+    require(plan.count('### SDK transactions\n')==1 and '[SDK transactions by method](#sdk-transactions)' in plan,
+            'Missing SDK transactions heading or contents link')
     sections=re.split(r'^## [1-6]\. (\w+)\b',plan,flags=re.M)
     require(tuple(sections[1::2])==LAYERS, 'Plan must follow the authority order')
     assigned=[(code,layer) for layer,body in zip(sections[1::2],sections[2::2])
@@ -991,6 +1034,10 @@ def verify_actions(expected, rows, mapping, journal, paths):
         resolved=(DOC/ref).resolve().relative_to(ROOT).as_posix()
         if re.fullmatch(r'L\d+',anchor):
             location(resolved+':'+anchor[1:])
+        elif ref=='connect-contract-master.html' and '=' in anchor:
+            view,key=anchor.split('=',1)
+            require(view in ('route','review') and ('SDK/' if view=='route' else 'TX/')+key in rows,
+                    'Missing SDK route or transaction '+anchor)
         elif anchor:
             page=ROOT/'scripts/contract-master-template.html' if ref=='connect-contract-master.html' else DOC/ref
             require(f'id="{anchor}"' in page.read_text(),'Missing plan anchor '+ref+'#'+anchor)
@@ -1135,6 +1182,7 @@ def main():
         review_controls(review,audit,rows)
     transaction_data(review,audit,rows,mapping)
     review['validation']=action_view(expected,rows,requirements)
+    check_sdk_index(rows,args.write)
     payload={'review':review,'product':audit['product'],'date':audit['date'],'sources':{p:digest(p) for p in sorted(paths)},
              'rows':list(rows.values())}
     template=(ROOT/'scripts/contract-master-template.html').read_text()

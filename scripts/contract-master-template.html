@@ -59,12 +59,13 @@ footer{padding:20px 0 55px;color:var(--sub)}.hint{max-width:100ch}#table{margin-
 <main>
 <nav id="nav" aria-label="Mapping views">
 <a id="actions" href="#actions">Top-down</a>
+<a id="sdk" href="#sdk">SDK transactions</a>
 <a id="checkpoints" href="#checkpoints">Checkpoints</a>
 <a id="transactions" href="#transactions">Transactions</a>
 <a id="savings" href="#savings">Savings</a>
 <a id="gaps" href="#gaps">Gaps</a>
-<a id="sdk" href="#sdk">SDK matrix</a>
 <a id="contracts" href="#contracts">Contract items</a>
+<a id="bindings" href="#bindings">SDK declarations</a>
 <a id="functions" href="#functions">Functions</a>
 <a id="storage" href="#storage">SQL tables</a>
 <a id="yaml" href="#yaml">YAML v3</a>
@@ -117,7 +118,7 @@ const site=src=>'<span class="ref">'+L(src)+' '+jump('ref',src,'↩')+'</span>';
 const refs=(arr,n=3)=>arr.slice(0,n).map(site).join('')+(arr.length>n?'<details><summary>All '+arr.length+' references</summary>'+arr.map(s=>'<p>'+site(s)+'</p>').join('')+'</details>':'');
 const tag=(v,style='')=>'<span class="tag '+style+'">'+E(v)+'</span>';
 const cat=r=>r.kind==='Action'?r.title.split('.')[0]:r.category||r.kind;
-const labels={checkpoints:'Journal checkpoints · all 27 transactions',savings:'Cost comparisons by transaction',transactions:'27 transactions · where work can be reduced',actions:'VoIP 3 actions and their transaction paths',gaps:'Review before finalizing',sdk:'25 public method paths',contracts:'Contract inventory',functions:'Functions and callers',storage:'Storage dependencies',yaml:'Model version 3',wire:'Server and transport inventory',all:'Master register'};
+const labels={checkpoints:'Journal checkpoints · all 27 transactions',savings:'Cost comparisons by transaction',transactions:'27 transactions · where work can be reduced',actions:'VoIP 3 actions and their transaction paths',gaps:'Review before finalizing',sdk:'SDK transactions · 25 frozen methods',bindings:'SDK declarations and specialized calls',contracts:'Contract inventory',functions:'Functions and callers',storage:'Storage dependencies',yaml:'Model version 3',wire:'Server and transport inventory',all:'Master register'};
 const reverse=new Map();
 for(const r of rows)for(const ref of unique([r.source,...r.refs])){if(!reverse.has(ref))reverse.set(ref,[]);reverse.get(ref).push(r)}
 const functions=new Map();
@@ -201,7 +202,7 @@ function metricTable(){
  return '<details><summary>Measured append costs by recipient count</summary><p>Each call submits one immediate fact for one Session. The direct WAL fixture reports nine samples per size. The ordered worker reports one separate elapsed sample. These exclude the server, authorization and media.</p><div class="scroll"><table class="metrics"><thead><tr>'+
  ['Recipients','Writes','Controls','Reads','Triggers','Bodies','VM steps','Median µs','Worker µs'].map(v=>'<th>'+v+'</th>').join('')+'</tr></thead><tbody>'+body+'</tbody></table></div></details>';
 }
-const reviewIntro='<p>'+cpLink+' Follow the VoIP 3 action through contracts and YAML v3 to server ownership and the SDK. Select a transaction for its sources, conditions, proposed changes and counter-tests. Filter by the main cost affected.</p><p>'+budgetNote+'</p>'+
+const reviewIntro='<p>'+jump('sdk','','SDK transactions')+cpLink+' Follow the VoIP 3 action through contracts and YAML v3 to server ownership and the SDK. Select a transaction for its sources, conditions, proposed changes and counter-tests. Filter by the main cost affected.</p><p>'+budgetNote+'</p>'+
  '<p>'+jump('savings','','Compare savings')+' <strong>Proposals only.</strong> Each reduction needs a same-input comparison, including retries and failure paths. '+L('docs/developer/connect-transaction-review.csv','Download the review CSV')+' · '+L('docs/developer/connect-transaction-review.json','Structured review')+'</p>'+metricTable();
 function methodWalk(key){
  const m=review.methods[key];
@@ -295,9 +296,31 @@ function actionCells(r){
   E(r.reject)+'<details><summary>Related evidence · '+checks.filter(c=>!c.bound).length+' unbound</summary>'+
   requirementLinks(r.requirements)+'<p>'+controls+'</p></details>'];
 }
+function sdkIntro(){
+ const primary=new Set(sdk.flatMap(r=>r.flows));
+ const extra=tx.filter(t=>!primary.has(t.flows[0]));
+ return '<p>'+L('contracts/sdk-gate-6-api.json','Frozen SDK contract')+' · '+jump('bindings','','SDK declarations')+jump('checkpoints','','Journal checkpoints')+'</p>'+
+ '<p>'+sdk.length+' methods map to '+primary.size+' primary groups. Follow a method to inspect its server and Rust call sites. Select a group for its journal plan. The TypeScript names and awaited results are contract targets. The transaction filter uses the primary group.</p>'+
+ '<details><summary>'+extra.length+' groups without a dedicated frozen method</summary><p>'+extra.map(t=>jump('review',t.flows[0],t.title)).join('')+'</p>Some use specialized SDK calls or share a command. Others are adapter or server work.</details>';
+}
+function sdkCells(r){
+ const key=r.methods[0],group=r.flows[0],chain=steps.filter(s=>s.methods.includes(key));
+ const others=byId.get('UCTP/'+r.wire).flows.filter(k=>k!==group);
+ const actions=rows.filter(a=>a.kind==='Action'&&a.methods.includes(key));
+ const parts=unique(chain.filter(s=>['Call · store','Call · runtime','Call · durable'].includes(s.kind)).map(s=>s.title));
+ return ['<b>'+jump('route',key)+'</b><p><code>'+E(r.target)+'</code></p>'+tag(r.logical_id?'Logical ID required':'Read or subscription')+
+         '<p>Await <code>'+E(r.await_result)+'</code></p>',
+         jump('review',group,group)+'<p>'+E(byId.get('TX/'+group).title)+'</p>UCTP '+jump('item','UCTP/'+r.wire,r.wire)+
+         (others.length?'<p>Related chart groups</p>'+others.map(reviewLink).join(''):'')+
+         '<p>'+(actions.map(a=>jump('item',a.id,a.title)).join('')||tag('Shared operation'))+'</p>',
+         r.refs.map((p,i)=>L(p,['Rust','Node','Browser','Python'][i])+' · '+site(p)).join('<br>')+
+         '<details><summary>Rust owners and persistence</summary>'+E(parts.slice(0,4).join(' · '))+'<p>'+jump('tx',group,'Group evidence')+'</p></details>',
+         jump('route',key,review.methods[key].stages.length+' stages · '+chain.length+' sites')+jump('issues',key,'Gaps')+
+         jump('related',key,'Contracts')+'<details><summary>Current assessment</summary>'+E(r.note)+'</details>'];
+}
 function validationIntro(){
  const v=review.validation;
- return '<p>'+L('docs/developer/connect-journal-validation-plan.md','Read the change plan')+' · '+L('docs/developer/connect-action-expectations.json','Expected behavior and references')+' · '+cpLink+jump('gaps','','Findings')+'</p>'+
+ return '<p>'+L('docs/developer/connect-journal-validation-plan.md','Read the change plan')+' · '+L('docs/developer/connect-action-expectations.json','Expected behavior and references')+' · '+jump('sdk','','SDK transactions · 25 methods')+cpLink+jump('gaps','','Findings')+'</p>'+
  '<p>Start with an action and its counterexample. Follow its contract and related rules to a transaction for Rust ownership and journal batches, or to a method for the current SDK and server call sites. The rule links are review targets. Only a trace can show which rule actually ran.</p>'+
  '<p><strong>'+v.unbound+' of '+v.cases+' planned cases have no test binding.</strong> Related requirements are shared across actions. A bound case still needs verified behavior.</p>'+
  '<details><summary>Shared methods, supporting transactions and system-wide requirements</summary>'+v.helpers.map(k=>jump('route',k)).join('')+
@@ -321,7 +344,11 @@ function navigate(){
  else if(view==='review'&&byId.has('TX/'+arg)){title=E(byId.get('TX/'+arg).title);list=proposals.filter(r=>r.flows.includes(arg)).sort((a,b)=>Number(a.sites.length>0)-Number(b.sites.length>0)||Number(a.category===kinds.keep)-Number(b.category===kinds.keep));note=reviewHeader(arg)}
  else if(view==='family'&&arg.startsWith('ORCH-')){title=E(arg);list=rows.filter(r=>r.kind==='YAML v3'&&r.id.startsWith(arg+'/'));note='Scope associations require a real trace to verify dispatch. '+jump('transactions','','Review transactions')}
  else if(view==='gaps'){list=gaps;note='<p>'+jump('transactions','','Review all transactions')+' Follow the model → contracts → YAML v3 → server → SDK. Filter by the earliest layer that needs review. Evidence items need a new check or trace.</p>P1 affects durable identity, recovery, public behavior or data custody. P2 covers remaining migration work, specification questions and evidence. <strong>These are review items, not a count of failed tests.</strong> Each has a stable ID and a proposed check.<p>Four source and schema comparisons reproduced mismatches in '+jump('item','ALIGN-001','cancellation replies')+jump('item','ALIGN-042','departure reason')+jump('item','ALIGN-044','HTTP invitation scope')+'</p>'}
- else if(view==='sdk'){list=sdk;note='Select any method to inspect its complete traced route, including alternate paths, branches and acknowledgements. Node and Python use the managed helper by default. The browser has a separate peer implementation.'}
+ else if(view==='sdk'){list=sdk;note=sdkIntro()}
+ else if(view==='bindings'){
+  list=rows.filter(r=>['Rust SDK','SDK declaration','SDK variant','SDK transport'].includes(r.kind));
+  note=jump('sdk','','25 frozen methods')+' Filter by category, transaction or method. Language declarations, Rust functions, transport paths and specialized calls overlap. Local accessors can have no transaction. A source link indicates review scope only.'
+ }
  else if(view==='route'&&byId.has('SDK/'+arg)){
    const s=byId.get('SDK/'+arg);title=E(arg)+' &nbsp; → &nbsp; '+E(s.title);
    list=steps.filter(x=>x.methods.includes(arg));
@@ -355,7 +382,7 @@ function filter(){
 }
 function render(){
  const type=view==='item'&&list[0]?.kind==='Action'?'actions':view==='gaps'||view==='issues'||(view==='item'&&list[0]?.kind==='Gap')?'gaps':view;
- const heads=type==='actions'?['Action and expected behavior','Contract and rule boundary','Transaction and SDK','Counterexample to test']:type==='checkpoints'?['Transaction','Checkpoints in order','Why this many','Other paths and linked work']:type==='savings'?['Transaction','Compare this branch','Current work · source estimate','Target to verify']:type==='transactions'?['Transaction','Logical stages','What could change','What must hold']:type==='review'?['Scope and sites','Proposed treatment','Guard or counter-test','Evidence']:type==='gaps'?['Priority / ID','Finding','What to resolve or test','Trace and sources']:type==='sdk'?['Public API / route','Source bindings','Rust owners and persistence','Review']:type==='route'?['Site and stage','Function and review','Branch or responsibility','Source / reverse']:['Item','Boundary or finding','SDK and transaction','Source / reverse'];
+ const heads=type==='actions'?['Action and expected behavior','Contract and rule boundary','Transaction and SDK','Counterexample to test']:type==='checkpoints'?['Transaction','Checkpoints in order','Why this many','Other paths and linked work']:type==='savings'?['Transaction','Compare this branch','Current work · source estimate','Target to verify']:type==='transactions'?['Transaction','Logical stages','What could change','What must hold']:type==='review'?['Scope and sites','Proposed treatment','Guard or counter-test','Evidence']:type==='gaps'?['Priority / ID','Finding','What to resolve or test','Trace and sources']:type==='sdk'?['Method and contract target','Primary transaction and command','Source bindings','Route and review']:type==='route'?['Site and stage','Function and review','Branch or responsibility','Source / reverse']:['Item','Boundary or finding','SDK and transaction','Source / reverse'];
  const line=cells=>'<tr>'+cells.map((c,i)=>'<td data-title="'+E(heads[i])+'">'+c+'</td>').join('')+'</tr>';
  const output=found.slice(page*limit,(page+1)*limit).map(r=>{
  if(type==='actions')return line(actionCells(r));
@@ -364,9 +391,7 @@ function render(){
  if(type==='transactions')return line(transactionCells(r));
  if(type==='review')return line(proposalCells(r));
  if(type==='gaps')return line([tag('P'+r.priority,'p'+r.priority)+'<p>'+jump('item',r.id)+'</p>'+E(r.category),'<b>'+E(r.title)+'</b><p>'+E(r.note)+'</p>',tag(r.first)+'<p>'+E(r.alignment)+'</p><details><summary>Verification</summary>'+E(r.review)+'</details>',bind(r)+'<div>'+refs(r.refs,2)+'</div>']);
- if(type==='sdk'){
-   const key=r.methods[0],chain=steps.filter(x=>x.methods.includes(key)),parts=unique(chain.filter(x=>['Call · store','Call · runtime','Call · durable'].includes(x.kind)).map(x=>x.title));
-   return line(['<b>'+jump('route',key)+'</b><p>'+E(r.title)+'</p>'+tag(review.methods[key].stages.length+' stages · '+chain.length+' sites')+'<p>'+reviewLink(r.flows[0])+'</p>',r.refs.map((p,i)=>L(p,['Rust','Node','Browser','Python'][i])+' · '+site(p)).join('<br>'),r.flows.map(f=>jump('tx',f)).join('')+'<p>'+E(parts.slice(0,4).join(' · '))+'</p>'+jump('route',key,'Inspect all steps'),jump('issues',key,'Gaps')+jump('related',key,'Contracts')+'<p>'+E(r.note)+'</p>'])}
+ if(type==='sdk')return line(sdkCells(r));
  if(type==='route')return line(routeReview(r));
  return line([tag(r.kind)+'<p><b>'+E(r.title)+'</b></p><code>'+E(r.id)+'</code>',(r.status?tag(r.status):'')+'<p>'+E(r.note)+'</p>'+E(r.review),
    (bind(r)||'<small>No direct command assigned</small>')+(r.support?.length?'<p>Supporting work</p>'+r.support.map(reviewLink).join(''):''),site(r.source)+'<div class="small">'+E(r.source)+'</div>'+refs(r.refs.filter(x=>x!==r.source),2)]);

@@ -1,6 +1,6 @@
 # Connect • Top-down validation plan
 
-**December 14, 2026 · Proposed changes for review.** [Start with the 21 actions](connect-contract-master.html#actions) · [27 transactions](connect-contract-master.html#checkpoints) · [52 open findings](connect-contract-master.html#gaps) · [Checkpoint CSV](connect-journal-checkpoints.csv)
+**December 14, 2026 · Proposed changes for review.** [Start with the 21 actions](connect-contract-master.html#actions) · [SDK transactions by method](#sdk-transactions) · [Interactive SDK routes](connect-contract-master.html#sdk) · [27 transaction groups](connect-contract-master.html#checkpoints) · [52 open findings](connect-contract-master.html#gaps) · [Checkpoint CSV](connect-journal-checkpoints.csv)
 
 Keep the six [VoIP 3 model scopes](connect-voip3-uctp-design.html#verbs) and all 21 actions. The [shared operation protocol](connect-voip3-uctp-design.html#state-model) already separates intent, physical execution, observation and recovery. Storage changes need no new public verb. Clarify the persistence profile and the behavior of explicit close. The ephemeral test installation in [VC-D05](connect-voip3-uctp-design.html#VC-D05) has different restart guarantees from a durable installation with a Rust owner.
 
@@ -64,6 +64,71 @@ Keep [YAML v3](../../orchestration/connect.yaml) as the sole executable transiti
 | ALIGN-024, ALIGN-025, ALIGN-026, ALIGN-036 | Move byte staging outside SQLite, bind publish to digest and generation, and journal task, record and policy results. Trace remaining library writers and readers before deleting old tables, triggers and tests. |
 
 ## 5. SDK
+
+### SDK transactions
+
+The [frozen SDK contract, revision 5](../../contracts/sdk-gate-6-api.json#L69) defines 25 shared methods. Follow a method ID to its Rust, Node, browser and Python source references and server route. Follow a transaction group to its Rust owner and proposed journal checkpoints. The TypeScript column shows the contract target. A source reference alone cannot establish runtime support.
+
+<!-- sdk-transactions:start -->
+
+**25 methods map to 16 primary transaction groups.** 22 require a logical operation ID. The remaining calls are `conversation.snapshot`, `operation.status`, `events`.
+
+| Frozen method ID | TypeScript target | UCTP command | Primary group | Awaited result |
+| --- | --- | --- | --- | --- |
+| [`conversation.create`](connect-contract-master.html#route=conversation.create) | `Client.conversations.create` | `conversation.create` | [`room`](connect-contract-master.html#review=room) | `Operation<Conversation>` |
+| [`message.private`](connect-contract-master.html#route=message.private) | `Conversation.send` | `message.send` | [`message`](connect-contract-master.html#review=message) | `Operation<MessageAcceptance>` |
+| [`conversation.snapshot`](connect-contract-master.html#route=conversation.snapshot) | `Conversation.refresh` | `conversation.get` | [`read`](connect-contract-master.html#review=read) | `ConversationSnapshot` |
+| [`participant.add`](connect-contract-master.html#route=participant.add) | `Conversation.participants.add` | `conversation.participant.add` | [`member`](connect-contract-master.html#review=member) | `Operation<Participant>` |
+| [`participant.update`](connect-contract-master.html#route=participant.update) | `Participant.update` | `conversation.participant.update` | [`member`](connect-contract-master.html#review=member) | `Operation<Participant>` |
+| [`participant.remove`](connect-contract-master.html#route=participant.remove) | `Participant.remove` | `conversation.participant.remove` | [`member`](connect-contract-master.html#review=member) | `Operation<Participant>` |
+| [`session.invite`](connect-contract-master.html#route=session.invite) | `Conversation.sessions.invite` | `session.invite` | [`invite`](connect-contract-master.html#review=invite) | `Operation<Session>` |
+| [`session.accept`](connect-contract-master.html#route=session.accept) | `Session.accept` | `session.accept` | [`reply`](connect-contract-master.html#review=reply) | `Operation<Session>` |
+| [`session.reject`](connect-contract-master.html#route=session.reject) | `Session.reject` | `session.reject` | [`reply`](connect-contract-master.html#review=reply) | `Operation<SessionDecision>` |
+| [`session.cancel`](connect-contract-master.html#route=session.cancel) | `Session.cancelInvitation` | `session.cancel` | [`reply`](connect-contract-master.html#review=reply) | `Operation<SessionDecision>` |
+| [`session.consult`](connect-contract-master.html#route=session.consult) | `Session.consult` | `session.consult` | [`consult`](connect-contract-master.html#review=consult) | `Operation<ConsultationResult>` |
+| [`session.consult.return`](connect-contract-master.html#route=session.consult.return) | `ConsultationOperation.returnToRetained` | `session.consult.return` | [`consult`](connect-contract-master.html#review=consult) | `Operation<Session>` |
+| [`session.handoff`](connect-contract-master.html#route=session.handoff) | `Session.handoff` | `session.handoff` | [`handoff`](connect-contract-master.html#review=handoff) | `Operation<HandoffResult>` |
+| [`session.update`](connect-contract-master.html#route=session.update) | `Session.update` | `session.update` | [`change`](connect-contract-master.html#review=change) | `Operation<Session>` |
+| [`session.end`](connect-contract-master.html#route=session.end) | `Session.end` | `session.end` | [`end`](connect-contract-master.html#review=end) | `Operation<Session>` |
+| [`connection.offer`](connect-contract-master.html#route=connection.offer) | `Session.connections.offer` | `connection.offer` | [`offer`](connect-contract-master.html#review=offer) | `Operation<Connection>` |
+| [`connection.update`](connect-contract-master.html#route=connection.update) | `Connection.update` | `connection.update` | [`control`](connect-contract-master.html#review=control) | `Operation<ConnectionUpdateReceipt>` |
+| [`connection.replace`](connect-contract-master.html#route=connection.replace) | `Connection.replaceDevice` | `connection.replace` | [`replace`](connect-contract-master.html#review=replace) | `Operation<MoveResult>` |
+| [`connection.end`](connect-contract-master.html#route=connection.end) | `Connection.end` | `connection.end` | [`end`](connect-contract-master.html#review=end) | `Operation<Connection>` |
+| [`stream.subscribe`](connect-contract-master.html#route=stream.subscribe) | `Connection.streams.subscribe` | `stream.subscribe` | [`select`](connect-contract-master.html#review=select) | `Operation<StreamSelectionReceipt>` |
+| [`stream.unsubscribe`](connect-contract-master.html#route=stream.unsubscribe) | `Connection.streams.unsubscribe` | `stream.unsubscribe` | [`select`](connect-contract-master.html#review=select) | `Operation<StreamSelectionReceipt>` |
+| [`operation.status`](connect-contract-master.html#route=operation.status) | `Operation.status` | `operation.get` | [`read`](connect-contract-master.html#review=read) | `OperationSnapshot` |
+| [`operation.cancel`](connect-contract-master.html#route=operation.cancel) | `Operation.cancel` | `operation.cancel` | [`decision`](connect-contract-master.html#review=decision) | `Operation<DecisionReceipt>` |
+| [`operation.reconcile`](connect-contract-master.html#route=operation.reconcile) | `Operation.reconcile` | `operation.reconcile` | [`decision`](connect-contract-master.html#review=decision) | `Operation<DecisionReceipt>` |
+| [`events`](connect-contract-master.html#route=events) | `Conversation.events` | `conversation.subscribe` | [`history`](connect-contract-master.html#review=history) | `EventStream` |
+
+<!-- sdk-transactions:end -->
+
+**How to read the mapping**
+
+- `Conversation.events` subscribes to events via `conversation.subscribe`. The proposed `Conversation.history` would page messages via `message.history`. Neither the subscription nor `Conversation.refresh` reports a read receipt.
+- `Session.inviteParticipants` [reuses the invite command](../../contracts/sdk-gate-6-api.json#L469) for an existing Session. The proposed `Conversation.close` is distinct from `Client.close`, which closes a transport.
+- `connection.update` maps primarily to `control`. Its chart also covers `select`, `repair` and `signal` where the negotiated profile permits them. [Browser ICE restart](../../contracts/sdk-gate-6-api.json#L478) is a specialized repair path. Verify the actual selector and adapter for each operation.
+- Review [SDK declarations and specialized calls](connect-contract-master.html#bindings) for additional entry points, including `Conversation.receipts`, `AdministrativeClient.provision` and local accessors. The frozen list alone cannot prove coverage of these surfaces.
+
+### Transaction groups without a dedicated frozen method
+
+These 11 groups complete the 27-group review. Each link leads to its own sources, proposed journal behavior and open questions. Check the indicated entry point before proposing a new public method.
+
+| Group | Entry point or owner to verify |
+| --- | --- |
+| [`repair`](connect-contract-master.html#review=repair) | Browser `restartIce` and the transport adapter for candidate exchange. |
+| [`receipt`](connect-contract-master.html#review=receipt) | `Conversation.receipts` [reads delivery observations](../../crates/connect-client/src/sdk/receipts.rs#L47). Trace `message.delivered` and `message.read` separately. |
+| [`file`](connect-contract-master.html#review=file) | HTTP artifact operations begin, finish or delete a file. |
+| [`chunk`](connect-contract-master.html#review=chunk) | HTTP upload handlers accept bytes for a staged artifact. |
+| [`signal`](connect-contract-master.html#review=signal) | Native signaling, `dtmf.send` and negotiated connection controls. |
+| [`notice`](connect-contract-master.html#review=notice) | Server notifications and SDK event or media consumers. |
+| [`identity`](connect-contract-master.html#review=identity) | Trusted provisioning, enrollment and delegation handlers. |
+| [`transport`](connect-contract-master.html#review=transport) | Client connection, authentication and protocol service messages. |
+| [`external`](connect-contract-master.html#review=external) | Assistant and telephone adapters, provider work and webhooks. |
+| [`admin`](connect-contract-master.html#review=admin) | Policy, task and record operations through their service or HTTP endpoints. |
+| [`recovery`](connect-contract-master.html#review=recovery) | Check that server startup and recovery workers can reconstruct state from journal facts. |
+
+### SDK acceptance
 
 | Findings | Exit condition |
 | --- | --- |
