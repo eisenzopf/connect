@@ -6,6 +6,7 @@ use connect_durable as durable;
 use connect_store::RuntimeJournalEntry;
 use std::sync::Arc;
 mod attempt;
+mod delivery;
 mod finish;
 mod live;
 mod observation;

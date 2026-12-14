@@ -94,6 +94,61 @@ fn a_failed_terminal_append_preserves_the_original_and_the_exact_outcome() {
 }
 
 #[test]
+fn retry_reuses_the_observed_ready_result_even_after_a_later_release() {
+    let f = Fixture::new();
+    let before = f.world.cursor();
+    let open = f.open("ready-retry");
+    let journal = f.world.store.clone();
+    assert!(open.retry_selected(journal.clone()).is_err());
+    let registered = f.rt.block_on(readiness::activate(&f.db, &open));
+    let mut evidence = readiness::observation(&open);
+    let mut failed = open
+        .ready(
+            Arc::new(FailAfterInsert(journal.clone())),
+            &evidence,
+            &readiness::bindings(),
+        )
+        .unwrap();
+    assert!(matches!(
+        f.rt.block_on(failed.wait()),
+        Err(durable::Error::Storage)
+    ));
+    assert_eq!(f.world.operation_events(&before).len(), 1);
+    assert_eq!(
+        f.row("ready-retry").status().unwrap(),
+        durable::Status::Committing
+    );
+    evidence.stream_revision += 1;
+    let mut altered = open
+        .ready(journal.clone(), &evidence, &readiness::bindings())
+        .unwrap();
+    assert!(matches!(
+        f.rt.block_on(altered.wait()),
+        Err(durable::Error::Conflict(_))
+    ));
+    let mut cancelled = open
+        .settle(journal.clone(), OfferOutcome::Cancelled)
+        .unwrap();
+    assert!(matches!(
+        f.rt.block_on(cancelled.wait()),
+        Err(durable::Error::Conflict(_))
+    ));
+    let done =
+        f.rt.block_on(open.retry_selected(journal.clone()).unwrap().wait())
+            .unwrap()
+            .value;
+    assert_eq!(done, f.row("ready-retry"));
+    assert_eq!(done.status().unwrap(), durable::Status::Succeeded);
+    assert_eq!(
+        ready::details(done.outcome.as_deref()).unwrap()["stream_revision"],
+        2
+    );
+    registered.publish(done).unwrap();
+    assert!(open.retry_selected(journal).is_err());
+    assert_eq!(f.world.operation_events(&before).len(), 2);
+}
+
+#[test]
 fn unknown_is_not_reported_as_a_cancellation_or_as_an_interrupted_restart() {
     let f = Fixture::new();
     let open = f.open("uncertain");
