@@ -26,8 +26,8 @@ pub(crate) const MARKER: &str = "runtime_operation";
 
 /// The page has already checked the actor, current membership epoch and
 /// operation.get. Use the current command and recipient grants here, before
-/// projecting any operation data. Missing coverage cannot authorize a
-/// recipient-restricted reader.
+/// projecting any operation data. A missing original scope never grants
+/// an audience, even to a wildcard recipient.
 pub(crate) fn visible(actor: &crate::Actor, data: &serde_json::Value) -> bool {
     if data[MARKER] != serde_json::Value::Bool(true)
         || data["command_type"] != "connection.replace"
@@ -40,7 +40,6 @@ pub(crate) fn visible(actor: &crate::Actor, data: &serde_json::Value) -> bool {
             id.as_str()
                 .is_some_and(|id| !id.is_empty() && actor.permits_recipient(id))
         }),
-        serde_json::Value::Null => actor.scope.recipients.iter().any(|id| id == "*"),
         _ => false,
     }
 }
@@ -405,6 +404,22 @@ mod tests {
         for internal in ["replacement_subjects", "id-initiator", "id-retained"] {
             assert!(!allowed[0].to_string().contains(internal));
         }
+    }
+
+    #[test]
+    fn a_wildcard_grant_does_not_restore_missing_original_subjects() {
+        let (_dir, store, owner, key, cid) = fixture();
+        let before = cursor(&store, &key, &cid);
+        let mut missing = entry("rt-unscoped", &owner, &cid);
+        let mut body: serde_json::Value = serde_json::from_str(&missing.data_json).unwrap();
+        body.as_object_mut().unwrap().remove("replacement_subjects");
+        missing.data_json = body.to_string();
+        store
+            .append_runtime_journal(&[missing, entry("rt-current", &owner, &cid)])
+            .unwrap();
+        let found = operation_events(&store, &key, &cid, &before);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0]["event_id"], "rt-current");
     }
 
     /// A conversation member who is not the recipient never sees it.

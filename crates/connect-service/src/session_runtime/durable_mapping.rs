@@ -1,9 +1,6 @@
-//! One mapping for replacement outcomes, durable rows and client journal
-//! entries. Transaction ownership remains in the live binding.
-use super::{
-    AcceptedRef, DurableError, DurableRecord, DurableState, Finish, JournalNote, OperationKey,
-    RuntimeJournalEntry,
-};
+//! One mapping for replacement outcomes and durable rows. Transaction
+//! ownership remains in the live binding.
+use super::{AcceptedRef, DurableError, DurableRecord, DurableState, Finish, OperationKey};
 use crate::session_runtime::replace_finish;
 use connect_durable as durable;
 
@@ -55,6 +52,20 @@ pub(super) fn error(error: durable::Error) -> DurableError {
     }
 }
 
+/// Never substitute today's audience for the original participant epoch.
+/// The durable row reader validates every field of a present scope.
+pub(crate) fn replacement_source(
+    record: &durable::OperationRecord,
+) -> durable::Result<(&durable::OperationSource, &durable::ReplacementAuthority)> {
+    record
+        .source
+        .as_deref()
+        .and_then(|source| source.authority.as_ref().map(|scope| (source, scope)))
+        .ok_or(durable::Error::Invalid(
+            "missing original replacement authority",
+        ))
+}
+
 pub(super) fn record_of(
     record: &durable::OperationRecord,
     key: &OperationKey,
@@ -67,6 +78,7 @@ pub(super) fn record_of(
     {
         return Err(durable::Error::Invalid("replacement operation key"));
     }
+    let (source, authority) = replacement_source(record)?;
     let status = record.status()?;
     if record.outcome.is_some() && !matches!(status, S::Succeeded | S::Failed(_)) {
         return Err(durable::Error::Invalid("unexpected replacement payload"));
@@ -111,11 +123,11 @@ pub(super) fn record_of(
             created_at: record.accepted_at / 1000,
             accepted_revision: record.accepted_revision,
         },
-        conversation_id: record.source.as_ref().map(|s| s.conversation_id.clone()),
-        session_id: record.source.as_ref().map(|s| s.session_id.clone()),
-        connection_id: record.source.as_ref().and_then(|s| s.connection_id.clone()),
-        expected_revision: record.source.as_ref().and_then(|s| s.expected_revision),
-        authority: record.source.as_ref().and_then(|s| s.authority.clone()),
+        conversation_id: Some(source.conversation_id.clone()),
+        session_id: Some(source.session_id.clone()),
+        connection_id: source.connection_id.clone(),
+        expected_revision: source.expected_revision,
+        authority: Some(authority.clone()),
         created_at: record.accepted_at / 1000,
         updated_at: record.updated_at / 1000,
         expires_at: record.expires_at.map(|ms| ms / 1000),
@@ -129,36 +141,33 @@ pub(super) fn record_of(
 /// Normalize once for both the write and a retry after an uncertain
 /// acknowledgement. A sent attempt can have applied despite a deadline or
 /// interruption. Only a proven teardown can make its expiry definitive.
-pub(super) fn terminal(outcome: &Finish, begun: bool) -> &Finish {
+/// Return a replacement only when the attempt changes the requested state.
+pub(super) fn terminal_override(outcome: &Finish, begun: bool) -> Option<Finish> {
     use connect_media::replace::FinishProblem::{Expired, Uncertain};
     match (outcome, begun) {
-        (Finish::Failed { problem: Expired } | Finish::Interrupted, true) => &Finish::Unknown,
-        (Finish::Unknown, false) => &Finish::Failed { problem: Uncertain },
-        (Finish::ExpiredAfterTeardown, _) => &Finish::Failed { problem: Expired },
-        _ => outcome,
+        (Finish::Failed { problem: Expired } | Finish::Interrupted, true) => Some(Finish::Unknown),
+        (Finish::Unknown, false) => Some(Finish::Failed { problem: Uncertain }),
+        (Finish::ExpiredAfterTeardown, _) => Some(Finish::Failed { problem: Expired }),
+        _ => None,
     }
 }
 
 /// Finish an open attempt with `outcome`, keeping the handle, through
-/// G5b's one mapping ([`replace_finish::StoredFinish`]). A live
-/// deadline is a finish with durable `Expired`, from Accepted or
-/// Committing. An unknown result after an attempt is the close-out
-/// `Unknown`, conditional on the handle's revision (no read first).
+/// G5b's one mapping ([`replace_finish::StoredFinish`]). The update is
+/// conditional on the handle's revision and needs no preceding read.
 pub(super) fn finish_in(
     tx: &mut durable::Tx<'_>,
     handle: &durable::Accepted,
     begun: bool,
-    outcome: &Finish,
+    outcome: Finish,
 ) -> durable::Result<durable::OperationRecord> {
     use connect_media::replace::FinishOutcome;
     use durable::{Close, OperationState as S};
-    let media = match terminal(outcome, begun) {
-        Finish::Completed { result_json } => FinishOutcome::Committed {
-            result_json: result_json.clone(),
-        },
+    let media = match terminal_override(&outcome, begun).unwrap_or(outcome) {
+        Finish::Completed { result_json } => FinishOutcome::Committed { result_json },
         Finish::Failed { problem } => FinishOutcome::Failed {
             stage: String::new(),
-            problem: *problem,
+            problem,
         },
         Finish::ExpiredAfterTeardown => return Err(durable::Error::Invalid("unnormalized expiry")),
         Finish::Cancelled => FinishOutcome::Cancelled,
@@ -172,7 +181,7 @@ pub(super) fn finish_in(
             )
         }
     };
-    match replace_finish::StoredFinish::of(&media) {
+    match replace_finish::StoredFinish::of(media) {
         Ok(stored) => tx.finish_kept(handle, stored.outcome()),
         Err(replace_finish::CloseOut::Unknown) => tx.close_operation(
             handle.op(),
@@ -184,110 +193,4 @@ pub(super) fn finish_in(
             "interrupted is written only by close-out",
         )),
     }
-}
-
-/// The client state a finished record reports.
-fn client_state(record: &DurableRecord) -> &'static str {
-    match record.state {
-        DurableState::Accepted => "accepted",
-        DurableState::Committing => "committing",
-        DurableState::Completed => "completed",
-        DurableState::Failed => "failed",
-        DurableState::Cancelled => "cancelled",
-        DurableState::Unknown => "unknown",
-    }
-}
-
-/// Immutable authority subjects for the journal reader. They remain in
-/// the stored body and are never part of the public operation payload.
-fn subjects(record: &durable::OperationRecord) -> Option<[&str; 2]> {
-    let scope = record.source.as_ref()?.authority.as_ref()?;
-    Some([&scope.initiator_identity, &scope.retained_identity])
-}
-
-/// The entry a restart close-out owes the operation's owner, from the row
-/// alone: same shape and ID scheme as a live finish's entry.
-pub(crate) fn closeout_entry(
-    record: &durable::OperationRecord,
-    record_id: &str,
-    recipient: &str,
-    conversation: &str,
-) -> RuntimeJournalEntry {
-    let (state, code) = match (record.state, record.code) {
-        (durable::OperationState::Unknown, _) => ("unknown", None),
-        (_, Some(durable::FailureCode::Expired)) => ("failed", Some("expired")),
-        (_, Some(durable::FailureCode::Interrupted)) => ("failed", Some("interrupted")),
-        _ => ("failed", None),
-    };
-    RuntimeJournalEntry {
-        id: format!("rt-{record_id}-{}-0", record.revision),
-        recipient: recipient.to_owned(),
-        conversation_id: conversation.to_owned(),
-        kind: "operation_updated".into(),
-        data_json: serde_json::json!({
-            "operation_id": String::from_utf8_lossy(&record.operation_id),
-            "record_id": record_id,
-            "session_id": record.source.as_ref().map(|s| &s.session_id),
-            "connection_id": record.source.as_ref().and_then(|s| s.connection_id.as_deref()),
-            "command_type": "connection.replace",
-            "replacement_subjects": subjects(record),
-            "state": state,
-            "code": code,
-            "outcome": serde_json::Value::Null,
-        })
-        .to_string(),
-        resource_revision: record.revision,
-        membership: record
-            .source
-            .as_ref()
-            .and_then(|s| s.authority.as_ref())
-            .map(durable::ReplacementAuthority::membership),
-    }
-}
-
-/// The finish's journal entries, with IDs stable across retries.
-pub(super) fn entries_of(
-    record: &durable::OperationRecord,
-    view: &DurableRecord,
-    conversation: &str,
-    journal: &[JournalNote],
-) -> durable::Result<Vec<RuntimeJournalEntry>> {
-    let code = view.outcome.as_ref().and_then(Finish::code);
-    journal
-        .iter()
-        .enumerate()
-        .map(|(n, note)| {
-            let outcome: serde_json::Value = serde_json::from_str(&note.body_json)
-                .map_err(|_| durable::Error::Invalid("invalid journal outcome"))?;
-            let captured = view
-                .authority
-                .as_ref()
-                .map(durable::ReplacementAuthority::membership);
-            if let (Some(expected), Some(actual)) = (&captured, &note.membership) {
-                if expected != actual {
-                    return Err(durable::Error::Invalid("journal membership changed"));
-                }
-            }
-            Ok(RuntimeJournalEntry {
-                id: format!("rt-{}-{}-{n}", view.accepted.record_id, record.revision),
-                recipient: note.recipient.clone(),
-                conversation_id: conversation.to_owned(),
-                kind: note.kind.to_owned(),
-                data_json: serde_json::json!({
-                        "operation_id": view.accepted.key.operation,
-                        "record_id": view.accepted.record_id,
-                        "session_id": view.session_id,
-                        "connection_id": view.connection_id,
-                        "command_type": "connection.replace",
-                "replacement_subjects": subjects(record),
-                        "state": client_state(view),
-                        "code": code,
-                        "outcome": outcome,
-                    })
-                .to_string(),
-                resource_revision: record.revision,
-                membership: captured.or_else(|| note.membership.clone()),
-            })
-        })
-        .collect()
 }

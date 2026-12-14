@@ -54,7 +54,7 @@ impl JournalWriter for TestJournal {
 
 thread_local! {
     /// The fixture's conversation and owner identity, for the helpers.
-    static WORLD: std::cell::RefCell<(String, String, i64)> = Default::default();
+    static WORLD: std::cell::RefCell<(String, String, i64, Option<durable::ReplacementAuthority>)> = Default::default();
 }
 
 fn conversation() -> String {
@@ -101,6 +101,7 @@ fn fixture() -> Fixture {
             world.conversation.clone(),
             world.owner.clone(),
             world.conversation_k,
+            Some(world.replacement_authority("conn-1")),
         )
     });
     let durable = Arc::new(
@@ -137,7 +138,7 @@ fn record(operation: &str, digest: &str) -> AcceptRecord {
         session: "ses".into(),
         connection: Some("conn-1".to_owned()),
         expected_revision: Some(7),
-        authority: None,
+        authority: WORLD.with(|world| world.borrow().3.clone()),
         terminal_reserve: 1,
         expires_at: None,
     }
@@ -632,3 +633,6 @@ mod effects;
 
 #[path = "durable_result_tests.rs"]
 mod results;
+
+#[path = "durable_journal_payload_tests.rs"]
+mod payload;

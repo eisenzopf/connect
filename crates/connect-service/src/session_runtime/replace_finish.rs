@@ -75,11 +75,11 @@ pub(crate) enum CloseOut {
 
 impl StoredFinish {
     /// What `Tx::finish` writes for `outcome`, or the close-out that owns it.
-    pub(crate) fn of(outcome: &FinishOutcome) -> Result<StoredFinish, CloseOut> {
+    pub(crate) fn of(outcome: FinishOutcome) -> Result<StoredFinish, CloseOut> {
         Ok(match outcome {
             FinishOutcome::Committed { result_json } => StoredFinish {
                 kind: Kind::Succeeded,
-                payload: Some(result_json.as_bytes().to_vec()),
+                payload: Some(result_json.into_bytes()),
             },
             FinishOutcome::Failed { problem, .. } => StoredFinish {
                 kind: Kind::Failed(failure_code(problem.stored_failure())),
@@ -137,6 +137,19 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
+    fn the_outcome_borrows_the_original_result_buffer() {
+        let result_json = serde_json::json!({"detail":"x".repeat(60 * 1024)}).to_string();
+        let address = result_json.as_ptr();
+        let expected = result_json.len();
+        let stored = StoredFinish::of(FinishOutcome::Committed { result_json }).unwrap();
+        let durable::Outcome::Succeeded(Some(bytes)) = stored.outcome() else {
+            panic!("committed result")
+        };
+        assert_eq!(bytes.len(), expected);
+        assert_eq!(bytes.as_ptr(), address);
+    }
+
+    #[test]
     fn every_stored_failure_maps_to_one_durable_code_and_back() {
         let mut hit = BTreeSet::new();
         for stored in StoredFailure::ALL {
@@ -160,11 +173,11 @@ mod tests {
             assert_ne!(code, durable::FailureCode::Interrupted, "{problem:?}");
         }
         assert_eq!(
-            StoredFinish::of(&FinishOutcome::Interrupted),
+            StoredFinish::of(FinishOutcome::Interrupted),
             Err(CloseOut::Interrupted)
         );
         assert_eq!(
-            StoredFinish::of(&FinishOutcome::Unknown),
+            StoredFinish::of(FinishOutcome::Unknown),
             Err(CloseOut::Unknown)
         );
     }
@@ -211,7 +224,7 @@ mod tests {
         let mut live = Vec::new();
         for problem in FinishProblem::ALL {
             let id = format!("op-{}", problem.code()).into_bytes();
-            let stored = StoredFinish::of(&FinishOutcome::Failed {
+            let stored = StoredFinish::of(FinishOutcome::Failed {
                 stage: "submission".into(),
                 problem,
             })

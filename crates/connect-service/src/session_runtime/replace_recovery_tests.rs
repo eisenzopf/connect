@@ -54,7 +54,17 @@ fn now_ms() -> u64 {
 }
 
 fn accept(sink: &DurableBinding, operation: &str, expires_at: Option<i64>) -> AcceptedRef {
-    accept_in(sink, operation, expires_at, "cnv", 7, "idn")
+    // The row-only fixture has no Store journal or membership database.
+    let scope = durable::ReplacementAuthority {
+        actor_participant_id: "participant-idn".into(),
+        actor_epoch: 1,
+        initiator_identity: "idn".into(),
+        retained_identity: "retained".into(),
+        source_connection_id: "conn-1".into(),
+        retained_connection_id: "conn-2".into(),
+        candidate_connection_id: None,
+    };
+    accept_in(sink, operation, expires_at, "cnv", 7, "idn", scope)
 }
 
 fn accept_in(
@@ -64,6 +74,7 @@ fn accept_in(
     conversation: &str,
     conversation_k: i64,
     owner: &str,
+    authority: durable::ReplacementAuthority,
 ) -> AcceptedRef {
     let record = AcceptRecord {
         key: OperationKey {
@@ -79,7 +90,7 @@ fn accept_in(
         session: "ses".into(),
         connection: Some("conn-1".to_owned()),
         expected_revision: Some(7),
-        authority: None,
+        authority: Some(authority),
         terminal_reserve: 3,
         expires_at,
     };
@@ -268,13 +279,21 @@ fn process_exit_before_commit_recovers_exactly_one_journal_entry() {
     if let Some(dir) = std::env::var_os(CHILD) {
         let dir = std::path::PathBuf::from(dir);
         let path = dir.join("state.sqlite");
-        let (owner, conversation): (String, String) =
+        let (owner, conversation, key): (String, String, String) =
             serde_json::from_slice(&std::fs::read(dir.join("fixture.json")).unwrap()).unwrap();
         let runtime = runtime();
         let store = Arc::new(connect_store::Store::open(&path, Default::default()).unwrap());
         let conversation_k = store.conversation_key(&conversation).unwrap().unwrap();
         let durable = open(&path, 1);
         test_provision_as(&durable, &runtime, &owner);
+        let scope = TestStore {
+            store: store.clone(),
+            owner: owner.clone(),
+            conversation: conversation.clone(),
+            key,
+            conversation_k,
+        }
+        .replacement_authority("conn-1");
         let journal = Arc::new(ExitBeforeCommit(store));
         let sink = DurableBinding::new(durable, journal, runtime.handle().clone());
         let accepted = accept_in(
@@ -284,6 +303,7 @@ fn process_exit_before_commit_recovers_exactly_one_journal_entry() {
             &conversation,
             conversation_k,
             &owner,
+            scope,
         );
         let note = JournalNote {
             recipient: owner,
@@ -308,7 +328,7 @@ fn process_exit_before_commit_recovers_exactly_one_journal_entry() {
     drop(store);
     std::fs::write(
         dir.path().join("fixture.json"),
-        serde_json::to_vec(&(&owner, &conversation)).unwrap(),
+        serde_json::to_vec(&(&owner, &conversation, &key)).unwrap(),
     )
     .unwrap();
     let name = concat!(
@@ -391,6 +411,7 @@ fn a_restart_close_out_is_journaled() {
             &world.conversation,
             world.conversation_k,
             &world.owner,
+            world.replacement_authority("conn-1"),
         );
         drop(sink);
         Arc::try_unwrap(durable).ok().unwrap().close();
@@ -449,6 +470,7 @@ fn unresolved_journal_address_rolls_back_all_close_outs() {
             &world.conversation,
             key,
             &world.owner,
+            world.replacement_authority("conn-1"),
         );
     }
     drop(sink);
@@ -553,6 +575,13 @@ fn a_missing_recipient_mapping_refuses_recovery_before_admission() {
     let durable = open(&path, 1);
     test_provision_as(&durable, &runtime, &world.owner);
     let conversation = world.conversation_k;
+    let source = durable::OperationSource {
+        conversation_id: world.conversation.clone(),
+        session_id: "ses".to_owned(),
+        connection_id: Some("conn-1".to_owned()),
+        expected_revision: Some(7),
+        authority: Some(world.replacement_authority("conn-1")),
+    };
     // Persist a mis-bound operation directly. The principal belongs to
     // tenant 1. This recovered row bears tenant 2 with the same principal
     // number, so a bare principal lookup would deliver to the wrong owner.
@@ -569,7 +598,7 @@ fn a_missing_recipient_mapping_refuses_recovery_before_admission() {
                 expires_at: None,
                 journal: Some(conversation),
             };
-            match tx.accept(intent)? {
+            match tx.accept_with_source(intent, Some(&source))? {
                 durable::Accept::New(handle) => Ok(handle.op()),
                 durable::Accept::Replay(_) => panic!("unexpected replay"),
             }

@@ -87,6 +87,7 @@ fn a_late_journal_failure_rolls_back_every_batch_and_recovery_retries_in_order()
             world.store.clone(),
             runtime.handle().clone(),
         );
+        let authority = world.replacement_authority("conn-1");
         for i in 0..=BATCH {
             let operation = format!("batch-{i}");
             let accepted = accept_in(
@@ -96,6 +97,7 @@ fn a_late_journal_failure_rolls_back_every_batch_and_recovery_retries_in_order()
                 &world.conversation,
                 world.conversation_k,
                 &world.owner,
+                authority.clone(),
             );
             expected.push((operation, accepted.record_id));
         }

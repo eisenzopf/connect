@@ -166,6 +166,7 @@ fn recovery_rejects_a_key_whose_conversation_differs_from_the_accepted_source() 
         &first.conversation,
         second.conversation_k,
         &first.owner,
+        first.replacement_authority("conn-1"),
     );
     drop(sink);
     Arc::try_unwrap(durable).ok().unwrap().close();
