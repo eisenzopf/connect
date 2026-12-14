@@ -74,12 +74,20 @@ impl NativeMediaOrigin {
         let active = self.session_active().ok_or_else(Error::forbidden)?;
         meta.actor.require("connection.offer")?;
         meta.actor.require(wire.command.required_scope())?;
+        // Adopted RTC owns only the signed End path. SDP, ICE and
+        // subscriptions keep their transport-specific authority.
+        let supported = match active.view.endpoint_transport {
+            EndpointTransport::Quic | EndpointTransport::Webtransport => true,
+            EndpointTransport::Webrtc => {
+                wire.command == Command::End
+                    && self.runtime_successor_current() == Some(true)
+                    && self.session_offer_live() == Some(true)
+            }
+            _ => false,
+        };
         if !active.current()
             || active.phase.load(Ordering::Acquire) != READY
-            || !matches!(
-                active.view.endpoint_transport,
-                EndpointTransport::Quic | EndpointTransport::Webtransport
-            )
+            || !supported
             || !active.control_audience()?.matches_principal(meta)
             || self.credential_epoch != 0
             || self.rtp_credential_projection.is_some()

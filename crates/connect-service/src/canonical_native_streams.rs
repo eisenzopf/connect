@@ -43,7 +43,10 @@ impl Runtime {
         physical: Arc<Physical>,
         credential: String,
     ) -> Result<crate::canonical_native::Reply> {
-        if physical.binding.transport() == rvoip_core::Transport::WebSocket {
+        if physical.binding.transport() == rvoip_core::Transport::WebSocket
+            && !(a.envelope().kind() == "connection.end"
+                && proof(&a).is_ok_and(|proof| proof.offer_record().is_some()))
+        {
             return self.webrtc_stream(a, physical, credential).await;
         }
         if a.envelope().original()["payload"]["action"] == "ice-restart" {

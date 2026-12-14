@@ -74,19 +74,28 @@ fn physical_owner(
             .ok_or_else(Error::forbidden)?,
     )?;
     let id = ConnectionId::from_string(prepared.origin().runtime_connection_id());
-    let adapter = runtime.native_adapter(physical.binding.transport())?;
-    let binding = adapter
-        .physical_source(&id)
-        .map_err(|_| Error::forbidden())?;
-    if !Arc::ptr_eq(&binding, &physical.binding)
-        || !Arc::ptr_eq(
-            &runtime
-                .media
-                .entry(&id)
-                .map_err(|_| Error::forbidden())?
-                .origin,
-            prepared.origin(),
-        )
+    let entry = runtime.media.entry(&id).map_err(|_| Error::forbidden())?;
+    let transport = physical.binding.transport();
+    let owns = if transport == rvoip_core::Transport::WebSocket {
+        let peer = a.peer_admission().ok_or_else(Error::forbidden)?;
+        prepared.intent().command == Command::End
+            && entry.original_view.endpoint_transport
+                == connect_protocol::provisioning::EndpointTransport::Webrtc
+            && entry.origin.runtime_successor_current() == Some(true)
+            && entry.origin.session_offer_live() == Some(true)
+            && runtime
+                .webrtc
+                .get()
+                .is_some_and(|host| host.adapter().is_peer_webrtc_preparation_current(&id, peer))
+    } else {
+        let binding = runtime
+            .native_adapter(transport)?
+            .physical_source(&id)
+            .map_err(|_| Error::forbidden())?;
+        Arc::ptr_eq(&binding, &physical.binding)
+    };
+    if !owns
+        || !Arc::ptr_eq(&entry.origin, prepared.origin())
         || physical.lifetime.is_cancelled()
         || runtime.stop.is_cancelled()
         || a.invocation_cancellation().is_cancelled()
