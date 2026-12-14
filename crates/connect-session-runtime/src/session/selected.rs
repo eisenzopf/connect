@@ -1,9 +1,10 @@
 //! Project only directed pairs with an installed publisher and receiver.
 //! Identity is weak. Session state never keeps a packet route alive.
 use super::*;
-#[cfg(any(test, feature = "store-projection"))]
-use std::sync::Arc;
-use std::sync::Weak;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, OnceLock, Weak,
+};
 
 /// Host-side read of one immutable authority generation. Implementations
 /// must be wait-free, retain no SQL or scoped readers and rely solely on
@@ -22,9 +23,40 @@ fn active(pair: &Pair) -> bool {
     })
 }
 
+/// An observation of a particular upstream-to-downstream audio selection.
+/// No lock, owner or authorization reader is retained. The witness may only
+/// veto a packet. It cannot grant a route or a credential.
+#[derive(Clone)]
+pub struct DirectedAudioWitness(Arc<Observed>);
+
+struct Observed {
+    live: AtomicBool,
+    generation: u64,
+    physical: Option<Pair>,
+}
+
+impl DirectedAudioWitness {
+    pub fn generation(&self) -> u64 {
+        self.0.generation
+    }
+
+    pub fn current(&self) -> bool {
+        self.0.physical.as_ref().is_none_or(active) && self.0.live.load(Ordering::Acquire)
+    }
+}
+
 pub(super) struct EdgeVersion {
     number: u64,
     physical: Option<Pair>,
+    observed: OnceLock<Arc<Observed>>,
+}
+
+impl Drop for EdgeVersion {
+    fn drop(&mut self) {
+        if let Some(state) = self.observed.get() {
+            state.live.store(false, Ordering::Release);
+        }
+    }
 }
 
 impl EdgeVersion {
@@ -32,6 +64,7 @@ impl EdgeVersion {
         Self {
             number,
             physical: None,
+            observed: OnceLock::new(),
         }
     }
 
@@ -83,7 +116,33 @@ impl Session {
         source: &ConnectionId,
         receiver: &ConnectionId,
     ) -> Option<u64> {
+        self.audio_version(source, receiver).map(|v| v.number)
+    }
+
+    pub fn directed_audio_witness(
+        &self,
+        source: &ConnectionId,
+        receiver: &ConnectionId,
+    ) -> Option<DirectedAudioWitness> {
+        let version = self.audio_version(source, receiver)?;
+        let observed = version.observed.get_or_init(|| {
+            Arc::new(Observed {
+                generation: version.number,
+                physical: version.physical.clone(),
+                live: AtomicBool::new(true),
+            })
+        });
+        Some(DirectedAudioWitness(observed.clone()))
+    }
+
+    fn audio_version(
+        &self,
+        source: &ConnectionId,
+        receiver: &ConnectionId,
+    ) -> Option<&EdgeVersion> {
         if self.ended
+            || self.pending_detach.contains(source)
+            || self.pending_detach.contains(receiver)
             || !self.route_permitted(source, receiver)
             || !self.floor_admits(source, receiver)
         {
@@ -94,10 +153,27 @@ impl Session {
             receiver: receiver.clone(),
             track: TrackId::new("audio").ok()?,
         };
-        self.edges
-            .get(&edge)
-            .filter(|v| v.current())
-            .map(|v| v.number)
+        self.edges.get(&edge).filter(|v| v.current())
+    }
+
+    /// A floor or outstanding cut can suspend an edge without removing
+    /// its topology yet. Retire the old witness before yielding the turn.
+    pub(super) fn retire_blocked_witnesses(&mut self, connection: &ConnectionId) {
+        for edge in self.edges_of(connection) {
+            if edge.track.as_str() != "audio"
+                || self.audio_version(&edge.source, &edge.receiver).is_some()
+            {
+                continue;
+            }
+            if let Some(version) = self.edges.get_mut(&edge) {
+                self.last_edge_version += 1;
+                *version = EdgeVersion {
+                    physical: version.physical.take(),
+                    number: self.last_edge_version,
+                    observed: OnceLock::new(),
+                };
+            }
+        }
     }
 }
 
@@ -156,8 +232,11 @@ impl Session {
                 .is_none_or(|old| old.iter().zip(&physical).any(|(a, b)| !a.ptr_eq(b)))
             {
                 self.last_edge_version += 1;
-                version.number = self.last_edge_version;
-                version.physical = Some(physical);
+                *version = EdgeVersion {
+                    physical: Some(physical),
+                    number: self.last_edge_version,
+                    observed: OnceLock::new(),
+                };
             }
         }
         Ok(effects)

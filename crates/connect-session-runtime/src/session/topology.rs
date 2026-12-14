@@ -254,6 +254,7 @@ impl Session {
         }
         if self.cut_in_flight(connection) {
             self.pending_detach.insert(connection.clone());
+            self.retire_blocked_witnesses(connection);
             let g = self.generation();
             if let Some(a) = self.attachments.get_mut(connection) {
                 a.generation = g;

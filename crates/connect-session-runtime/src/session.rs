@@ -17,7 +17,7 @@ mod topology;
 use selected::EdgeVersion;
 #[cfg(any(test, feature = "store-projection"))]
 pub use selected::ProjectedEdge;
-pub use selected::ProjectionEpoch;
+pub use selected::{DirectedAudioWitness, ProjectionEpoch};
 
 use crate::ids::{ConnectionId, OriginalId, ParticipantId, TrackId};
 use crate::moves::selection::Witness;
@@ -625,6 +625,7 @@ impl Session {
             Some(f) => self.floors.insert(connection.clone(), f),
             None => self.floors.remove(connection),
         };
+        self.retire_blocked_witnesses(connection);
     }
 
     pub fn floor(&self, connection: &ConnectionId) -> Option<&Floor> {

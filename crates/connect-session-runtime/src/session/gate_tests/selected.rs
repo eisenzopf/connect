@@ -129,3 +129,67 @@ fn demotion_and_empty_selection_leave_other_parties_programmes_alone() {
     assert!(s.edges().next().is_none());
     assert_eq!(s.directed_audio_generation(&c("b"), &c("x")), None);
 }
+
+#[test]
+fn detached_witness_is_negative_only_and_never_revives() {
+    let mut s = session();
+    let a = c("a");
+    let r = c("r");
+    let generation = s.attachment(&a).unwrap().generation;
+    let first = Pair::fresh();
+    let next = Pair::fresh();
+    let apply = |s: &mut Session, pair: &Pair| {
+        s.project_selected(&a, generation, vec![pair.edge(s, "a", "r")])
+            .unwrap();
+    };
+    let capture = |s: &Session| {
+        let witness = s.directed_audio_witness(&a, &r).unwrap();
+        assert!(witness.current());
+        assert_eq!(
+            Some(witness.generation()),
+            s.directed_audio_generation(&a, &r)
+        );
+        witness
+    };
+    assert!(s.directed_audio_witness(&a, &r).is_none());
+    apply(&mut s, &first);
+    let old = capture(&s);
+    let copy = old.clone();
+    assert!(s.directed_audio_witness(&r, &a).is_none());
+    apply(&mut s, &next);
+    let fresh = capture(&s);
+    assert_ne!(old.generation(), fresh.generation());
+    assert!(!old.current() && !copy.current());
+    s.project_selected(&a, generation, vec![]).unwrap();
+    apply(&mut s, &next);
+    assert!(!fresh.current());
+    let restored = capture(&s);
+    s.set_floor(&a, Some(Floor::Muted(o("private"))));
+    s.set_floor(&a, None);
+    assert!(!restored.current());
+    let last = capture(&s);
+    drop(s);
+    assert!(!last.current());
+}
+
+#[test]
+fn held_transport_revocation_and_target_loss_fence_the_packet_witness() {
+    let mut s = session();
+    let pair = Pair::fresh();
+    let a = c("a");
+    let generation = s.attachment(&a).unwrap().generation;
+    let r = c("r");
+    s.project_selected(
+        &a,
+        generation,
+        vec![pair.edge(&s, "a", "r"), pair.edge(&s, "r", "a")],
+    )
+    .unwrap();
+    let outward = s.directed_audio_witness(&a, &r).unwrap();
+    let inward = s.directed_audio_witness(&r, &a).unwrap();
+    s.withdraw(&p("agent"), Withdrawal::Send, 1);
+    assert!(!outward.current() && inward.current());
+    pair.0.store(false, Ordering::Release);
+    assert!(!inward.current());
+    assert!(s.directed_audio_witness(&r, &a).is_none());
+}

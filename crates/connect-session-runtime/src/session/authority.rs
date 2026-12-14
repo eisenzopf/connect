@@ -87,6 +87,9 @@ impl Session {
                                 a.sends = false;
                             }
                         }
+                        for c in &gated {
+                            self.retire_blocked_witnesses(c);
+                        }
                         if !gated.is_empty() {
                             effects.push(Effect::FenceSenders { senders: gated });
                         }
