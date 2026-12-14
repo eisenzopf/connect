@@ -1,4 +1,6 @@
 //! Exact signed Session terminal receipts over an established native SDK binding.
+pub(super) mod pending;
+pub(super) mod same_name;
 use super::*;
 #[derive(Clone, Copy, Debug)]
 pub(in crate::canonical) enum Mode {

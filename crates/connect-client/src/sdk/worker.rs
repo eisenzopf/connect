@@ -14,6 +14,7 @@ mod reconciliations;
 pub use reconciliations::ReconciliationAnswerProbe;
 mod selections;
 pub(super) mod session_end;
+mod session_offers;
 mod video_epochs;
 use crate::canonical::{CanonicalClient, CommandScope, ReplyBatch};
 use std::sync::{
@@ -51,6 +52,7 @@ pub(super) struct Shared {
     pub(super) closed: Arc<AtomicBool>,
     slots: Arc<Semaphore>,
     native: Arc<std::sync::Mutex<NativeCache>>,
+    offers: Arc<session_offers::Offers>,
     media: Arc<media::Inbox>,
     data: Arc<data::Inbox>,
     media_requests: mpsc::Sender<MediaCommand>,
@@ -74,7 +76,7 @@ struct InFlight {
     exchange: crate::canonical::exchange::Exchange,
     key: Option<OperationKey>,
     reply: Option<oneshot::Sender<Result<ReplyBatch>>>,
-    native: Option<native_negotiation::Pending>,
+    native: Option<Box<session_offers::Offer>>,
     control: Option<(Value, u64)>,
     _slot: OwnedSemaphorePermit,
 }
@@ -96,7 +98,11 @@ fn expire_requests(
     if active.iter().all(|p| now < p.exchange.deadline) {
         return Ok(());
     }
-    if !routes.has_admitted_media() {
+    if !routes.has_admitted_media()
+        && active
+            .iter()
+            .any(|p| now >= p.exchange.deadline && !p.withdrawn())
+    {
         return Err(Error::local(ErrorKind::Deadline));
     }
     let expires = peer
@@ -126,8 +132,8 @@ fn expire_requests(
 }
 struct Command {
     events: Option<Arc<super::events::Inbox>>,
+    native: Option<Box<session_offers::Offer>>,
     slot: OwnedSemaphorePermit,
-    native: bool,
     kind: String,
     payload: Value,
     scope: CommandScope,
@@ -190,6 +196,8 @@ impl Shared {
         let owned_closed = closed.clone();
         let native = Arc::new(std::sync::Mutex::new(NativeCache::new()));
         let owned_native = native.clone();
+        let offers = Arc::new(session_offers::Offers::default());
+        let owned_offers = offers.clone();
         let task = tokio::spawn(async move {
             let mut media_task = tokio::spawn(native_io::run(
                 io,
@@ -262,29 +270,24 @@ impl Shared {
                             // or lending its callback to a retried request.
                             let original=frame.original()["payload"]["substrate_setup"]["offer_id"].as_str();
                             if let Some(index)=late.iter().position(|p|p.native.is_some() && original==Some(p.exchange.id.as_str())) {
-                                if let Err(error)=late[index].native.as_ref().unwrap().confirmation(&frame) {
+                                if let Err(error)=late[index].native.as_ref().unwrap().setup.confirmation(&frame) {
                                     break error.kind;
                                 }
                                 late.swap_remove(index);
                                 continue;
                             }
-                            if let Some(index)=active.iter().position(|p|p.native.is_some() && p.key.as_ref().and_then(|k|k.scope.connection_id.as_ref()).map(|v|v.as_str())==frame.scope(crate::canonical::Scope::Connection)) {
+                            if let Some(index)=session_offers::callback_index(&active,original,&frame) {
                                 let until=active[index].exchange.deadline;
                                 let result=tokio::select! { biased;
                                     _=stopping.cancelled()=>break ErrorKind::Cancelled,
-                                    result=tokio::time::timeout_at(until,confirm_native(&mut peer,&active[index],&frame,&owned_native,&owned_media))=>result
+                                    result=tokio::time::timeout_at(until,session_offers::confirm(&mut peer,&active[index],&frame,&owned_native,&owned_media))=>result
                                 };
-                                let (selected,(participant,local_capabilities,server_capabilities,wire_handles))=match result {Ok(Ok(selected))=>selected,Ok(Err(error))=>break error.kind,Err(_)=>break ErrorKind::Deadline};
+                                let confirmation=match result {Ok(Ok(selected))=>selected,Ok(Err(error))=>break error.kind,Err(_)=>break ErrorKind::Deadline};
                                 let pending=active.swap_remove(index);
-                                let key=pending.key.expect("native key");
-                                let mut cache=match owned_native.lock(){Ok(cache)=>cache,Err(_)=>break ErrorKind::Protocol};
-                                let cid=key.scope.conversation_id.expect("native conversation");let sid=key.scope.session_id.expect("native session");let conn=key.scope.connection_id.expect("native connection");
-                                let reserved_handles=wire_handles.values().copied().collect();
-                                let generations=selected.streams.iter().map(|s|(s.id.clone(),1)).collect();
-                                let known_revision=selected.stream_revision;
-                                let std::collections::btree_map::Entry::Vacant(slot)=cache.entry(conn.clone()) else {break ErrorKind::Protocol;};
-                                let entry=slot.insert(NativeConnection{session:sid,conversation:cid,selected,ended:false,known_revision,participant,wire_handles,local_capabilities,server_capabilities,reserved_handles,generations,prepared:None,gates:Default::default(),selectors:Default::default(),reconciliation:None});
-                                owned_media.routes.publish(&conn,entry);
+                                if let Some(value)=confirmation {
+                                    let offer=pending.native.as_ref().expect("native callback");
+                                    if let Err(error)=offer.publish(&owned_native,&owned_media,value){break error.kind;}
+                                }
                                 continue;
                             }
                         }
@@ -312,7 +315,7 @@ impl Shared {
                             let native_answer=pending_list[index].native.is_some() && frame.kind()=="connection.answer";
                             if native_answer {
                                 let pending=&mut pending_list[index];
-                                if let Err(error)=pending.native.as_mut().expect("native pending").answer(&frame,&pending.exchange.id){break error.kind;}
+                                if let Err(error)=pending.native.as_mut().expect("native pending").setup.answer(&frame,&pending.exchange.id){break error.kind;}
                             }
                             let native_frame=native_answer.then(||frame.clone());
                             let ending = pending_list[index].key.as_ref()
@@ -335,7 +338,7 @@ impl Shared {
                             match accepted {
                                 Ok(true)=> {
                                     let pending=pending_list.swap_remove(index);
-                                    pending.finish(&owned_native,&owned_media,&owned_data);
+                                    pending.finish(&owned_native,&owned_media,&owned_data,&owned_offers);
                                 }
                                 Ok(false)=>{
                                     if let Some(frame)=native_frame {
@@ -365,7 +368,11 @@ impl Shared {
                         }
                         let data_check=data::send_key(&command.kind,&command.scope,&command.payload).and_then(|key|match key {Some(key)=>data::check_send(&owned_native,&key,&command.payload),None=>Ok(())});
                         if let Err(error)=data_check {let _=command.reply.send(Err(Error::request(error.kind,command.key.as_ref(),false)));continue;}
-                        if command.native {
+                        if let Some(offer)=&command.native {
+                            if offer.withdrawn() {
+                                let _=command.reply.send(Err(Error::request(ErrorKind::Cancelled,command.key.as_ref(),false)));
+                                continue;
+                            }
                             let count=match owned_native.lock(){Ok(cache)=>cache.len(),Err(_)=>break ErrorKind::Protocol};
                             if count+active.iter().chain(&late).filter(|p|p.native.is_some()).count()>=NATIVE_CONNECTION_CAPACITY {
                                 let _=command.reply.send(Err(Error::request(ErrorKind::Configuration,command.key.as_ref(),false)));
@@ -373,7 +380,6 @@ impl Shared {
                             }
                         }
                         if let Some(inbox)=&command.events {if let Err(error)=events.can_start(inbox){let _=command.reply.send(Err(error));continue;}}
-                        let negotiation=command.native.then(||native_negotiation::Pending::new(command.payload.clone(),command.scope.clone()));
                         let control=if command.kind=="session.end" || super::selections::is_command(&command.kind) || command.kind=="connection.update" && (connect_protocol::native_gates::is_gate(&command.payload) || command.payload["action"]=="quality" || command.payload["action"]=="codec-renegotiate") {
                             command.scope.expected_revision.map(|revision|(command.payload.clone(),revision))
                         } else {None};
@@ -387,7 +393,7 @@ impl Shared {
                             result=peer.begin_exchange(&command.kind,command.payload,command.scope)=>result
                         };
                         match result {
-                            Ok(exchange)=>{if let Some(inbox)=command.events {events.start(exchange,inbox,command.reply,command.slot);continue;}if let Some(key)=command.key.as_ref() {if let Err(error)=reconciliations::issued(&owned_native,key) {break error.kind;}}active.push(InFlight {observe_until:None,exchange,key:command.key,reply:Some(command.reply),native:negotiation,control,_slot:command.slot})},
+                            Ok(exchange)=>{if let Some(inbox)=command.events {events.start(exchange,inbox,command.reply,command.slot);continue;}if let Some(key)=command.key.as_ref() {if let Err(error)=reconciliations::issued(&owned_native,key) {break error.kind;}}active.push(InFlight {observe_until:None,exchange,key:command.key,reply:Some(command.reply),native:command.native,control,_slot:command.slot})},
                             Err(error)=> {
                                 let error=Error::transport(peer.with_owned_signaling_cause(error),command.key.as_ref());
                                 let kind=error.kind;
@@ -460,6 +466,7 @@ impl Shared {
             closed,
             slots,
             native,
+            offers,
             media,
             data,
             media_requests,
@@ -747,6 +754,9 @@ impl Shared {
             result=tokio::time::timeout_at(expires,self.requests.reserve())=>result.map_err(|_|Error::request(ErrorKind::Deadline,key,false))?.map_err(|_|Error::request(ErrorKind::TransportUncertain,key,false))?
         };
         let (reply, response) = oneshot::channel();
+        let native = native
+            .then(|| self.offers.register(key, payload.clone(), scope.clone()))
+            .transpose()?;
         permit.send(Command {
             events,
             slot,
@@ -792,54 +802,6 @@ impl Shared {
         }
         Ok(())
     }
-}
-
-async fn confirm_native(
-    peer: &mut CanonicalClient,
-    pending: &InFlight,
-    frame: &crate::canonical::Envelope,
-    cache: &std::sync::Mutex<NativeCache>,
-    media: &media::Inbox,
-) -> Result<(NativeNegotiation, native_negotiation::Context)> {
-    let fail = || Error::request(ErrorKind::Protocol, pending.key.as_ref(), true);
-    let negotiation = pending.native.as_ref().ok_or_else(fail)?;
-    let answer = negotiation.confirmation(frame)?;
-    let selected = negotiation.selected()?.clone();
-    let context = negotiation.context()?;
-    let connection = pending
-        .key
-        .as_ref()
-        .and_then(|k| k.scope.connection_id.as_ref())
-        .ok_or_else(fail)?;
-    {
-        let cache = cache.lock().map_err(|_| fail())?;
-        // Validate physical handle ownership before signing anything. A logical
-        // saved reference cannot overwrite a live binding on this peer.
-        if cache.len() >= NATIVE_CONNECTION_CAPACITY
-            || cache.contains_key(connection)
-            || context.3.values().copied().any(|handle| {
-                cache
-                    .values()
-                    .flat_map(|entry| &entry.reserved_handles)
-                    .any(|old| *old == handle)
-            })
-        {
-            return Err(fail());
-        }
-        let key = pending.key.as_ref().ok_or_else(fail)?;
-        let cid = key.scope.conversation_id.as_ref().ok_or_else(fail)?;
-        let sid = key.scope.session_id.as_ref().ok_or_else(fail)?;
-        // Reserve only these exact validated initial receive queues BEFORE
-        // the peer can react to our answer. Public IO still requires the absent
-        // NativeCache entry, published ONLY after this original write succeeds.
-        // Same queue caps/arrival age; any failure retires the whole peer and
-        // clears these queues before its original media child is joined.
-        media.install(cid, sid, connection, &selected)?;
-    }
-    peer.answer_connection_offer(frame, answer, &negotiation.scope)
-        .await
-        .map_err(|e| Error::transport(e, pending.key.as_ref()))?;
-    Ok((selected, context))
 }
 
 fn observe_end(

@@ -86,6 +86,7 @@ async fn completed_movement_fences_captured_pli_and_keeps_neighbor_on_wire() {
             authority_expires: chrono::Utc::now() + chrono::Duration::hours(1),
             invitations: Default::default(),
             operations: Default::default(),
+            offers: Default::default(),
             requests,
             stop: CancellationToken::new(),
             closed: Default::default(),

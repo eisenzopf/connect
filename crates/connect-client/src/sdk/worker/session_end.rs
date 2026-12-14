@@ -91,10 +91,12 @@ impl<'a> Terminal<'a> {
         native: &std::sync::Mutex<NativeCache>,
         media: &media::Inbox,
         data: &data::Inbox,
+        offers: &session_offers::Offers,
     ) -> Result<()> {
         let mut entries = native
             .lock()
             .map_err(|_| Error::local(ErrorKind::Protocol))?;
+        offers.withdraw(self.conversation, self.session);
         for (id, entry) in entries.iter_mut() {
             if !entry.ended
                 && &entry.conversation == self.conversation
@@ -109,7 +111,7 @@ impl<'a> Terminal<'a> {
 
 impl Shared {
     pub(in crate::sdk) fn retire_session(&self, terminal: Terminal<'_>) -> Result<()> {
-        terminal.retire(&self.native, &self.media, &self.data)
+        terminal.retire(&self.native, &self.media, &self.data, &self.offers)
     }
 }
 
@@ -121,6 +123,7 @@ impl InFlight {
         native: &std::sync::Mutex<NativeCache>,
         media: &media::Inbox,
         data: &data::Inbox,
+        offers: &session_offers::Offers,
     ) {
         let batch = self.exchange.finish();
         let end = self.key.as_ref().filter(|k| {
@@ -135,7 +138,7 @@ impl InFlight {
                 .control
                 .as_ref()
                 .ok_or_else(|| Error::request(ErrorKind::Protocol, Some(key), true))?;
-            Terminal::checked(key, &batch, Some(issued))?.retire(native, media, data)
+            Terminal::checked(key, &batch, Some(issued))?.retire(native, media, data, offers)
         });
         if let Some(reply) = self.reply {
             let _ = reply.send(result.map(|()| batch));
