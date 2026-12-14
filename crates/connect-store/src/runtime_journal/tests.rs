@@ -378,7 +378,7 @@ fn a_journal_address_survives_vacuum_and_is_never_reassigned() {
     let c = Connection::open(&path).unwrap();
     // Isolate the actual conversation table definition so the fixture
     // can delete rows above and below a live reference.
-    c.execute_batch(include_str!("../migrations/002_conversations.sql"))
+    c.execute_batch(include_str!("../../migrations/002_conversations.sql"))
         .unwrap();
     c.execute_batch("INSERT INTO conversations(id) VALUES('before'),('keep'),('after');")
         .unwrap();
