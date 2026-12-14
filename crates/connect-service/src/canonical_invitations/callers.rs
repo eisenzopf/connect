@@ -148,34 +148,6 @@ impl Callers {
     }
 }
 impl Service {
-    /// Remember the verified command before its actual ACK can reach the caller.
-    /// Enumeration is protected metadata only, under the existing mutation fence.
-    pub(crate) async fn remember_session_invitation_caller(
-        &self,
-        record: &str,
-        caller: &Caller,
-    ) -> Result<()> {
-        let Some(runtime) = self.canonical_runtime.get() else {
-            return Ok(());
-        };
-        let Some(registry) = runtime.routes.get() else {
-            return Ok(());
-        };
-        let store = self.store.clone();
-        let record = record.to_owned();
-        let sources =
-            tokio::task::spawn_blocking(move || store.session_invitation_sources(&record))
-                .await
-                .map_err(|_| Error::storage())??;
-        let mut callers = runtime
-            .invitation_callers
-            .lock()
-            .map_err(|_| Error::storage())?;
-        for source in sources {
-            callers.register(registry, &source, caller, self.store.limits().connections)?;
-        }
-        Ok(())
-    }
     pub(super) async fn relay_session_decision(
         &self,
         source: &SessionInvitationSource,
