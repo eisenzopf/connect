@@ -47,6 +47,15 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                 {
                     return Err(ReplaceRefusal::Conflict);
                 }
+                if existing.accept_settled {
+                    if let Some(refusal) = existing.accept_refused {
+                        return Err(refusal);
+                    }
+                    // A receipt can outlive the Session's own replay window.
+                    // Do not create a second move for an accepted original.
+                    drop(live);
+                    return Ok(self.status(slot, &original));
+                }
             } else {
                 let tenant =
                     capacity_tenant(submit.key.keys.tenant).ok_or(ReplaceRefusal::Invalid)?;
@@ -101,6 +110,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                         replayed: None,
                         finished: None,
                         result_json: Arc::default(),
+                        closed: false,
                         cancel_requested: false,
                         revision: 0,
                         media_effects: Vec::new(),

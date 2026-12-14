@@ -14,6 +14,7 @@ mod admission;
 mod dispatch;
 mod effects;
 mod operations;
+mod retention;
 mod settlement;
 mod snapshot;
 
@@ -190,6 +191,7 @@ struct Live {
     replayed: Option<DurableRecord>,
     finished: Option<DurableRecord>,
     result_json: Arc<OnceLock<String>>,
+    closed: bool,
     /// In memory only: the cancel decision itself is never written.
     cancel_requested: bool,
     /// A finish attempt is running; another waits for it.

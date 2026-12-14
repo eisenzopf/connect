@@ -67,6 +67,8 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
                     entry.owed = None;
                     entry.finished = Some(record);
                 }
+                drop(live);
+                self.release_terminal(original);
                 DurableOutcome::Committed
             }
             Err(error) => {

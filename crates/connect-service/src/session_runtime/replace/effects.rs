@@ -20,6 +20,7 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
         }
         let mut live = self.lock();
         match original.and_then(|o| live.get_mut(o)) {
+            Some(entry) if entry.closed => return,
             Some(entry) => {
                 entry.revision += 1;
                 entry.prepared |= effects
