@@ -45,27 +45,55 @@ pub(crate) fn visible(actor: &crate::Actor, data: &serde_json::Value) -> bool {
     }
 }
 
-/// One client-visible entry, with the values the runtime owner knew.
+/// One client-visible entry. Operation entries are checked and marked by
+/// the writer. Only a sealed ordinary offer can issue Connection deliveries.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RuntimeJournalEntry {
-    /// Stable across retries of the same finish.
-    pub id: String,
-    pub recipient: String,
-    pub conversation_id: String,
-    /// An `operation_*` kind.
-    pub kind: String,
-    /// Carries `operation_id`; see the module notes.
-    pub data_json: String,
-    /// The durable operation's revision after its finish.
-    pub resource_revision: u64,
-    /// The recipient's active participant and epoch, when the owner knew
-    /// them; otherwise derived by the append.
-    pub membership: Option<(String, u64)>,
+    id: String,
+    recipient: String,
+    conversation_id: String,
+    kind: String,
+    data_json: String,
+    resource_revision: u64,
+    membership: Option<(String, u64)>,
+    connection_source: Option<String>,
 }
 
 impl RuntimeJournalEntry {
     /// Maximum number of rows in one ordered Store journal INSERT.
     pub const WRITE_BATCH: usize = crate::events::JOURNAL_WRITE_BATCH;
+
+    /// The operation ID, public record ID and state are required in
+    /// `data_json`. Passing a Connection kind cannot produce a Connection.
+    pub fn operation(
+        id: String,
+        recipient: String,
+        conversation_id: String,
+        kind: String,
+        data_json: String,
+        resource_revision: u64,
+        membership: Option<(String, u64)>,
+    ) -> Self {
+        Self {
+            id,
+            recipient,
+            conversation_id,
+            kind,
+            data_json,
+            resource_revision,
+            membership,
+            connection_source: None,
+        }
+    }
+
+    pub(crate) fn connection(mut self, provenance: String) -> Self {
+        self.connection_source = Some(provenance);
+        self
+    }
+
+    pub fn data_json(&self) -> &str {
+        &self.data_json
+    }
 
     /// Payload bound for the durable group's byte cap. Includes fixed
     /// column bindings and the operation marker inserted by the writer.
@@ -75,14 +103,19 @@ impl RuntimeJournalEntry {
             + self.conversation_id.len()
             + self.kind.len()
             + self.data_json.len()
+            + self.connection_source.as_ref().map_or(0, String::len)
             + self.membership.as_ref().map_or(0, |m| m.0.len())
     }
 }
 
-/// Refuse anything but operation entries that name their operation.
+/// Only sealed Connection deliveries can enter the unmarked branch.
 fn marked_data(entries: &[RuntimeJournalEntry]) -> Result<Vec<String>> {
     let mut marked = Vec::with_capacity(entries.len());
     for entry in entries {
+        if entry.connection_source.is_some() {
+            marked.push(entry.data_json.clone());
+            continue;
+        }
         if !entry.kind.starts_with("operation_") {
             return Err(Error::new(
                 "invalid-request",
@@ -126,6 +159,7 @@ pub fn append_runtime_journal_in(c: &Connection, entries: &[RuntimeJournalEntry]
         .zip(marked)
         .map(|(entry, data)| JournalRow {
             data_json: Some(data),
+            source_json: entry.connection_source.clone(),
             resource_revision: Some(entry.resource_revision),
             recipient_participant_id: entry.membership.as_ref().map(|m| m.0.as_str()),
             recipient_epoch: entry.membership.as_ref().map(|m| m.1),
@@ -253,6 +287,15 @@ impl crate::Store {
         if entries.is_empty() {
             return Ok(0);
         }
+        if entries
+            .iter()
+            .any(|entry| entry.connection_source.is_some())
+        {
+            return Err(Error::new(
+                "invalid-request",
+                "Connection deliveries require their durable transaction",
+            ));
+        }
         let mut connection = self.connection_for_local_mutation()?;
         let tx = connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -313,6 +356,7 @@ mod tests {
             .to_string(),
             resource_revision: 3,
             membership: None,
+            connection_source: None,
         }
     }
 

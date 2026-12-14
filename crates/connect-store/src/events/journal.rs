@@ -246,6 +246,17 @@ fn project(
         let value: connect_protocol::events::ConnectionState =
             serde_json::from_value(data.get("connection").cloned().ok_or_else(Error::storage)?)
                 .map_err(|_| Error::storage())?;
+        // Session source_owner can differ from a guest issuing an offer.
+        // The existing Session audience checks above and the guest ceiling
+        // both apply. Only the original guest sees operation correlation.
+        if row.operation.is_none() {
+            let issuer = data["identity_id"].as_str().ok_or_else(Error::storage)?;
+            if !actor.permits_recipient(issuer)
+                || operation_id.is_some() && actor.identity_id != issuer
+            {
+                return Ok(None);
+            }
+        }
         if row.source_kind.as_deref() != Some("session")
             || row.source_id.as_deref() != Some(value.session_id.as_str())
             || connection_id.as_deref() != Some(value.connection_id.as_str())

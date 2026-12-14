@@ -131,15 +131,25 @@ impl Open {
         }
         let mut guard = journal.unit(0).map_err(|_| durable::Error::Storage)?;
         let id = writer.ids().encode(self.op());
+        let ids = writer.ids().clone();
         let open = self.clone();
         let selected = answer.clone();
         let result = writer
             .write_retained(move |tx| {
                 let record = selected.write(tx, &open)?;
                 let event = terminal(&record, &id, &open.request.identity)?;
-                journal.append_in(tx, &[event])?;
+                let mut entries = Vec::with_capacity(1 + open.request.subjects.len());
+                entries.push(event);
+                if let Some(audience) = &open.request.audience {
+                    entries.extend(
+                        audience
+                            .connection_events(&ids, &record, None)
+                            .map_err(|_| durable::Error::Invalid("offer delivery"))?,
+                    );
+                }
+                journal.append_in(tx, &entries)?;
                 if let Some(unit) = guard.as_mut() {
-                    unit.appended(1);
+                    unit.appended(entries.len());
                 }
                 open.attempt
                     .written_revision

@@ -3,6 +3,7 @@ use super::*;
 use connect_protocol::connection_control::{PrepareRequest, PreparedConnection};
 use serde_json::Value;
 mod session_offer;
+mod delivery;
 pub(super) use session_offer::Issuer;
 pub(crate) enum PreparedSource {
     Ledger(String),
@@ -58,6 +59,7 @@ pub struct OfferAudience {
     epoch: u64,
     keys: (i64, i64),
     recipients: Arc<[String]>,
+    delivery: Option<delivery::Delivery>,
 }
 
 impl OfferAudience {
@@ -107,6 +109,7 @@ impl PreparedOffer {
             epoch: self.view.connection.membership_epoch,
             keys: self.keys.ok_or_else(Error::forbidden)?,
             recipients: Arc::from(self.recipients.as_slice()),
+            delivery: delivery::Delivery::capture(self)?,
         }))
     }
 

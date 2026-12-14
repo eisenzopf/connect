@@ -41,19 +41,21 @@ fn linked_offer_uses_original_actor_incarnation_and_complete_recipient_grant() {
         "connection_id":"connection-7","command_type":"connection.offer",
         "accepted_revision":1,"state":"accepted", "offer_subjects":names
     });
-    let event = |revision, data: &Value| RuntimeJournalEntry {
-        id: format!("rt-record-7-{revision}-0"),
-        recipient: actor.identity_id.clone(),
-        conversation_id: f.cid.clone(),
-        kind: if revision == 1 {
-            "operation_accepted"
-        } else {
-            "operation_updated"
-        }
-        .into(),
-        data_json: data.to_string(),
-        resource_revision: revision,
-        membership: Some((member.participant_id.clone(), member.membership_epoch)),
+    let event = |revision, data: &Value| {
+        RuntimeJournalEntry::operation(
+            format!("rt-record-7-{revision}-0"),
+            actor.identity_id.clone(),
+            f.cid.clone(),
+            if revision == 1 {
+                "operation_accepted"
+            } else {
+                "operation_updated"
+            }
+            .into(),
+            data.to_string(),
+            revision,
+            Some((member.participant_id.clone(), member.membership_epoch)),
+        )
     };
     let accepted = event(1, &body);
     body.as_object_mut().unwrap().remove("offer_subjects");
