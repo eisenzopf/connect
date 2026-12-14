@@ -168,6 +168,11 @@ impl Session {
     /// projection and its reply can arrive in either order.
     #[cfg(feature = "store-projection")]
     pub fn follow_store_cut(&mut self, attempt: &CutAttempt) -> Result<(), MoveError> {
+        // Only a Store projection may fold its matching receipt into a
+        // previously projected revision. A roster owns every physical cut.
+        if self.membership_claimed {
+            return Err(MoveError::NotPermitted);
+        }
         if self.issued_cut(&attempt.original) != Some(attempt) {
             return Err(MoveError::StaleAttempt);
         }
