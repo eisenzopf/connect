@@ -672,6 +672,7 @@ impl super::Policy {
             preparation: Default::default(),
             owner_view: Default::default(),
             owner_attachment: Default::default(),
+            routes: Default::default(),
         });
         entry
             .prepare_snapshot_route(&self.store, None)

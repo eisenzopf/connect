@@ -35,6 +35,7 @@ pub(super) struct Start {
     pub(super) plan: NativeOfferPlan,
     pub(super) profile: Arc<NativeMediaProfile>,
     pub(super) activation: OnceLock<Arc<Activation>>,
+    pub(super) routes: Arc<super::owner_program::Routes>,
     pub(super) private: OnceLock<Arc<super::owner_packets::PrivateAudio>>,
 }
 
@@ -114,6 +115,7 @@ impl Start {
             plan,
             profile,
             activation: OnceLock::new(),
+            routes: Default::default(),
             private: OnceLock::new(),
         });
         start.owners().map_err(|_| Error::forbidden())?;

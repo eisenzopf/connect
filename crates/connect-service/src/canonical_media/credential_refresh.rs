@@ -276,6 +276,7 @@ impl Policy {
             ),
             owner_view: old.owner_view.clone(),
             owner_attachment: old.owner_attachment.clone(),
+            routes: old.routes.clone(),
         });
         Ok(next)
     }
