@@ -9,18 +9,37 @@ pub(super) fn one<T>(first: T) -> NonEmpty<T> {
 }
 
 pub(super) async fn open(f: &Fixture) -> (Client, sdk::Session, Client, sdk::Session) {
+    let (publisher, sending, subscriber, receiving, _) = open_with(f, &[]).await;
+    (publisher, sending, subscriber, receiving)
+}
+
+pub(super) async fn open_with(
+    f: &Fixture,
+    additional: &[&str],
+) -> (
+    Client,
+    sdk::Session,
+    Client,
+    sdk::Session,
+    CanonicalClientConfig,
+) {
     let capabilities = vec!["audio".into(), "video".into()];
     identities::ready_endpoint_with_capabilities(f, capabilities.clone()).await;
     let mut grants = Scope::collaboration(vec!["*".into()]);
     grants
         .operations
         .extend(["stream.subscribe".into(), "stream.unsubscribe".into()]);
+    for operation in additional {
+        if !grants.operations.iter().any(|op| op.as_str() == *operation) {
+            grants.operations.push((*operation).to_owned());
+        }
+    }
     let config = identities::party_with_scope(f, &f.peer.identity_id, 196, capabilities, grants);
     let tenant: sdk::TenantId = "tnt_default".parse().unwrap();
     let publisher = Client::connect(f.client.clone(), tenant.clone())
         .await
         .unwrap();
-    let subscriber = Client::connect(config, tenant).await.unwrap();
+    let subscriber = Client::connect(config.clone(), tenant).await.unwrap();
     let room = publisher
         .create_conversation(
             vec![f.peer.identity_id.parse().unwrap()],
@@ -72,7 +91,7 @@ pub(super) async fn open(f: &Fixture) -> (Client, sdk::Session, Client, sdk::Ses
         .wait(options())
         .await
         .unwrap();
-    (publisher, sending, subscriber, receiving)
+    (publisher, sending, subscriber, receiving, config)
 }
 
 async fn offer(

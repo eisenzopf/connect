@@ -10,6 +10,8 @@ mod native_io;
 #[cfg(test)]
 mod native_retirement_tests;
 mod reconciliations;
+#[cfg(feature = "test-support")]
+pub use reconciliations::ReconciliationAnswerProbe;
 mod selections;
 mod video_epochs;
 use crate::canonical::{CanonicalClient, CommandScope, ReplyBatch};
