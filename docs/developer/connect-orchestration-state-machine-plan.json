@@ -12323,12 +12323,174 @@
             "scope": "Current service and signed transport pending",
             "observed": "The service now uses the Session catalog for signed capability declarations, including the delivery check and restart lookup. The quality and catalog handlers share physical ownership validation. The combined service, signed delivery and full-cost measurements have not been verified.",
             "local_evidence_sha256": {}
+          },
+          {
+            "commit": "63360f0446201d69c7166633a1310bc65ce458c0",
+            "scope": "Earlier service cancellation and failure mapping",
+            "observed": "298 passed, 2 failed, 281 filtered. The signed pending cancellation assertion expected a worker flag at the wrong boundary. The replacement test counted SelectionNotFound as a close-out code. Changes 4d8c12e2f and eaa514071 await matching service verification.",
+            "local_evidence_sha256": {
+              "root/service-proof-63360f044.log": "afbc8a20f6fb3dc4cff6c3aa7de3feada560cd022ace6aa87cce522cb9d6e6fe"
+            }
+          },
+          {
+            "commit": "9e74e0300286b066271d2639c50dd8058f9a0cea",
+            "scope": "Signed cost suite did not compile",
+            "observed": "Compiler error E0275 in the signed test harnesses. No SDK or cost evidence came from this attempt.",
+            "local_evidence_sha256": {
+              "root/moves-9e74e030.log": "ee4067b0e05cc57383b89bb97969dd559b2b523cb6c5a8528022febf4d35dd0b"
+            }
+          },
+          {
+            "commit": "6e0e6e15d9f58fadd38a9c80fa734568e67230c7",
+            "scope": "Signed successor control before selected audio binding",
+            "observed": "The original signed replace setup returned unknown for replace-old-hears-remote at revision 3. One failure before movement. No successor result. This revision predates 1d3e689a9.",
+            "local_evidence_sha256": {
+              "owner/signed-current.log": "6a85268b676c9094db372265cf08d9c63efd7351a276a2d45e25635957c725e4"
+            }
+          },
+          {
+            "commit": "d840998859829b8f606fb91cdbd8858a75e3673a",
+            "scope": "Moved receiver before committed movement proof",
+            "observed": "Adding the later moved_selection control to the earlier runtime reproduced the missing selected audio proof. One failure, 2,215 filtered.",
+            "local_evidence_sha256": {
+              "owner/moved-red.log": "6c7f55364c729e1343973be7b17e2d3b5832c4c610953887d9944ff4b71ca4cb"
+            }
+          },
+          {
+            "commit": "61bbc1cfdf1c37d3689c9034c0dc9c9282f2ffef",
+            "scope": "Moved receiver and Session publisher regrant",
+            "observed": "48 Store checks passed, 2,171 filtered. Covers the exact moved receiver and sender and retirement. Component evidence only.",
+            "local_evidence_sha256": {
+              "owner/moved-green.log": "737450ea7ec94af7473f88a2c99ab658bfcb31644d0dac46514641e8f376a9b6"
+            }
+          },
+          {
+            "commit": "e822a537633b264a39c9c029b57c3145d6f7bdee",
+            "scope": "Ordinary offer proof and original scope costs",
+            "observed": "323 passed, 5 ignored, 1,895 filtered. Cold admission used 6 SELECTs and warm admission retained one public name check. The active proof phases were measured separately from the signed SDK.",
+            "local_evidence_sha256": {
+              "root/verify-e822a5376-unit.log": "f338894c779bfcb2b06051852d4ecf26659b4274206108f53861e59e31098a32"
+            }
+          },
+          {
+            "commit": "5599f027914dc413d1eb3fa30651d445a8724016",
+            "scope": "Invitation change notification",
+            "observed": "5 Store checks passed, 2,219 filtered. A waiter parks on the original Session generation without a held reader. A missed change still requires the cancellation journal.",
+            "local_evidence_sha256": {
+              "root/verify-5599f0279-unit.log": "72e21a8d535d64497c81e3f14c1f6d90a2bccea474e382cf8ba5cadf90669d4b"
+            }
+          },
+          {
+            "commit": "dacc85d1aec6c442a9ada9918bc5b93cac027522",
+            "scope": "Original signing metadata on the active physical connection",
+            "observed": "51 Store checks passed, 2,176 filtered. Live End proof used zero Store SELECTs in the measured scopes, including a held connection and unrelated credential work. No assumption of zero total operation SQL.",
+            "local_evidence_sha256": {
+              "root/verify-dacc85d1a-unit.log": "b014ed2a9e29a67912d57f8fbfba17c9277dbe680423ba58a931f82a292e2e5b"
+            }
+          },
+          {
+            "commit": "b2488a5be496e40660bdd80bf9bf0b71b95935f2",
+            "scope": "Fresh physical offer versus retained receipt",
+            "observed": "51 Store checks passed, 2,176 filtered. A retained receipt can no longer be used as the physical origin of a new control.",
+            "local_evidence_sha256": {
+              "root/verify-b2488a5be-unit.log": "257325e86219dd301184deb2c4f8f0c3ee2ee6cba2f4398ad8badd7d1b15c41a"
+            }
+          },
+          {
+            "commit": "592f003ebb3b24a0a5779c15f4c2c1a1cac693c3",
+            "scope": "Staged codec catalog at the upstream transport boundary",
+            "observed": "The first standalone upstream test was blocked by its Cargo.lock. A separate source-identical copy with an offline lock refresh passed 3 tests, 240 filtered. Only the already declared dashmap dependency and arc-swap order changed in that scratch lock. Cases cover partial frames, supersession before delivery, and invalidating prepared negotiation metadata. This did not exercise the complete signed server or durable settlement.",
+            "local_evidence_sha256": {
+              "root/uctp-catalog-9590dd70.log": "9bf7197ad1880470c95bc337f9ea830e919f4e68e1314932280a2793259ad8ad",
+              "root/uctp-catalog-9590dd70-scratch.log": "8416656021b3c04fc9777e642a764e765c300cefa2b5e15e84f2d7914b3eea2e",
+              "root/uctp-catalog-9590dd70-scratch-lock.log": "4b07d5721248dfa5fa01dcfa00e777af3debc2ac70b597dd594e806801e94328",
+              "root/uctp-catalog-9590dd70-scratch-diff.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            }
+          },
+          {
+            "commit": "303b7da6ffccbe58c5eef406a0319ec578aeadaf",
+            "scope": "Deferred declaration and original settlement",
+            "observed": "The staged declaration now installs with the matching committed control under its status lock. Signed failure, restart, dropped acknowledgement and public SQL costs remain outstanding.",
+            "local_evidence_sha256": {}
+          },
+          {
+            "commit": "27c4f6f09952b680dde6f25d40fedecbe2d51149",
+            "scope": "Original invitation cancellation audience in Rust",
+            "observed": "Before this change the new decline control reproduced an empty journal audience. The author ran the Session runtime tests with 311 passing and 1 ignored. The generated SessionCancel decision now retains the original epoch-tagged audience and the smaller pending notification set separately. Dispatcher and durable bindings remain open.",
+            "local_evidence_sha256": {
+              "journal/runtime-invitation-red-dacc85d1a.log": "ece2780fe62d6dcc8483d372c81b40b1a7a97e789e446eef948467806ad01433",
+              "journal/runtime-invitation-all-dacc85d1a.log": "3e19ea7d3bd9fd9d2a0a6092ccc52fa4bc199bf51a99598717798a8400525e2f"
+            }
+          },
+          {
+            "commit": "56dd001f0ebd6ca0132dba663d29ea8f86aae9b1",
+            "scope": "Invitation trace fixture path error",
+            "observed": "The first test module path produced E0583. No tests ran. Corrected in 9cece9eaa.",
+            "local_evidence_sha256": {
+              "root/verify-56dd001f0-unit.log": "78d98ff9ab8e7611a1f143daf5ce8683aa4f318b49949f05e9fbef3cfe1d1414"
+            }
+          },
+          {
+            "commit": "9cece9eaa3e7faceba2e78dcd0cfd1d184daaa9d",
+            "scope": "Original invitation writer cost control",
+            "observed": "One expected failure, 2,227 filtered. Three targets issued 19 top-level writes across source, targets, slots, presences, audiences and capability cleanup (1,3,3,4,4,4). Replay issued none in those groups. Other statements and trigger bodies are outside this count.",
+            "local_evidence_sha256": {
+              "root/verify-9cece9eaa-unit.log": "eb29f1c9dec4bbd92512ecfd53dc30af371e5aeb88ec5595c301ea3c946d1d8d"
+            }
+          },
+          {
+            "commit": "6b03f11bdd7d4f7ec781e34c51919c4f1a1ad6d8",
+            "scope": "Signed successor setup did not compile",
+            "observed": "E0275 in behaviour_successor_control. No signed behaviors ran. The later harness change is present in the newer scheduled run.",
+            "local_evidence_sha256": {
+              "root/moves-6b03f11bd.log": "2616bd1abaf3bfd7a5c61eb34f6600a4a3581cef0bb3046342b7743c58945ec8"
+            }
+          },
+          {
+            "commit": "4f809e989088618ef1a23cc9b078f2cf6b79f444",
+            "scope": "Invitation test output rejected for incorrect executable",
+            "observed": "The queued build did not compile connect-store from this archive. It repeated the old 19 writes and reported a busy telephone fixture. All 115 results excluded. Both cases ran on a verified 0250f412a build.",
+            "local_evidence_sha256": {
+              "root/verify-4f809e989-unit.log": "e4c2062db51e58202a660d40c02bce3f9569b9f3cb4817420749fed33e2847f7"
+            }
+          },
+          {
+            "commit": "4f809e989088618ef1a23cc9b078f2cf6b79f444",
+            "scope": "Independent cancellation lookup scaling counterexample",
+            "observed": "The reviewer used synthetic SQLite declarations without parent triggers. A single pending row cost 50 VM steps, then 50,051 with 10,000 historical epochs in the same Session. A candidate partial index reduced this query to 48 steps. See the separate three-target real Store check.",
+            "local_evidence_sha256": {
+              "owner/shape-4f809e989.py": "7778c5eddd87e836bc82b0cd95fae866300dea2750e0b8cb4a34dfb4a94c0d4f",
+              "owner/shape-4f809e989.log": "28fcc497fa15d51c8c55eec40e8d01b45e037e1e86ee7242bb721695241c9e1c"
+            }
+          },
+          {
+            "commit": "ec997abe7791786f1676887b16c7e4c58d24f10a",
+            "scope": "Independent combined runtime and journal verification",
+            "observed": "690 passed, 7 ignored across 45 suites on a fresh build of connect-session-runtime, connect-durable, connect-orchestration and connect-media. Includes the cancellation audience, wrong epoch, replacement invitation, and retained replay cases. No server or adapter cutover inferred.",
+            "local_evidence_sha256": {
+              "root/core-ec997abe7.log": "2861b25493754091ccc6f737b46cbd49e26955a8258accabac669ec91b3304b4"
+            }
+          },
+          {
+            "commit": "0250f412aa129308f1a5fac2992c1fb145be8304",
+            "scope": "Fresh schema 149 invitation writes and bounded pending lookup",
+            "observed": "116 passed, 2,113 filtered. Three invitees changed the same six write counts from (1,3,3,4,4,4) to (1,1,0,2,2,0), 19 to 6. Replay remained zero. The three-target Store lookup took 83 VM steps with both 0 and 10,000 synthetic closed epochs. Includes re-invitation, rollback, replacement backup, restore and authority guards. Schema 149 replaces session_invitation_slots and its two triggers with indexed immutable targets and a pending view. Existing schema 148 state requires its matching binary and backup. No automatic conversion or live Session switch.",
+            "local_evidence_sha256": {
+              "root/verify-0250f412a-unit.log": "8bf99a500bead1fb2083b192a372631a2e4bd20d73dd394d8f7abf7ca92e2605"
+            }
+          },
+          {
+            "commit": "f845df8ead6d1be84af43731bb8ce809cf3728d7",
+            "scope": "WebRTC preparation and physical ownership still pending",
+            "observed": "The admission now names its selected offer path. Re-registration requires the same physical origin. Ordinary WSS routing remains on its original adapter path until ICE, controls, settlement and signed evidence are available. The separate signed WebRTC End run was stopped before execution.",
+            "local_evidence_sha256": {}
           }
         ],
         "open": [
           "Verify the signed offer, selection, catalog, cancellation, recovery and End paths on current code. Keep all failed Gate 6 checks open until their original protocol and media paths pass.",
           "Confirm device replacement and SIP/WebRTC custody, retained media, restart and the original SQL budgets with independent checks. Do not infer packet delivery from the Store tests.",
-          "Move the remaining server and library execution paths to the startup model. Remove obsolete SQL, tables and polling after their callers and readers have switched. The G6-058 matrix remains on hold."
+          "Verify the ordinary invitation switch through the normal SDK, including issuance, declined targets, re-invitation, cancellation and restore. Preserve exact original IDs and gateway mappings.",
+          "Finish the remaining startup model, server and library paths. Remove obsolete SQL, tables and polling as their callers switch. The full G6-058 matrix remains on hold."
         ]
       },
       "as_of_main": "7030e167f89308c1062aaf055b2a5a343edc95f9",
