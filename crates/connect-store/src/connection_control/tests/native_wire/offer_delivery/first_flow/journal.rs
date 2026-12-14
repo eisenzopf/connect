@@ -144,6 +144,23 @@ async fn all_present_members_must_flow_and_only_the_last_device_ends_an_appearan
     );
     assert_eq!(f.count("session_started_facts"), 1);
     assert_eq!(f.count("connections"), 0);
+    // Lose the last attachment and admit another before the queued wake.
+    // A new physical incarnation cannot absorb the previous departure.
+    lease.retire();
+    request.command = crate::PeerCommand::NativeConnectionOffer(f.request(1, "rapid").intent);
+    let (_, audience, handle, effect, rapid) =
+        issuer::dispatch(&f, db.clone(), 1, *owner, request).await;
+    collision::confirm(&f, &db, audience, handle, effect, &rapid).await;
+    flow(&f, &rapid).unwrap();
+    f.store.reconnect_turn("session").unwrap();
+    let latest = lifecycle(&f, &before);
+    assert_eq!(latest.len(), 9);
+    assert!(latest[..7] == rejoined);
+    assert!(matches!(&latest[7..], [
+        JournalData::SessionParticipantLeft(l), JournalData::SessionParticipantJoined(j)
+    ] if l.participant_id == f.pids[1] && j.participant.participant_id == f.pids[1]
+        && j.via_connection == "connection-rapid"));
+    assert_eq!(f.count("session_started_facts"), 1);
     drop(leases);
     Arc::try_unwrap(db).ok().unwrap().close();
 }

@@ -126,9 +126,16 @@ impl Active {
         if !audience.addressed_to(&target.session.actor) || !read.current() {
             return Err(Error::forbidden());
         }
+        let appearance = read.owner.session_offers.appearance(origin)?;
         crate::session_lifecycle::activate_observed(&tx, store, origin, &fact)?;
         crate::session_participant_lifecycle::session_joined(
-            &tx, store, origin, &fact, target, audience,
+            &tx,
+            store,
+            origin,
+            &fact,
+            target,
+            audience,
+            (appearance.id(), appearance.joined()),
         )?;
         crate::session_reconnect::connected(&tx, origin.session_id())?;
         if !read.current() || self.revision()? != fact.stream_revision {
@@ -138,6 +145,7 @@ impl Active {
             ));
         }
         tx.commit().map_err(|_| Error::storage())?;
+        appearance.committed();
         self.first_flow
             .set(Box::new(fact.clone()))
             .map_err(|_| Error::storage())?;

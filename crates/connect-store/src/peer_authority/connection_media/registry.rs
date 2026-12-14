@@ -11,11 +11,13 @@ use std::{
 
 mod role;
 pub(super) use role::RoleRoster;
+mod appearance;
+use appearance::Route;
 
 struct Session {
     vacancy: Weak<role::Vacancy>,
     conversation: String,
-    members: HashMap<String, Weak<NativeMediaOrigin>>,
+    members: HashMap<String, Route>,
     generation: Generation,
 }
 impl Session {
@@ -51,7 +53,11 @@ impl Registry {
         let Some(member) = lane.get(sid).and_then(|s| s.members.get(id)) else {
             return Ok(None);
         };
-        member.upgrade().map(Some).ok_or_else(Error::forbidden)
+        member
+            .origin
+            .upgrade()
+            .map(Some)
+            .ok_or_else(Error::forbidden)
     }
 
     pub(super) fn publish(
@@ -82,9 +88,8 @@ impl Registry {
         let session = lane
             .entry(sid.to_owned())
             .or_insert_with(|| Session::new(origin.conversation_id()));
-        session
-            .members
-            .insert(id.to_owned(), Arc::downgrade(origin));
+        let route = session.route(origin);
+        session.members.insert(id.to_owned(), route);
         Ok(())
     }
 
@@ -100,7 +105,7 @@ impl Registry {
         let removed = session
             .members
             .get(name)
-            .is_some_and(|item| item.ptr_eq(&Arc::downgrade(origin)));
+            .is_some_and(|item| item.origin.ptr_eq(&Arc::downgrade(origin)));
         if removed {
             old.invalidate(&std::mem::take(&mut session.generation));
             session.members.remove(name);
@@ -129,8 +134,9 @@ impl Registry {
         // Only a published physical lifetime counts. Dormant but connected
         // ports preserve presence without manufacturing a first-flow fact.
         for entry in session.members.values() {
-            let origin = entry.upgrade().ok_or_else(Error::storage)?;
+            let origin = entry.origin.upgrade().ok_or_else(Error::storage)?;
             if member.is_none_or(|m| m == (origin.participant_id(), origin.membership_epoch()))
+                && (member.is_none() || entry.appearance.joined())
                 && origin.current_session_attachment()?
             {
                 return Ok(true);
@@ -154,7 +160,7 @@ impl Registry {
         let members = session
             .members
             .values()
-            .map(|live| live.upgrade().ok_or_else(Error::forbidden))
+            .map(|live| live.origin.upgrade().ok_or_else(Error::forbidden))
             .collect::<Result<Vec<_>>>()?;
         Ok(Some((members, session.generation.clone())))
     }
