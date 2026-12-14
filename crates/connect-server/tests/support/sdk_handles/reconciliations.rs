@@ -1,4 +1,5 @@
 //! Both owned SDK peers follow future publication through the current journal.
+use super::selection_packets::audio_only;
 use super::selections::{drain, receive, revision, send, stream};
 use super::*;
 use sdk::{Direction, Medium, NativeReconciliationPhase as Phase, StreamSelector};
@@ -29,51 +30,6 @@ async fn observed(
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-}
-async fn audio_only(
-    source: sdk::Stream,
-    target: sdk::Stream,
-    epoch: u16,
-    clock: tokio::time::Instant,
-    directory: &std::path::Path,
-) {
-    let sending = async move {
-        for i in 0..50u16 {
-            let payload = (0..160)
-                .map(|n| if n % 16 < 8 { 0x80 } else { 0 })
-                .collect::<Vec<_>>();
-            source
-                .send_rtp(
-                    sdk::RtpPacket::new(
-                        u32::from(epoch + i),
-                        media::rtp(
-                            0,
-                            epoch + i,
-                            (clock.elapsed().as_micros() * 8 / 1000) as u32,
-                            0x73656101,
-                            false,
-                            &payload,
-                        ),
-                    )
-                    .unwrap(),
-                    options(),
-                )
-                .await
-                .unwrap();
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    };
-    let receiving = async move {
-        let mut bytes = vec![];
-        while bytes.len() < 1600 {
-            if let sdk::MediaPacket::Rtp(packet) = target.receive_packet(options()).await.unwrap() {
-                bytes.extend_from_slice(packet.payload());
-            }
-        }
-        bytes
-    };
-    let (_, bytes) = tokio::join!(sending, receiving);
-    media::decoded_audio(directory, &bytes);
 }
 async fn exercise(recording_failure: bool) {
     exercise_with_journal(recording_failure, false).await;
