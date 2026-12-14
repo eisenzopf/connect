@@ -156,3 +156,73 @@ async fn subscriptions_use_the_moved_peer_epoch_and_connection_generation() {
     assert_eq!(stale.stream_revision(), 6);
     assert_eq!(origin.successor_stream_revision(), Some(6));
 }
+
+#[tokio::test]
+async fn readmission_of_the_same_publisher_cannot_reuse_the_original_selection_ceiling() {
+    use connect_protocol::membership::{MembershipAction, MembershipRequest};
+    let mut s = scene();
+    let draft = Move::accepted(&mut s).await;
+    let _writer = draft.db.clone();
+    let origin = draft.origin.clone();
+    origin
+        .confirm_runtime_successor(draft.commit().await)
+        .unwrap();
+    let signed = request(&s, Command::Subscribe);
+    let store = &s.f.store;
+    let before = || store.membership_snapshot(&s.f.admin, &s.f.cid).unwrap();
+    let subject = || {
+        before()
+            .participants
+            .into_iter()
+            .find(|m| m.participant_id == s.f.pids[1])
+            .unwrap()
+    };
+    let publisher = subject();
+    {
+        let proof = grant(&s, &signed).unwrap().unwrap();
+        let selection = store.prepare_session_control(&proof).unwrap();
+        assert!(selection
+            .audience()
+            .control_memberships()
+            .unwrap()
+            .contains(&(publisher.participant_id.clone(), publisher.membership_epoch)));
+    }
+    for (operation_id, change) in [
+        (
+            "withdraw-before-selection",
+            MembershipAction::Remove {
+                participant_id: publisher.participant_id.clone(),
+                reason: None,
+            },
+        ),
+        (
+            "readmit-before-selection",
+            MembershipAction::Add {
+                identity_id: publisher.identity_id.clone(),
+                kind: publisher.kind.clone(),
+                role: publisher.role.clone(),
+            },
+        ),
+    ] {
+        store
+            .execute_membership(
+                &s.f.admin,
+                MembershipRequest {
+                    operation_id: operation_id.into(),
+                    conversation_id: s.f.cid.clone(),
+                    expected_revision: before().revision,
+                    change,
+                },
+            )
+            .unwrap();
+    }
+    let fresh = subject();
+    assert_eq!(fresh.membership_epoch, publisher.membership_epoch + 1);
+    assert_eq!(fresh.identity_id, publisher.identity_id);
+    assert_eq!(origin.runtime_successor_current(), Some(true));
+    assert!(matches!(grant(&s,&signed),Err(e) if e.code=="forbidden"));
+    // The original receiver still owns its physical connection. An End
+    // addresses its own attachment and cannot reinstate the publisher.
+    let proof = grant(&s, &request(&s, Command::End)).unwrap().unwrap();
+    assert!(store.prepare_session_control(&proof).is_ok());
+}
