@@ -87,6 +87,18 @@ use rows::{
 // result. Fetch only the one value relevant to the current state.
 const OUTCOME: &str = "CASE WHEN finished_at IS NOT NULL THEN (SELECT outcome FROM durable_operation_outcomes x WHERE x.op_k=o.op_k) ELSE committing_at END";
 
+/// A Store adapter that still reserves names in the shared transaction
+/// must not reuse an existing Session offer. Never expose its owner.
+pub fn offer_name_taken_in(c: &Connection, id: &str) -> Result<bool> {
+    check::id(id, "connection_id")?;
+    c.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM durable_operations WHERE command<2 AND connection_id=?1)",
+    )
+    .map_err(storage)?
+    .query_row([id], |row| row.get(0))
+    .map_err(storage)
+}
+
 /// Visit the completed replacement receipts for one authorized Session
 /// in an existing snapshot transaction. Only the operation writer knows
 /// this schema. Stream one result at a time, and refuse overflow instead

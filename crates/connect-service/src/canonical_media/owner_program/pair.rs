@@ -28,9 +28,68 @@ impl Pair {
         let start = &held.started()?.start;
         let root = &held.root;
         let allocation = root.allocated.get().ok_or_else(denied)?;
+        let successor = Successor::Native {
+            physical: allocation.physical.clone(),
+            origin: successor.clone(),
+        };
+        Self::stage_pair(
+            root,
+            attempt,
+            successor,
+            &start.principal,
+            &start.routes,
+            edges,
+            ports,
+            |id| held.owner(id),
+        )
+    }
+    pub(in crate::canonical_media) fn telephone(
+        bound: &owner_telephone::commit::Owners,
+        attempt: &CutAttempt,
+        edges: &[SelectedRtpEdge],
+        ports: &[SelectedRtpPort],
+    ) -> ControlResult<Self> {
+        if ports.len() != 1
+            || edges.len() != 2
+            || ports[0].transport != Transport::Sip
+            || ports[0].connection != bound.root.candidate
+            || edges.iter().any(|edge| {
+                let sip = if edge.source.connection == bound.root.candidate {
+                    &edge.source
+                } else {
+                    &edge.target
+                };
+                sip.connection != bound.root.candidate
+                    || !ports[0].matches(sip.transport, &sip.binding)
+            })
+        {
+            return Err(StreamControlError::Authority);
+        }
+        Self::stage_pair(
+            &bound.root,
+            attempt,
+            Successor::Telephone(Arc::downgrade(&bound.audio.line)),
+            bound.principal(&bound.root.candidate)?,
+            &bound.audio.line.routes,
+            edges,
+            ports,
+            |id| bound.owner(id),
+        )
+    }
+
+    fn stage_pair(
+        root: &owner_move::NativeMove,
+        attempt: &CutAttempt,
+        successor: Successor,
+        principal: &AuthenticatedPrincipal,
+        routes: &Arc<Routes>,
+        edges: &[SelectedRtpEdge],
+        ports: &[SelectedRtpPort],
+        owner_of: impl Fn(&ConnectionId) -> ControlResult<MediaOwner>,
+    ) -> ControlResult<Self> {
+        let denied = || StreamControlError::Authority;
         let view = root.retained.owner_view.get().ok_or_else(denied)?;
-        let expires = start
-            .principal
+        let expires = principal
             .expires_at
             .ok_or_else(denied)?
             .min(root.retained.principal.expires_at.ok_or_else(denied)?);
@@ -41,7 +100,7 @@ impl Pair {
         let target = &root.candidate;
         let remote = ConnectionId::from_string(root.retained.origin.runtime_connection_id());
         for (this, peer, principal, routes) in [
-            (target, &remote, &start.principal, &start.routes),
+            (target, &remote, principal, routes),
             (
                 &remote,
                 target,
@@ -49,8 +108,8 @@ impl Pair {
                 &root.retained.routes,
             ),
         ] {
-            let mut owner = held.owner(this)?;
-            let other = held.owner(peer)?;
+            let mut owner = owner_of(this)?;
+            let other = owner_of(peer)?;
             let incoming: Vec<_> = edges
                 .iter()
                 .filter(|e| &e.target.connection == this && &e.source.connection == peer)
@@ -81,7 +140,6 @@ impl Pair {
                     granted: OnceLock::new(),
                     retained: Arc::downgrade(&root.retained),
                     successor: successor.clone(),
-                    physical: allocation.physical.clone(),
                     expires,
                 });
                 if !epoch.selected() || !epoch.authorized() {

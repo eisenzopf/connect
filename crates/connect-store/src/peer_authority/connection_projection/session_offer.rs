@@ -22,6 +22,20 @@ fn ordinary(intent: &OfferIntent) -> bool {
 }
 
 impl Issuer {
+    pub(in crate::peer_authority) fn session_route(
+        store: &Store,
+        intent: &OfferIntent,
+    ) -> Result<bool> {
+        use connect_protocol::provisioning::EndpointTransport::{Quic, Webtransport};
+        Ok(ordinary(intent)
+            && matches!(intent.endpoint_transport(), Ok(Quic | Webtransport))
+            && store
+                .require_runtime_owner()?
+                .session_writer
+                .get()
+                .is_some())
+    }
+
     pub(in crate::peer_authority) fn capture(
         request: &PeerAuthorityRequest,
         metadata: &CredentialMetadata,

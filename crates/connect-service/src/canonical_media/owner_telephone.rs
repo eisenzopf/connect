@@ -1,13 +1,18 @@
 //! A native pair moving to an installed SIP route. The route account and
 //! public endpoint are resolved by the host, never provided by the caller.
 pub(crate) mod audio;
+pub(in crate::canonical_media) mod commit;
 pub(crate) mod control;
 pub(crate) mod dialog;
 mod invite;
+pub(crate) mod line;
 mod permit;
 pub(crate) mod preparation;
 mod private;
+pub(crate) mod publication;
 mod reservation;
+mod turn;
+pub(crate) use super::owner_turn::Outcome;
 pub(in crate::canonical_media) mod scene;
 use super::owner_move::NativeMove;
 use crate::canonical_runtime::Runtime;
@@ -85,6 +90,14 @@ impl std::fmt::Debug for TelephoneMove {
     }
 }
 impl TelephoneMove {
+    pub(crate) fn retirement_failed(&self) {
+        if let Some(runtime) = self.pair.runtime.upgrade() {
+            runtime
+                .retirement_failed
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+
     pub(crate) fn current(&self) -> Result<Arc<Runtime>> {
         let runtime = self.pair.current()?;
         if !self.membership.current()

@@ -106,6 +106,8 @@ pub mod journal;
 pub mod keys;
 pub mod membership;
 mod operation_source;
+mod successor_publication;
+pub use successor_publication::SuccessorPublication;
 mod offer_dispatch;
 pub use offer_dispatch::{offer_audience_digest, OfferDispatch, OfferPublication};
 mod video_reservation;

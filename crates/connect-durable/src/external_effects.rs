@@ -172,6 +172,13 @@ impl Tx<'_> {
                     ));
             }
         }
+        // A retry of an already committing move is a new physical attempt.
+        // Never carry a previous device key or a previous job's issuance.
+        if operation.offer.is_none() {
+            operation.issuance = self.issue();
+            operation.device_signal =
+                (effect.provider == Provider::DeviceSignal).then_some(EffectKey(key));
+        }
         self.keys.effect = key;
         self.bytes += 48 + effect.provider_ref.map_or(0, str::len);
         Ok(EffectKey(key))

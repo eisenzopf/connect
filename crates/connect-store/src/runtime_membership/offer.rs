@@ -107,6 +107,52 @@ pub(crate) struct NativeMember {
 }
 
 impl Index {
+    /// Determine the exact signed scope without a preparation or a ledger
+    /// read. A history share never expands an offer's original audience.
+    pub(crate) fn signed_offer_scope(
+        &self,
+        actor: &Actor,
+        tenant: &str,
+        intent: &OfferIntent,
+    ) -> Result<(Generation, Vec<crate::AuthorityScope>)> {
+        use crate::{AuthorityMode::Read, AuthorityScope};
+        actor.require("connection.offer")?;
+        self.inspect(&intent.session_id, |session| {
+            if session.tenant != tenant
+                || session.view.session.conversation_id != intent.conversation_id
+                || !session.view.is_open()
+                || !session
+                    .source
+                    .as_deref()
+                    .is_some_and(|id| actor.permits_recipient(id))
+            {
+                return Err(Error::forbidden());
+            }
+            let mut found = false;
+            let mut scopes = vec![
+                AuthorityScope::conversation(&intent.conversation_id, Read)?,
+                AuthorityScope::connection(&intent.connection_id, Read)?,
+            ];
+            for (id, m) in session.original.iter().filter(|(_, member)| member.active) {
+                if !actor.permits_recipient(&m.identity) {
+                    return Err(Error::forbidden());
+                }
+                if m.identity == actor.identity_id {
+                    if found || intent.by_participant.as_deref().is_some_and(|by| by != id) {
+                        return Err(Error::forbidden());
+                    }
+                    found = true;
+                }
+                scopes.push(AuthorityScope::identity(&m.identity, Read)?);
+            }
+            if !found {
+                return Err(Error::forbidden());
+            }
+            Ok((session.generation.clone(), scopes))
+        })?
+        .ok_or_else(Error::forbidden)
+    }
+
     /// Freeze the current, active original recipients for a new public offer.
     /// History lookup above deliberately retains the original, wider set.
     pub(crate) fn prepare_offer(

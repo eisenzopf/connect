@@ -4,9 +4,9 @@ use super::*;
 use connect_durable as durable;
 use std::sync::Arc;
 
+mod end;
 mod lifetime_wake;
 mod role_wake;
-mod end;
 
 fn open(f: &Fixture) -> Arc<durable::Durable> {
     let config = durable::Config {
@@ -33,6 +33,17 @@ async fn issue(
     plan: &crate::PreparedOffer,
     changed: bool,
 ) -> (durable::Accepted, durable::EffectKey) {
+    let done = try_issue(writer, owner, plan, changed).await.unwrap();
+    assert_eq!(done.cost.data_statements(), 3);
+    done.value
+}
+
+pub(super) async fn try_issue(
+    writer: &durable::Durable,
+    owner: durable::PrincipalKey,
+    plan: &crate::PreparedOffer,
+    changed: bool,
+) -> durable::Result<durable::Done<(durable::Accepted, durable::EffectKey)>> {
     let view = plan.view();
     let intent = plan.intent().clone();
     let member = &view.session.actor;
@@ -56,7 +67,7 @@ async fn issue(
         digest[0] ^= 1;
     }
     let address = view.session.conversation_k;
-    let done = writer
+    writer
         .write_retained(move |tx| {
             let request = durable::AcceptIntent {
                 owner,
@@ -81,9 +92,6 @@ async fn issue(
             )
         })
         .await
-        .unwrap();
-    assert_eq!(done.cost.data_statements(), 3);
-    done.value
 }
 
 async fn exercise(changed: bool, activate: bool) {

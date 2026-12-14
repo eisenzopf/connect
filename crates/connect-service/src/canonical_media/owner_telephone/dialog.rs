@@ -165,6 +165,29 @@ impl Dialog {
             .collect())
     }
 
+    pub(super) async fn capture(&self, line: &super::line::Line) -> Result<()> {
+        if !Arc::ptr_eq(&self.context, &line.context) || !line.current() {
+            return Err(Error::forbidden());
+        }
+        self.writer
+            .capture(line)
+            .await
+            .map_err(|_| Error::forbidden())
+    }
+
+    pub(crate) fn establish(&self, line: &Arc<super::line::Line>) -> Result<()> {
+        if !Arc::ptr_eq(&self.context, &line.context) {
+            return Err(Error::forbidden());
+        }
+        let reference = self.reference()?;
+        if reference.kind != "sip.call-id" {
+            return Err(Error::forbidden());
+        }
+        self.writer
+            .establish(line, &reference.value)
+            .map_err(|_| Error::forbidden())
+    }
+
     /// Wait for the adapter's exact cleanup result, not merely absence of
     /// a public route. Cancellation can hide the route before cleanup ends.
     pub(crate) async fn teardown(&self) -> bool {

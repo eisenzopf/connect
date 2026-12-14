@@ -23,6 +23,7 @@ pub(crate) mod connection_projection;
 
 enum PeerAdmissionMode {
     Read,
+    SessionOffer,
     Write,
     NativeOfferActivation,
     NativeOfferPreflightRefusal,
@@ -319,7 +320,7 @@ pub(crate) fn checked(
     c: &Connection,
     req: &PeerAuthorityRequest,
 ) -> Result<(CredentialMetadata, PeerSigningKey, Vec<AuthorityScope>, i64)> {
-    let checked = checked_for_admission(store, c, req, false, None)?;
+    let checked = checked_for_admission(store, c, req, false, None, false)?;
     Ok((
         checked.metadata,
         checked.key,
@@ -343,6 +344,7 @@ fn checked_for_admission(
     req: &PeerAuthorityRequest,
     recover_due: bool,
     replacement: Option<runtime_replacement::Subject<'_>>,
+    session_offer: bool,
 ) -> Result<Checked> {
     let mut membership = None;
     let mut credential_sources = credential_witness::Sources::default();
@@ -523,6 +525,14 @@ fn checked_for_admission(
                     &command.query,
                     store,
                 ))?)
+            }
+            PeerCommand::NativeConnectionOffer(intent) if session_offer =>
+            {
+                let owner = store.require_runtime_owner()?;
+                let (generation, required) =
+                    owner.memberships.signed_offer_scope(&meta.actor, &meta.tenant_id, intent)?;
+                membership = Some(generation);
+                scopes.extend(required);
             }
             PeerCommand::NativeConnectionOffer(intent) => {
                 scopes.push(AuthorityScope::connection(
@@ -929,6 +939,22 @@ impl Store {
         let c = self.connection()?;
         crate::authority_facts::steady(&c, |tx| checked(self, tx, request).map(|_| ()))
     }
+    /// Select the Session grant only at the production signed dispatcher.
+    /// A private preparation or an adapter still using the ledger must retain
+    /// its own independent checks through its original writer.
+    pub fn admit_session_offer_peer(
+        &self,
+        request: &PeerAuthorityRequest,
+        wait: &AuthorityWait,
+    ) -> Result<PeerAuthorityGuard> {
+        if let PeerCommand::NativeConnectionOffer(intent) = &request.command {
+            if connection_projection::Issuer::session_route(self, intent)? {
+                return self.admit_peer_authority_scoped(request, wait, PeerAdmissionMode::SessionOffer);
+            }
+        }
+        self.admit_peer_authority(request, wait)
+    }
+
     pub fn admit_peer_authority(
         &self,
         request: &PeerAuthorityRequest,
@@ -1006,7 +1032,9 @@ impl Store {
                 mut scopes,
                 expires_at,
                 membership,
-            } = checked_for_admission(self, c, request, true, replacement)?;
+            } = checked_for_admission(
+                self, c, request, true, replacement, matches!(mode, PeerAdmissionMode::SessionOffer),
+            )?;
             if replacement_resource {
                 let PeerCommand::NativeConnectionOffer(intent) = &request.command else {
                     return Err(Error::forbidden());
@@ -1040,7 +1068,7 @@ impl Store {
                 scopes = AuthorityScope::merged(&scopes)?;
             }
             match mode {
-                PeerAdmissionMode::Read => {}
+                PeerAdmissionMode::Read | PeerAdmissionMode::SessionOffer => {}
                 PeerAdmissionMode::Write => {
                     scopes = scopes.iter().map(AuthorityScope::write_scope).collect();
                 }
@@ -1181,6 +1209,16 @@ impl Store {
                     ),
                     _ => None,
                 };
+                if let PeerCommand::NativeConnectionOffer(intent) = &request.command {
+                    // Unswitched adapters still own their public preparations.
+                    // Test that namespace once, under the final Connection fence.
+                    if replacement.is_none()
+                        && connection_projection::Issuer::session_route(self, intent)?
+                        && crate::connection_control::ledger_name_taken(tx, &intent.connection_id)?
+                    {
+                        return Err(Error::new("conflict", "Connection name is already reserved"));
+                    }
+                }
                 let native_cid = match &request.command {
                     PeerCommand::NativeConnectionOffer(intent) => Some(&intent.conversation_id),
                     PeerCommand::NativeStream(intent) => Some(&intent.conversation_id),

@@ -3,19 +3,27 @@
 use super::*;
 use rvoip_core::staged_streams::MediaParticipantSource;
 
-struct SourcePreflight {
-    policy: Arc<Policy>,
-    connection: Arc<Connection>,
-    authorized: Arc<AuthorizedEnvelope>,
-    target: Arc<NativeMediaRead>,
-    sources: BTreeMap<ConnectionId, StreamSource>,
+type Activation = rvoip_uctp::v2::auth_dispatch::ResourceActivationAuthority;
+
+struct SourcePreflight<'a> {
+    policy: &'a Arc<Policy>,
+    connection: &'a Arc<Connection>,
+    authorized: &'a AuthorizedEnvelope,
+    resumed: Option<&'a Activation>,
+    target: &'a NativeMediaRead,
+    sources: &'a BTreeMap<ConnectionId, StreamSource>,
     deadline: tokio::time::Instant,
 }
-impl SourcePreflight {
+impl SourcePreflight<'_> {
     fn current(&self) -> ControlResult<()> {
-        if !self
-            .authorized
-            .authority::<StoreInvocationAuthority>()
+        let authority = match self.resumed {
+            Some(activation) if activation.current() => {
+                activation.authority::<StoreInvocationAuthority>()
+            }
+            Some(_) => None,
+            None => self.authorized.authority::<StoreInvocationAuthority>(),
+        };
+        if !authority
             .and_then(|a| a.peer_guard())
             .is_some_and(|p| p.current())
             || !self.target.current()
@@ -134,14 +142,55 @@ impl Policy {
                 Err(error) => return Err(error),
             }
         }
-        let preflight = SourcePreflight {
-            policy: self.clone(),
-            connection,
-            authorized: a,
-            target: Arc::new(target),
-            sources,
-            deadline,
+        self.validate_subscription_sources(
+            core,
+            id,
+            plan,
+            SourcePreflight {
+                policy: self,
+                connection: &connection,
+                authorized: &a,
+                resumed: None,
+                target: &target,
+                sources: &sources,
+                deadline,
+            },
+        )
+    }
+
+    pub(super) fn validate_session_selection(
+        self: &Arc<Self>,
+        core: &rvoip_core::Orchestrator,
+        id: &ConnectionId,
+        invocation: &StreamInvocation,
+    ) -> connect_protocol::Result<()> {
+        let Plan::Subscriptions(plan) = &invocation.plan else {
+            return Err(connect_protocol::Error::forbidden());
         };
+        self.validate_subscription_sources(
+            core,
+            id,
+            plan.selection(),
+            SourcePreflight {
+                policy: self,
+                connection: &invocation.connection,
+                authorized: &invocation.authorized,
+                resumed: invocation.resumed.as_deref(),
+                target: &invocation.target,
+                sources: &invocation.sources,
+                deadline: invocation.deadline,
+            },
+        )
+    }
+
+    fn validate_subscription_sources(
+        &self,
+        core: &rvoip_core::Orchestrator,
+        id: &ConnectionId,
+        plan: &rvoip_core::staged_streams::subscription_plan::MediaSubscriptionPlan,
+        preflight: SourcePreflight<'_>,
+    ) -> connect_protocol::Result<()> {
+        use connect_protocol::Error;
         preflight.current().map_err(|_| Error::forbidden())?;
         let sid = SessionId::from_string(preflight.connection.origin.session_id().to_owned());
         let selected = std::cell::RefCell::new(BTreeSet::new());

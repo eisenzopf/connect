@@ -15,6 +15,12 @@ pub(super) struct Permit {
 
 impl Permit {
     pub(super) fn current(&self) -> Result<Arc<Runtime>> {
+        self.current_at(None)
+    }
+    pub(super) fn current_at(
+        &self,
+        attempt: Option<&connect_session_runtime::CutAttempt>,
+    ) -> Result<Arc<Runtime>> {
         let runtime = self.leg.current()?;
         let pair = &self.leg.pair;
         let id = ConnectionId::new(pair.candidate.as_str()).map_err(|_| Error::forbidden())?;
@@ -22,8 +28,11 @@ impl Permit {
         let issued = owner.read(pair.slot, |s| {
             let Some(candidate) = s.attachment(&id) else { return false };
             let belongs = matches!(&candidate.state, AttachmentState::Candidate(original) if original == &pair.original);
-            matches!(s.phase(&pair.original), Some(MovePhase::Preparing))
-                && belongs
+            let issued = match attempt {
+                None => matches!(s.phase(&pair.original), Some(MovePhase::Preparing)),
+                Some(token)=>s.issued_cut(&pair.original)==Some(token),
+            };
+            issued && belongs
                 && candidate.generation == self.generation
                 && candidate.participant.as_str() == pair.source.origin.participant_id()
         });
@@ -37,6 +46,8 @@ impl Permit {
     pub(crate) async fn invalidated(&self) {
         use super::super::owner_revocation::withdrawn;
         tokio::select! {
+            _ = self.leg.membership.invalidated() => {}
+            _ = self.leg.pair.endpoint.invalidated() => {}
             _ = withdrawn(&self.leg.account.witness) => {}
             _ = withdrawn(&self.leg.pair.controller) => {}
         }

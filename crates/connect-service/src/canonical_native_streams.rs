@@ -2,6 +2,7 @@
 mod subscription_resources;
 pub(crate) mod control;
 pub(crate) mod end;
+mod selection;
 use connect_protocol::{
     native_streams::{Command, Intent},
     Error, Result,
@@ -345,9 +346,14 @@ impl Runtime {
         credential: String,
         tx: tokio::sync::oneshot::Sender<Result<crate::canonical_native::Reply>>,
     ) {
-        if a.envelope().kind()=="connection.end"
-            && proof(&a).is_ok_and(|proof| proof.offer_record().is_some()) {
-            let _=tx.send(self.session_end(a,physical,&credential).await);
+        if proof(&a).is_ok_and(|proof| proof.offer_record().is_some()) {
+            let outcome = match a.envelope().kind() {
+                "connection.end" => self.session_end(a, physical, &credential).await,
+                "stream.subscribe" | "stream.unsubscribe" =>
+                    self.session_selection(a, physical, &credential).await,
+                _ => Err(Error::forbidden()),
+            };
+            let _ = tx.send(outcome);
             return;
         }
         let native = match self.native_adapter(physical.binding.transport()) {

@@ -198,7 +198,7 @@ pub(super) fn admit(
     };
     let proof = match source {
         Some(original) => store.admit_runtime_peer(request, wait, &original)?,
-        None => store.admit_peer_authority(request, wait)?,
+        None => store.admit_session_offer_peer(request, wait)?,
     };
     Ok((proof, None))
 }

@@ -318,6 +318,7 @@ impl Store {
             .ok_or_else(Error::storage)?
             .0
             .clone();
+        self.require_unclaimed_name(&tx, &connection)?;
         tx.execute("INSERT INTO connections(id,session_id,participant_id,membership_epoch,identity_id,tenant_id,endpoint_id,generation,state) VALUES(?1,?2,?3,?4,?5,?6,?7,1,'preparing')",params![connection,origin.request.session_id,binding.participant_id,binding.membership_epoch,identity,tenant,policy.endpoint_id]).map_err(|_|Error::storage())?;
         tx.execute("INSERT INTO sip_consultation_reservations VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",params![connection,origin.record,origin.credential,origin.digest,origin.runtime,primary,policy.endpoint_id,binding.endpoint_revision,binding.device_id,binding.participant_id,binding.membership_epoch,serde_json::to_string(&binding.audience).map_err(|_|Error::storage())?,serde_json::to_string(&policy).map_err(|_|Error::storage())?]).map_err(|_|Error::storage())?;
         tx.commit().map_err(|_| Error::storage())?;

@@ -246,6 +246,9 @@ codes! {
         Unavailable = 7,
         ProviderFailed = 8,
         Timeout = 9,
+        /// Selection failed before any route or adapter effect.
+        SelectionNotFound = 10,
+        SelectionIncompatible = 11,
     }
 }
 

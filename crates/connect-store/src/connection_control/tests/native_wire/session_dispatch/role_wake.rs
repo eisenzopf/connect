@@ -24,7 +24,21 @@ pub(super) async fn activate_signed(
         .record_identity_durable_keys(&identity, principal.tenant().get(), principal.get())
         .unwrap();
     let request = f.native_request_for(idx, 600, &format!("active-{idx}"));
-    let proof = f.admit(&request);
+    let lease = activate_request(f, writer, principal, idx, &request).await;
+    (lease, request)
+}
+
+async fn activate_request(
+    f: &Fixture,
+    writer: &durable::Durable,
+    principal: durable::PrincipalKey,
+    idx: usize,
+    request: &crate::PeerAuthorityRequest,
+) -> crate::SessionOfferLease {
+    let proof = f
+        .store
+        .admit_session_offer_peer(request, &crate::AuthorityWait::new(Duration::from_secs(1)))
+        .unwrap();
     let plan = f.store.plan_session_offer(&f.keys[idx], &proof).unwrap();
     let (handle, key) = issue(writer, principal, &plan, false).await;
     let signal = writer.claim_offer(&handle, key).unwrap();
@@ -43,7 +57,7 @@ pub(super) async fn activate_signed(
         .unwrap()
         .value;
     lease.publish_ready(&result).unwrap();
-    (lease, request)
+    lease
 }
 
 async fn pair(f: &Fixture, writer: &Arc<durable::Durable>) -> [crate::SessionOfferLease; 2] {
@@ -190,3 +204,5 @@ async fn role_projection_requires_the_exact_current_roster_with_the_sql_lane_occ
     drop(next);
     assert!(read(one, epoch).is_err());
 }
+
+mod same_member;

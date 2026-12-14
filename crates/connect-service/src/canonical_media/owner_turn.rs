@@ -21,13 +21,13 @@ use rvoip_core::{
 };
 use std::sync::atomic::Ordering;
 
-pub(super) struct Publication {
+pub(crate) struct Publication {
     pub(super) pair: Pair,
     pub(super) observed: AudioDeviceReplacementOutcome,
     pub(super) handle: AudioDeviceReplacementHandle,
 }
 
-pub(super) enum Outcome {
+pub(crate) enum Outcome {
     Unpublished,
     Uncertain,
     Moved(Box<Publication>),
@@ -172,7 +172,7 @@ impl Prepared {
     }
 }
 
-async fn finish_post(
+pub(super) async fn finish_post(
     runtime: &Arc<crate::canonical_runtime::Runtime>,
     post: ManagedCutPostPublication,
 ) {

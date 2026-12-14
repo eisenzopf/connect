@@ -59,7 +59,12 @@ pub(crate) fn install_session_owner_triggers(connection: &Connection) -> Result<
         "connection_membership",
         "UPDATE OF state, generation, observed_runtime_id",
         "connections",
-        "(OLD.state IN ('ready','active')) != (NEW.state IN ('ready','active')) OR OLD.generation IS NOT NEW.generation OR OLD.observed_runtime_id IS NOT NEW.observed_runtime_id",
+        // A generation or physical binding change already requires a
+        // refresh. Classify states only for a same-binding state change.
+        "OLD.generation IS NOT NEW.generation OR OLD.observed_runtime_id IS NOT NEW.observed_runtime_id
+         OR (OLD.state IS NOT NEW.state AND
+             ((OLD.state IN ('ready','active')) != (NEW.state IN ('ready','active'))
+               OR (OLD.state='held') != (NEW.state='held')))",
         &session,
     );
     trigger(

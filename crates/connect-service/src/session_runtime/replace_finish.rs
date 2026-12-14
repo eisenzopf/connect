@@ -37,7 +37,9 @@ pub(crate) fn failure_code(stored: StoredFailure) -> durable::FailureCode {
 /// close-out only and has none.
 pub(crate) fn stored_failure(code: durable::FailureCode) -> Option<StoredFailure> {
     Some(match code {
-        durable::FailureCode::Interrupted => return None,
+        durable::FailureCode::Interrupted
+        | durable::FailureCode::SelectionNotFound
+        | durable::FailureCode::SelectionIncompatible => return None,
         durable::FailureCode::Expired => StoredFailure::Expired,
         durable::FailureCode::Refused => StoredFailure::Refused,
         durable::FailureCode::Forbidden => StoredFailure::Forbidden,

@@ -2,8 +2,11 @@
 mod activation;
 mod begin;
 mod call;
+mod handoff;
+#[cfg(test)]
+pub(crate) use handoff::Issued;
 mod registration;
-pub(crate) use call::RecordedDial;
+pub(crate) use call::{Call, RecordedCut, RecordedDial};
 mod settlement;
 pub(super) use begin::Request;
 pub(super) use registration::Registration;

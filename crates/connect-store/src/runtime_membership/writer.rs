@@ -101,7 +101,7 @@ impl Index {
         let limits = &index.limits;
         for (id, ticket) in pending {
             let next = if clean {
-                load::one(c, &id, limits)
+                load::one(c, &id, limits, &index.runtime)
             } else {
                 Err(Error::storage())
             };

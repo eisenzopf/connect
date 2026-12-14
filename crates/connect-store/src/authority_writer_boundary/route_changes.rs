@@ -70,13 +70,20 @@ impl State {
                                 slot.pending_changes.session_authority = true;
                             }
                         }
+                        // The membership index also needs legacy connection
+                        // enrollment changes when no handoff is outstanding.
                         if relation.starts_with("owner-")
                             && state
                                 .registry
                                 .upgrade()
                                 .is_some_and(|r| r.session_owners.is_empty())
                         {
-                            return Ok(1);
+                            let enrolled = relation == "owner-session"
+                                && state.slot.lock().is_ok_and(|slot| slot.owner.as_ref()
+                                    .is_some_and(|o| o.memberships.installed()));
+                            if !enrolled {
+                                return Ok(1);
+                            }
                         }
                         let id: String = context.get(1)?;
                         let subject: Option<String> = context.get(2)?;

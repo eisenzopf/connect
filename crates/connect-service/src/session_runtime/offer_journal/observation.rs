@@ -30,6 +30,8 @@ pub(super) fn failure(code: durable::FailureCode) -> &'static str {
         C::Unavailable => "unavailable",
         C::ProviderFailed => "provider-failed",
         C::Timeout => "timeout",
+        C::SelectionNotFound => "not-found",
+        C::SelectionIncompatible => "incompatible-capabilities",
     }
 }
 

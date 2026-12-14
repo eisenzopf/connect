@@ -22,6 +22,7 @@ impl Key {
                 | "session-participant"
                 | "session-audience"
                 | "session-presence"
+                | "owner-session"
                 | "session-view"
         )
         .then_some(&self.id)

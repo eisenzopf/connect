@@ -26,7 +26,13 @@ pub(super) async fn original(
         .unwrap();
     f.store.load_runtime_memberships().unwrap();
     let request = f.native_request_for(1, 600, "delivery");
-    let proof = f.admit(&request);
+    let proof = f
+        .store
+        .admit_session_offer_peer(
+            &request,
+            &crate::AuthorityWait::new(std::time::Duration::from_secs(1)),
+        )
+        .unwrap();
     let plan = f.store.plan_session_offer(&f.keys[1], &proof).unwrap();
     let audience = plan.audience().unwrap();
     assert_eq!(audience.recipients().len(), 4);

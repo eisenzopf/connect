@@ -2,6 +2,7 @@
 //! refreshes run on the owning writer. The hot path holds no SQLite handle.
 mod load;
 mod offer;
+mod selection;
 pub(crate) use offer::{ConnectionScope, NativeMember};
 mod presence;
 mod writer;
@@ -20,6 +21,9 @@ struct Member {
     identity: String,
     epoch: u64,
     active: bool,
+    // One indexed count from the same authoritative Session read. A
+    // Session-only role projection cannot hide an older adapter.
+    enrolled: usize,
     /// An invited or departed member can still recover an owned operation.
     /// Only present Session members can bind a new target.
     present_role: Option<String>,
@@ -77,6 +81,7 @@ struct Installed {
     // A later joined handle cannot raise the original installation bound.
     limits: Limits,
     directory: RwLock<Directory>,
+    runtime: String,
 }
 
 /// A pending ticket ceases to match if a later writer replaces it.
@@ -124,6 +129,28 @@ impl Index {
                     .is_some_and(|id| actor.permits_recipient(id))
                 && present(&pair.source, &actor.identity_id)
                 && present(&pair.retained, &pair.retained_owner)
+        })?
+        .ok_or_else(Error::forbidden)
+    }
+
+    pub(crate) fn installed(&self) -> bool {
+        self.0.get().is_some()
+    }
+
+    pub(crate) fn enrollment(
+        &self,
+        conversation: &str,
+        sid: &str,
+        participant: &str,
+        epoch: u64,
+        count: usize,
+    ) -> Result<Generation> {
+        self.resolve(sid, |session| {
+            session.view.session.conversation_id == conversation
+                && session
+                    .original
+                    .get(participant)
+                    .is_some_and(|m| m.active && m.epoch == epoch && m.enrolled == count)
         })?
         .ok_or_else(Error::forbidden)
     }
@@ -180,7 +207,7 @@ impl Store {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
         if index.0.get().is_none() {
-            let directory = load::all(&tx, self.limits())?;
+            let directory = load::all(&tx, self.limits(), self.runtime_epoch())?;
             if !owner.current() {
                 return Err(Error::forbidden());
             }
@@ -189,6 +216,7 @@ impl Store {
                 .set(Installed {
                     limits: self.limits().clone(),
                     directory: RwLock::new(directory),
+                    runtime: self.runtime_epoch().to_owned(),
                 })
                 .map_err(|_| Error::storage())?;
         }

@@ -68,19 +68,36 @@ struct Direction {
     track: TrackId,
     granted: OnceLock<DirectedEdgeWitness>,
     retained: Weak<Connection>,
-    physical: Weak<crate::canonical_runtime::Physical>,
-    successor: Arc<NativeMediaOrigin>,
+    successor: Successor,
     expires: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Clone)]
+enum Successor {
+    Native {
+        physical: Weak<crate::canonical_runtime::Physical>,
+        origin: Arc<NativeMediaOrigin>,
+    },
+    Telephone(Weak<owner_telephone::line::Line>),
+}
+impl Successor {
+    fn current(&self) -> bool {
+        match self {
+            Self::Native { physical, origin } => {
+                origin.runtime_successor_current() == Some(true)
+                    && physical
+                        .upgrade()
+                        .is_some_and(|p| !p.lifetime.is_cancelled())
+            }
+            Self::Telephone(audio) => audio.upgrade().is_some_and(|a| a.current()),
+        }
+    }
 }
 
 impl Direction {
     fn authorized(&self) -> bool {
         chrono::Utc::now() < self.expires
-            && self.successor.runtime_successor_current() == Some(true)
-            && self
-                .physical
-                .upgrade()
-                .is_some_and(|p| !p.lifetime.is_cancelled())
+            && self.successor.current()
             && self.retained.upgrade().is_some_and(|remote| {
                 !remote.physical_retirement.peer_ended()
                     && remote

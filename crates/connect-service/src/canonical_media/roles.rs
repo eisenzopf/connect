@@ -187,6 +187,12 @@ impl Policy {
         entry: &Connection,
         core: &rvoip_core::Orchestrator,
     ) -> ParticipantResult<bool> {
+        // The Core role alone cannot prove that the Session owner's
+        // attachment generation has observed a new revision and stopped
+        // publishing. Read the signed origin directly on this path.
+        if entry.origin.session_offer_live().is_some() {
+            return Ok(false);
+        }
         let Ok(Some(role)) = self.store.try_native_session_role_hint(&entry.origin) else {
             return Ok(false);
         };

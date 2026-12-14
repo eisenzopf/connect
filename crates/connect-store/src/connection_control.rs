@@ -145,6 +145,30 @@ pub(crate) fn check_profile(
     Ok(())
 }
 
+/// Transitional public namespace shared with unswitched preparations.
+/// The caller holds the exact Connection scope through acceptance.
+pub(crate) fn ledger_name_taken(c: &Connection, id: &str) -> Result<bool> {
+    c.query_row_cached("SELECT EXISTS(SELECT 1 FROM connections WHERE id=?1 UNION ALL SELECT 1 FROM native_replacements WHERE candidate_connection_id=?1)", [id], |row| row.get(0))
+        .map_err(|_| Error::storage())
+}
+
+impl Store {
+    /// A transitional adapter must check this while holding its original
+    /// write transaction. A subscriber or End does not reserve another name.
+    pub(crate) fn require_unclaimed_name(&self, c: &Connection, id: &str) -> Result<()> {
+        if self
+            .runtime_ownership
+            .permit(&self.path)?
+            .is_some_and(|owner| owner.session_writer.get().is_some())
+            && connect_durable::operations::offer_name_taken_in(c, id)
+                .map_err(|_| Error::storage())?
+        {
+            return Err(conflict());
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn apply(
     c: &Connection,
     actor: &Actor,
@@ -154,10 +178,8 @@ pub(crate) fn apply(
     let member = own(c, actor, r)?;
     handoff_preparation::current(c, actor, &r.intent)?;
     private_consultation::current(store, c, &r.intent, Some(&r.endpoint_id))?;
-    let exists: bool = c
-        .query_row_cached("SELECT EXISTS(SELECT 1 FROM connections WHERE id=?1 UNION ALL SELECT 1 FROM native_replacements WHERE candidate_connection_id=?1)", [&r.intent.connection_id],
-            |row| row.get(0))
-        .map_err(|_| Error::storage())?;
+    store.require_unclaimed_name(c, &r.intent.connection_id)?;
+    let exists = ledger_name_taken(c, &r.intent.connection_id)?;
     if exists
         || r.intent
             .expected_revision

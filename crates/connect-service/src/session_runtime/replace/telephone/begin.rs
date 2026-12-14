@@ -35,6 +35,7 @@ pub(super) struct Attempts {
     dial: Option<Begun>,
     confirmed: bool,
     cut: Option<Begun>,
+    cut_confirmed: bool,
     pending: Option<Begun>,
 }
 
@@ -55,6 +56,13 @@ impl Settlement {
         }
     }
 
+    pub(super) fn dial_confirmed(&self) -> bool {
+        self.attempts.confirmed && !self.writing_begin() && self.attempts.cut.is_none()
+    }
+    pub(super) fn issued(&self, attempt: &CutAttempt) -> bool {
+        self.attempts.cut_confirmed
+            && matches!(self.attempts.cut.as_ref(), Some(Begun::Cut{attempt:a,..}) if a==attempt)
+    }
     pub(super) fn writing_begin(&self) -> bool {
         self.attempts.pending.is_some()
     }
@@ -166,7 +174,10 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
                 call.attempts.dial = Some(begun.clone());
                 call.attempts.confirmed = dispatched;
             }
-            Begun::Cut { .. } => call.attempts.cut = Some(begun.clone()),
+            Begun::Cut { .. } => {
+                call.attempts.cut = Some(begun.clone());
+                call.attempts.cut_confirmed = dispatched;
+            }
         }
         let wake = call.wake();
         drop(live);

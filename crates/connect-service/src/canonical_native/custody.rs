@@ -149,7 +149,9 @@ impl Runtime {
                 _=self.stop.cancelled()=>return,
                 _=physical.lifetime.cancelled()=>return,
                 _=wait_for(cancel.map(CancellationToken::cancelled))=>return,
-                _=&mut replaced=>{},
+                // A replacement and a role wake can arrive together. A
+                // selected replacement also needs a fresh role observation.
+                _=&mut replaced=>reconciled=None,
                 // A role-only change withdraws packet permissions while
                 // leaving the physical lifetime publication unchanged.
                 _=wait_for(lifetime)=>reconciled=None,

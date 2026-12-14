@@ -108,37 +108,62 @@ impl Muted {
         // soon as the decoder and output both confirm this preparation.
         let mut silence = tokio::time::interval(Duration::from_millis(20));
         silence.set_missed_tick_behavior(MissedTickBehavior::Skip);
-        loop {
-            let changed = preparation.duplex_changed();
-            tokio::pin!(changed);
-            changed.as_mut().enable();
-            let duplex = preparation.has_duplex_io();
-            if Leg::ready_to_confirm(duplex, confirmed) {
-                permit.current()?;
-                break;
+        {
+            // Keep the original subscriptions while generating muted media.
+            let lost = permit.invalidated();
+            let retired = dialog
+                .context
+                .route_retired(&pair.candidate, self.audio.pending.generation());
+            let deadline = tokio::time::sleep_until(pair.deadline);
+            tokio::pin!(lost, retired, deadline);
+            loop {
+                let changed = preparation.duplex_changed();
+                tokio::pin!(changed);
+                changed.as_mut().enable();
+                let duplex = preparation.has_duplex_io();
+                if Leg::ready_to_confirm(duplex, confirmed) {
+                    break;
+                }
+                tokio::select! { biased;
+                    _=permit.stop.cancelled()=>return Err(Error::forbidden()),
+                    _=pair.cancel.cancelled()=>return Err(Error::forbidden()),
+                    _=cancel.cancelled()=>return Err(Error::forbidden()),
+                    _=&mut deadline=>return Err(Error::forbidden()),
+                    _=&mut lost=>return Err(Error::forbidden()),
+                    _=&mut retired=>return Err(Error::forbidden()),
+                    signal=dialog.signals.recv()=>{
+                        let signal=signal.ok_or_else(Error::forbidden)?;
+                        if signal.connection()!=&pair.candidate{return Err(Error::forbidden());}
+                        let held=self.scene(Phase::Signal(signal.event().clone()));
+                        let observed=signal.into_event().observe_with_held(&held).map_err(|_|Error::forbidden())?;
+                        confirmed=matches!(observed,Observation::Confirmed|Observation::AlreadyConfirmed);
+                    },
+                    _=&mut changed, if !duplex=>{},
+                    _=silence.tick(), if !duplex=>{
+                        let timestamp=(started.elapsed().as_micros()*u128::from(self.observed.clock_rate_hz)/1_000_000) as u32;
+                        match self.controller.try_queue_local_silence(&binding.negotiated.requested.logical_id,
+                            LocalAudioPurpose::EndpointPreparation{operation_id:operation.clone()},timestamp) {
+                            Ok(()) | Err(StreamControlError::Backpressure|StreamControlError::NotReady|StreamControlError::MetadataBusy)=>{},
+                            Err(_)=>return Err(Error::forbidden()),
+                        }
+                    },
+                }
             }
+            // Capture the confirmed dialog before publication. The same
+            // deadline and cancellation subscriptions bound the snapshot.
+            permit.current()?;
             tokio::select! { biased;
                 _=permit.stop.cancelled()=>return Err(Error::forbidden()),
                 _=pair.cancel.cancelled()=>return Err(Error::forbidden()),
                 _=cancel.cancelled()=>return Err(Error::forbidden()),
-                _=tokio::time::sleep_until(pair.deadline)=>return Err(Error::forbidden()),
-                _=permit.invalidated()=>return Err(Error::forbidden()),
-                signal=dialog.signals.recv()=>{
-                    let signal=signal.ok_or_else(Error::forbidden)?;
-                    if signal.connection()!=&pair.candidate{return Err(Error::forbidden());}
-                    let held=self.scene(Phase::Signal(signal.event().clone()));
-                    let observed=signal.into_event().observe_with_held(&held).map_err(|_|Error::forbidden())?;
-                    confirmed=matches!(observed,Observation::Confirmed|Observation::AlreadyConfirmed);
-                },
-                _=&mut changed, if !duplex=>{},
-                _=silence.tick(), if !duplex=>{
-                    let timestamp=(started.elapsed().as_micros()*u128::from(self.observed.clock_rate_hz)/1_000_000) as u32;
-                    match self.controller.try_queue_local_silence(&binding.negotiated.requested.logical_id,
-                        LocalAudioPurpose::EndpointPreparation{operation_id:operation.clone()},timestamp) {
-                        Ok(()) | Err(StreamControlError::Backpressure|StreamControlError::NotReady|StreamControlError::MetadataBusy)=>{},
-                        Err(_)=>return Err(Error::forbidden()),
-                    }
-                },
+                _=&mut deadline=>return Err(Error::forbidden()),
+                _=&mut lost=>return Err(Error::forbidden()),
+                _=&mut retired=>return Err(Error::forbidden()),
+                result=dialog.capture(&self.audio.line)=>result?,
+            }
+            permit.current()?;
+            if !self.audio.line.current() {
+                return Err(Error::forbidden());
             }
         }
         Ok(Ready {

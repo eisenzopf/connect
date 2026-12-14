@@ -48,6 +48,12 @@ async fn end_requires_the_original_active_route_then_replays_only_the_exact_inte
         .unwrap()
         .value;
     let (lease, mut signed) = role_wake::activate_signed(&f, &db, principal, 1).await;
+    let host = db
+        .write(move |tx| tx.provision_principal(principal.tenant(), "host"))
+        .await
+        .unwrap()
+        .value;
+    let (publisher, _) = role_wake::activate_signed(&f, &db, host, 0).await;
     let origin = lease.origin();
     let wire = Intent {
         command: Command::End,
@@ -85,6 +91,31 @@ async fn end_requires_the_original_active_route_then_replays_only_the_exact_inte
     assert!(Arc::ptr_eq(prepared.origin(), origin));
     assert!(stale_revision.check(&f.store, &current).is_err());
     assert!(prepared.expires_at() <= crate::now() + 30);
+    for (source, kinds, code) in [
+        (f.pids[0].as_str(), vec!["audio", "video"], None),
+        (
+            f.pids[0].as_str(),
+            vec!["video"],
+            Some("incompatible-capabilities"),
+        ),
+        ("not-in-this-session", vec!["audio"], Some("not-found")),
+    ] {
+        let mut request = signed.clone();
+        request.command = PeerCommand::NativeStream(Intent {
+            command: Command::Subscribe,
+            payload: serde_json::json!({"subscriptions":[{"from_participant":source}]}),
+            ..wire.clone()
+        });
+        let permission = grant(&f, &request, None).unwrap().unwrap();
+        let plan = f.store.prepare_session_control(&permission).unwrap();
+        let kinds: Vec<_> = kinds.into_iter().map(String::from).collect();
+        let _held = f.store.connection().unwrap();
+        let result = plan.validate_selection_sources(&f.store, &permission, None, &kinds);
+        assert_eq!(result.as_ref().err().map(|e| e.code.as_str()), code);
+        assert!(plan
+            .validate_selection_sources(&f.store, &current, None, &kinds)
+            .is_err());
+    }
     let held = prepared.reserve(&f.store, &current).unwrap();
     assert!(matches!(prepared.reserve(&f.store,&current),Err(e) if e.code=="conflict"));
     drop(held);
@@ -122,6 +153,16 @@ async fn end_requires_the_original_active_route_then_replays_only_the_exact_inte
         request.command = PeerCommand::NativeStream(input.clone());
         let proof = grant(&f, &request, None).unwrap().unwrap();
         let control = f.store.prepare_session_control(&proof).unwrap();
+        {
+            let _occupied = f.store.connection().unwrap();
+            let (receiver, sources) = control.selection_reads(&f.store, &proof, None).unwrap();
+            assert!(receiver.current());
+            assert!(sources
+                .iter()
+                .any(|(s, r)| Arc::ptr_eq(s, publisher.origin()) && r.current()));
+            assert!(control.selection_reads(&f.store, &current, None).is_err());
+            assert!(prepared.selection_reads(&f.store, &current, None).is_err());
+        }
         assert_eq!(control.intent(), &input);
         assert!(control.revision_matches());
         assert!(control.check(&f.store, &current).is_err());
@@ -153,6 +194,12 @@ async fn end_requires_the_original_active_route_then_replays_only_the_exact_inte
         assert!(second
             .check_resumed(&f.store, &resume, &subscription)
             .is_err());
+        assert!(control.selection_reads(&f.store, &resume, None).is_err());
+        let (rx, sources) = control
+            .selection_reads(&f.store, &resume, Some(&subscription))
+            .unwrap();
+        assert!(rx.current() && sources.iter().any(|(origin,read)| Arc::ptr_eq(origin,publisher.origin()) && read.current()));
+        drop((rx, sources));
         assert!(slot.dispatch(&second).is_err());
         assert!(slot.dispatch(&prepared).is_err());
         let mut receipt = connect_protocol::native_streams::SelectionObservation {

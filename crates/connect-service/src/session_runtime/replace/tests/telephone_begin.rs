@@ -277,3 +277,6 @@ async fn loss_of_both_the_unstarted_queue_item_and_its_waiter_cannot_strand_clea
     );
     r.stop.cancel();
 }
+
+#[path = "telephone_handoff.rs"]
+mod handoff;

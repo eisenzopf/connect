@@ -1,6 +1,8 @@
 //! The original local call. Its leases and answer observations belong to
 //! one accepted Session attachment until handoff or confirmed teardown.
+mod cut;
 mod preparation;
+mod worker;
 use super::super::*;
 use super::{Physical, Registration};
 use crate::canonical_media::owner_telephone::{dialog::Dialog, TelephoneMove};
@@ -10,6 +12,7 @@ use connect_media::replace::{
     Lease, LeaseKind,
 };
 use connect_protocol::{Error, Result};
+pub(crate) use cut::RecordedCut;
 use tokio_util::sync::CancellationToken;
 
 /// Constructed only when C4 has consumed the exact positive journal reply.
@@ -268,14 +271,22 @@ impl Drop for Call {
                 }
             }
         }
-        if self.joined
-            || self
-                .destination
-                .pair
-                .prepared
-                .get()
-                .is_some_and(|handle| handle.is_committed())
+        if self.joined {
+            return;
+        }
+        if self
+            .destination
+            .pair
+            .prepared
+            .get()
+            .is_some_and(|handle| handle.is_committed())
         {
+            self.destination.retirement_failed();
+            // A worker lost between physical publication and handoff
+            // cannot certify installation, or leave its terminal ticket parked.
+            self.owner
+                .carriers
+                .telephone_done(&self.stamp, Physical::Uncertain);
             return;
         }
         self.stop.cancel();
