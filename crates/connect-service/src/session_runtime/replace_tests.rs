@@ -193,6 +193,10 @@ fn rig() -> Rig {
 }
 
 fn rig_with(journal: Budget, receipts: Budget) -> Rig {
+    rig_with_retention(journal, receipts, 64)
+}
+
+fn rig_with_retention(journal: Budget, receipts: Budget, limit: usize) -> Rig {
     let sink = Arc::new(Sink::default());
     let media = Arc::new(Media::default());
     let fresh = Arc::new(Fresh(AtomicBool::new(true)));
@@ -205,7 +209,7 @@ fn rig_with(journal: Budget, receipts: Budget) -> Rig {
         tokio::runtime::Handle::current(),
     );
     let stop = CancellationToken::new();
-    let owner = SessionRuntime::start(4, 64, carriers.clone(), stop.clone());
+    let owner = SessionRuntime::start(4, limit, carriers.clone(), stop.clone());
     let replacer = Replacer::new(owner, carriers.clone());
     let key = SessionKey {
         tenant: TenantId::new("tnt").unwrap(),
@@ -406,6 +410,9 @@ mod peer_resources;
 
 #[path = "replace_terminal_tests.rs"]
 mod terminal;
+
+#[path = "replace/tests/retention.rs"]
+mod retention;
 
 #[path = "replace/tests/publication.rs"]
 mod publication;

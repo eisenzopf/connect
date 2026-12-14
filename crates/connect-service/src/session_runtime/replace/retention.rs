@@ -1,0 +1,67 @@
+//! Release private resources on the last of durable settlement and the
+//! old receiver's retirement handoff. No scan or periodic cleanup.
+use super::*;
+
+impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
+    pub(crate) fn source_retirement_started(&self, original: &OriginalId) {
+        self.carriers.release_terminal(original);
+    }
+}
+
+impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
+    pub(super) fn release_terminal(&self, original: &OriginalId) {
+        let (plan, completed, stamp) = {
+            let mut live = self.lock();
+            let Some(entry) = live.get_mut(original) else {
+                return;
+            };
+            if entry.closed || entry.finishing || entry.owed.is_some() {
+                return;
+            }
+            let completed = match entry.finished.as_ref().map(|r| &r.state) {
+                Some(DurableState::Unknown) => return,
+                Some(DurableState::Completed) => true,
+                Some(state) if state.is_final() => false,
+                None if entry.replayed.is_some() || entry.accept_refused.is_some() => false,
+                _ => return,
+            };
+            if completed
+                && entry
+                    .scope
+                    .native
+                    .as_ref()
+                    .is_some_and(|p| !p.retirement_started())
+            {
+                // A draining receiver still needs this exact original.
+                return;
+            }
+            entry.closed = true;
+            entry.media_effects = Vec::new();
+            entry.required = Vec::new();
+            entry.recipients = Vec::new();
+            entry.target = None;
+            entry.route = None;
+            entry.credential = String::new();
+            entry.result_json = Arc::default();
+            let plan = std::mem::take(&mut entry.scope).native;
+            (plan, completed, entry.result_json.clone())
+        };
+        // Never enter Core or the target registry under the original index.
+        if let Some(plan) = plan {
+            if completed {
+                plan.release_preparation();
+            } else {
+                plan.discard();
+            }
+        }
+        self.release_targets(std::iter::once(original.clone()));
+        let limit = self.owner().map_or(1, |o| o.receipt_capacity);
+        let mut live = self.lock();
+        if live
+            .get(original)
+            .is_some_and(|entry| Arc::ptr_eq(&entry.result_json, &stamp))
+        {
+            live.remember(original, limit);
+        }
+    }
+}

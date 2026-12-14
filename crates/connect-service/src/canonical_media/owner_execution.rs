@@ -171,6 +171,11 @@ impl NativeMove {
         if runtime.spawn_native_control(work).is_err() {
             self.retiring.store(false, Ordering::Release);
             runtime.retirement_failed.store(true, Ordering::Release);
+        } else {
+            self.retirement_handed_off.store(true, Ordering::Release);
+            if let Some(replacer) = runtime.replacer.get() {
+                replacer.source_retirement_started(&self.original);
+            }
         }
     }
 }

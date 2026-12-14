@@ -96,6 +96,7 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
                             entry.replayed = Some(existing);
                             entry.settle_accept(None);
                         }
+                        self.release_terminal(original);
                         DurableOutcome::Refused
                     }
                     Ok(Accept::Conflict) => {
@@ -103,6 +104,7 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
                         if let Some(entry) = self.lock().get_mut(original) {
                             entry.settle_accept(Some(ReplaceRefusal::Conflict));
                         }
+                        self.release_terminal(original);
                         DurableOutcome::Refused
                     }
                     Err(DurableError::Refused | DurableError::NotOpen) => {
@@ -110,6 +112,7 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
                         if let Some(entry) = self.lock().get_mut(original) {
                             entry.settle_accept(Some(ReplaceRefusal::Stopped));
                         }
+                        self.release_terminal(original);
                         DurableOutcome::Refused
                     }
                     // The worker retries the same write; waiters stay.

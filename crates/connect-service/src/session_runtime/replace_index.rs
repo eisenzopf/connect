@@ -7,6 +7,9 @@ use crate::session_runtime::replace_submit::Named;
 #[derive(Default)]
 pub(super) struct Index {
     originals: HashMap<OriginalId, Live>,
+    // A weak incarnation avoids removing a newer admission after a
+    // terminal entry was explicitly forgotten and then readmitted.
+    recent: std::collections::VecDeque<(OriginalId, Weak<OnceLock<String>>)>,
     by_record: HashMap<String, OriginalId>,
     by_incumbent: HashMap<ConnectionId, std::collections::HashSet<OriginalId>>,
     by_target: HashMap<(SlotRef, ConnectionId), std::collections::HashSet<OriginalId>>,
@@ -47,7 +50,7 @@ impl Index {
             .flatten()
             .filter_map(|id| {
                 let entry = self.get(id)?;
-                (entry.finished.is_none() && entry.replayed.is_none())
+                (!entry.closed && entry.finished.is_none() && entry.replayed.is_none())
                     .then(|| (id.clone(), entry.slot, entry.participant.clone()))
             })
             .collect()
@@ -102,6 +105,29 @@ impl Index {
             return None;
         }
         Some((original, entry))
+    }
+
+    pub(super) fn remember(&mut self, original: &OriginalId, limit: usize) {
+        let Some(entry) = self.originals.get(original) else {
+            return;
+        };
+        if !entry.closed {
+            return;
+        }
+        self.recent
+            .push_back((original.clone(), Arc::downgrade(&entry.result_json)));
+        while self.recent.len() > limit {
+            let Some((id, stamp)) = self.recent.pop_front() else {
+                break;
+            };
+            if self
+                .originals
+                .get(&id)
+                .is_some_and(|old| old.closed && stamp.ptr_eq(&Arc::downgrade(&old.result_json)))
+            {
+                self.remove(&id);
+            }
+        }
     }
 
     pub(super) fn remove(&mut self, original: &OriginalId) {

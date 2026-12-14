@@ -136,6 +136,9 @@ impl From<RuntimeError> for ProjectError {
 }
 
 pub(crate) struct SessionRuntime {
+    /// The service retains at most this many answered operations, in
+    /// addition to pending originals and unresolved physical obligations.
+    receipt_capacity: usize,
     runtime: Runtime,
     lanes: Lanes,
     clock: tokio::time::Instant,
@@ -207,6 +210,7 @@ impl SessionRuntime {
         let depths = Arc::new(Depths::default());
         let runtime = Runtime::with_model(model, shards, receipt_capacity);
         let this = Arc::new(Self {
+            receipt_capacity: receipt_capacity.max(1),
             deadlines: deadlines::Deadlines::new(runtime.shard_count()),
             runtime,
             lanes: Lanes {

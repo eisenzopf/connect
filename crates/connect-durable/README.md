@@ -18,11 +18,14 @@ checks that.
 
 The [schema notes](../../docs/developer/connect-durable-schema.md)
 distinguish the standalone journal from the shared Store binding. The
-current migration is 6. The service writes a replacement's public address,
+current migration is 7. The service writes a replacement's public address,
 original membership epoch and covered identities in its acceptance INSERT.
 At startup and live finish it appends the client fact through the existing
 Store journal inside the worker transaction (runtime boundary 6).
-The operation outcome owns the result bytes once.
+The operation outcome owns the result bytes once. Completed replacements
+have a partial index on the existing operation rows. The scoped
+`operations::visit_published_replacements_in` reader streams outcomes
+from a single Session inside the original authorized snapshot transaction.
 
 - **No string-to-key map on the write path.** Provisioning writes `tenant_k`
   and `principal_k` (`tx.provision_tenant`, `tx.provision_principal`: one

@@ -11,7 +11,6 @@ use axum::{
 };
 use connect_protocol::{canonical_http::*, Error};
 use connect_service::{StoreCredentialBinding, StoreValidator};
-use rvoip_auth_core::BearerValidator;
 use rvoip_uctp::v2::Envelope;
 
 pub(super) fn router(state: HttpState) -> Router<HttpState> {
@@ -43,26 +42,12 @@ async fn admit(State(state): State<HttpState>, mut request: Request<Body>, next:
         Ok(token) => token,
         Err(error) => return rejection(error),
     };
-    let credential = match StoreValidator::canonical(state.service.store.clone())
-        .validate_credential(&token)
-        .await
-    {
-        Ok(credential) => credential,
+    let binding = match StoreValidator::admit_http(state.service.store.clone(), token).await {
+        Ok(binding) => binding,
         Err(rvoip_auth_core::bearer::BearerAuthError::Unavailable(_)) => {
             return rejection(Error::storage())
         }
         Err(_) => return rejection(Error::unauthorized()),
-    };
-    let store = state.service.store.clone();
-    let binding = match tokio::task::spawn_blocking(move || {
-        StoreCredentialBinding::from_validated(&store, &credential)
-    })
-    .await
-    {
-        Ok(Ok(binding)) => binding,
-        Ok(Err(error)) if error.code == "storage-unavailable" => return rejection(error),
-        Ok(Err(_)) => return rejection(Error::unauthorized()),
-        Err(_) => return rejection(Error::storage()),
     };
     // Bound body collection as well as command execution. Authentication still
     // precedes application parsing and its capacity refusal.

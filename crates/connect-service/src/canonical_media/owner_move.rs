@@ -22,6 +22,7 @@ use tokio_util::sync::CancellationToken;
 pub(crate) struct NativeMove {
     pub(super) runtime: Weak<Runtime>,
     pub(super) retiring: AtomicBool,
+    pub(super) retirement_handed_off: AtomicBool,
     pub(super) watch: super::owner_revocation::Watch,
     pub(crate) source: Arc<Connection>,
     pub(crate) retained: Arc<Connection>,
@@ -127,6 +128,7 @@ impl NativeMove {
         let plan = Arc::new(Self {
             runtime: Arc::downgrade(runtime),
             retiring: AtomicBool::new(false),
+            retirement_handed_off: AtomicBool::new(false),
             watch: Default::default(),
             source,
             retained,
@@ -218,11 +220,21 @@ impl NativeMove {
         Ok(runtime)
     }
 
-    pub(crate) fn discard(&self) {
-        self.cancel.cancel();
+    pub(crate) fn retirement_started(&self) -> bool {
+        self.retirement_handed_off
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub(crate) fn release_preparation(&self) {
+        self.watch.finish();
         if let Some(audio) = self.audio.get() {
             audio.forget(self.original.as_str());
         }
+    }
+
+    pub(crate) fn discard(&self) {
+        self.cancel.cancel();
+        self.release_preparation();
         if let Some(handle) = self.prepared.get() {
             handle.cancel();
         }

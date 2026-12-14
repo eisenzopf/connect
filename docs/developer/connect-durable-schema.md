@@ -1,6 +1,6 @@
 # connect-durable v3 design and current storage layout
 
-The v3 writer uses a separate migration ledger inside the shared file. This checkout records durable migration 6 and Store schema 147. The file-format numbers are independent of the v3 startup configuration. Local component tests cover the binding described here. Gate 6 carrier capacity and independent acceptance remain open.
+The v3 writer uses a separate migration ledger inside the shared file. This checkout records durable migration 7 and Store schema 147. The file-format numbers are independent of the v3 startup configuration. Local component tests cover the binding described here. Gate 6 carrier capacity and independent acceptance remain open.
 
 See the [session runtime design](connect-session-runtime-proposal.md), [boundary exceptions](runtime-boundary-exceptions.md) and [recovery procedure](crash-recovery.md).
 
@@ -32,6 +32,7 @@ Schema 1 is correct but not designed for carrier write rates.
 
 - The first durable writer binds the private installation ID and ID secret to the database with a SHA-256 fingerprint. File-mode backup and restore preserve the protected `.durable-installation` file alongside the database. A missing or mismatched secret, absent migration history, incompatible v2 outbox, or missing retained period table stops recovery.
 - Durable schema 5 lacks the original membership epoch. [Installation integrity tests](../../crates/connect-durable/tests/installation_integrity.rs) require backup and startup to refuse such files containing replacements before migration. A current file with an unscoped open replacement cannot be closed using today's membership. Its operation remains open and its journal is unchanged. A v5 installation without replacements can apply migration 6.
+- [Migration 7](../../crates/connect-durable/migrations/007_published_replacements.sql) builds a partial index on the existing operation rows for completed replacements with a Session ID. It orders each journal conversation key and Session by expected revision. Migration from 6 preserves original subjects and results.
 - Ephemeral mode leases the Store’s memory database to one writer at a time. Bootstrap and serving use the same activation keys. A new activation uses fresh keys. No durable sidecar, WAL or checkpoint worker is created in that mode.
 - During the transition, Store supplies `conversations.conversation_k` when a Session opens. Store schema 147 declares this integer primary key with `AUTOINCREMENT` to prevent reuse after a deletion. The public conversation ID stays unique. The durable writer’s own dense sequences follow the block and counter rules below.
 
@@ -126,19 +127,27 @@ The four-statement `connection.replace` fixture in [durable budgets](../../crate
 
 The [service binding tests](../../crates/connect-service/src/session_runtime/durable_binding_tests.rs) measure SQLite trace callbacks including Store trigger programs. The Mac Studio component run used metered test builds. BEGIN and COMMIT add two control statements per isolated transaction. Grouped jobs share a transaction and retain their own savepoints.
 
-| Tested step | Issued data statements | Traced data statements | VM steps |
-| --- | ---: | ---: | ---: |
-| Finish without a result or entries | 1 | 1 | 152 |
-| Finish without a result, one Store entry | 2 | 5 | 709 |
-| Finish with a result, one confirmed attempt and two Store entries | 4 | 10 | 1,338 |
+| Tested step | Issued data statements | Traced data statements | Migration 6 VM steps | Migration 7 VM steps |
+| --- | ---: | ---: | ---: | ---: |
+| Finish without a result or entries | 1 | 1 | 152 | 162 |
+| Finish without a result, one Store entry | 2 | 5 | 709 | 719 |
+| Finish with a result, one confirmed attempt and two Store entries | 4 | 10 | 1,338 | 1,355 |
 
 A fresh accept uses one INSERT including all original scope columns. The first external attempt adds a Committing update and an effect INSERT before dispatch. The last row above counts only the finish transaction. The six additional traces come from the three Store trigger programs on each inserted journal row. These component counts exclude media, network and concurrency measurements.
 
-The [large-result test](../../crates/connect-service/src/session_runtime/durable_journal_payload_tests.rs) compares backups taken before and after one 60 KiB result and a full batch of 128 notifications. All deliveries go to the same owner, the only authorized recipient. The snapshot grew by 8,040,448 bytes when each delivery stored its own result copy. With one result and compact references it grew by 163,840 bytes. The test checks all public events, the stored result and its replay after restore, revocation and narrower recipient grants. A malformed last notification rolls back the entire batch. The measurement is a file-size comparison on this fixture.
+The [large-result test](../../crates/connect-service/src/session_runtime/durable_journal_payload_tests.rs) compares backups taken before and after one 60 KiB result and a full batch of 128 notifications. All deliveries go to the same owner, the only authorized recipient. The snapshot grew by 8,040,448 bytes when each delivery stored its own result copy. With one result and compact references it grew by 163,840 bytes under both migrations 6 and 7. The test checks all public events, the stored result and its replay after restore, revocation and narrower recipient grants. A malformed last notification rolls back the entire batch. The measurement is a file-size comparison on this fixture.
 
-The [restart batch test](../../crates/connect-service/src/session_runtime/replace_recovery_batch_tests.rs) interrupts 129 operations for one principal in one conversation. Recovery issues two scans, 129 conditional updates, two principal reads, two conversation reads and two ordered journal inserts. SQLite reports 524 data traces including 387 Store trigger programs, plus BEGIN and COMMIT. The test fails the second journal batch after insertion, checks that all 129 operations remain pending and no entries are visible, then checks exactly 129 ordered entries after retry and a second recovery pass.
+The [restart batch test](../../crates/connect-service/src/session_runtime/replace_recovery_batch_tests.rs) interrupts 129 operations for one principal in one conversation. Recovery issues two scans, 129 conditional updates, two principal reads, two conversation reads and two ordered journal inserts. SQLite reports 524 data traces including 387 Store trigger programs, plus BEGIN and COMMIT. Migration 7 used 78,031 VM steps, up from 76,741 on migration 6. The test fails the second journal batch after insertion, checks that all 129 operations remain pending and no entries are visible, then checks exactly 129 ordered entries after retry and a second recovery pass.
 
 The [WAL retention test](../../crates/connect-durable/tests/wal_retention.rs) commits a 1 MiB event and then a small event after a successful backfill. With a ten-commit checkpoint interval, the previously observed 1,231,912-byte allocation fell to 655,360 bytes on reset. Both runs reduced the active log from 299 to three frames. The test reads the first body and both sequence numbers after reopening. The sustained-write check in [worker rules](../../crates/connect-durable/tests/rules.rs) measures allocation before taking the frame sample and rejects SQLite’s busy sentinel as a measurement.
+
+### Recovering public replacement observations
+
+The [snapshot projection](../../crates/connect-store/src/events/publications.rs) applies each committed replacement before freezing the first page. A live owner supplies the observed target and revision from memory. Until the finish commits, a pending observation makes a new snapshot temporarily unavailable. The conversation snapshot still uses the existing scoped reader for other command families. Page continuations recheck current visibility.
+
+After Session release or restart, the authorized snapshot uses the typed operation visitor in the same transaction. It reads one outcome at a time in publication order. Each receipt must match its original conversation, Session, actor epoch, retained peer and signed activation boundary. A recovered target is retired. Its receipt grants no media access. The service does not schedule purges of durable operations. Any future purge must preserve an operation while its public topology is still required.
+
+The [index fixture](../../crates/connect-durable/tests/published.rs) measured 13 additional packed 4,096-byte pages (53,248 bytes) for 1,024 successful scoped receipts with 36-byte Session IDs. The index seek reported zero full-scan steps and zero sorts. A separate five-record fixture pruned three batches in 12 data and six control traces, 758 VM steps. The 64-row unscoped [purge budget](../../crates/connect-durable/tests/budgets.rs) retained eight data statements and four control statements, with 4,303 VM steps on migration 7 and 4,171 on migration 6. These synthetic measurements do not establish carrier throughput.
 
 ## Capacity kind
 

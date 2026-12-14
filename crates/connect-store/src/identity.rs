@@ -127,6 +127,22 @@ pub struct IssuedCredential {
     pub id: String,
     pub token: String,
 }
+fn bearer_digest(token: &str) -> Result<String> {
+    if token.len() != 64 {
+        return Err(Error::unauthorized());
+    }
+    Ok(verifier(token))
+}
+
+fn credential_id(c: &rusqlite::Connection, digest: &str) -> Result<String> {
+    c.prepare_cached("SELECT id FROM credentials WHERE verifier=?1")
+        .map_err(|_| Error::storage())?
+        .query_row([digest], |row| row.get(0))
+        .optional()
+        .map_err(|_| Error::storage())?
+        .ok_or_else(Error::unauthorized)
+}
+
 impl Store {
     pub fn create_identity(&self, alias: &str) -> Result<Identity> {
         let connection = self.connection_for_local_mutation()?;
@@ -221,21 +237,22 @@ impl Store {
         Ok(credential)
     }
 
-    pub fn authenticate(&self, token: &str) -> Result<Actor> {
-        if token.len() != 64 {
-            return Err(Error::unauthorized());
-        }
-        let id: Option<String> = self
-            .connection()?
-            .query_row(
-                "SELECT id FROM credentials WHERE verifier=?1",
-                [verifier(token)],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|_| Error::storage())?;
-        self.revalidate(&id.ok_or_else(Error::unauthorized)?)
+    /// Resolve verifier, current actor, key ownership, delegation and issuance
+    /// from the same authorization snapshot. No credential material is retained.
+    pub fn authenticate_metadata(&self, token: &str) -> Result<crate::CredentialMetadata> {
+        let digest = bearer_digest(token)?;
+        let connection = self.connection()?;
+        crate::authority_facts::steady(&connection, |tx| {
+            crate::peer_credentials::credential_metadata(tx, &credential_id(tx, &digest)?)
+        })
     }
+
+    pub fn authenticate(&self, token: &str) -> Result<Actor> {
+        let digest = bearer_digest(token)?;
+        let connection = self.connection()?;
+        actor_from_connection(&connection, &credential_id(&connection, &digest)?)
+    }
+
     /// Inspect an existing installation credential without migrations, cleanup,
     /// journaling or artifact mutations. Intended for protected local installers;
     /// runtime operations must still revalidate inside their admission transaction.

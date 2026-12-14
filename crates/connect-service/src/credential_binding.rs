@@ -104,7 +104,16 @@ impl StoreCredentialBinding {
         principal: &AuthenticatedPrincipal,
     ) -> Result<String> {
         let meta = store.credential_metadata(&self.credential_id)?;
-        if self.actor.credential_id != meta.actor.credential_id
+        self.check_http_metadata(&meta, principal)
+    }
+
+    pub(crate) fn check_http_metadata(
+        &self,
+        meta: &CredentialMetadata,
+        principal: &AuthenticatedPrincipal,
+    ) -> Result<String> {
+        if self.credential_id != meta.actor.credential_id
+            || self.actor.credential_id != meta.actor.credential_id
             || self.actor.identity_id != meta.actor.identity_id
             || self.issued_at != meta.issued_at
             || self.tenant_id != meta.tenant_id
@@ -113,8 +122,8 @@ impl StoreCredentialBinding {
         {
             return Err(Error::forbidden());
         }
-        Self::check_principal(&meta, principal)?;
-        Ok(meta.actor.credential_id)
+        Self::check_principal(meta, principal)?;
+        Ok(meta.actor.credential_id.clone())
     }
 
     /// Metadata must be borrowed from the current peer guard. The canonical
