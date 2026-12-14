@@ -11,18 +11,18 @@ pub(super) enum Audio {
     Held,
 }
 
-struct Tone {
+pub(super) struct Tone {
     io: NativeDatagrams,
     handle: u16,
     next: u32,
-    period: usize,
+    pub(super) period: usize,
 }
 
 #[derive(Debug, Default)]
-struct Counts {
-    sent: usize,
-    audible: usize,
-    matched: usize,
+pub(super) struct Counts {
+    pub(super) sent: usize,
+    pub(super) audible: usize,
+    pub(super) matched: usize,
 }
 
 impl Tone {
@@ -54,7 +54,12 @@ impl Tone {
         self.next += 1;
     }
 
-    async fn measure(&mut self, other_period: usize, start: Instant, end: Instant) -> Counts {
+    pub(super) async fn measure(
+        &mut self,
+        other_period: usize,
+        start: Instant,
+        end: Instant,
+    ) -> Counts {
         let mut counts = Counts::default();
         let mut tick = tokio::time::interval(Duration::from_millis(20));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -100,8 +105,8 @@ fn matches_tone(pcmu: &[u8], period: usize) -> bool {
 }
 
 pub(super) struct Probes {
-    host: Tone,
-    guest: Tone,
+    pub(super) host: Tone,
+    pub(super) guest: Tone,
 }
 
 impl Probes {
@@ -195,7 +200,3 @@ async fn quality_sample(room: &mut Room, interval_ms: u64, end: Instant) {
         previous = Some((frame, now));
     }
 }
-
-#[cfg(feature = "test-support")]
-#[path = "session_muted_ingress.rs"]
-mod muted_ingress;

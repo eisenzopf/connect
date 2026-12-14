@@ -54,6 +54,9 @@ fn quality_scope(cid: &str, operation: &str) -> CommandScope {
 
 #[path = "behaviour/session_control_probes.rs"]
 mod probes;
+#[cfg(feature = "test-support")]
+#[path = "behaviour/session_muted_ingress.rs"]
+mod muted_ingress;
 #[path = "behaviour/session_catalog.rs"]
 mod catalog;
 use probes::{Audio, Probes};
