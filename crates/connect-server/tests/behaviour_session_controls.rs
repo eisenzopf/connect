@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 //! Signed, public control receipts must agree with the running adapter.
 //! The test cannot see Store rows, fault seams or internal projection state.
 #![allow(dead_code)]
