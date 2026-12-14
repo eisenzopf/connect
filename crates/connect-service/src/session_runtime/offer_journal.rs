@@ -6,6 +6,9 @@ use connect_durable as durable;
 use connect_store::RuntimeJournalEntry;
 use std::sync::Arc;
 mod finish;
+mod pending;
+mod signed;
+pub(crate) use pending::Pending;
 #[cfg(test)]
 mod tests;
 
@@ -18,20 +21,21 @@ pub(crate) enum Reservation {
 
 #[derive(Clone)]
 pub(crate) struct Open {
+    writer: std::sync::Weak<durable::Durable>,
     handle: Arc<durable::Accepted>,
     identity: String,
 }
 
 #[derive(Clone)]
 pub(crate) struct Admission {
-    pub owner: durable::PrincipalKey,
-    pub identity: String,
-    pub operation: String,
-    pub digest: [u8; 32],
-    pub source: durable::OperationSource,
-    pub subjects: Vec<String>,
-    pub conversation: i64,
-    pub until: i64,
+    owner: durable::PrincipalKey,
+    identity: String,
+    operation: String,
+    digest: [u8; 32],
+    source: durable::OperationSource,
+    subjects: Vec<String>,
+    conversation: i64,
+    until: i64,
 }
 
 pub(super) fn source(
@@ -96,6 +100,11 @@ pub(super) fn terminal(
     owner: &str,
 ) -> durable::Result<RuntimeJournalEntry> {
     let (scope, authority) = source(record)?;
+    if authority.initiator_identity != owner {
+        return Err(durable::Error::Invalid(
+            "offer owner differs from accepted issuer",
+        ));
+    }
     let (state, code) = match record.status()? {
         durable::Status::Unknown => ("unknown", None),
         durable::Status::Interrupted => ("failed", Some("interrupted")),
@@ -139,9 +148,9 @@ pub(super) fn audience_digest(request: &[u8; 32], subjects: &[String]) -> [u8; 3
 }
 
 impl Admission {
-    pub(crate) async fn reserve(
+    async fn reserve(
         self,
-        writer: &durable::Durable,
+        writer: &Arc<durable::Durable>,
         journal: Arc<dyn JournalWriter>,
     ) -> durable::Result<durable::Done<Reservation>> {
         let names = &self.subjects;
@@ -159,6 +168,7 @@ impl Admission {
         let digest = audience_digest(&self.digest, names);
         let reserve = 1 + names.len() as u16;
         let ids = writer.ids().clone();
+        let issuing_writer = Arc::downgrade(writer);
         let mut guard = journal.unit(0).map_err(|_| durable::Error::Storage)?;
         let result = writer
             .write(move |tx| {
@@ -166,6 +176,9 @@ impl Admission {
                     .source
                     .offer()
                     .ok_or(durable::Error::Invalid("missing offer authority"))?;
+                if self.until <= chrono::Utc::now().timestamp_millis() {
+                    return Err(durable::Error::Forbidden("expired before offer acceptance"));
+                }
                 let answer = tx.accept_with_source(
                     durable::AcceptIntent {
                         owner: self.owner,
@@ -209,6 +222,7 @@ impl Admission {
                 }
                 let reservation = match answer {
                     durable::Accept::New(handle) => Reservation::New(Open {
+                        writer: issuing_writer,
                         handle: Arc::new(handle),
                         identity: self.identity,
                     }),

@@ -639,15 +639,16 @@ impl Runtime {
             ));
         }
         *stage = "profile";
-        let projection = self
+        let prepared = self
             .media
             .store
-            .project_connection_with_peer(credential, proof(&a)?)?;
+            .project_offer_with_peer(credential, proof(&a)?)?;
+        let projection = prepared.view();
         if projection.endpoint_transport != endpoint_transport {
             return Err(Error::forbidden());
         }
         let base = base_profile()?;
-        if crate::canonical_media::offer_plan(&projection, &base, a.principal()).is_err() {
+        if crate::canonical_media::offer_plan(projection, &base, a.principal()).is_err() {
             return self
                 .refuse_native_offer(
                     a,
@@ -711,7 +712,9 @@ impl Runtime {
         custody.retirement = Some(entry.physical_retirement.clone());
         entry.physical_retirement.bind(&physical.lifetime);
         *stage = "session-offer";
-        custody.transport = transport::Transport::start(self, &entry, lease, &physical, deadline)?;
+        custody.transport = transport::Transport::start(
+            self, &entry, lease, &prepared, &physical, deadline,
+        )?;
         let sid = SessionId::from_string(entry.origin.session_id().to_owned());
         let id = ConnectionId::from_string(entry.origin.runtime_connection_id().to_owned());
         let owner = entry
