@@ -2,6 +2,8 @@
 pub(crate) mod control;
 pub(crate) mod end;
 mod selection;
+#[cfg(feature = "test-support")]
+pub(crate) mod selection_probe;
 mod catalog;
 mod subscription_resources;
 mod update;
