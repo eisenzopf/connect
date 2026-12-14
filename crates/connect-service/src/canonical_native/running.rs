@@ -1,0 +1,276 @@
+//! One tracked ordinary offer from a scoped acceptance through physical
+//! retirement. Only the worker holds dispatch and terminal publication rights.
+use super::*;
+use crate::session_runtime::{
+    durable_sink::{DurableKeys, OperationKey},
+    offer_journal::{Admission, Observation, Open, Registered, Reservation},
+};
+use connect_durable as durable;
+use connect_session_runtime::connection::OfferOutcome;
+use connect_store::{PeerAuthorityGuard, PeerOperationClaim, PreparedOffer, SessionOfferLease};
+use std::sync::atomic::{AtomicBool, Ordering};
+use tokio_util::sync::CancellationToken;
+
+pub(super) enum Start {
+    Replay(Reply),
+    New(Arc<Running>),
+}
+
+pub(crate) struct Running {
+    pub(super) lease: SessionOfferLease,
+    pub(super) admission: Admission,
+    open: Open,
+    registered: Registered,
+    key: OperationKey,
+    stop: CancellationToken,
+    done: AtomicBool,
+}
+
+fn rejected(error: durable::Error) -> Error {
+    match error {
+        durable::Error::Conflict(_) => Error::new("conflict", "Original offer conflicts"),
+        durable::Error::Busy => Error::new("authority-busy", "Offer writer is busy"),
+        durable::Error::Forbidden(_) => Error::forbidden(),
+        _ => Error::storage(),
+    }
+}
+
+fn query(operation: &str) -> PeerOperationClaim {
+    PeerOperationClaim {
+        action: connect_protocol::transitions::OperationAction::Get {
+            operation_id: operation.into(),
+        },
+        conversation_id: None,
+        session_id: None,
+        connection_id: None,
+    }
+}
+
+fn response(
+    key: &OperationKey,
+    id: String,
+    row: durable::OperationRecord,
+) -> Result<OperationRecord> {
+    Observation::stored(key, id, row)?.respond(&query(&key.operation))
+}
+
+fn key(prepared: &PreparedOffer) -> Result<OperationKey> {
+    let (tenant, principal) = prepared.keys().ok_or_else(Error::forbidden)?;
+    Ok(OperationKey {
+        owner: prepared.view().session.actor.identity_id.clone(),
+        tenant: prepared.session_tenant()?.to_owned(),
+        operation: prepared.intent().operation_id.clone(),
+        keys: DurableKeys { tenant, principal },
+    })
+}
+
+impl Running {
+    pub(super) async fn start(
+        runtime: &Runtime,
+        proof: &PeerAuthorityGuard,
+        prepared: &PreparedOffer,
+        stop: CancellationToken,
+    ) -> Result<Start> {
+        let store = &runtime.media.store;
+        let replacer = runtime.replacer.get().ok_or_else(Error::forbidden)?;
+        let key = key(prepared)?;
+        let until = proof.expires_at().min(chrono::Utc::now().timestamp() + 30);
+        let admission = Admission::from_signed(prepared, until)?;
+        if stop.is_cancelled() {
+            return Err(Error::forbidden());
+        }
+        prepared.check_session_admission(store, proof)?;
+        let mut receipt = admission
+            .clone()
+            .acceptance(&runtime.durable, store.clone());
+        let open = match receipt.wait().await.map_err(rejected)?.value {
+            Reservation::Replay(row) => {
+                // accept_with_source matched the original command, signed
+                // digest, issuer, audience and membership. Never dispatch.
+                prepared.check_session_admission(store, proof)?;
+                let id = runtime.durable.ids().encode(row.op);
+                let record = if let Some(live) = replacer.offers().observe(&key)? {
+                    if live.scope.record != id
+                        || live.scope.accepted_revision != row.accepted_revision
+                    {
+                        return Err(Error::forbidden());
+                    }
+                    live.respond(&query(&key.operation))?
+                } else {
+                    response(&key, id, row)?
+                };
+                return Ok(Start::Replay(Reply {
+                    record,
+                    answered: false,
+                }));
+            }
+            Reservation::New(open) => open,
+        };
+        let registered = match replacer.offers().register(key.clone(), &open, stop.clone()) {
+            Ok(registered) => registered,
+            Err(error) => {
+                open.settle(store.clone(), OfferOutcome::Refused)?
+                    .wait()
+                    .await
+                    .map_err(rejected)?;
+                return Err(error);
+            }
+        };
+        let begin = async {
+            prepared.check_session_admission(store, proof)?;
+            let mut pending = open.begin();
+            pending.wait().await.map_err(rejected)?;
+            let (handle, signal) = open.begun()?;
+            let dispatch = runtime
+                .durable
+                .claim_offer(handle, signal)
+                .map_err(rejected)?;
+            store.session_offer_lease(prepared, proof, dispatch)
+        }
+        .await;
+        let lease = match begin {
+            Ok(lease) => lease,
+            Err(error) => {
+                let outcome = if stop.is_cancelled() {
+                    OfferOutcome::Cancelled
+                } else {
+                    OfferOutcome::Refused
+                };
+                let done = open
+                    .settle(store.clone(), outcome)?
+                    .wait()
+                    .await
+                    .map_err(rejected)?;
+                registered.publish(done.value)?;
+                return Err(error);
+            }
+        };
+        Ok(Start::New(Arc::new(Self {
+            lease,
+            admission,
+            open,
+            registered,
+            key,
+            stop,
+            done: AtomicBool::new(false),
+        })))
+    }
+
+    pub(crate) fn replay(
+        &self,
+        store: &connect_store::Store,
+        credential: &str,
+        proof: &PeerAuthorityGuard,
+    ) -> Result<OperationRecord> {
+        self.lease.check_replay(store, credential, proof)?;
+        if self.stop.is_cancelled() || self.done.load(Ordering::Acquire) {
+            return Err(Error::forbidden());
+        }
+        let record = self.registered.status(&query(&self.key.operation))?;
+        if record.record_id != self.lease.origin().offer_record_id()
+            || record.cancel_requested
+            || record.state != OperationState::Preparing
+        {
+            return Err(Error::forbidden());
+        }
+        self.lease.check_replay(store, credential, proof)?;
+        Ok(record)
+    }
+
+    pub(super) fn committing(&self) -> Result<()> {
+        if !self.lease.current() {
+            return Err(Error::forbidden());
+        }
+        self.registered.committing()
+    }
+
+    pub(super) async fn ready(
+        &self,
+        runtime: &Runtime,
+        evidence: &Ready,
+    ) -> Result<OperationRecord> {
+        if !self.lease.current() {
+            return Err(Error::forbidden());
+        }
+        let mut pending = self.open.ready(
+            runtime.media.store.clone(),
+            &evidence.expected,
+            &evidence.bindings,
+        )?;
+        let done = pending.wait().await.map_err(rejected)?;
+        self.done.store(true, Ordering::Release);
+        self.lease.publish_ready(&done.value)?;
+        let record = response(
+            &self.key,
+            self.lease.origin().offer_record_id().to_owned(),
+            done.value.clone(),
+        )?;
+        self.registered.publish(done.value)?;
+        Ok(record)
+    }
+
+    /// Called only after positive evidence that this exact engine route
+    /// has ended. A failed or cancelled negotiation must not stay open.
+    pub(super) async fn released(&self, runtime: &Runtime) -> Result<()> {
+        self.lease.retire();
+        if self.done.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let outcome = if self.stop.is_cancelled() {
+            OfferOutcome::Cancelled
+        } else if chrono::Utc::now().timestamp() >= self.lease.expires_at() {
+            OfferOutcome::Expired
+        } else {
+            OfferOutcome::Failed
+        };
+        let mut receipt = self.open.settle(runtime.media.store.clone(), outcome)?;
+        let result = receipt.wait().await.map_err(rejected)?;
+        self.done.store(true, Ordering::Release);
+        self.registered.publish(result.value)
+    }
+}
+
+impl Running {
+    pub(super) async fn closed_replay(
+        runtime: &Runtime,
+        a: &AuthorizedEnvelope,
+        physical: &Physical,
+        credential: &str,
+    ) -> Result<Reply> {
+        let authority = a
+            .authority::<StoreInvocationAuthority>()
+            .ok_or_else(Error::forbidden)?;
+        physical.validate(a, authority)?;
+        let grant = proof(a)?;
+        let store = &runtime.media.store;
+        let prepared = store.plan_session_offer(credential, grant)?;
+        let transport = crate::canonical_runtime::endpoint_transport(physical.binding.transport())?;
+        if prepared.view().endpoint_transport != transport {
+            return Err(Error::forbidden());
+        }
+        let key = key(&prepared)?;
+        let admission = Admission::from_signed(&prepared, grant.expires_at())?;
+        let owner = durable::PrincipalKey::new(
+            durable::TenantKey::new(key.keys.tenant),
+            key.keys.principal,
+        );
+        let op = key.operation.clone();
+        let row = runtime
+            .durable
+            .read(move |r| r.operation(owner, op.as_bytes()))
+            .await
+            .map_err(rejected)?
+            .value
+            .ok_or_else(Error::forbidden)?;
+        prepared.check_session_admission(store, grant)?;
+        if hex::encode(row.digest) != admission.scoped_digest() {
+            return Err(Error::new("conflict", "Original offer conflicts"));
+        }
+        let id = runtime.durable.ids().encode(row.op);
+        let record = response(&key, id, row)?;
+        Ok(Reply {
+            record,
+            answered: false,
+        })
+    }
+}

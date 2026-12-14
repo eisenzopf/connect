@@ -1,5 +1,9 @@
 //! One owned native exchange, real engine observations and isolated cleanup.
+mod attempt;
 mod custody;
+mod running;
+use attempt::Attempt;
+pub(crate) use running::Running;
 mod negotiation;
 mod refusal;
 mod retirement;
@@ -233,7 +237,7 @@ impl NativeOfferRuntimeObservation for Absent {
 }
 struct OfferCustody {
     transport: Option<transport::Transport>,
-    lease: Arc<NativeOfferLease>,
+    lease: Attempt,
     retirement: Option<Arc<PhysicalRetirement>>,
 }
 
@@ -281,7 +285,10 @@ impl Runtime {
                     self.media.store.limits().connections.saturating_mul(2),
                     &self.stop,
                 )?;
-                if registration.is_none() {
+                if registration.is_none()
+                    && (!attempt::ordinary(&a)
+                        || physical.binding.transport() == rvoip_core::Transport::WebSocket)
+                {
                     // A closed candidate lane admits metadata replay, never a
                     // second preparation. Release the global work lock first.
                     drop(work);

@@ -36,6 +36,13 @@ impl Runtime {
                 Box::pin(self.webrtc_worker(a, physical, credential, tx));
             return original.await;
         }
+        if registration.is_none() {
+            // A movement has closed this exact lane. Never reserve new work
+            // or invoke a different preparation owner on a late replay.
+            let result = Running::closed_replay(&self, &a, &physical, &credential).await;
+            let _ = tx.send(result);
+            return Ok(());
+        }
         let native = match self.native_adapter(physical.binding.transport()) {
             Ok(native) => native,
             Err(error) => {
@@ -46,6 +53,9 @@ impl Runtime {
         let mut lease = None;
         let mut stage = "source";
         let invocation_stop = a.invocation_cancellation();
+        // The controller may cancel just this invocation. Never propagate
+        // that decision into a sibling worker with the same connection ID.
+        let operation_stop = cancellation.as_ref().unwrap_or(&self.stop).child_token();
         let outcome = {
             let mut negotiation: OriginalWorker<'_, Reply> = Box::pin(self.native_start(
                 a,
@@ -55,11 +65,11 @@ impl Runtime {
                 &mut stage,
                 registration,
                 &invocation_stop,
+                operation_stop.clone(),
             ));
-            if let Some(cancel) = &cancellation {
-                tokio::select! {
+            tokio::select! {
                     biased;
-                    _ = cancel.cancelled() => {
+                    _ = operation_stop.cancelled() => {
                         invocation_stop.cancel();
                         // Retain and join the original preparation/Store call;
                         // cancellation cannot detach a late activation grant.
@@ -67,9 +77,6 @@ impl Runtime {
                         Err(Error::new("cancelled", "Native offer worker was cancelled"))
                     },
                     result = &mut negotiation => result,
-                }
-            } else {
-                negotiation.await
             }
         };
         if let Err(error) = &outcome {
@@ -87,7 +94,7 @@ impl Runtime {
         else {
             return Ok(());
         };
-        let id = ConnectionId::from_string(lease.runtime_connection_id().to_owned());
+        let id = ConnectionId::from_string(lease.runtime_id().to_owned());
         let mut cleanup_cutoff = None;
         if succeeded {
             self.follow_native_offer(
@@ -133,11 +140,37 @@ impl Runtime {
                     original.before_detach(&self.stop).await;
                     self.check_custodian_stop_deadline(&mut cleanup_cutoff)?;
                 }
-                if let Some(projection) = self.media.pending_telephone_projection_for(&lease) {
-                    retirement::await_projection_or_stop(&projection, &self.stop).await;
-                    self.check_custodian_stop_deadline(&mut cleanup_cutoff)?;
+                if let Attempt::Private(private) = &lease {
+                    if let Some(projection) = self.media.pending_telephone_projection_for(private) {
+                        retirement::await_projection_or_stop(&projection, &self.stop).await;
+                        self.check_custodian_stop_deadline(&mut cleanup_cutoff)?;
+                    }
                 }
             }
+            if let Attempt::Session(operation) = &lease {
+                // Only positive physical absence releases the exact attempt.
+                // Keep an unconfirmed drain tracked through shutdown.
+                let absent = Absent {
+                    natives: self.media_adapters(),
+                    id: id.clone(),
+                    generation: operation.lease.origin().generation(),
+                };
+                if absent.observe().is_ok() {
+                    operation.released(&self).await?;
+                    if let Some(notice) = &retirement_notice {
+                        notice.committed();
+                    }
+                    break;
+                }
+                tokio::select! {
+                    _=tokio::time::sleep(Duration::from_millis(200))=>{},
+                    _=self.stop.cancelled(), if cleanup_cutoff.is_none()=>{},
+                }
+                continue;
+            }
+            let Attempt::Private(lease) = &lease else {
+                return Err(Error::forbidden());
+            };
             // Cleanup takes current authority fences and may wait behind a live
             // command's reader. Blocking this executor prevents that command's
             // reply from releasing its reader, starving unrelated peers too.

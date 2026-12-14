@@ -12,6 +12,15 @@ pub(super) async fn pending(
 ) -> Result<HandlerReplies, DispatchError> {
     let request = authorized.envelope();
     let lookup = async {
+        if let Some(operation) = marker.downcast_ref::<crate::canonical_native::Running>() {
+            crate::canonical_native::intent(request)?;
+            let credential = handler.authorize(authorized).await?;
+            let proof = authorized
+                .authority::<crate::StoreInvocationAuthority>()
+                .and_then(|a| a.peer_guard())
+                .ok_or_else(Error::forbidden)?;
+            return operation.replay(&handler.service.store, &credential, proof);
+        }
         let attempt = marker
             .downcast_ref::<NativeOfferLease>()
             .ok_or_else(Error::forbidden)?;

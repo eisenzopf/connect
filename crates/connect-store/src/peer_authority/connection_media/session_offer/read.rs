@@ -1,0 +1,176 @@
+//! Active public offers use their original fixed grants. Readers carry
+//! negative liveness checks and must acquire the whole current interval.
+use super::*;
+
+#[derive(Clone, Default)]
+pub struct SessionLifetime(pub(super) Option<Arc<Active>>);
+impl SessionLifetime {
+    pub(in crate::peer_authority::connection_media) fn current(&self) -> bool {
+        self.0.as_ref().is_none_or(|signal| signal.current())
+    }
+}
+
+impl NativeMediaOrigin {
+    pub(in crate::peer_authority::connection_media) fn session_active(
+        &self,
+    ) -> Option<&Arc<Active>> {
+        match &self.attempt {
+            NativeMediaAdmission::Session(active) => Some(active),
+            _ => None,
+        }
+    }
+}
+
+impl Active {
+    pub(in crate::peer_authority::connection_media) fn require_peer(
+        &self,
+        store: &Store,
+        target: &NativeMediaOrigin,
+        proof: &PeerAuthorityGuard,
+    ) -> Result<()> {
+        let issuer = proof.offer_issuer.as_deref().ok_or_else(Error::forbidden)?;
+        let witness = proof.runtime_offer_witness().ok_or_else(Error::forbidden)?;
+        if !self.current()
+            || !witness.current_in(store)
+            || !target.owner.ptr_eq(&Arc::downgrade(&proof._owner))
+            || !matches!(&proof.request.command,PeerCommand::NativeConnectionOffer(i) if i==&target.intent)
+            || proof.native_member() != Some((target.participant_id(), target.membership_epoch()))
+            || target.binding.credentials.last() != proof.request.credentials.last()
+            || issuer.actor.identity_id != self.actor.identity_id
+            || issuer.actor.credential_id != self.actor.credential_id
+            || proof.request.key_id != target.binding.key_id
+            || proof.request.device != target.binding.device
+            || proof.request.algorithm != target.binding.algorithm
+            || target.credential_epoch != 0
+            || proof.replacement_record().is_some()
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(())
+    }
+}
+
+impl Store {
+    pub(in crate::peer_authority::connection_media) fn session_media_read(
+        &self,
+        target: &NativeMediaOrigin,
+        source: Option<&NativeMediaOrigin>,
+        held: Option<&Arc<AuthorityGuardSet>>,
+    ) -> Result<NativeMediaRead> {
+        let owner = current_owner(self, target)?;
+        let active = target.session_active().ok_or_else(Error::forbidden)?;
+        if target.credential_epoch != 0 || target.rtp_credential_projection.is_some() {
+            return Err(Error::forbidden());
+        }
+        let (view, mut scopes, mut expires_at) = active.facts()?;
+        let source = if let Some(source) = source {
+            current_owner(self, source)?;
+            if target.session_id() != source.session_id()
+                || target.conversation_id() != source.conversation_id()
+                || source.credential_epoch != 0
+                || source.rtp_credential_projection.is_some()
+            {
+                return Err(Error::forbidden());
+            }
+            let publishing = source.session_active().ok_or_else(Error::forbidden)?;
+            let (source_view, dependencies, until) = publishing.facts()?;
+            require_pair_recipient_ceilings(&active.actor, &publishing.actor, &view, &source_view)?;
+            scopes.extend(dependencies);
+            expires_at = expires_at.min(until);
+            Some(source_view)
+        } else {
+            None
+        };
+        let scopes = AuthorityScope::merged(&scopes)?;
+        let guard = match held {
+            Some(guard) if self.authority_covers(guard, &scopes) => guard.clone(),
+            Some(_) => return Err(Error::forbidden()),
+            None => self.try_acquire_authority(&scopes)?,
+        };
+        let read = NativeMediaRead {
+            _live: None,
+            _source_live: None,
+            established: None,
+            target: view,
+            source,
+            _scopes: guard,
+            owner,
+            expires_at,
+            may_subscribe: active.actor.permits("stream.subscribe"),
+        };
+        if !read.current() {
+            return Err(Error::forbidden());
+        }
+        Ok(read)
+    }
+}
+
+impl Store {
+    /// Re-enter only the original signed activation. The thread blocks on
+    /// authority release, with no transaction or polling metadata loop.
+    pub fn resume_session_offer(
+        &self,
+        credential: &str,
+        attempt: &SessionOfferLease,
+        wait: &AuthorityWait,
+    ) -> Result<NativeMediaRead> {
+        let origin = attempt.origin();
+        current_owner(self, origin)?;
+        if origin.binding.credentials.last().map(String::as_str) != Some(credential)
+            || !attempt.current()
+            || attempt.active.phase.load(Ordering::Acquire) != PENDING
+        {
+            return Err(Error::forbidden());
+        }
+        let mut scopes = attempt.active.scopes.to_vec();
+        scopes.extend(native_offer_activation_scopes(&origin.intent)?);
+        let scopes = AuthorityScope::merged(&scopes)?;
+        let held = self.acquire_authority(&scopes, wait)?;
+        let read = self.session_media_read(origin, None, Some(&held))?;
+        if !read.session_activation_for(origin) {
+            return Err(Error::forbidden());
+        }
+        Ok(read)
+    }
+}
+
+impl NativeMediaRead {
+    /// A new reader for the same public connection ID cannot authorize an
+    /// earlier physical invocation. Require exact origin and Write custody.
+    pub fn session_activation_for(&self, origin: &NativeMediaOrigin) -> bool {
+        let Some(original) = origin.session_active() else {
+            return false;
+        };
+        self.source.is_none()
+            && self.current()
+            && self
+                .target
+                .session_lifetime
+                .0
+                .as_ref()
+                .is_some_and(|live| Arc::ptr_eq(original, live))
+            && self.target.runtime_connection_id == origin.runtime_connection_id()
+            && original.phase.load(Ordering::Acquire) == PENDING
+            && native_offer_activation_scopes(&origin.intent)
+                .is_ok_and(|held| self._scopes.covers(&held))
+    }
+}
+
+impl SessionOfferLease {
+    pub fn check_replay(
+        &self,
+        store: &Store,
+        credential: &str,
+        proof: &PeerAuthorityGuard,
+    ) -> Result<()> {
+        let origin = self.origin();
+        if !self.current()
+            || self.active.phase.load(Ordering::Acquire) != PENDING
+            || origin.binding.credentials.last().map(String::as_str) != Some(credential)
+            || !store.authority_covers(&proof._scopes, &self.active.scopes)
+        {
+            return Err(Error::forbidden());
+        }
+        self.active.require_peer(store, origin, proof)
+    }
+}

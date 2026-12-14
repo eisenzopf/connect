@@ -5,7 +5,7 @@ use crate::{Actor, VerifiedEndpoint};
 use connect_protocol::connection_control::OfferIntent;
 
 pub(in crate::peer_authority) struct Issuer {
-    actor: Actor,
+    pub(in crate::peer_authority) actor: Actor,
     tenant: String,
     keys: Option<(i64, i64)>,
     public_key: Vec<u8>,
@@ -51,6 +51,13 @@ pub(crate) struct Plan {
 }
 
 impl PreparedOffer {
+    pub fn session_tenant(&self) -> Result<&str> {
+        match &self.preparation {
+            PreparedSource::Session(plan) => Ok(&plan.endpoint.tenant),
+            _ => Err(Error::forbidden()),
+        }
+    }
+
     /// The signed scope grant must still be held. Endpoint selection for a new
     /// operation must stay unique until acceptance. After acceptance the exact
     /// prepared endpoint, not a newly provisioned sibling, owns the negotiation.
@@ -147,6 +154,7 @@ impl Store {
             &member.accepted,
         )?;
         let view = PeerConnectionProjection {
+            session_lifetime: Default::default(),
             connection: PreparedConnection {
                 connection_id: intent.connection_id.clone(),
                 conversation_id: intent.conversation_id.clone(),

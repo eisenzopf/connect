@@ -104,6 +104,14 @@ impl Drop for Registered {
 }
 
 impl Registered {
+    pub(crate) fn status(&self, query: &PeerOperationClaim) -> Result<OperationRecord> {
+        if !matches!(&query.action,OperationAction::Get{operation_id} if *operation_id==self.key.operation)
+        {
+            return Err(Error::forbidden());
+        }
+        self.inner.respond(query)
+    }
+
     /// Fences an arriving cancellation against the decision to activate.
     /// Only the durable reply may publish the final state.
     pub(crate) fn committing(&self) -> Result<()> {

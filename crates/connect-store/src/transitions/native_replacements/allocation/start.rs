@@ -170,6 +170,7 @@ fn projection_from_facts(
     let mut session = original_session.clone();
     session.actor = member;
     Ok(PeerConnectionProjection {
+        session_lifetime: Default::default(),
         session,
         connection: connect_protocol::connection_control::PreparedConnection {
             connection_id: saved["candidate_connection_id"]

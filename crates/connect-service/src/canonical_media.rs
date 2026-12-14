@@ -1328,8 +1328,7 @@ impl Policy {
             .or_else(|| {
                 a.authority::<StoreInvocationAuthority>()
                     .and_then(|a| a.peer_guard())
-            })
-            .ok_or(StreamControlError::Authority)?;
+            });
         if !i
             .connection
             .domain
@@ -1344,7 +1343,11 @@ impl Policy {
         {
             return Err(StreamControlError::Authority);
         }
-        if source.is_some() || !proof.current() || !i.read.current() {
+        let granted = match proof {
+            Some(proof) => proof.current(),
+            None => i.read.session_activation_for(&i.connection.origin),
+        };
+        if source.is_some() || !granted || !i.read.current() {
             return Err(StreamControlError::Authority);
         }
         // Original source authorization is held by these exact readers. A

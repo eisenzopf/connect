@@ -187,6 +187,7 @@ fn pending_facts(
         AuthorityMode::Read,
     )?);
     let view = PeerConnectionProjection {
+        session_lifetime: Default::default(),
         session: PeerSessionProjection {
             conversation_k,
             initiator_identity,

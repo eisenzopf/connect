@@ -1,6 +1,6 @@
 //! The Session's transport region controls dispatch and confirmation of
-//! ordinary native offers. The existing journal still owns acceptance,
-//! recipients and the final transaction until its writer switches.
+//! ordinary native offers. The signed admission and terminal observation
+//! belong to the same worker as the transport.
 use super::*;
 use crate::canonical_media::Connection;
 use connect_session_runtime::{
@@ -71,7 +71,7 @@ impl Transport {
     pub(super) fn start(
         runtime: &Runtime,
         entry: &Arc<Connection>,
-        lease: &NativeOfferLease,
+        lease: &Attempt,
         prepared: &connect_store::PreparedOffer,
         physical: &Physical,
         deadline: Instant,
@@ -84,21 +84,20 @@ impl Transport {
         }
         let (slot, generation) = entry.session_attachment().ok_or_else(Error::forbidden)?;
         let sessions = runtime.session_owner.get().ok_or_else(Error::forbidden)?;
-        let (_, credentials) = lease.acceptance().ok_or_else(Error::forbidden)?;
-        let admission = crate::session_runtime::offer_journal::Admission::from_signed(
-            prepared,
-            lease.expires_at(),
-        )?;
-        if !admission.matches_lease(lease)
+        let Attempt::Session(running) = lease else {
+            return Err(Error::forbidden());
+        };
+        let credentials = running.lease.credentials();
+        let admission = &running.admission;
+        if !Arc::ptr_eq(running.lease.origin(), &entry.origin)
+            || !running.lease.current()
             || !credentials.current_in(&runtime.media.store)
-            || lease.connection_id() != entry.origin.connection_id()
-            || lease.runtime_connection_id() != entry.origin.runtime_connection_id()
-            || lease.generation() != entry.origin.generation()
-            || lease.record_id() != entry.origin.offer_record_id()
+            || running.lease.operation_id() != prepared.intent().operation_id
+            || view.runtime_connection_id != prepared.view().runtime_connection_id
         {
             return Err(Error::forbidden());
         }
-        let connection = PublicId::new(lease.connection_id()).map_err(denied)?;
+        let connection = PublicId::new(entry.origin.connection_id()).map_err(denied)?;
         // The record is scoped to the authenticated principal and operation.
         // Two participants may use the same wire operation ID.
         let original = admission.original()?;
@@ -120,9 +119,9 @@ impl Transport {
             participant: Member::new(entry.origin.participant_id()).map_err(denied)?,
             membership_epoch: entry.origin.membership_epoch(),
             endpoint: model::EndpointId::new(&view.connection.endpoint_id).map_err(denied)?,
-            runtime_connection: model::RuntimeConnectionId::new(lease.runtime_connection_id())
+            runtime_connection: model::RuntimeConnectionId::new(lease.runtime_id())
                 .map_err(denied)?,
-            generation: lease.generation(),
+            generation: entry.origin.generation(),
             replaces: None,
             offer_original: original.clone(),
             offer: model::Offer { streams },

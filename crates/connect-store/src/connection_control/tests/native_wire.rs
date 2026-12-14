@@ -4,6 +4,7 @@ mod endpoint_directory;
 mod offer_delivery;
 mod offer_journal;
 mod session_plan;
+mod session_dispatch;
 pub(super) mod offer_statements;
 mod webrtc_continuation;
 mod webrtc_ice;

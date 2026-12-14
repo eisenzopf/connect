@@ -120,6 +120,9 @@ impl Durable {
 }
 
 impl OfferDispatch<'_> {
+    pub fn op(&self) -> crate::OpKey {
+        self.handle.op()
+    }
     pub fn open(&self) -> bool {
         !self.original.closed.load(Ordering::Acquire)
     }
