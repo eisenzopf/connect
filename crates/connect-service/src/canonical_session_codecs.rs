@@ -24,6 +24,8 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 mod admission;
+pub(crate) mod origins;
+pub(crate) type RequestOrigin = Arc<rvoip_uctp::v2::native_requests::NativeRequestOrigin>;
 use admission::Slot;
 
 struct Policy {
@@ -316,7 +318,6 @@ async fn run(runtime: Weak<Runtime>, store: Arc<Store>, stop: CancellationToken)
             _ = interval.tick() => {
                 let Some(host) = runtime.upgrade() else { break };
                 host.reap_control_polls();
-                if let Ok(mut origins) = host.codec_origins.lock() { origins.retain(|_, origin| origin.current()); }
                 drop(host);
                 let recover = recovery.elapsed() >= Duration::from_secs(1);
                 if recover { recovery = tokio::time::Instant::now(); }
@@ -398,14 +399,18 @@ async fn execute(
         // Take metadata from an observed signed initial offer or credential
         // refresh. No database snapshot can manufacture a physical origin.
         let parts = runtime.upgrade().and_then(|host| {
-            let origin = host
-                .codec_origins
-                .lock()
-                .ok()?
-                .get(&target.connection_id)?
-                .clone();
+            let origin = host.codec_origins.get(&target.connection_id)?;
+            if !origin.current() {
+                return None;
+            }
+            let origin = Arc::clone(origin.as_ref());
             let id = origin.request_scope(0).origin.media.connection.clone();
             let entry = host.media.entry(&id).ok()?;
+            if entry.origin.connection_id() != target.connection_id
+                || entry.origin.generation() != target.generation
+            {
+                return None;
+            }
             Some((host.connection_native_adapter(&id).ok()?, origin, id, entry))
         });
         if let Some((native, origin, id, entry)) = parts {
