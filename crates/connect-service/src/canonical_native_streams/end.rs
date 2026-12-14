@@ -75,7 +75,10 @@ impl Claim for Handoff {
         }
         let pending = self.pending.as_mut().ok_or_else(Error::forbidden)?;
         pending.armed.check(runtime, &pending.authority, physical)?;
-        pending.armed.committing()?;
+        pending.armed.committing(
+            runtime,
+            connect_session_runtime::connection::ControlEffect::FenceAndJoin,
+        )?;
         self.sent = true;
         Ok(())
     }

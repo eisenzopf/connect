@@ -73,7 +73,13 @@ impl Target<'_> {
             return Err(Error::forbidden());
         };
         armed.check(self.host, a, &self.physical)?;
-        armed.committing()?;
+        use connect_session_runtime::connection::ControlEffect;
+        let action = match &update {
+            Update::Gates(_) => ControlEffect::ReplaceProgram,
+            Update::Codecs(_) => ControlEffect::PrepareParameters,
+            Update::Quality(_) => ControlEffect::PublishQuality,
+        };
+        armed.committing(self.host, action)?;
         Ok(update)
     }
 }
