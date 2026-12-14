@@ -288,6 +288,8 @@ fn a_replace_is_accepted_committing_and_finished_with_its_journal_in_few_stateme
         assert_eq!(entry["conversation_id"], f.world.conversation);
         assert_eq!(entry["kind"], "operation_updated");
         assert_eq!(entry["operation_id"], "op-1");
+        assert_eq!(entry["session_id"], "ses");
+        assert_eq!(entry["connection_id"], "conn-1");
         assert_eq!(entry["revision"], finished.revision);
         assert_eq!(
             entry["data"],

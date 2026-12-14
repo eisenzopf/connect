@@ -393,6 +393,8 @@ pub(crate) fn closeout_entry(
         data_json: serde_json::json!({
             "operation_id": String::from_utf8_lossy(&record.operation_id),
             "record_id": record_id,
+            "session_id": record.source.as_ref().map(|s| &s.session_id),
+            "connection_id": record.source.as_ref().and_then(|s| s.connection_id.as_deref()),
             "command_type": "connection.replace",
             "state": state,
             "code": code,
@@ -426,6 +428,8 @@ fn entries_of(
                 data_json: serde_json::json!({
                     "operation_id": view.accepted.key.operation,
                     "record_id": view.accepted.record_id,
+                    "session_id": view.session_id,
+                    "connection_id": view.connection_id,
                     "command_type": "connection.replace",
                     "state": client_state(view),
                     "code": code,

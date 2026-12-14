@@ -409,6 +409,8 @@ fn a_restart_close_out_is_journaled() {
     assert_eq!(entries[0]["kind"], "operation_updated");
     assert_eq!(entries[0]["revision"], op.revision);
     assert_eq!(entries[0]["operation_id"], "op-cut-short");
+    assert_eq!(entries[0]["session_id"], "ses");
+    assert_eq!(entries[0]["connection_id"], "conn-1");
     assert_eq!(
         entries[0]["data"],
         serde_json::json!({
@@ -452,8 +454,9 @@ fn unresolved_journal_address_rolls_back_all_close_outs() {
     Arc::try_unwrap(durable).ok().unwrap().close();
     let durable = open(&path, 2);
     let result = runtime.block_on(recover_unfinished(&durable, world.store.clone(), now_ms()));
-    assert!(
-        result.is_err(),
+    assert_eq!(
+        result.unwrap_err(),
+        durable::Error::Invalid("unresolved journal conversation"),
         "cannot close an operation without its journal address"
     );
     for operation in ["first", "lost"] {

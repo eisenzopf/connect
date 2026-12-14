@@ -1,5 +1,8 @@
 CREATE TABLE conversations (
-    id TEXT PRIMARY KEY,
+    -- Stable recovery address (fresh schema 147). Never reuse a key even
+    -- after deleting the highest row or compacting the database.
+    conversation_k INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
     closed INTEGER NOT NULL DEFAULT 0 CHECK (closed IN (0,1))
 );
 CREATE TABLE participants (
