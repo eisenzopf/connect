@@ -2163,14 +2163,6 @@
         "binding_json"
       ]
     },
-    "session_invitation_slots": {
-      "columns": [
-        "session_id",
-        "participant_id",
-        "membership_epoch",
-        "source_id"
-      ]
-    },
     "session_invitation_sources": {
       "columns": [
         "id",
@@ -2189,7 +2181,9 @@
     },
     "session_invitation_targets": {
       "columns": [
+        "invitation_k",
         "source_id",
+        "session_id",
         "participant_id",
         "identity_id",
         "membership_epoch"

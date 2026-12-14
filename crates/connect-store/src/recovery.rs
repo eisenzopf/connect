@@ -110,6 +110,15 @@ fn inspect(connection: &Connection) -> Result<Snapshot> {
     let mut digest = Sha256::new();
     digest.update(schema.to_be_bytes());
     let mut tables = vec!["installation", "identities", "credentials"];
+    if schema >= 149 {
+        tables.extend([
+            "session_invitation_sources",
+            "session_invitation_targets",
+            "session_invitation_decisions",
+            "session_invitation_cancellations",
+            "session_invitation_gateway_targets",
+        ]);
+    }
     if schema >= 140 {
         tables.push("external_effects");
     }

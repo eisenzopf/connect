@@ -38,7 +38,21 @@ pub(crate) fn freeze(c: &Connection, r: &Request, by: &MemberView) -> Result<()>
     else {
         return Err(Error::storage());
     };
-    c.execute("INSERT INTO session_invitation_cancellations(source_id,participant_id,membership_epoch,by_participant_id,by_membership_epoch,reason_code,reason,cancelled_at) SELECT slot.source_id,slot.participant_id,slot.membership_epoch,?2,?3,?4,?5,?6 FROM session_invitation_slots slot JOIN session_participants presence ON presence.session_id=slot.session_id AND presence.participant_id=slot.participant_id AND presence.membership_epoch=slot.membership_epoch AND presence.state='invited' WHERE slot.session_id=?1",params![r.session_id,by.participant_id,by.membership_epoch,reason_code,reason,crate::now()]).map_err(|_|Error::storage())?;
+    c.execute(
+        "INSERT INTO session_invitation_cancellations(source_id,participant_id,membership_epoch,
+         by_participant_id,by_membership_epoch,reason_code,reason,cancelled_at)
+         SELECT source_id,participant_id,membership_epoch,?2,?3,?4,?5,?6
+         FROM pending_session_invitations WHERE session_id=?1",
+        params![
+            r.session_id,
+            by.participant_id,
+            by.membership_epoch,
+            reason_code,
+            reason,
+            crate::now()
+        ],
+    )
+    .map_err(|_| Error::storage())?;
     Ok(())
 }
 fn load(

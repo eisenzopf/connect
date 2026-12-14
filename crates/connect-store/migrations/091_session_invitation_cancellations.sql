@@ -11,9 +11,6 @@ CREATE TABLE session_invitation_cancellations (
  PRIMARY KEY(source_id,participant_id),
  FOREIGN KEY(source_id,participant_id) REFERENCES session_invitation_targets(source_id,participant_id)
 );
-CREATE TRIGGER session_invitation_cancellation_binding BEFORE INSERT ON session_invitation_cancellations
- WHEN NOT EXISTS(SELECT 1 FROM session_invitation_targets t JOIN session_invitation_slots slot ON slot.source_id=t.source_id AND slot.participant_id=t.participant_id AND slot.membership_epoch=t.membership_epoch JOIN session_participants p ON p.session_id=slot.session_id AND p.participant_id=slot.participant_id AND p.membership_epoch=slot.membership_epoch AND p.state='invited' WHERE t.source_id=NEW.source_id AND t.participant_id=NEW.participant_id AND t.membership_epoch=NEW.membership_epoch)
- BEGIN SELECT RAISE(ABORT,'cancellation requires the latest pending target'); END;
 CREATE TRIGGER session_invitation_cancellation_immutable BEFORE UPDATE ON session_invitation_cancellations
  BEGIN SELECT RAISE(ABORT,'original invitation cancellation is immutable'); END;
 CREATE TRIGGER session_invitation_cancellation_reserved BEFORE DELETE ON session_invitation_cancellations
