@@ -3,7 +3,7 @@
 use super::*;
 
 impl Publications {
-    pub(super) fn activate(
+    pub(in crate::session_runtime) fn activate(
         &self,
         sid: &str,
         record_id: &str,
