@@ -217,6 +217,9 @@ impl ReplaceMedia for ServiceMedia {
         let Some(owner) = self.replacer() else {
             return Vec::new();
         };
+        if owner.deliver_telephone(slot, &plan) {
+            return Vec::new();
+        }
         let native = owner
             .carriers
             .lock()
