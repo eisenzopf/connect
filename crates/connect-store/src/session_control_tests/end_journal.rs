@@ -101,6 +101,10 @@ fn the_terminal_operation_uses_the_original_actor_epoch_and_recipient_ceiling() 
         ("accepted_revision", json!(2)),
         ("command_type", json!("connection.end")),
         ("offer_subjects", json!([actor.identity_id])),
+        ("replacement_subjects", json!([actor.identity_id])),
+        ("control_binding", json!({})),
+        ("control_memberships", json!([])),
+        ("session_subjects", json!([actor.identity_id])),
     ] {
         let mut other = body.clone();
         other[name] = value;

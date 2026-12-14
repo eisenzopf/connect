@@ -66,6 +66,19 @@ pub(crate) fn connection_command(command: &str) -> bool {
     )
 }
 
+fn session_fields(data: &Value) -> bool {
+    [
+        "connection_id",
+        "offer_subjects",
+        "replacement_subjects",
+        "control_binding",
+        "control_memberships",
+    ]
+    .iter()
+    .all(|key| data.get(*key).is_none())
+        && (data["state"] == "accepted") == data.get("session_subjects").is_some()
+}
+
 pub(crate) fn visible(
     c: &Connection,
     actor: &crate::Actor,
@@ -100,10 +113,7 @@ pub(crate) fn visible(
         record: text("record_id")?,
         session: text("session_id")?,
         connection: if command == "session.end" {
-            if data.get("connection_id").is_some()
-                || data.get("control_binding").is_some()
-                || data.get("offer_subjects").is_some()
-            {
+            if !session_fields(data) {
                 return Ok(false);
             }
             None
@@ -184,15 +194,7 @@ impl Acceptance<'_> {
             || original["state"] != "accepted"
             || original["accepted_revision"] != revision
             || if session_end {
-                [
-                    "offer_subjects",
-                    "connection_id",
-                    "control_binding",
-                    "control_memberships",
-                ]
-                .iter()
-                .any(|key| original.get(*key).is_some())
-                    || !matches_names(actor, &original, "session_subjects")
+                !session_fields(&original) || !matches_names(actor, &original, "session_subjects")
             } else {
                 !matches_subjects(actor, &original)
             }
