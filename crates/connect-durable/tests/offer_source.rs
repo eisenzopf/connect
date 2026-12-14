@@ -248,3 +248,30 @@ async fn uncommitted_signal_cannot_escape_even_when_the_same_key_and_name_are_re
         .is_err());
     assert!(d.claim_offer(&replacement.value.0, key).is_ok());
 }
+
+#[tokio::test]
+async fn terminal_commit_withdraws_dispatch_even_if_the_service_keeps_the_begun_handle() {
+    let d = open(&db("device-closed"));
+    let fx = fixture(&d).await;
+    let (h, key) = d
+        .write(move |tx| {
+            let input = AcceptIntent {
+                expires_at: Some(i64::MAX),
+                ..original(fx)
+            };
+            let h = accepted(tx.accept_with_source(input, Some(&source(9)))?);
+            tx.begin_effect_kept(&h, signal())
+        })
+        .await
+        .unwrap()
+        .value;
+    let h = std::sync::Arc::new(h);
+    let kept = h.clone();
+    d.write(move |tx| {
+        tx.settle_effect(key, Settlement::Failed, None)?;
+        tx.finish_kept(&kept, Outcome::Cancelled(None))
+    })
+    .await
+    .unwrap();
+    assert!(d.claim_offer(&h, key).is_err());
+}

@@ -235,6 +235,7 @@ impl Durable {
         let (sender, mut receiver) = mpsc::channel::<Job>(config.queue);
         let (ready, opened) = std::sync::mpsc::sync_channel(1);
         let path = path.to_owned();
+        let journal_database = config.transition_journal.as_ref().map(|_| path.clone());
         let published = Arc::new(Published::default());
         let shared = published.clone();
         let owner_epoch = config.owner_epoch;
@@ -299,6 +300,7 @@ impl Durable {
         let ((open_cost, tenant_rebuild_cost), writer) =
             opened.recv().map_err(|_| Error::Storage)??;
         Ok(Self {
+            journal_database,
             writer,
             epoch: owner_epoch,
             installation,

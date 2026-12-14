@@ -53,9 +53,13 @@ struct Facts {
     journal: i64,
     expires_at: i64,
     claimed: AtomicBool,
+    closed: AtomicBool,
 }
 
 impl Original {
+    pub(crate) fn close(&self) {
+        self.0.closed.store(true, Ordering::Release);
+    }
     pub(crate) fn capture(
         input: AcceptIntent<'_>,
         source: Option<&OperationSource>,
@@ -72,6 +76,7 @@ impl Original {
             journal: input.journal?,
             expires_at: input.expires_at?,
             claimed: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
         })))
     }
 }
@@ -85,6 +90,11 @@ pub struct OfferDispatch<'a> {
 }
 
 impl Durable {
+    /// Match the database selected at startup without exposing its VFS name.
+    pub fn journals_to(&self, expected: &std::path::Path) -> bool {
+        self.journal_database.as_deref() == Some(expected)
+    }
+
     pub fn claim_offer<'a>(
         &'a self,
         handle: &'a Accepted,
@@ -99,6 +109,7 @@ impl Durable {
             || !handle.committing
             || handle.device_signal != Some(signal)
             || !handle.issuance.load(Ordering::Acquire)
+            || original.closed.load(Ordering::Acquire)
             || original.claimed.swap(true, Ordering::AcqRel)
         {
             return Err(Error::Conflict("device signal is not dispatchable"));
@@ -112,6 +123,9 @@ impl Durable {
 }
 
 impl OfferDispatch<'_> {
+    pub fn open(&self) -> bool {
+        !self.original.closed.load(Ordering::Acquire)
+    }
     pub fn source(&self) -> &OperationSource {
         &self.original.source
     }
