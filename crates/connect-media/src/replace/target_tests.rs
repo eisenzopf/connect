@@ -1425,3 +1425,25 @@ fn a_deadline_refusal_is_reported_as_expired_not_forbidden() {
         "forbidden"
     );
 }
+
+#[test]
+fn allocation_is_dispatched_once_and_rechecked_after_core_returns() {
+    let mut owner = LiveGenerations::default();
+    let mut state = TargetState::default();
+    let i = intent("t-1");
+    let (lease, _) = begun(alloc(&mut state, &mut owner, &offer(&i)).expect("accepted"));
+    let snapshot = live(&owner);
+    let wrong = Physical {
+        id: QUIC.id + 1,
+        ..QUIC
+    };
+    assert!(AllocationWork::take(&mut state, &owner, &snapshot, &lease, wrong).is_err());
+    let work = AllocationWork::take(&mut state, &owner, &snapshot, &lease, QUIC).expect("owner");
+    assert!(AllocationWork::take(&mut state, &owner, &snapshot, &lease, QUIC).is_err());
+    let observed = work.execute(|id, _| {
+        owner.revoke(LeaseKind::Target, id);
+        Some(LIVE_OBSERVED)
+    });
+    assert!(settle_allocation(&mut state, &owner, &snapshot, observed).is_err());
+    assert!(!state.allocated());
+}

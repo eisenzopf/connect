@@ -21,6 +21,7 @@
 //! - B5 the physical binding validated for this invocation (the adapter
 //!   runs `Physical::validate` and hands the result in; false refuses).
 use super::*;
+#[cfg(test)]
 use connect_media::replace::control::ParticipantControl;
 use connect_media::replace::live::{
     Allocation, ConnectionProjection, NativeMedia, Preparation, ReadyInputs, SessionProjection,
@@ -358,10 +359,7 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
 }
 
 impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
-    /// A signed target allocates the replace's reservation: decided by C3's
-    /// `begin_allocation`, prepared through `control`, settled by
-    /// `complete_allocation`. `observed` reports the replacement's liveness
-    /// and credential after Core answered.
+    #[cfg(test)]
     pub(crate) fn allocate_target(
         &self,
         slot: SlotRef,
@@ -370,6 +368,19 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         view: &TargetView,
         control: &dyn ParticipantControl,
         observed: impl FnOnce() -> Observed,
+    ) -> Result<TargetReply, Refusal> {
+        self.allocate_with(slot, arrival, endpoints, view, |id, device| {
+            control.prepare(id, device).ok().map(|()| observed())
+        })
+    }
+
+    pub(crate) fn allocate_with(
+        &self,
+        slot: SlotRef,
+        arrival: &TargetArrival,
+        endpoints: &dyn TargetEndpoints,
+        view: &TargetView,
+        apply: impl FnOnce(&str, &str) -> Option<Observed>,
     ) -> Result<TargetReply, Refusal> {
         if !arrival.physical_valid {
             return Err(Refusal::forbidden());
@@ -432,21 +443,27 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
             AllocationStep::Begun { lease, effects } => (lease, effects),
         };
         carriers.take_effects(slot, Some(original), effects);
-        // The lease was issued after the first snapshot.
+        // No owner lock may span an adapter call. In particular, a
+        // disconnect or cancel can revoke this lease while Core is busy.
+        let live = carriers.snapshot(Some(original));
+        let work = {
+            let mut targets = carriers.targets();
+            let target = targets.get_mut(original).ok_or_else(Refusal::forbidden)?;
+            core::AllocationWork::take(
+                &mut target.state,
+                &carriers.leases(),
+                &live,
+                &lease,
+                arrival.physical,
+            )?
+        };
+        let observed = work.execute(apply);
         let live = carriers.snapshot(Some(original));
         let settled = {
             let mut targets = carriers.targets();
             let target = targets.get_mut(original).ok_or_else(Refusal::forbidden)?;
             let leases = carriers.leases();
-            let settled = core::complete_allocation(
-                &mut target.state,
-                &leases,
-                &live,
-                &lease,
-                arrival.physical,
-                control,
-                observed,
-            );
+            let settled = core::settle_allocation(&mut target.state, &leases, &live, observed);
             if settled.is_ok() {
                 target.allocated = Some((arrival.physical, arrival.webrtc));
             }

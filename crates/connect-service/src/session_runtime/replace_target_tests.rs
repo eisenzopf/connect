@@ -663,3 +663,27 @@ async fn another_devices_endpoint_is_refused() {
     );
     r.stop.cancel();
 }
+
+#[tokio::test]
+async fn core_allocation_holds_no_owner_locks_and_loss_beats_late_completion() {
+    let r = rig().await;
+    let called = std::cell::Cell::new(false);
+    let result = r.replacer.allocate_with(
+        r.slot,
+        &arrival(&r, "t-alloc"),
+        &provisioned(),
+        &view(),
+        |_, _| {
+            assert!(r.carriers.live.try_lock().is_ok());
+            assert!(r.carriers.targets.try_lock().is_ok());
+            assert!(r.carriers.leases.try_lock().is_ok());
+            called.set(true);
+            r.replacer.target_lost(r.slot, &c("phone"));
+            Some(LIVE)
+        },
+    );
+    assert!(called.get());
+    assert!(result.is_err());
+    assert!(r.carriers.snapshot(Some(&r.original)).allocation.is_none());
+    r.stop.cancel();
+}
