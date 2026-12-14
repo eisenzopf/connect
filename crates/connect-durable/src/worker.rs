@@ -73,8 +73,10 @@ pub struct Config {
     /// Commits between passive WAL checkpoints, which a separate thread runs
     /// off the write path. After it backfills, the writer copies the few
     /// frames committed meanwhile, between transactions, so the WAL restarts
-    /// and stays bounded under sustained writes. 0 runs none (the file's
-    /// other connections, or close, still checkpoint).
+    /// and stays bounded under sustained writes. A reset retains up to
+    /// 64 KiB per configured commit of reusable WAL space, subject to
+    /// SQLite keeping every active frame. 0 disables both the background
+    /// checkpoint and this retention target.
     pub checkpoint_every: u32,
     /// Journal rows (events plus deliveries) after which the current period
     /// closes: the worker closes it right after the commit that crosses the
@@ -440,6 +442,21 @@ fn open_connection(path: &Path, config: &Config, ephemeral: bool) -> Result<Conn
             "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA wal_autocheckpoint=0; PRAGMA foreign_keys=ON;"
         })
         .map_err(storage)?;
+    if !ephemeral && config.checkpoint_every != 0 {
+        // A completed checkpoint frees frames for reuse but leaves the
+        // file at the largest burst it ever saw. Ask SQLite to trim idle
+        // space on a safe reset. Retain one maximal outcome per commit
+        // interval slot. Larger active groups and readers still win.
+        let bytes = i64::from(config.checkpoint_every) * crate::check::MAX_OUTCOME as i64;
+        let retained = connection
+            .pragma_update_and_check(None, "journal_size_limit", bytes, |row| {
+                row.get::<_, i64>(0)
+            })
+            .map_err(storage)?;
+        if retained != bytes {
+            return Err(Error::Storage);
+        }
+    }
     connection.set_prepared_statement_cache_capacity(256);
     schema::migrate(&mut connection, config)?;
     if let Some(setup) = &config.transition_journal {
