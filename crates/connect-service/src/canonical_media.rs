@@ -31,6 +31,7 @@ mod owner_allocation;
 mod owner_projection;
 mod owner_start;
 mod owner_webrtc;
+pub(crate) use owner_webrtc::ReadyReceipt;
 pub(crate) mod owner_video;
 mod owner_start_control;
 mod owner_continuation;

@@ -36,6 +36,9 @@ impl Runtime {
         physical: &Arc<Physical>,
     ) -> Result<Reply> {
         let intent = crate::canonical_native::intent(command.envelope())?;
+        if let Some(reply) = self.replayed_decoder_receipt(&intent, command, physical)? {
+            return Ok(reply);
+        }
         let marker = &intent.offer["replacement_preparation"];
         if marker["profile"] != READY_PROFILE {
             return Err(Error::forbidden());
@@ -98,6 +101,7 @@ impl Runtime {
             .target_ready(slot, &ready)
             .map_err(|e| Error::new(e.code, e.message))?;
         grant.current(physical, command)?;
+        root.remember_observation(&arrival.intent)?;
         let view = owner.view(slot, &original).ok_or_else(Error::forbidden)?;
         if view.record_id != record {
             return Err(Error::forbidden());

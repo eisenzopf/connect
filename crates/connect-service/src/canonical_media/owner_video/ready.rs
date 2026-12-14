@@ -29,6 +29,9 @@ impl Runtime {
         physical: &Arc<Physical>,
     ) -> Result<Reply> {
         let intent = crate::canonical_native::intent(command.envelope())?;
+        if let Some(reply) = self.replayed_decoder_receipt(&intent, command, physical)? {
+            return Ok(reply);
+        }
         let evidence = &intent.offer["replacement_preparation"];
         let record = evidence["operation_record_id"]
             .as_str()
@@ -87,6 +90,7 @@ impl Runtime {
                 video.public.signal.notify_one();
             }
         }
+        root.remember_observation(&arrival.intent)?;
         Ok(Reply {
             record: replace_submit::live_record(&key.operation, &named, &view, &status),
             answered: false,

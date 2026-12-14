@@ -208,6 +208,7 @@ struct Live {
     /// a restart). The live move is cancelled and this record answers.
     replayed: Option<DurableRecord>,
     finished: Option<DurableRecord>,
+    decoder_receipt: Option<Weak<crate::canonical_media::ReadyReceipt>>,
     result_json: Arc<OnceLock<String>>,
     closed: bool,
     /// In memory only: the cancel decision itself is never written.

@@ -200,7 +200,7 @@ async fn a_signed_owner_decodes_private_and_public_video() {
     ready["payload"]["replacement_preparation"]["readiness"] = observation;
 
     let until = Instant::now() + Duration::from_secs(10);
-    submit_original_ready(&mut target_peer, ready, &cid, operation, &record).await;
+    submit_original_ready(&mut target_peer, ready.clone(), &cid, operation, &record).await;
     let public_ready = decode_original_public_video(
         &mut target_peer,
         &replacement,
@@ -215,7 +215,14 @@ async fn a_signed_owner_decodes_private_and_public_video() {
     eprintln!(
         "public B: independently decoded first blue VP8 keyframe at the original MID and SSRC"
     );
-    submit_original_ready(&mut target_peer, public_ready, &cid, operation, &record).await;
+    submit_original_ready(
+        &mut target_peer,
+        public_ready.clone(),
+        &cid,
+        operation,
+        &record,
+    )
+    .await;
     let released = target_peer.read().await;
     assert_eq!(
         released.kind(),
@@ -253,6 +260,41 @@ async fn a_signed_owner_decodes_private_and_public_video() {
     assert_eq!(status["native_replacement_prepared"], false);
     assert_eq!(status["receiver_video_release"], *release);
     assert_eq!(status["result"]["session_revision"], revision + 1);
+    assert!(submit_original_ready(
+        &mut target_peer,
+        renew(ready.clone()),
+        &cid,
+        operation,
+        &record
+    )
+    .await
+    .is_none());
+    assert!(submit_original_ready(
+        &mut target_peer,
+        renew(public_ready.clone()),
+        &cid,
+        operation,
+        &record
+    )
+    .await
+    .is_none());
+    let mut changed = renew(ready);
+    changed["payload"]["replacement_preparation"]["readiness"]["audio"]["decoded_samples"] =
+        json!(decoded_samples + 960);
+    denied_ready(&mut target_peer, changed).await;
+    let mut foreign = Peer::open_config(&f, &target_config).await;
+    denied_ready(&mut foreign, renew(public_ready.clone())).await;
+    foreign.socket.close(None).await.unwrap();
+    drop(foreign);
+    let mut changed = renew(public_ready);
+    changed["payload"]["replacement_preparation"]["public_video_readiness"]["decoded_frames"] =
+        json!(2);
+    denied_ready(&mut target_peer, changed).await;
+    assert_eq!(
+        signed_original_status(&mut target_peer, &cid, operation).await,
+        status
+    );
+    eprintln!("receipt: exact private and public observations acknowledged; changed counts and a distinct signed socket refused");
     timeout(Duration::from_secs(5), async {
         while host.adapter().route_count() != 2 || host.available_slots() != 1 {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -305,4 +347,15 @@ async fn a_signed_owner_decodes_private_and_public_video() {
     f.server.shutdown().await.unwrap();
     assert_eq!(host.adapter().route_count(), 0);
     assert_eq!(host.available_slots(), 3);
+}
+
+async fn denied_ready(peer: &mut Peer, message: Value) {
+    let id = peer.send(message, true).await;
+    let response = peer.read().await;
+    assert_eq!(response.original()["in_reply_to"], id);
+    assert_eq!(response.kind(), "error", "{:?}", response.original());
+    assert_eq!(
+        response.original()["payload"],
+        json!({"code":403,"category":"auth","reason":"forbidden"})
+    );
 }

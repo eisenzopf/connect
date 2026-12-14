@@ -35,6 +35,9 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
                 // A draining receiver still needs this exact original.
                 return;
             }
+            if completed {
+                entry.decoder_receipt=entry.scope.native.as_ref().and_then(|p|p.decoder_receipt());
+            }
             entry.closed = true;
             entry.media_effects = Vec::new();
             entry.required = Vec::new();
