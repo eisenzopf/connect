@@ -286,6 +286,15 @@ impl Policy {
 }
 #[async_trait]
 impl NativeSubscriptionPolicy for Policy {
+    fn skip_unchanged_reconciliation(&self) -> bool {
+        let live = self.entry.origin.session_offer_live() == Some(true);
+        #[cfg(feature = "test-support")]
+        if live {
+            connect_store::native_handoff_pilot_for_test::mark("session_unchanged_selection");
+        }
+        live
+    }
+
     async fn reconcile(
         &self,
         scope: &NativeRequestScope,
@@ -293,6 +302,8 @@ impl NativeSubscriptionPolicy for Policy {
         pending: Option<&str>,
         cancellation: CancellationToken,
     ) -> Result<NativeSubscriptionAuthority, DispatchError> {
+        #[cfg(feature = "test-support")]
+        connect_store::native_handoff_pilot_for_test::mark("native_reconciliation_policy");
         self.reconcile_body(scope, plan, pending, cancellation)
             .await
     }
