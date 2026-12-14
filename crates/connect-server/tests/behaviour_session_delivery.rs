@@ -71,12 +71,16 @@ impl Delivery {
         Self::with_grant(guest_scope()).await
     }
 
-    async fn with_grant(mut grant: Scope) -> Self {
+    async fn with_grant(grant: Scope) -> Self {
+        Self::with_audio(grant, &["g.711-mu"]).await
+    }
+
+    async fn with_audio(mut grant: Scope, audio: &[&str]) -> Self {
         let claim = "capability.advertise".to_owned();
         if !grant.operations.contains(&claim) {
             grant.operations.push(claim);
         }
-        let mut room = room(grant, vec![]).await;
+        let mut room = room_with_audio(grant, vec![], audio).await;
         let call = establish_call(&mut room).await;
         let media = probes::Probes::new(&room, &call);
         let config = identities::party_with_scope(
