@@ -1,0 +1,184 @@
+//! A Call-ID can cross the adapter boundary only after the writer confirms
+//! that exact begin for this registration. No event can forge the reply.
+use super::super::*;
+use super::{Registration, Settlement};
+use connect_media::replace::{telephone::Durable, Begun};
+use connect_session_runtime::MovePhase;
+use tokio::sync::oneshot;
+
+pub(crate) struct Request {
+    pub(super) stamp: Registration,
+    pub(super) begun: Begun,
+    pub(super) receipt: oneshot::Sender<bool>,
+}
+
+#[derive(Default)]
+pub(super) struct Attempts {
+    dial: Option<Begun>,
+    confirmed: bool,
+    cut: Option<Begun>,
+    pending: Option<Begun>,
+}
+
+impl Settlement {
+    fn can_record(&self, stamp: &Registration, begun: &Begun) -> bool {
+        if self.running.as_ref() != Some(stamp)
+            || self.stop.is_cancelled()
+            || self.physical.is_some()
+        {
+            return false;
+        }
+        let a = &self.attempts;
+        match begun {
+            Begun::Dial { call_id, .. } => !call_id.is_empty() && a.dial.is_none(),
+            Begun::Cut { attempt, .. } => {
+                attempt.original == stamp.original && a.confirmed && a.cut.is_none()
+            }
+        }
+    }
+
+    pub(super) fn writing_begin(&self) -> bool {
+        self.attempts.pending.is_some()
+    }
+}
+
+impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
+    /// Reserve the step once. An ambiguous write consumes the step as well.
+    /// Only a matching positive acknowledgement can release a send.
+    pub(crate) async fn telephone_begin(
+        &self,
+        stamp: &Registration,
+        request: &Durable,
+    ) -> Option<(Begun, bool)> {
+        let effect = request.effect(stamp.original.as_str());
+        let (original, begun) = Begun::of(&effect)?;
+        if original != stamp.original.as_str() {
+            return None;
+        }
+        let (tx, rx) = oneshot::channel();
+        self.owner
+            .read(stamp.slot, |s| {
+                let target = stamp.issued(s)?;
+                let revision = match &begun {
+                    Begun::Dial { revision, .. }
+                        if matches!(s.phase(&stamp.original), Some(MovePhase::Preparing)) =>
+                    {
+                        *revision
+                    }
+                    Begun::Cut { attempt, revision }
+                        if s.issued_cut(&stamp.original) == Some(attempt) =>
+                    {
+                        *revision
+                    }
+                    _ => return None,
+                };
+                let mut live = self.carriers.lock();
+                let entry = live.get_mut(&stamp.original)?;
+                if !stamp.matches(entry)
+                    || entry.cancel_requested
+                    || entry.participant != target.participant
+                    || !entry.prepared
+                    || entry.revision != revision
+                {
+                    return None;
+                }
+                let call = entry.telephone.as_mut()?;
+                if call.writing_begin() || !call.can_record(stamp, &begun) {
+                    return None;
+                }
+                call.attempts.pending = Some(begun.clone());
+                Some(())
+            })
+            .ok()??;
+        let job = Request {
+            stamp: stamp.clone(),
+            begun: begun.clone(),
+            receipt: tx,
+        };
+        self.carriers
+            .enqueue(super::super::effects::Write::Telephone(Box::new(job)));
+        // Even cancellation joins an outstanding write. Teardown cannot
+        // overtake a pending begin on the independent terminal lane.
+        let written = rx.await.unwrap_or(false);
+        let mut live = self.carriers.lock();
+        let entry = live.get_mut(&stamp.original)?;
+        if !stamp.matches(entry) {
+            return None;
+        }
+        let call = entry.telephone.as_mut()?;
+        if call.running.as_ref() != Some(stamp) || call.attempts.pending.as_ref() != Some(&begun) {
+            return None;
+        }
+        call.attempts.pending = None;
+        let dispatched = written && call.can_record(stamp, &begun) && !entry.cancel_requested;
+        match &begun {
+            Begun::Dial { .. } => {
+                call.attempts.dial = Some(begun.clone());
+                call.attempts.confirmed = dispatched;
+            }
+            Begun::Cut { .. } => call.attempts.cut = Some(begun.clone()),
+        }
+        Some((begun, dispatched))
+    }
+}
+
+impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
+    pub(in crate::session_runtime::replace) fn record_telephone(&self, job: Request) {
+        let Request {
+            stamp,
+            begun,
+            receipt,
+        } = job;
+        let written = (|| {
+            let (credential, fresh) = {
+                let live = self.lock();
+                let entry = live.get(&stamp.original)?;
+                let call = entry.telephone.as_ref()?;
+                if !stamp.matches(entry)
+                    || entry.cancel_requested
+                    || call.attempts.pending.as_ref() != Some(&begun)
+                    || !call.can_record(&stamp, &begun)
+                {
+                    return None;
+                }
+                (entry.credential.clone(), entry.fresh_at_switch)
+            };
+            if fresh
+                && matches!(begun, Begun::Cut { .. })
+                && !self.fresh.still_authorized(&credential)
+            {
+                return None;
+            }
+            let attempt = ExternalAttempt::telephone(&stamp.original, &begun);
+            self.sink.begin_external(&stamp.accepted, &attempt).ok()
+        })()
+        .is_some();
+        let _ = receipt.send(written);
+    }
+}
+
+impl ExternalAttempt {
+    pub(in crate::session_runtime::replace) fn telephone(
+        original: &OriginalId,
+        begun: &Begun,
+    ) -> Self {
+        match begun {
+            Begun::Dial { call_id, .. } => Self {
+                id: format!("{original}:dial:{call_id}"),
+                provider: "sip-invite",
+                idempotency_key: call_id.clone(),
+            },
+            Begun::Cut { attempt, revision } => {
+                let token = format!(
+                    "{revision}:{}:{}",
+                    attempt.route_generation, attempt.sequence
+                );
+                Self {
+                    id: format!("{original}:cut:{token}"),
+                    provider: "telephone-cut",
+                    idempotency_key: format!("{original}:{token}"),
+                }
+            }
+        }
+    }
+}

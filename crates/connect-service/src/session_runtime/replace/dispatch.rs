@@ -34,7 +34,7 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
                     entry.accepted.clone(),
                     entry.credential.clone(),
                     entry.fresh_at_switch,
-                    entry.scope.native.is_some(),
+                    entry.scope.native.is_some() || entry.telephone.is_some(),
                 ),
                 None => (None, String::new(), false, false),
             }
@@ -46,8 +46,8 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
         let authority = self.fresh.clone();
         let owner = self.owner.get().cloned();
         if native {
-            // The managed adapter prepares resources first. It alone can
-            // record begin_native immediately before its final Core turn.
+            // A managed adapter records its own exact native or SIP begin
+            // immediately before its final Core turn.
             let _entered = self.runtime.enter();
             let effects = media.cut(slot, plan, &snapshot);
             self.take_effects(slot, Some(&original), effects);

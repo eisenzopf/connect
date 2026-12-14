@@ -35,6 +35,7 @@ struct Sink {
     finish_calls: std::sync::atomic::AtomicU32,
     /// Begin records wait like finishes while held.
     hold_begins: AtomicBool,
+    begin_calls: std::sync::atomic::AtomicU32,
     hold_accept: AtomicBool,
     pending: reservation::PendingAck,
 }
@@ -76,6 +77,7 @@ impl DurableSink for Sink {
         a: &AcceptedRef,
         attempt: &ExternalAttempt,
     ) -> Result<(), DurableError> {
+        self.begin_calls.fetch_add(1, Ordering::AcqRel);
         if self.hold_begins.load(Ordering::Acquire) {
             self.wait_released();
         }

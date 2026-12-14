@@ -1,6 +1,11 @@
 //! Route media effects and serialize durable acknowledgments.
 use super::*;
 
+pub(super) enum Write {
+    Media(SlotRef, MediaEffect),
+    Telephone(Box<telephone::Request>),
+}
+
 impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
     /// Keep what the media path returned for the owner to apply.
     pub(super) fn take_effects(
@@ -12,8 +17,8 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
         // Durable effects go to the durable lane; the rest is owner memory.
         let (durable, effects): (Vec<_>, Vec<_>) =
             effects.into_iter().partition(MediaEffect::is_durable);
-        if !durable.is_empty() {
-            self.to_durable_lane(slot, durable);
+        for effect in durable {
+            self.enqueue(Write::Media(slot, effect));
         }
         if effects.is_empty() {
             return;
@@ -40,17 +45,16 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
     /// on the service runtime held since construction, whichever thread
     /// calls (a media or rvoip thread outside tokio included): there is no
     /// inline write.
-    fn to_durable_lane(&self, slot: SlotRef, durable: Vec<MediaEffect>) {
+    pub(super) fn enqueue(&self, job: Write) {
         let lane = self.lane.get_or_init(|| {
             let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
             self.runtime.spawn(durable_lane(self.me.clone(), rx));
             tx
         });
-        for effect in durable {
-            if let Err(refused) = lane.send((slot, effect)) {
-                // The lane is gone (shutdown): nothing was recorded, so
-                // nothing it would begin may be sent.
-                let (slot, effect) = refused.0;
+        if let Err(refused) = lane.send(job) {
+            // A failed send drops a private telephone acknowledgement,
+            // which can never grant an INVITE or cut.
+            if let Write::Media(slot, effect) = refused.0 {
                 self.recorded(slot, &effect, false);
             }
         }
@@ -63,7 +67,7 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
     fn recorded(&self, slot: SlotRef, effect: &MediaEffect, recorded: bool) {
         if let Some((original, begun)) = connect_media::replace::Begun::of(effect) {
             if !recorded {
-                tracing::warn!(target: "connect_service::replace", %original, ?begun,
+                tracing::warn!(target: "connect_service::replace",
                     "Begin record failed; the step is not sent");
             }
             self.deliver(
@@ -83,33 +87,9 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
     /// blocking thread, never on a media, notice or event call. Owner-only
     /// effects are refused.
     pub(crate) fn record_durable(&self, effect: &MediaEffect) -> Result<(), DurableError> {
-        let (original, attempt) = match effect {
-            MediaEffect::DialBegun {
-                original,
-                revision: _,
-                call_id,
-            } => (
-                original.as_str(),
-                ExternalAttempt {
-                    id: format!("{original}:dial:{call_id}"),
-                    provider: "sip-invite",
-                    idempotency_key: call_id.clone(),
-                },
-            ),
-            MediaEffect::CutBegun { attempt, revision } => {
-                let original = attempt.original.as_str();
-                let token = format!(
-                    "{revision}:{}:{}",
-                    attempt.route_generation, attempt.sequence
-                );
-                (
-                    original,
-                    ExternalAttempt {
-                        id: format!("{original}:cut:{token}"),
-                        provider: "telephone-cut",
-                        idempotency_key: format!("{original}:{token}"),
-                    },
-                )
+        let (original, begun) = match effect {
+            MediaEffect::DialBegun { .. } | MediaEffect::CutBegun { .. } => {
+                connect_media::replace::Begun::of(effect).ok_or(DurableError::NotOpen)?
             }
             MediaEffect::Finished { original, outcome } => {
                 let original = OriginalId::new(original).map_err(|_| DurableError::NotOpen)?;
@@ -143,9 +123,11 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
         let accepted = self
             .lock()
             .get(&original)
+            .filter(|entry| entry.telephone.is_none())
             .and_then(|entry| entry.accepted.clone())
             .ok_or(DurableError::NotOpen)?;
-        self.sink.begin_external(&accepted, &attempt)
+        self.sink
+            .begin_external(&accepted, &ExternalAttempt::telephone(&original, &begun))
     }
 
     /// Effects the media path reported after its call returned.
@@ -161,10 +143,17 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
 /// the order the media path returned them. Ends with the carriers.
 async fn durable_lane<S: DurableSink, M: ReplaceMedia>(
     me: Weak<ReplaceCarriers<S, M>>,
-    mut rx: tokio::sync::mpsc::UnboundedReceiver<(SlotRef, MediaEffect)>,
+    mut rx: tokio::sync::mpsc::UnboundedReceiver<Write>,
 ) {
-    while let Some((slot, effect)) = rx.recv().await {
+    while let Some(work) = rx.recv().await {
         let Some(carriers) = me.upgrade() else { return };
+        let (slot, effect) = match work {
+            Write::Media(slot, effect) => (slot, effect),
+            Write::Telephone(job) => {
+                let _ = tokio::task::spawn_blocking(move || carriers.record_telephone(*job)).await;
+                continue;
+            }
+        };
         let job = effect.clone();
         let recorded = tokio::task::spawn_blocking(move || carriers.record_durable(&job).is_ok())
             .await
