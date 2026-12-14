@@ -37,6 +37,45 @@ async fn pending(target: &mut Target, cid: &str) -> String {
     id
 }
 
+fn command(cid: &str, operation: &str, revision: u64) -> TransitionCommand {
+    TransitionCommand {
+        operation_id: operation.into(),
+        conversation_id: cid.to_owned(),
+        session_id: SESSION.into(),
+        connection_id: Some(OLD.into()),
+        expected_revision: revision,
+        intent: TransitionIntent::Replace {
+            endpoint_id: None,
+            candidate_connid: Some(CANDIDATE.into()),
+            retained_connid: REMOTE.into(),
+            video: None,
+        },
+        payload_extensions: Default::default(),
+    }
+}
+
+async fn assert_retired(target: &mut Target, pending_id: &str, cid: &str) {
+    let retired = tokio::time::timeout(Duration::from_secs(4), receive_control(&mut target.client))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(retired.kind(), "error");
+    for (field, expected) in [
+        ("in_reply_to", pending_id),
+        ("operation_id", OFFER),
+        ("cid", cid),
+        ("sid", SESSION),
+        ("connid", CANDIDATE),
+    ] {
+        assert_eq!(retired.original()[field], expected);
+    }
+    assert_eq!(retired.original()["payload"]["code"], 400);
+    assert_eq!(
+        retired.original()["payload"]["reason"],
+        "operation_rejected"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_pending_candidate_is_retired_once_then_activated_under_its_public_id() {
     let host = Host::start("EdDSA").await;
@@ -57,20 +96,7 @@ async fn a_pending_candidate_is_retired_once_then_activated_under_its_public_id(
     let mut target = Target::open(&new).await;
     let pending_id = pending(&mut target, &call.cid).await;
     let revision = topology_revision(&reader, &call.cid).await;
-    let command = TransitionCommand {
-        operation_id: "claim-candidate".into(),
-        conversation_id: call.cid.clone(),
-        session_id: SESSION.into(),
-        connection_id: Some(OLD.into()),
-        expected_revision: revision,
-        intent: TransitionIntent::Replace {
-            endpoint_id: None,
-            candidate_connid: Some(CANDIDATE.into()),
-            retained_connid: REMOTE.into(),
-            video: None,
-        },
-        payload_extensions: Default::default(),
-    };
+    let command = command(&call.cid, "claim-candidate", revision);
     let mut unauthorized = command.clone();
     unauthorized.operation_id = "denied-candidate".into();
     assert!(limited.http.transition(unauthorized).await.is_err());
@@ -91,26 +117,7 @@ async fn a_pending_candidate_is_retired_once_then_activated_under_its_public_id(
             .await
             .unwrap();
         let prepared = wait_preparing(&mut status, &command).await;
-        let retired =
-            tokio::time::timeout(Duration::from_secs(4), receive_control(&mut target.client))
-                .await
-                .unwrap()
-                .unwrap();
-        assert_eq!(retired.kind(), "error");
-        for (field, expected) in [
-            ("in_reply_to", pending_id.as_str()),
-            ("operation_id", OFFER),
-            ("cid", call.cid.as_str()),
-            ("sid", SESSION),
-            ("connid", CANDIDATE),
-        ] {
-            assert_eq!(retired.original()[field], expected);
-        }
-        assert_eq!(retired.original()["payload"]["code"], 400);
-        assert_eq!(
-            retired.original()["payload"]["reason"],
-            "operation_rejected"
-        );
+        assert_retired(&mut target, &pending_id, &call.cid).await;
         // The original is already retired. Replaying its selection must
         // recover the same accepted move without looking for a second offer.
         let replay = status.http.transition(command.clone()).await.unwrap();
@@ -155,6 +162,81 @@ async fn a_pending_candidate_is_retired_once_then_activated_under_its_public_id(
     assert!(!hears(&mut call.remote, &mut call.old).await);
     client.close(request_options()).await.unwrap();
     let _ = moved.client.shutdown().await;
+    let _ = call.old.client.shutdown().await;
+    let _ = call.remote.client.shutdown().await;
+    host.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cancelled_candidate_preserves_the_same_terminal_record_and_revision_after_restart() {
+    let mut host = Host::start("EdDSA").await;
+    let mut call = establish_call(&host).await;
+    let (reader, _) = host.device(&host.owner.identity_id, "abort-reader", &[]);
+    let (new, _) = host.device(
+        &host.owner.identity_id,
+        "abort-device",
+        &["stream.subscribe"],
+    );
+    let mut controller = Controller::open(&host, REPLACE_OPS).await;
+    let mut target = Target::open(&new).await;
+    let pending_id = pending(&mut target, &call.cid).await;
+    let revision = topology_revision(&reader, &call.cid).await;
+    let command = command(&call.cid, "cancel-candidate", revision);
+    let root = controller.http.transition(command.clone()).await.unwrap();
+    let prepared = wait_preparing(&mut controller, &command).await;
+    assert_eq!(prepared.record_id, root.record_id);
+    assert_retired(&mut target, &pending_id, &call.cid).await;
+    // The ordinary offer was retired. No private allocation or target
+    // readiness has occurred. Abort exactly the accepted reservation.
+    controller
+        .http
+        .request_value(
+            "operation.cancel",
+            json!({"operation_id":command.operation_id}),
+            CommandScope {
+                operation_id: Some("abort-private-reservation".into()),
+                ..source_scope(&call.cid)
+            },
+        )
+        .await
+        .unwrap();
+    let cancelled = wait_terminal(&mut controller, &command).await;
+    assert_eq!(state_of(&cancelled), "cancelled");
+    assert_eq!(cancelled.record_id, root.record_id);
+    assert!(cancelled.result.is_none());
+    assert!(target.allocate(&command, &prepared).await.is_err());
+    assert_eq!(topology_revision(&reader, &call.cid).await, revision);
+    assert!(hears(&mut call.remote, &mut call.old).await);
+    let token = controller.token.clone();
+    drop(controller);
+    let _ = target.client.shutdown().await;
+    host.restart().await;
+    let mut controller = Controller {
+        http: connect_client::canonical::CanonicalHttpClient::open(host.http_config(&token))
+            .await
+            .unwrap(),
+        token,
+    };
+    let after = controller.status(&command).await.unwrap();
+    let replay = controller.http.transition(command.clone()).await.unwrap();
+    for receipt in [after, replay] {
+        assert_eq!(receipt.record_id, cancelled.record_id);
+        assert_eq!(receipt.revision, cancelled.revision);
+        assert_eq!(state_of(&receipt), "cancelled");
+        assert!(receipt.result.is_none());
+    }
+    let mut changed = command.clone();
+    if let TransitionIntent::Replace {
+        candidate_connid, ..
+    } = &mut changed.intent
+    {
+        *candidate_connid = Some("another-candidate".into());
+    }
+    assert!(controller.http.transition(changed).await.is_err());
+    let last = controller.status(&command).await.unwrap();
+    assert_eq!(last.record_id, cancelled.record_id);
+    assert_eq!(last.revision, cancelled.revision);
+    assert_eq!(state_of(&last), "cancelled");
     let _ = call.old.client.shutdown().await;
     let _ = call.remote.client.shutdown().await;
     host.finish().await;
