@@ -74,11 +74,12 @@ pub struct InstallationOwnership {
     lock_path: PathBuf,
     lock_identity: Fingerprint,
     _file: File,
-    /// Acquired by a server or repair ([`Self::acquire`]): never joined by a
-    /// Store opening, and no offline writer runs under it.
+    /// A server or repair owns this installation exclusively. Joined Store
+    /// handles cannot use it to authorize an offline writer.
     exclusive: bool,
     retired: Arc<AtomicBool>,
     ephemeral_database_claimed: AtomicBool,
+    offline_writer_claimed: AtomicBool,
     epoch: String,
     provider_worker: Mutex<Option<Weak<ProviderWorkerOwnership>>>,
     retirement_signals: Mutex<Vec<Weak<dyn RuntimeRetirementSignal>>>,
@@ -170,6 +171,7 @@ impl InstallationOwnership {
             exclusive: !join,
             retired: Arc::new(AtomicBool::new(false)),
             ephemeral_database_claimed: AtomicBool::new(false),
+            offline_writer_claimed: AtomicBool::new(false),
             epoch: format!("runtime_{}", uuid::Uuid::new_v4().simple()),
             provider_worker: Mutex::new(None),
             retirement_signals: Mutex::new(vec![]),
@@ -873,11 +875,14 @@ impl Store {
     /// `installation-busy` when a server holds the installation: this
     /// Store borrows a server's ownership, or joined one in this process, or
     /// (another process) could not have opened at all.
-    pub fn hold_installation_offline(&self) -> Result<Arc<InstallationOwnership>> {
+    pub fn hold_installation_offline(&self) -> Result<OfflineInstallation> {
         match &self.runtime_ownership {
             Binding::Owned(owner) if !owner.exclusive => {
                 owner.check(&self.path)?;
-                Ok(owner.clone())
+                if owner.offline_writer_claimed.swap(true, Ordering::AcqRel) {
+                    return Err(busy());
+                }
+                Ok(OfflineInstallation(owner.clone()))
             }
             _ => Err(busy()),
         }
@@ -886,6 +891,18 @@ impl Store {
         self.runtime_ownership
             .permit(&self.path)?
             .ok_or_else(Error::forbidden)
+    }
+}
+
+/// A single offline writer across all handles that joined the same
+/// installation. The kernel lock remains held until its worker closes.
+pub struct OfflineInstallation(Arc<InstallationOwnership>);
+
+impl Drop for OfflineInstallation {
+    fn drop(&mut self) {
+        self.0
+            .offline_writer_claimed
+            .store(false, Ordering::Release);
     }
 }
 

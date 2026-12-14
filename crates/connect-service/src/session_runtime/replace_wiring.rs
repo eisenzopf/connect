@@ -109,7 +109,7 @@ pub(crate) fn open_and_recover(
     store
         .verify_durable_bindings()
         .map_err(|_| durable::Error::Storage)?;
-    let durable = Arc::new(super::durable_open::open(store.path(), false)?);
+    let durable = Arc::new(super::durable_open::open_for_store(store, false)?);
     let recovered = std::thread::scope(|scope| {
         scope
             .spawn(|| {

@@ -412,12 +412,12 @@ impl<R> Pending<R> {
     }
 }
 
-fn open_connection(path: &Path, config: &Config) -> Result<Connection> {
-    let mut connection = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
-    )
-    .map_err(storage)?;
+fn open_connection(path: &Path, config: &Config, ephemeral: bool) -> Result<Connection> {
+    let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE;
+    if ephemeral {
+        flags |= OpenFlags::SQLITE_OPEN_URI | OpenFlags::SQLITE_OPEN_PRIVATE_CACHE;
+    }
+    let mut connection = Connection::open_with_flags(path, flags).map_err(storage)?;
     connection
         .busy_timeout(config.busy_timeout)
         .map_err(storage)?;
@@ -425,9 +425,11 @@ fn open_connection(path: &Path, config: &Config) -> Result<Connection> {
     // The write connection never checkpoints on commit; a separate thread
     // does, off the write path.
     connection
-        .execute_batch(
-            "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA wal_autocheckpoint=0; PRAGMA foreign_keys=ON;",
-        )
+        .execute_batch(if ephemeral {
+            "PRAGMA temp_store=MEMORY; PRAGMA journal_mode=MEMORY; PRAGMA max_page_count=131072; PRAGMA foreign_keys=ON;"
+        } else {
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA wal_autocheckpoint=0; PRAGMA foreign_keys=ON;"
+        })
         .map_err(storage)?;
     connection.set_prepared_statement_cache_capacity(256);
     schema::migrate(&mut connection, config)?;
@@ -497,6 +499,29 @@ impl Durable {
     /// [`Reads::unfinished_effects`], decide with the runtime's recovery
     /// function, then apply the close-outs.
     pub fn open(path: &Path, config: Config) -> Result<Self> {
+        Self::open_inner(path, config, None)
+    }
+
+    /// Join a private Store memory database only. The typed owner lease
+    /// is held until the worker exits, including on startup failure. No
+    /// arbitrary SQLite URI, filesystem path or checkpoint is permitted.
+    pub fn open_ephemeral(
+        uri: &str,
+        mut config: Config,
+        lease: impl Send + 'static,
+    ) -> Result<Self> {
+        let valid = uri
+            .strip_prefix("file:/connect-")
+            .and_then(|s| s.strip_suffix("?vfs=memdb"))
+            .is_some_and(|s| s.len() == 32 && s.bytes().all(|c| c.is_ascii_hexdigit()));
+        if !valid {
+            return Err(Error::Invalid("invalid ephemeral database name"));
+        }
+        config.checkpoint_every = 0;
+        Self::open_inner(Path::new(uri), config, Some(Box::new(lease)))
+    }
+
+    fn open_inner(path: &Path, config: Config, lease: Option<Box<dyn Send>>) -> Result<Self> {
         if config.queue == 0 || config.group_jobs == 0 || config.group_bytes == 0 {
             return Err(Error::Invalid("queue and group capacities"));
         }
@@ -518,26 +543,28 @@ impl Durable {
         let thread = std::thread::Builder::new()
             .name("connect-durable".into())
             .spawn(move || {
-                let opened = open_connection(&path, &config).and_then(|connection| {
-                    let before = meter::snapshot();
-                    let (keys, tally, periods) = seed(&connection)?;
-                    let cost = meter::since(before);
-                    let before = meter::snapshot();
-                    let (tenants, period) =
-                        journal::rebuild_tenants(&connection, &tally, &keys, &periods)?;
-                    let rebuild = meter::since(before);
-                    let checkpoint = if config.checkpoint_every > 0 {
-                        Some(checkpointer(&path, &config, shared.clone())?)
-                    } else {
-                        None
-                    };
-                    Ok((
-                        connection,
-                        (keys, tally, periods, (tenants, period)),
-                        (cost, rebuild),
-                        checkpoint,
-                    ))
-                });
+                let lease = lease;
+                let opened =
+                    open_connection(&path, &config, lease.is_some()).and_then(|connection| {
+                        let before = meter::snapshot();
+                        let (keys, tally, periods) = seed(&connection)?;
+                        let cost = meter::since(before);
+                        let before = meter::snapshot();
+                        let (tenants, period) =
+                            journal::rebuild_tenants(&connection, &tally, &keys, &periods)?;
+                        let rebuild = meter::since(before);
+                        let checkpoint = if config.checkpoint_every > 0 {
+                            Some(checkpointer(&path, &config, shared.clone())?)
+                        } else {
+                            None
+                        };
+                        Ok((
+                            connection,
+                            (keys, tally, periods, (tenants, period)),
+                            (cost, rebuild),
+                            checkpoint,
+                        ))
+                    });
                 let (connection, (keys, tally, periods, (tenants, period)), cost, checkpoint) =
                     match opened {
                         Ok(opened) => opened,

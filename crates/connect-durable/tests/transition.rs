@@ -232,3 +232,17 @@ async fn another_installation_or_secret_cannot_reinterpret_an_existing_operation
         true
     );
 }
+
+#[test]
+fn a_file_path_or_extra_uri_parameter_cannot_be_opened_as_an_ephemeral_database() {
+    for uri in [
+        "state.sqlite3",
+        "file:/connect-abcdefgh?vfs=memdb",
+        "file:/connect-0123456789abcdef0123456789abcdef?vfs=memdb&mode=rwc",
+    ] {
+        assert!(matches!(
+            Durable::open_ephemeral(uri, metered(), ()),
+            Err(Error::Invalid("invalid ephemeral database name"))
+        ));
+    }
+}

@@ -130,6 +130,54 @@ fn installation(state: &Path) -> std::io::Result<([u8; 16], [u8; 32])> {
     Ok((id, secret))
 }
 
+/// Use the same worker and atomic journal for an ephemeral installation,
+/// but join the Store's private memory VFS. Bootstrap and the runtime
+/// acquire the exclusive lease in turn. The on-disk marker is never opened.
+pub(crate) fn open_for_store(
+    store: &connect_store::Store,
+    meter: bool,
+) -> durable::Result<durable::Durable> {
+    if !store.is_ephemeral() {
+        return open(store.path(), meter);
+    }
+    let lease = store.claim_ephemeral_journal().map_err(|e| {
+        if e.code == "installation-busy" {
+            durable::Error::Busy
+        } else {
+            durable::Error::Storage
+        }
+    })?;
+    let uri = lease.uri().to_owned();
+    // Independent domains for the installation prefix and ID permutation.
+    // The per-process root never leaves memory. Each activation has a new
+    // VFS name, even if its configured marker is reused in this process.
+    use ring::hmac;
+    static ROOT: std::sync::OnceLock<hmac::Key> = std::sync::OnceLock::new();
+    if ROOT.get().is_none() {
+        let key = hmac::Key::generate(hmac::HMAC_SHA256, &ring::rand::SystemRandom::new())
+            .map_err(|_| durable::Error::Storage)?;
+        let _ = ROOT.set(key);
+    }
+    let root = ROOT.get().ok_or(durable::Error::Storage)?;
+    let mut installation_id = [0u8; 16];
+    let mut id_secret = [0u8; 32];
+    installation_id.copy_from_slice(
+        &hmac::sign(root, format!("installation:{uri}").as_bytes()).as_ref()[..16],
+    );
+    id_secret.copy_from_slice(hmac::sign(root, format!("record-ids:{uri}").as_bytes()).as_ref());
+    durable::Durable::open_ephemeral(
+        &uri,
+        durable::Config {
+            meter,
+            installation_id,
+            id_secret,
+            transition_journal: Some(transition_journal()),
+            ..Default::default()
+        },
+        lease,
+    )
+}
+
 /// Open connect-durable on the Store's file with this process's owner epoch.
 pub(crate) fn open(state: &Path, meter: bool) -> durable::Result<durable::Durable> {
     let (installation_id, id_secret) = installation(state).map_err(|_| durable::Error::Storage)?;
@@ -245,10 +293,14 @@ pub(crate) struct TestStore {
 #[cfg(test)]
 impl TestStore {
     pub(crate) fn create(path: &Path) -> Self {
-        use connect_protocol::{Operation, Outcome};
-        let store = std::sync::Arc::new(
+        Self::from_store(
             connect_store::Store::initialize(path, connect_protocol::Limits::default()).unwrap(),
-        );
+        )
+    }
+
+    fn from_store(store: connect_store::Store) -> Self {
+        use connect_protocol::{Operation, Outcome};
+        let store = std::sync::Arc::new(store);
         let owner = store.create_identity("owner").unwrap().id;
         let peer = store.create_identity("peer").unwrap().id;
         let expiry = chrono::Utc::now().timestamp() + 3600;
@@ -406,3 +458,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "ephemeral_journal_tests.rs"]
+mod ephemeral;
