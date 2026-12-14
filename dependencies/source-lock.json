@@ -4058,6 +4058,12 @@
       "path": "patches/rvoip/connect-core-dtmf-session-retirement.patch",
       "sha256": "09c5eaca143dd57590b709f15dcf227b55cad2c82c46d0b35c96e7d89ef03619",
       "source": "Retire only the ending Session\u2019s DTMF bindings and update reverse memberships under the same epoch guard through managed handoffs."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-core-fanout-read-only.patch",
+      "sha256": "4afe8139c359d6d96bafe2f5e7d84f1f8579fc4c9976cbd6b98128243cf1ab44",
+      "source": "Keep missing and retired Session fanout, unsubscribe and stream cleanup from creating empty subscription tables."
     }
   ]
 }
