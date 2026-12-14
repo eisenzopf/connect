@@ -14,6 +14,7 @@ mod wake;
 mod control;
 mod signed;
 mod catalog;
+mod flow;
 mod control_origin;
 mod selection;
 mod selector;
@@ -46,6 +47,7 @@ pub(super) struct Active {
     control: std::sync::Mutex<control_slot::ControlState>,
     audience: Audience,
     topology_floor: std::sync::OnceLock<u64>,
+    first_flow: std::sync::OnceLock<Box<NativeConnectionFlowFact>>,
 }
 
 impl Active {
@@ -299,6 +301,7 @@ impl Store {
             control: Default::default(),
             audience: Audience::Offer(prepared.audience()?),
             topology_floor: Default::default(),
+            first_flow: Default::default(),
         });
         let binding = PeerAuthorityRequest {
             credentials: vec![active.actor.credential_id.clone()],

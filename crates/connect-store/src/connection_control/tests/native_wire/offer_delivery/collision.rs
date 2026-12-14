@@ -2,7 +2,7 @@
 //! The original must stay visible and the new physical offer must fail.
 use super::*;
 
-async fn confirm(
+pub(super) async fn confirm(
     f: &Fixture,
     writer: &Arc<d::Durable>,
     audience: Arc<OfferAudience>,

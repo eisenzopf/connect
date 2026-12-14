@@ -113,6 +113,7 @@ impl SignedRole {
                 epochs: member.memberships,
             },
             topology_floor: Default::default(),
+            first_flow: Default::default(),
         });
         Ok(Successor {
             active,
