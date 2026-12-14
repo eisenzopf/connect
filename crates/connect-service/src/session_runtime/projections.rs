@@ -2,7 +2,7 @@
 //! The first registration publishes a load slot before resolving the key.
 //! Other Sessions in this conversation share it until the last detach.
 use super::{ConnectionId, SessionRuntime, SlotRef};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,19 +33,42 @@ struct Conversation {
 #[derive(Default)]
 pub(super) struct Projections {
     by_runtime: HashMap<ConnectionId, Projected>,
+    by_slot: HashMap<SlotRef, HashSet<ConnectionId>>,
     by_public: HashMap<Arc<str>, ConnectionId>,
     roles: HashMap<ConnectionId, Arc<str>>,
     conversations: HashMap<Arc<str>, Conversation>,
 }
 
 impl Projections {
-    pub(super) fn remove(&mut self, connection: &ConnectionId) {
+    pub(super) fn remove(&mut self, slot: SlotRef, connection: &ConnectionId) -> bool {
+        if self
+            .by_runtime
+            .get(connection)
+            .is_some_and(|p| p.slot != slot)
+        {
+            return false;
+        }
         self.roles.remove(connection);
         self.remove_owner(connection);
+        true
+    }
+
+    pub(super) fn release_slot(&mut self, slot: SlotRef) {
+        if let Some(attached) = self.by_slot.remove(&slot) {
+            for id in attached {
+                self.remove(slot, &id);
+            }
+        }
     }
 
     fn remove_owner(&mut self, connection: &ConnectionId) {
         if let Some(old) = self.by_runtime.remove(connection) {
+            if let Some(ids) = self.by_slot.get_mut(&old.slot) {
+                ids.remove(connection);
+                if ids.is_empty() {
+                    self.by_slot.remove(&old.slot);
+                }
+            }
             if self.by_public.get(&old.public) == Some(connection) {
                 self.by_public.remove(&old.public);
             }
@@ -77,6 +100,11 @@ impl SessionRuntime {
             .or_default()
             .attachments += 1;
         projections.remove_owner(&connection);
+        projections
+            .by_slot
+            .entry(slot)
+            .or_default()
+            .insert(connection.clone());
         let public: Arc<str> = public.into();
         projections
             .by_public

@@ -162,6 +162,7 @@ pub(crate) struct Attachment<'a> {
     pub(crate) role: &'a str,
 }
 
+mod attachments;
 mod projections;
 use projections::Projections;
 
@@ -280,73 +281,23 @@ impl SessionRuntime {
         self.runtime.resolve(key)
     }
 
-    /// Projection from the connection registry: admit a device attachment,
-    /// opening the Session's owner on first use. The Store path authorized
-    /// the participant, so its permit is projected first (boundary exception
-    /// until the service joins through the membership owner). Re-projecting
-    /// the same attachment is not an error; any other refusal is returned.
-    pub(crate) fn project_attach(
-        &self,
-        key: SessionKey,
-        connection: ConnectionId,
-        participant: ParticipantId,
-        membership_epoch: u64,
+    /// Project the already-authorized public revision and exact membership.
+    /// Retain revocations if the participant has since lost its permit.
+    fn project_admission(
+        s: &mut Session,
+        participant: &ParticipantId,
+        epoch: u64,
         conversation: &str,
-        topology_revision: u64,
-    ) -> Result<SlotRef, ProjectError> {
-        let slot = match self.runtime.resolve(&key) {
-            Ok(slot) => slot,
-            Err(RuntimeError::UnknownSession) => match self.runtime.open(key.clone()) {
-                Ok(slot) => slot,
-                Err(RuntimeError::AlreadyOpen) => self.runtime.resolve(&key)?,
-                Err(error) => return Err(error.into()),
-            },
-            Err(error) => return Err(error.into()),
+        revision: u64,
+    ) -> (Result<(), MoveError>, Vec<Effect>) {
+        let mut effects = match s.project_topology(conversation, revision) {
+            Ok(effects) => effects,
+            Err(refused) => return (Err(refused), Vec::new()),
         };
-        self.turn(slot, |s| {
-            if s.attachment(&connection)
-                .is_some_and(|a| a.participant != participant)
-            {
-                return (Err(MoveError::WrongParticipant), Vec::new());
-            }
-            let mut effects = match s.project_topology(conversation, topology_revision) {
-                Ok(effects) => effects,
-                Err(refused) => return (Err(refused), Vec::new()),
-            };
-            match s.project_permit(&participant, membership_epoch) {
-                Ok(more) => effects.extend(more),
-                Err(refused) => return (Err(refused), effects),
-            }
-            match s.attach(connection, participant) {
-                Ok(_) | Err(MoveError::Conflict) => (Ok(()), effects),
-                Err(refused) => (Err(refused), effects),
-            }
-        })?
-        .map_err(ProjectError::Refused)?;
-        Ok(slot)
-    }
-
-    /// Projection of one attachment with its owner, public ID and Session
-    /// role (native attach in canonical_media; phone attach paths call the
-    /// same, so a phone-source replace carries its role too).
-    pub(crate) fn project_attachment(&self, a: Attachment<'_>) -> Result<SlotRef, ProjectError> {
-        let slot = self.project_attach(
-            a.key,
-            a.connection.clone(),
-            a.participant,
-            a.membership_epoch,
-            a.conversation,
-            a.topology_revision,
-        )?;
-        self.project_owner(
-            a.connection.clone(),
-            a.public,
-            a.identity,
-            slot,
-            a.conversation,
-        );
-        self.project_role(a.connection, a.role);
-        Ok(slot)
+        let accepted = s
+            .project_permit(participant, epoch)
+            .map(|more| effects.extend(more));
+        (accepted, effects)
     }
 
     /// The Session's lock-free published routes.
@@ -368,19 +319,6 @@ impl SessionRuntime {
             Ok(effects) => (Ok(()), effects),
             Err(error) => (Err(error), Vec::new()),
         })
-    }
-
-    /// Projection: the attachment's connection ended.
-    pub(crate) fn project_detach(
-        &self,
-        slot: SlotRef,
-        connection: &ConnectionId,
-    ) -> Result<(), RuntimeError> {
-        self.owners
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(connection);
-        self.turn(slot, |s| ((), s.detach(connection)))
     }
 
     /// One owner turn; its effects are routed after the shard lock is released.
@@ -487,6 +425,10 @@ impl SessionRuntime {
     /// End and remove a Session; its fences and settlements are routed.
     pub(crate) fn close(&self, slot: SlotRef) -> Result<(), RuntimeError> {
         let (effects, changed) = self.runtime.close_with_deadline(slot)?;
+        self.owners
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .release_slot(slot);
         if changed {
             self.deadlines.wake(slot.shard());
         }

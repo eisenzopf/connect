@@ -1069,7 +1069,18 @@ impl Policy {
             identity: &connection.principal.subject,
             role,
         }) {
-            Ok(slot) => {
+            Ok((slot, generation)) => {
+                let _ = connection.owner_attachment.set((slot, generation));
+                // Removal can win between registry publication and this
+                // owner turn. Undo only this exact physical admission.
+                let runtime_id = ConnectionId::from_string(origin.runtime_connection_id());
+                if !self.entries.snapshot().is_ok_and(|all| {
+                    all.get(&runtime_id)
+                        .is_some_and(|live| std::ptr::eq(live.as_ref(), connection))
+                }) {
+                    self.project_detach(connection);
+                    return;
+                }
                 if !owner.project_origin(
                     &id,
                     slot,
@@ -1080,11 +1091,6 @@ impl Policy {
                 ) {
                     tracing::warn!(target: "connect_service::session_runtime",
                         "Session authorization projection unavailable");
-                }
-                if let Ok(Some(generation)) =
-                    owner.read(slot, |s| s.attachment(&id).map(|a| a.generation))
-                {
-                    let _ = connection.owner_attachment.set((slot, generation));
                 }
                 if let Ok(view) = owner.route_view(slot) {
                     let _ = connection.owner_view.set(view);
@@ -1133,19 +1139,13 @@ impl Policy {
         let Some(owner) = self.session_owner.get().and_then(Weak::upgrade) else {
             return;
         };
-        let origin = &connection.origin;
-        let (Some(key), Ok(id)) = (
-            crate::session_runtime::session_key(
-                connection.principal.tenant.as_deref(),
-                origin.session_id(),
-            ),
-            connect_session_runtime::ConnectionId::new(origin.runtime_connection_id()),
+        let (Some(&(slot, generation)), Ok(id)) = (
+            connection.owner_attachment.get(),
+            connect_session_runtime::ConnectionId::new(connection.origin.runtime_connection_id()),
         ) else {
             return;
         };
-        if let Ok(slot) = owner.resolve(&key) {
-            let _ = owner.project_detach(slot, &id);
-        }
+        let _ = owner.project_disconnect(slot, &id, generation);
     }
     pub(crate) fn origin(&self, id: &ConnectionId) -> Option<Arc<NativeMediaOrigin>> {
         self.entries
