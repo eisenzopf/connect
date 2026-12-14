@@ -345,8 +345,7 @@ impl Tx<'_> {
             self.bytes += 80 + intent.operation_id.len() + source_bytes;
             return Ok(Accept::New(Accepted {
                 issuance: self.issue(),
-                offer: crate::offer_dispatch::Original::capture(intent, source),
-                control: crate::ControlAcceptance::capture(intent, source),
+                device: crate::offer_dispatch::Original::capture(intent, source),
                 device_signal: None,
                 op,
                 revision: 1,
@@ -392,8 +391,7 @@ impl Tx<'_> {
             .map_err(storage)?;
         Ok(Accept::New(Accepted {
             issuance: self.issue(),
-            offer: crate::offer_dispatch::Original::capture(intent, source),
-            control: crate::ControlAcceptance::capture(intent, source),
+            device: crate::offer_dispatch::Original::capture(intent, source),
             device_signal: None,
             op: existing.op.0,
             revision,

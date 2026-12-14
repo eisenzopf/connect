@@ -114,8 +114,7 @@ impl Tx<'_> {
     ) -> Result<(Accepted, EffectKey)> {
         let mut next = Accepted {
             issuance: operation.issuance.clone(),
-            offer: operation.offer.clone(),
-            control: operation.control.clone(),
+            device: operation.device.clone(),
             device_signal: operation.device_signal,
             op: operation.op,
             revision: operation.revision,
@@ -141,6 +140,9 @@ impl Tx<'_> {
         if operation.epoch != self.epoch || operation.writer != self.keys.writer {
             return Err(Error::Conflict("operation attempt is no longer open"));
         }
+        if operation.committing && operation.control().is_some() {
+            return Err(Error::Conflict("control already has a device attempt"));
+        }
         let key = self.keys.effect + 1;
         // The first INSERT is fenced by mark_committing in this same
         // transaction. Further attempts use the current revision in the
@@ -163,7 +165,7 @@ impl Tx<'_> {
                 return self.poison(error);
             }
             operation.issuance = self.issue();
-            if let (Provider::DeviceSignal, Some(offer)) = (effect.provider, &operation.offer) {
+            if let (Provider::DeviceSignal, Some(offer)) = (effect.provider, &operation.device) {
                 operation.device_signal = Some(EffectKey(key));
                 self.offer_changes
                     .push(crate::offer_dispatch::Change::Begin(
@@ -175,7 +177,7 @@ impl Tx<'_> {
         }
         // A retry of an already committing move is a new physical attempt.
         // Never carry a previous device key or a previous job's issuance.
-        if operation.offer.is_none() {
+        if operation.device.is_none() {
             operation.issuance = self.issue();
             operation.device_signal =
                 (effect.provider == Provider::DeviceSignal).then_some(EffectKey(key));

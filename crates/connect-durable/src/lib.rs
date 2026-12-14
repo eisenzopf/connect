@@ -109,9 +109,9 @@ mod operation_source;
 mod successor_publication;
 pub use successor_publication::SuccessorPublication;
 mod control_publication;
-pub use control_publication::{ControlAcceptance, ControlPublication, ControlSignal};
+pub use control_publication::{ControlPublication, ControlSignal};
 mod offer_dispatch;
-pub use offer_dispatch::{offer_audience_digest, OfferDispatch, OfferPublication};
+pub use offer_dispatch::{offer_audience_digest, DeviceAcceptance, OfferDispatch, OfferPublication};
 mod video_reservation;
 pub use operation_source::{
     OfferAuthority, OperationAuthority, OperationSource, ReplacementAuthority,

@@ -72,7 +72,7 @@ impl Tx<'_> {
         if handle.writer != self.keys.writer
             || handle.epoch != self.epoch
             || !handle.committing
-            || handle.offer.is_some()
+            || (handle.device.is_some() && handle.control().is_none())
             || handle.op() != record.op
             || record.state != OperationState::Succeeded
             || record.outcome.as_ref().is_none_or(Vec::is_empty)
