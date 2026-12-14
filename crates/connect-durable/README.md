@@ -14,10 +14,15 @@ The service turns the runtime's durable intents into calls here. This crate
 depends on neither the runtime nor `connect-store`, and `tests/boundaries.rs`
 checks that.
 
-## Schema v3: normalized for carrier write rates
+## Durable records in the v3 design
 
-`migrations/001_durable.sql` (the v3 design, replaced in place before any
-production writer existed):
+The [schema notes](../../docs/developer/connect-durable-schema.md)
+distinguish the standalone journal from the shared Store binding. The
+current migration is 6. The service writes a replacement's public address,
+original membership epoch and covered identities in its acceptance INSERT.
+At startup and live finish it appends the client fact through the existing
+Store journal inside the worker transaction (runtime boundary 6).
+The operation outcome owns the result bytes once.
 
 - **No string-to-key map on the write path.** Provisioning writes `tenant_k`
   and `principal_k` (`tx.provision_tenant`, `tx.provision_principal`: one
@@ -78,12 +83,17 @@ let durable = Durable::open(&state_path, Config {
 
 `owner_epoch` (a positive `u64`) identifies this process. `installation_id`
 (16 bytes) and `id_secret` (32 bytes) come from the installation's private
-state; all-zero values are refused, and the secret is never stored in the
-database. Opening rebuilds the counters in O(1) (9 bound, ledger and catalog
-reads, the same at any size; `durable.open_cost()`) and the per-tenant
-counts from the closed periods' totals plus a scan of the current period
-(`durable.tenant_rebuild_cost()`). WAL with `synchronous=FULL`; a separate
-thread checkpoints.
+state. All-zero values are refused and the secret stays outside SQLite.
+A SHA-256 fingerprint binds these bytes to the database. Restoring
+the database also requires its protected `.durable-installation` file.
+A missing or foreign key cannot mint replacement IDs. An older file with
+unscoped replacements is refused before migration. In ephemeral mode the
+application instead leases the activation's shared memory database and
+keeps its secret in memory. Opening rebuilds the counters in O(1) with
+nine bound, ledger and catalog reads (`durable.open_cost()`). It rebuilds
+the per-tenant counts from the closed periods' totals plus a scan of the current period
+(`durable.tenant_rebuild_cost()`). File-backed writers use WAL with
+`synchronous=FULL` and a separate checkpoint thread.
 
 ## Writing: one closure is one job; queued jobs share a commit
 
@@ -98,12 +108,16 @@ the group fails and every counter is restored. `try_write` returns
 
 After the checkpoint thread backfills the WAL, the writer copies the few
 frames committed meanwhile, between transactions and after replying, so
-its next transaction restarts the WAL; under sustained writes the WAL
-stays bounded (`durable.wal_restarts()`).
+its next transaction can restart the WAL (`durable.wal_restarts()`).
+When checkpointing is enabled, the writer also asks SQLite to trim idle
+WAL space on safe resets. Active frames and long readers can delay reuse.
 
-A native `connection.replace` is four data statements: accept (1 INSERT),
-then its finish with the journal fact (event INSERT, delivery INSERT,
-finish UPDATE).
+The four-statement `connection.replace` budget in `tests/budgets.rs`
+measures accept, finish, a direct event INSERT and a delivery INSERT.
+The service binding also measures external attempts, result bytes, effect
+settlement and the shared Store journal's per-row triggers. See the
+[measured statements](../../docs/developer/connect-durable-schema.md#shared-store-replacement-path)
+for the exact scope of each test.
 
 ## Retention: periods dropped whole
 
