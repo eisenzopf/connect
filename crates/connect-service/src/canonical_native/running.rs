@@ -24,7 +24,7 @@ pub(crate) struct Running {
     open: Open,
     registered: Registered,
     key: OperationKey,
-    stop: CancellationToken,
+    pub(super) stop: CancellationToken,
     done: AtomicBool,
 }
 

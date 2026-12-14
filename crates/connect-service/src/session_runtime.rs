@@ -226,6 +226,7 @@ impl SessionRuntime {
         let this = Arc::new(Self {
             receipt_capacity: receipt_capacity.max(1),
             deadlines: deadlines::Deadlines::new(runtime.shard_count()),
+            joins: terminal::Joins::new(runtime.shard_count()),
             runtime,
             lanes: Lanes {
                 media: media_tx,
@@ -240,7 +241,6 @@ impl SessionRuntime {
             agreement: Default::default(),
             status: Default::default(),
             owners: Default::default(),
-            joins: Default::default(),
             publications: Default::default(),
             workers: std::sync::Mutex::new(Vec::new()),
         });
@@ -371,7 +371,16 @@ impl SessionRuntime {
         slot: SlotRef,
         ticket: &connect_session_runtime::Negotiation,
     ) -> Result<connect_session_runtime::connection::Observed, RuntimeError> {
-        self.apply_turn(slot, |session| (session.release_offer(ticket), Vec::new()))
+        self.apply_turn(slot, |session| {
+            let observed = session.release_offer(ticket);
+            if matches!(
+                observed,
+                connect_session_runtime::connection::Observed::Applied(_)
+            ) {
+                self.joins.released(slot, ticket);
+            }
+            (observed, Vec::new())
+        })
     }
 
     fn apply_turn<T>(

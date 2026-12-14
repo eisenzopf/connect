@@ -155,11 +155,8 @@ impl Transport {
             expected_revision: Some(if revision == 0 { 0 } else { expected }),
         });
         let negotiation = sessions
-            .turn(slot, move |session| {
-                (
-                    session.accepted_offer(spec, request, generation, grant),
-                    Vec::new(),
-                )
+            .accept_transport(slot, running.stop.clone(), move |session| {
+                session.accepted_offer(spec, request, generation, grant)
             })
             .map_err(denied)?
             .map_err(denied)?;

@@ -25,6 +25,12 @@ pub struct Negotiation {
     ticket: crate::connection::Reservation,
 }
 
+impl Negotiation {
+    pub fn original(&self) -> &OriginalId {
+        &self.original
+    }
+}
+
 impl Session {
     fn permits_offer(
         &self,

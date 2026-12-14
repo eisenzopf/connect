@@ -5,31 +5,8 @@ use super::*;
 use std::{collections::HashMap, sync::Mutex};
 use tokio::sync::oneshot;
 
-/// At most one live teardown waiter per exact slot generation. No
-/// registration survives the slot or follows a reusable public name.
-#[derive(Default)]
-pub(super) struct Joins(Mutex<HashMap<SlotRef, oneshot::Sender<()>>>);
-
-impl Joins {
-    pub(super) fn retired(&self, slot: SlotRef, observed: bool) {
-        let sender = self
-            .0
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(&slot);
-        if let Some(sender) = sender.filter(|_| observed) {
-            let _ = sender.send(());
-        }
-    }
-}
-
-pub(crate) struct Release(oneshot::Receiver<()>);
-
-impl Release {
-    pub(crate) async fn joined(self) -> Result<(), RuntimeError> {
-        self.0.await.map_err(|_| RuntimeError::Stale)
-    }
-}
+mod joins;
+pub(super) use joins::{Joins, Release};
 
 type Named = (SlotRef, OriginalId);
 
@@ -96,13 +73,7 @@ impl SessionRuntime {
             if effects.is_empty() {
                 return (Err(RuntimeError::Stale), effects);
             }
-            let (sender, receiver) = oneshot::channel();
-            self.joins
-                .0
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .insert(slot, sender);
-            (Ok(Release(receiver)), effects)
+            (Ok(self.joins.fence(slot)), effects)
         })?
     }
 

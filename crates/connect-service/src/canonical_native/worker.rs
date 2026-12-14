@@ -127,12 +127,17 @@ impl Runtime {
         let mut cleanup_cutoff = None;
         let mut explicit_end = None;
         if succeeded {
+            let cancel = if matches!(&lease, Attempt::Session(_)) {
+                Some(&operation_stop)
+            } else {
+                cancellation.as_ref()
+            };
             loop {
                 self.follow_native_offer(
                     &native,
                     &id,
                     &physical,
-                    cancellation.as_ref(),
+                    cancel,
                     retirement_notice.as_ref(),
                 )
                 .await;
@@ -141,9 +146,7 @@ impl Runtime {
                     break;
                 };
                 if !native.is_connection_live(&id)
-                    || cancellation
-                        .as_ref()
-                        .is_some_and(|stop| stop.is_cancelled())
+                    || cancel.is_some_and(|stop| stop.is_cancelled())
                     || claim.begin(&self, &physical).is_err()
                 {
                     continue;
