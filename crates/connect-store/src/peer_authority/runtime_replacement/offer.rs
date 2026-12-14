@@ -3,8 +3,26 @@
 use super::*;
 use crate::runtime_journal::offer::Acceptance;
 
+/// The command selects the current permission and the form of replay.
+/// A retry of End must carry the exact normalized original intent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuntimeConnectionCommand {
+    Offer,
+    End([u8; 32]),
+}
+
+impl RuntimeConnectionCommand {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Offer => "connection.offer",
+            Self::End(_) => "connection.end",
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct RuntimeOffer {
+    pub command: RuntimeConnectionCommand,
     pub tenant: String,
     pub owner: String,
     pub durable_keys: (i64, i64),
@@ -67,6 +85,10 @@ impl RuntimeOffer {
         } else {
             AuthorityMode::Read
         };
+        self.scopes_in(mode)
+    }
+
+    fn scopes_in(&self, mode: AuthorityMode) -> Result<Vec<AuthorityScope>> {
         Ok(vec![
             AuthorityScope::identity(&self.owner, mode)?,
             AuthorityScope::conversation(&self.conversation, mode)?,
@@ -82,8 +104,17 @@ impl RuntimeOffer {
         meta: &CredentialMetadata,
         claim: &PeerOperationClaim,
     ) -> Result<Option<Generation>> {
+        meta.actor.require(self.operation(claim)?)?;
+        self.current(store, c, meta)
+    }
+
+    fn current(
+        &self,
+        store: &Store,
+        c: &Connection,
+        meta: &CredentialMetadata,
+    ) -> Result<Option<Generation>> {
         let actor = &meta.actor;
-        actor.require(self.operation(claim)?)?;
         if actor.identity_id != self.owner
             || meta.tenant_id != self.tenant
             || meta.durable_keys != Some(self.durable_keys)
@@ -91,7 +122,7 @@ impl RuntimeOffer {
             return Err(Error::forbidden());
         }
         if let Some(audience) = &self.audience {
-            actor.require("connection.offer")?;
+            actor.require(self.command.name())?;
             let installation = store.require_runtime_owner()?;
             if !audience.installed(&installation, self) {
                 return Err(Error::forbidden());
@@ -102,6 +133,7 @@ impl RuntimeOffer {
             return Ok(Some(generation));
         }
         let reference = Acceptance {
+            command: self.command.name(),
             conversation: &self.conversation,
             session: &self.session,
             connection: &self.source,
@@ -124,6 +156,12 @@ impl RuntimeOffer {
         meta: &CredentialMetadata,
         request: &PeerAuthorityRequest,
     ) -> Result<(Vec<AuthorityScope>, i64, Option<Generation>)> {
+        if let PeerCommand::NativeStream(intent) = &request.command {
+            let generation = self.current(store, c, meta)?;
+            self.require_end(intent)?;
+            let scopes = self.scopes_in(AuthorityMode::Read)?;
+            return Ok((scopes, meta.actor.expires_at, generation));
+        }
         let PeerCommand::Operation(claim) = &request.command else {
             return Err(Error::forbidden());
         };

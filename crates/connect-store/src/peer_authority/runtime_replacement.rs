@@ -7,7 +7,7 @@ use connect_protocol::transitions::id;
 
 mod controller;
 mod offer;
-pub use offer::RuntimeOffer;
+pub use offer::{RuntimeConnectionCommand, RuntimeOffer};
 mod replay;
 mod target;
 pub(super) use controller::Subject;

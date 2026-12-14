@@ -1,0 +1,113 @@
+//! A real activated owner and credential, no assumed Core release here.
+use super::*;
+use crate::{AuthorityWait, PeerCommand, RuntimeConnectionCommand, RuntimeOffer};
+use connect_protocol::native_streams::{Command, Intent};
+use std::time::Duration;
+
+fn grant(
+    f: &Fixture,
+    request: &crate::PeerAuthorityRequest,
+    retained: Option<&RuntimeOffer>,
+) -> crate::Result<Option<crate::PeerAuthorityGuard>> {
+    f.store.admit_session_end_peer(
+        request,
+        &AuthorityWait::new(Duration::from_secs(1)),
+        retained,
+    )
+}
+
+#[tokio::test]
+async fn end_requires_the_original_active_route_then_replays_only_the_exact_intent() {
+    let mut f = Fixture::new();
+    let actor = f.store.revalidate(&f.keys[1]).unwrap().identity_id;
+    let mut scope = Scope::collaboration(vec!["*".into()]);
+    if !scope.operations.iter().any(|s| s == "connection.end") {
+        scope.operations.push("connection.end".into());
+    }
+    f.keys[1] = f
+        .store
+        .issue(&actor, scope.clone(), crate::now() + 600)
+        .unwrap()
+        .id;
+    let db = open(&f);
+    let _watcher = f.store.start_media_authorization_watcher().unwrap();
+    f.store.bind_session_writer(&db).unwrap();
+    f.store.load_runtime_memberships().unwrap();
+    f.store.endpoint_directory().unwrap();
+    let principal = db
+        .write(|tx| {
+            let tenant = tx.provision_tenant("tenant")?;
+            tx.provision_principal(tenant, "guest")
+        })
+        .await
+        .unwrap()
+        .value;
+    let (lease, mut signed) = role_wake::activate_signed(&f, &db, principal, 1).await;
+    let origin = lease.origin();
+    let wire = Intent {
+        command: Command::End,
+        operation_id: "guest-end".into(),
+        conversation_id: origin.conversation_id().into(),
+        session_id: origin.session_id().into(),
+        connection_id: origin.connection_id().into(),
+        expected_revision: Some(1),
+        by_participant: Some(origin.participant_id().into()),
+        payload: serde_json::json!({"reason_code":1000,"reason":"finished"}),
+    };
+    signed.command = PeerCommand::NativeStream(wire.clone());
+    let mut changed = signed.clone();
+    changed.command = PeerCommand::NativeStream(Intent {
+        by_participant: Some(f.pids[0].clone()),
+        ..wire.clone()
+    });
+    assert!(grant(&f, &changed, None).is_err());
+    changed.command = PeerCommand::NativeStream(Intent {
+        expected_revision: Some(2),
+        ..wire.clone()
+    });
+    let proof = grant(&f, &changed, None).unwrap().unwrap();
+    let stale_revision = f.store.prepare_session_end(&proof).unwrap();
+    assert!(
+        !stale_revision.revision_matches(),
+        "conflict after acceptance"
+    );
+    drop(proof);
+    let current = grant(&f, &signed, None).unwrap().unwrap();
+    assert_eq!(current.offer_record(), Some(origin.offer_record_id()));
+    let prepared = f.store.prepare_session_end(&current).unwrap();
+    assert!(prepared.revision_matches());
+    assert!(Arc::ptr_eq(prepared.origin(), origin));
+    assert!(stale_revision.check(&f.store, &current).is_err());
+    assert!(prepared.expires_at() <= crate::now() + 30);
+    let mut original = RuntimeOffer {
+        command: RuntimeConnectionCommand::End(prepared.audience().request_digest()),
+        tenant: prepared.tenant().into(),
+        owner: actor.clone(),
+        durable_keys: prepared.keys(),
+        operation: wire.operation_id.clone(),
+        record: "end-only".into(),
+        conversation: wire.conversation_id.clone(),
+        session: wire.session_id.clone(),
+        source: wire.connection_id.clone(),
+        participant: origin.participant_id().into(),
+        epoch: origin.membership_epoch(),
+        accepted_revision: 1,
+        audience: Some(prepared.audience().clone()),
+    };
+    lease.retire();
+    assert!(prepared.check(&f.store, &current).is_err());
+    drop(current);
+    assert!(grant(&f, &signed, None).unwrap().is_none());
+    let replay = grant(&f, &signed, Some(&original)).unwrap().unwrap();
+    assert_eq!(replay.offer_record(), Some("end-only"));
+    assert!(f.store.prepare_session_end(&replay).is_err());
+    drop(replay);
+    assert!(matches!(grant(&f,&changed,Some(&original)),Err(e) if e.code=="conflict"));
+    original.command = RuntimeConnectionCommand::Offer;
+    assert!(grant(&f, &signed, Some(&original)).is_err());
+    original.command = RuntimeConnectionCommand::End(prepared.audience().request_digest());
+    scope.operations.retain(|s| s != "connection.end");
+    signed.credentials[0] = f.store.issue(&actor, scope, crate::now() + 600).unwrap().id;
+    assert!(grant(&f, &signed, Some(&original)).is_err());
+    db.close();
+}

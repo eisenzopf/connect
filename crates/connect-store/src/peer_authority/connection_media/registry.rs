@@ -32,6 +32,14 @@ impl Registry {
         &self.lanes[self.hash.hash_one(sid) as usize % self.lanes.len()]
     }
 
+    pub(super) fn lookup(&self, sid: &str, id: &str) -> Result<Option<Arc<NativeMediaOrigin>>> {
+        let lane = self.lane(sid).lock().map_err(|_| Error::storage())?;
+        let Some(member) = lane.get(sid).and_then(|s| s.members.get(id)) else {
+            return Ok(None);
+        };
+        member.upgrade().map(Some).ok_or_else(Error::forbidden)
+    }
+
     pub(super) fn publish(
         &self,
         origin: &Arc<NativeMediaOrigin>,

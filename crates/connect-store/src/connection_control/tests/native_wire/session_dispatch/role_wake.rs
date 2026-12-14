@@ -10,6 +10,15 @@ async fn activate(
     principal: durable::PrincipalKey,
     idx: usize,
 ) -> crate::SessionOfferLease {
+    activate_signed(f, writer, principal, idx).await.0
+}
+
+pub(super) async fn activate_signed(
+    f: &Fixture,
+    writer: &durable::Durable,
+    principal: durable::PrincipalKey,
+    idx: usize,
+) -> (crate::SessionOfferLease, crate::PeerAuthorityRequest) {
     let identity = f.store.revalidate(&f.keys[idx]).unwrap().identity_id;
     f.store
         .record_identity_durable_keys(&identity, principal.tenant().get(), principal.get())
@@ -34,7 +43,7 @@ async fn activate(
         .unwrap()
         .value;
     lease.publish_ready(&result).unwrap();
-    lease
+    (lease, request)
 }
 
 async fn pair(f: &Fixture, writer: &Arc<durable::Durable>) -> [crate::SessionOfferLease; 2] {
