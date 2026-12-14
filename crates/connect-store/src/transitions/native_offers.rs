@@ -390,7 +390,12 @@ impl Store {
         if expires <= crate::now() {
             return Err(Error::forbidden());
         }
-        tx.execute_cached("INSERT INTO operations(record_id,tenant_id,owner_id,operation_id,digest,command_type,conversation_id,session_id,connection_id,expected_revision,intent_json,state,created_at,updated_at,expires_at) VALUES(?1,?2,?3,?4,?5,'connection.offer',?6,?7,?8,?9,?10,'accepted',?11,?11,?12)", params![record,tenant,actor.identity_id,wire.operation_id,hash,wire.conversation_id,wire.session_id,wire.connection_id,wire.expected_revision,json,crate::now(),expires]).map_err(|_|Error::storage())?;
+        crate::operations::namespace::insert!(
+            tx,
+            "digest,command_type,conversation_id,session_id,connection_id,expected_revision,intent_json,state,created_at,updated_at,expires_at",
+            "?5,'connection.offer',?6,?7,?8,?9,?10,'accepted',?11,?11,?12",
+            params![record,tenant,actor.identity_id,wire.operation_id,hash,wire.conversation_id,wire.session_id,wire.connection_id,wire.expected_revision,json,crate::now(),expires],
+        )?;
         tx.execute_cached("INSERT INTO native_offer_operations(operation_record_id,preparation_record_id,credential_id,key_id,device_id,endpoint_id,participant_id,membership_epoch,generation,resources_json,source_expires_at,terminal_reserve) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)", params![record,preparation,credential,proof.request.key_id,proof.key.device_id,view.connection.endpoint_id,view.connection.participant_id,view.connection.membership_epoch,view.connection.generation,resources,proof.expires_at(),reserve]).map_err(|_|Error::storage())?;
         tx.execute_cached(
             "INSERT INTO native_offer_runtime_admissions VALUES(?1,?2)",

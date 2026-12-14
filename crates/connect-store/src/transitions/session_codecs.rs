@@ -83,7 +83,12 @@ pub(crate) fn enqueue(
     }
     let tenant = authority::tenant(c, actor)?;
     crate::operations::reject_control_id(c, actor, &operation)?;
-    c.execute("INSERT INTO operations(record_id,tenant_id,owner_id,operation_id,digest,command_type,conversation_id,session_id,expected_revision,intent_json,state,created_at,updated_at,expires_at) VALUES(?1,?2,?3,?4,?5,'session.codec-reconcile',?6,?7,?8,?9,'accepted',?10,?10,?11)",params![record,tenant,actor.identity_id,operation,digest,request.conversation_id,request.session_id,session.topology_revision,intent,crate::now(),expires]).map_err(|_|Error::storage())?;
+    crate::operations::namespace::insert!(
+        c,
+        "digest,command_type,conversation_id,session_id,expected_revision,intent_json,state,created_at,updated_at,expires_at",
+        "?5,'session.codec-reconcile',?6,?7,?8,?9,'accepted',?10,?10,?11",
+        params![record,tenant,actor.identity_id,operation,digest,request.conversation_id,request.session_id,session.topology_revision,intent,crate::now(),expires],
+    )?;
     c.execute(
         "INSERT INTO session_codec_batches VALUES(?1,?2,?3,?4,?5,?6,?7)",
         params![

@@ -1,0 +1,149 @@
+//! Installation-wide promises belong to the accepting transaction. A
+//! savepoint error, failed group COMMIT or abandoned job drops only its
+//! provisional changes. Previously committed promises survive until spent.
+use crate::{
+    AcceptIntent, Command, Error, OpKey, OperationRecord, OperationSource, Result,
+    TransitionJournal, Tx,
+};
+use rusqlite::Connection;
+use std::sync::Arc;
+
+pub trait TransitionCapacity: Send + Sync {
+    fn reserve_end(
+        &self,
+        db: &Connection,
+        op: OpKey,
+        source: &OperationSource,
+        receipts: i64,
+    ) -> Result<()>;
+    fn reserve_offer(&self, db: &Connection, op: OpKey, reserve: u16, receipts: i64) -> Result<()>;
+    /// Claim the lifetime until this transaction commits or rolls back.
+    fn retiring(&self, row: &OperationRecord, events: usize) -> Result<()>;
+    /// The return value is the number of rows covered by a held reservation.
+    fn append(
+        &self,
+        db: &Connection,
+        rows: usize,
+        finishing: &[OperationRecord],
+        retiring: Option<OpKey>,
+    ) -> Result<u64>;
+    fn release(&self, op: OpKey);
+    fn committed(&self, finished: &[OperationRecord], covered: u64, retiring: Option<OpKey>);
+    fn rolled_back(&self, covered: u64, retiring: Option<OpKey>);
+}
+
+impl TransitionJournal {
+    pub fn with_capacity(mut self, capacity: Arc<dyn TransitionCapacity>) -> Self {
+        self.capacity = Some(capacity);
+        self
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Charges {
+    budget: Option<Arc<dyn TransitionCapacity>>,
+    reserved: Vec<OpKey>,
+    // A lifetime can fund exactly the next append in its retirement job.
+    retiring: Option<(OpKey, usize)>,
+    finished: usize,
+    covered: u64,
+}
+
+impl Charges {
+    pub(crate) fn incomplete(&self) -> bool {
+        self.retiring.is_some_and(|(_, rows)| rows != 0)
+    }
+
+    pub(crate) fn committed(&mut self, journal: &TransitionJournal, finished: &[OperationRecord]) {
+        self.budget = None;
+        if let Some(budget) = &journal.capacity {
+            if !finished.is_empty() || self.retiring.is_some() {
+                budget.committed(finished, self.covered, self.retiring.map(|r| r.0));
+            }
+        }
+    }
+}
+
+impl Drop for Charges {
+    fn drop(&mut self) {
+        if let Some(budget) = self.budget.take() {
+            budget.rolled_back(self.covered, self.retiring.map(|r| r.0));
+            for op in self.reserved.drain(..) {
+                budget.release(op);
+            }
+        }
+    }
+}
+
+impl Tx<'_> {
+    pub(crate) fn reserve_terminal(
+        &mut self,
+        intent: AcceptIntent<'_>,
+        op: i64,
+        source: Option<&OperationSource>,
+    ) -> Result<()> {
+        let Some(budget) = self.transition.and_then(|j| j.capacity.as_ref()) else {
+            return Ok(());
+        };
+        let op = OpKey(op);
+        let count = self.tally.counters(self.keys).live_operations;
+        let result = match (intent.command, source, intent.terminal_reserve) {
+            (Command::SessionEnd, Some(source), _) => {
+                budget.reserve_end(self.sql, op, source, count)
+            }
+            (Command::ConnectionOffer, Some(source), Some(reserve)) if source.offer().is_some() => {
+                budget.reserve_offer(self.sql, op, reserve, count)
+            }
+            _ => return Ok(()),
+        };
+        if let Err(error) = result {
+            return self.poison(error);
+        }
+        self.charges.budget = Some(budget.clone());
+        self.charges.reserved.push(op);
+        Ok(())
+    }
+
+    /// The observation must name this installation's committed original.
+    /// The next append must cover the entire frozen retirement audience.
+    pub fn retiring_offer(&mut self, row: &OperationRecord, entries: usize) -> Result<()> {
+        if row.command != Command::ConnectionOffer
+            || entries == 0
+            || row.terminal_reserve.map(usize::from) != entries.checked_add(1)
+            || self.charges.retiring.is_some()
+        {
+            return self.poison(Error::Conflict("invalid offer retirement"));
+        }
+        let Some(budget) = self.transition.and_then(|j| j.capacity.as_ref()) else {
+            return Ok(());
+        };
+        if let Err(error) = budget.retiring(row, entries) {
+            return self.poison(error);
+        }
+        self.charges.budget = Some(budget.clone());
+        self.charges.retiring = Some((row.op, entries));
+        Ok(())
+    }
+
+    pub(crate) fn charge_append(&mut self, rows: usize) -> Result<()> {
+        let Some(budget) = self.transition.and_then(|j| j.capacity.as_ref()) else {
+            return Ok(());
+        };
+        let retiring = match self.charges.retiring {
+            Some((op, expected)) if expected == rows => Some(op),
+            Some(_) => return self.poison(Error::Conflict("retirement delivery count")),
+            None => None,
+        };
+        let finishing = &self.finished[self.charges.finished..];
+        match budget.append(self.sql, rows, finishing, retiring) {
+            Ok(covered) => {
+                self.charges.budget = Some(budget.clone());
+                self.charges.finished = self.finished.len();
+                self.charges.covered += covered;
+                self.charges.retiring = retiring.map(|op| (op, 0));
+                Ok(())
+            }
+            Err(error) => self.poison(error),
+        }
+    }
+}

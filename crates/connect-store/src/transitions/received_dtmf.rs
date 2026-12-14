@@ -575,7 +575,12 @@ impl Store {
         let effect = format!("rde_{}", uuid::Uuid::new_v4().simple());
         let intent = serde_json::json!({"observation":observation,"source":source_snapshot});
         let (hash, json) = super::digest(&intent)?;
-        tx.execute("INSERT INTO operations(record_id,tenant_id,owner_id,operation_id,digest,command_type,conversation_id,session_id,connection_id,intent_json,state,created_at,updated_at,expires_at,ledger_version,worker_runtime) VALUES(?1,?2,?3,?4,?5,'dtmf.send',?6,?7,?8,?9,'accepted',?10,?10,?11,0,?12)",params![record,tenant,read.member().identity_id,operation,hash,phone.conversation_id(),phone.session_id(),phone.connection_id(),json,crate::now(),expires,self.runtime_epoch()]).map_err(|_|Error::storage())?;
+        crate::operations::namespace::insert!(
+            tx,
+            "digest,command_type,conversation_id,session_id,connection_id,intent_json,state,created_at,updated_at,expires_at,ledger_version,worker_runtime",
+            "?5,'dtmf.send',?6,?7,?8,?9,'accepted',?10,?10,?11,0,?12",
+            params![record,tenant,read.member().identity_id,operation,hash,phone.conversation_id(),phone.session_id(),phone.connection_id(),json,crate::now(),expires,self.runtime_epoch()],
+        )?;
         tx.execute("INSERT INTO received_dtmf_sources(operation_record_id,parent_record_id,runtime_epoch,observation_id,source_kind,observation_json,source_json,parent_kind) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",params![record,phone.record_id(),self.runtime_epoch(),observation.observation_id,observation.kind.as_str(),serde_json::to_string(&observation).map_err(|_|Error::storage())?,source_snapshot.to_string(),phone.kind()]).map_err(|_|Error::storage())?;
         tx.execute(
             "INSERT INTO operation_members VALUES(?1,?2,?3,?4)",

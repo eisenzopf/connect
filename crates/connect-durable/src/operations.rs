@@ -184,12 +184,16 @@ pub(crate) fn seed(c: &Connection, keys: &mut Keys, tally: &mut Tally) -> Result
     keys.writer = WRITER
         .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
         .map_err(|_| Error::Storage)?;
-    let max: i64 = c
-        .query_row("SELECT max(op_k) FROM durable_operations", [], |r| {
-            r.get::<_, Option<i64>>(0)
-        })
-        .map_err(storage)?
-        .unwrap_or(0);
+    let (max, shared) = c
+        .query_row(
+            "SELECT coalesce(max(op_k),0),
+                    EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name='operations')
+               FROM durable_operations",
+            [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?)),
+        )
+        .map_err(storage)?;
+    keys.shared_operations = shared;
     let ledger: Option<(i64, i64)> = c
         .query_row(
             "SELECT high_op_k,purged_total FROM durable_operation_purges WHERE ledger=1",
@@ -218,16 +222,32 @@ fn check_reserve(command: Command, reserve: Option<u16>) -> Result<()> {
     }
 }
 
+// The Store still owns unswitched commands. Its unique key uses public
+// tenant and principal names and a TEXT operation ID. Resolve the bound
+// numeric keys in the same INSERT, never the caller's asserted source.
+// The standalone writer keeps its original single VALUES append.
 macro_rules! append {
-    ($column:literal,$value:literal) => {
+    ($column:literal,$value:literal,$shared:expr) => {
+        if $shared {
+            append!($column, $value, "SELECT ", concat!(
+                " WHERE NOT EXISTS(SELECT 1 FROM ",
+                crate::provisioning::public_owner!("?2"),
+                " p JOIN main.operations o ON o.tenant_id=p.tenant_id AND o.owner_id=p.owner_id
+                  WHERE o.operation_id=CAST(?3 AS TEXT))"
+            ))
+        } else {
+            append!($column, $value, "VALUES(", ")")
+        }
+    };
+    ($column:literal,$value:literal,$begin:literal,$end:expr) => {
         concat!(
             "INSERT INTO durable_operations(tenant_k,owner_k,operation_id,command,digest,session_k,",
             "state,revision,owner_epoch,terminal_reserve,expires_at,accepted_at,journal_conversation_k,",
             "conversation_id,session_id,connection_id,expected_revision,actor_participant_id,actor_epoch,",
             "initiator_identity,retained_identity,retained_connection_id,candidate_connection_id,",
             "media_reservation,replacement_transport",$column,") ",
-            "VALUES(?1,?2,?3,?4,?5,?6,1,1,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23",
-            $value, ") ON CONFLICT(operation_id,owner_k) DO NOTHING ",
+            $begin, "?1,?2,?3,?4,?5,?6,1,1,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23",
+            $value, $end, " ON CONFLICT(operation_id,owner_k) DO NOTHING ",
             "ON CONFLICT(connection_id) WHERE command<2 AND connection_id IS NOT NULL DO NOTHING"
         )
     };
@@ -359,9 +379,15 @@ impl Tx<'_> {
             op,
         ];
         let (sql, args) = if explicit {
-            (append!(",op_k", ",?24"), values)
+            (
+                append!(",op_k", ",?24", self.keys.shared_operations),
+                values,
+            )
         } else {
-            (append!("", ""), &values[..values.len() - 1])
+            (
+                append!("", "", self.keys.shared_operations),
+                &values[..values.len() - 1],
+            )
         };
         let inserted = self
             .sql
@@ -382,6 +408,7 @@ impl Tx<'_> {
             self.keys.op = op;
             self.tenant_add(intent.owner.tenant, 1, 0);
             self.bytes += 80 + intent.operation_id.len() + source_bytes;
+            self.reserve_terminal(intent, op, source)?;
             return Ok(Accept::New(Accepted {
                 issuance: self.issue(),
                 device: crate::offer_dispatch::Original::capture(intent, source),
@@ -400,6 +427,8 @@ impl Tx<'_> {
         let existing = read(self.sql, intent.owner.key, intent.operation_id)?.ok_or_else(|| {
             if intent.command == Command::ConnectionOffer && source.is_some() {
                 Error::Conflict("public connection name already in use")
+            } else if self.keys.shared_operations {
+                Error::Conflict("operation ID already in use")
             } else {
                 Error::Storage
             }
@@ -433,6 +462,7 @@ impl Tx<'_> {
                 |r| r.get(0),
             )
             .map_err(storage)?;
+        self.reserve_terminal(intent, existing.op.0, source)?;
         Ok(Accept::New(Accepted {
             issuance: self.issue(),
             device: crate::offer_dispatch::Original::capture(intent, source),

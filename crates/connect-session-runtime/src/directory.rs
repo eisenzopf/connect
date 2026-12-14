@@ -247,6 +247,9 @@ impl Runtime {
     /// Remove this incarnation's pending deadlines before its slot is reused.
     pub fn close_with_deadline(&self, slot: SlotRef) -> Result<(Vec<Effect>, bool), RuntimeError> {
         let mut s = self.lock(slot.shard)?;
+        if s.slab.get(slot.index, slot.generation).is_some_and(|session| session.terminal_commit.is_some()) {
+            return Err(RuntimeError::Stale);
+        }
         let mut session = s
             .slab
             .remove(slot.index, slot.generation)

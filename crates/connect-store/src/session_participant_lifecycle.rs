@@ -76,7 +76,8 @@ fn append(
             r.get(0)
         })
         .map_err(|_| Error::storage())?;
-    if count >= store.limits().operation_receipts {
+    let (_, held) = crate::session_control::ending::budget::pending(c);
+    if count.saturating_add(held) >= store.limits().operation_receipts {
         return Err(Error::new(
             "capacity-exceeded",
             "Participant lifecycle fact capacity exhausted",

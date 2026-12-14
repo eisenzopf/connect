@@ -6,6 +6,8 @@ use connect_protocol::membership::ContentKind;
 use connect_protocol::transitions::id;
 
 mod controller;
+mod ending;
+pub use ending::RuntimeEndRecord;
 mod offer;
 pub use offer::{RuntimeConnectionCommand, RuntimeOffer};
 mod replay;
@@ -194,12 +196,19 @@ pub struct RuntimeOperationGuard {
     _resources: Arc<AuthorityGuardSet>,
     until: i64,
     record: String,
-    offer: bool,
+    kind: RecordKind,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RecordKind {
+    Replacement,
+    Offer,
+    SessionEnd,
 }
 
 struct GuardScope<'a> {
     record: &'a str,
-    offer: bool,
+    kind: RecordKind,
     resources: Vec<AuthorityScope>,
 }
 
@@ -224,7 +233,10 @@ impl RuntimeOperationGuard {
     }
 
     pub fn offer_record(&self) -> Option<&str> {
-        self.offer.then_some(&self.record)
+        (self.kind == RecordKind::Offer).then_some(&self.record)
+    }
+    pub fn session_end_record(&self) -> Option<&str> {
+        (self.kind == RecordKind::SessionEnd).then_some(&self.record)
     }
     pub fn replacement_record(&self) -> &str {
         &self.record
@@ -283,7 +295,7 @@ impl Store {
             wait,
             GuardScope {
                 record: &original.record,
-                offer: false,
+                kind: RecordKind::Replacement,
                 resources: original.scopes(mutation)?,
             },
             check,
@@ -314,7 +326,7 @@ impl Store {
             _resources: resources,
             until,
             record: scope.record.to_owned(),
-            offer: scope.offer,
+            kind: scope.kind,
         };
         guard
             .current()

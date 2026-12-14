@@ -2,19 +2,20 @@
 //! decoder, Session permit or active service. Route retirement is observed
 //! once, even when it races with the Session closing.
 use super::audio::Audio;
+use crate::back_reference::BackRef;
 use crate::canonical_media::{owner_program::Routes, owner_revocation::withdrawn, Policy};
 use crate::session_runtime::SessionRuntime;
 use connect_session_runtime::{ConnectionId as AttachmentId, SlotRef};
 use connect_store::{RuntimeControllerMembership, RuntimeCredentialWitness, VerifiedEndpoint};
 use rvoip_core::{adapter::EndReason, ids::ConnectionId};
 use rvoip_sip::SipDeviceReplacementContext;
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::{Arc, OnceLock};
 use tokio_util::sync::CancellationToken;
 
 pub(crate) struct Line {
-    pub(in crate::canonical_media) policy: Weak<Policy>,
+    pub(in crate::canonical_media) policy: BackRef<Policy>,
     pub(in crate::canonical_media) routes: Arc<Routes>,
-    pub(in crate::canonical_media) private: Weak<Audio>,
+    pub(in crate::canonical_media) private: BackRef<Audio>,
     pub(in crate::canonical_media) connection: ConnectionId,
     pub(super) generation: u64,
     pub(super) context: Arc<SipDeviceReplacementContext>,
@@ -25,11 +26,11 @@ pub(crate) struct Line {
     pub(super) public: String,
     pub(super) record: String,
     pub(super) credential: RuntimeCredentialWitness,
-    pub(super) session: Weak<SessionRuntime>,
+    pub(super) session: BackRef<SessionRuntime>,
     pub(super) stop: CancellationToken,
     pub(super) endpoint: Arc<VerifiedEndpoint>,
     pub(super) membership: Arc<RuntimeControllerMembership>,
-    pub(super) host: Weak<crate::canonical_runtime::Runtime>,
+    pub(super) host: BackRef<crate::canonical_runtime::Runtime>,
 }
 impl Line {
     pub(crate) fn covers(

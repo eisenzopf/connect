@@ -1,0 +1,166 @@
+diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation.rs b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation.rs
+--- a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation.rs
+@@ -11,6 +11,7 @@
+     Subscription,
+     ReplacementAllocation,
+     ReplacementReady,
++    SessionEnd,
+ }
+ 
+ #[derive(Clone)]
+@@ -34,6 +35,7 @@
+             PreparationKind::ReplacementAllocation
+                 | PreparationKind::ReplacementReady
+                 | PreparationKind::InitialOfferRefusal
++                | PreparationKind::SessionEnd
+         ) {
+             // Same-original coordinator/Ready metadata waits grant neither
+             // parameter exchange, media nor application-result permission.
+@@ -102,7 +104,7 @@
+     /// exchange/media permission. Only a fresh admission of this exact signed
+     /// command can restore its application and final-result authority.
+     pub fn into_replacement_allocation_wait(
+-        mut self,
++        self,
+         requested: Instant,
+     ) -> Result<(Self, Instant), DispatchError> {
+         // A consumed post-effect owner must release its shared reply guard even
+@@ -121,13 +123,40 @@
+         {
+             return Err(DispatchError::Authority);
+         }
++        self.into_metadata_wait(PreparationKind::ReplacementAllocation, requested)
++    }
++
++    /// Suspend the original Session control grant during physical teardown.
++    /// No media or parameter exchange is authorized by the waiting marker.
++    /// Restoring a result requires current policy on this exact signed request.
++    pub fn into_session_end_wait(self, requested: Instant) -> Result<(Self, Instant), DispatchError> {
++        if !self.supports_native_negotiation()
++            || self.envelope.kind() != "session.end"
++            || self.envelope.scope(Scope::Conversation).is_none()
++            || self.envelope.scope(Scope::Session).is_none()
++            || self.envelope.scope(Scope::Operation).is_none()
++            || self.envelope.scope(Scope::Reply).is_some()
++            || self.envelope.scope(Scope::Connection).is_some()
++            || self.envelope.expected_revision().is_none()
++            || self._lease.authority::<ResourcePreparation>().is_some()
++        {
++            return Err(DispatchError::Authority);
++        }
++        self.into_metadata_wait(PreparationKind::SessionEnd, requested)
++    }
++
++    fn into_metadata_wait(
++        mut self,
++        kind: PreparationKind,
++        requested: Instant,
++    ) -> Result<(Self, Instant), DispatchError> {
+         let deadline = self.resource_preparation_cutoff(requested);
+         if deadline <= Instant::now() {
+             return Err(DispatchError::Closed);
+         }
+         let cancellation = self.invocation.child_token();
+         let resource = ResourcePreparation {
+-            kind: PreparationKind::ReplacementAllocation,
++            kind,
+             status: None,
+             marker: Arc::new(()),
+             original: self.envelope.clone(),
+@@ -635,7 +664,7 @@
+             ._lease
+             .authority::<ResourcePreparation>()
+             .ok_or(DispatchError::Authority)?;
+-        if resource.kind != PreparationKind::Subscription
++        if !matches!(resource.kind, PreparationKind::Subscription | PreparationKind::SessionEnd)
+             || !Arc::ptr_eq(&resource.marker, &authority.marker)
+             || !self._lease.current()
+             || !authority.current()
+@@ -781,8 +810,10 @@
+                     ]
+                     .iter()
+                     .all(|scope| {
+-                        resource.original.scope(*scope).is_some()
+-                            && resource.original.scope(*scope) == reply.scope(*scope)
++                        let original = resource.original.scope(*scope);
++                        let absent_connection = resource.kind == PreparationKind::SessionEnd
++                            && matches!(scope, Scope::Connection) && original.is_none();
++                        (original.is_some() || absent_connection) && original == reply.scope(*scope)
+                     })
+                 {
+                     // Only a scoped refusal, never another application result.
+diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation/subscription_tests.rs b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation/subscription_tests.rs
+--- a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation/subscription_tests.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation/subscription_tests.rs
+@@ -508,7 +508,17 @@
+     Arc<tokio::sync::RwLock<bool>>,
+     Arc<crate::v2::replay::ReplayFence>,
+ ) {
+-    let mut a = allocation_original();
++    command_with_policy(allocation_original()).await
++}
++
++async fn command_with_policy(
++    mut a: AuthorizedEnvelope,
++) -> (
++    AuthorizedEnvelope,
++    Arc<OriginalPolicy>,
++    Arc<tokio::sync::RwLock<bool>>,
++    Arc<crate::v2::replay::ReplayFence>,
++) {
+     let grants = Arc::new(tokio::sync::RwLock::new(false));
+     let original =
+         AuthorityLease::checking(grants.clone().read_owned().await, a.origin.deadline, || {
+@@ -532,6 +542,51 @@
+     a.exchange = Some(context);
+     (a, policy, grants, replay)
+ }
++#[tokio::test]
++async fn end_wait_releases_both_guards_and_only_the_original_can_restore_a_reply() {
++    let end = || {
++        let mut a = initial_authorized();
++        a.envelope = Envelope::from_value(json!({
++            "v":2, "type":"session.end", "id":format!("end_{}",uuid::Uuid::new_v4().simple()),
++            "ts":chrono::Utc::now(), "cid":"conversation", "sid":"session",
++            "operation_id":"end", "expected_revision":1,
++            "payload":{"reason_code":200, "reason":"cleared"}
++        })).unwrap();
++        a
++    };
++    let (a, policy, grants, replay) = command_with_policy(end()).await;
++    let captured = a.origin.deadline;
++    let (held, until) = a.into_session_end_wait(captured + Duration::from_secs(9)).unwrap();
++    assert_eq!(until, captured);
++    drop(grants.clone().try_write_owned().expect("no authority over join"));
++    assert!(held.resource_preparation_lease(held.envelope()).unwrap().is_err());
++    let response = Envelope::from_value(json!({
++        "v":2, "type":"operation.updated", "id":"result", "ts":chrono::Utc::now(),
++        "cid":"conversation", "sid":"session", "in_reply_to":held.envelope().id(),
++        "operation_id":"end", "payload":{"operation_id":"end","record_id":"original",
++            "command_type":"session.end","state":"unknown","revision":3}
++    })).unwrap();
++    assert!(held.reply_authority.for_replies(&[response.clone()]).is_err());
++    let (other, _, _, _) = command_with_policy(end()).await;
++    let (other, _) = other.into_session_end_wait(until).unwrap();
++    let foreign = other.reauthorize_resource_preparation().await.unwrap();
++    assert!(held.install_resource_reply_authority(&foreign).is_err());
++    *grants.write().await = true;
++    assert!(held.reauthorize_resource_preparation().await.is_err());
++    *grants.write().await = false;
++    let fresh = held.reauthorize_resource_preparation().await.unwrap();
++    held.install_resource_reply_authority(&fresh).unwrap();
++    drop(fresh);
++    assert!(grants.clone().try_write_owned().is_err());
++    assert!(held.reply_authority.for_replies(&[response.clone()]).is_ok());
++    assert_eq!(policy.calls.load(Ordering::Acquire), 2);
++    assert_eq!(replay.usage().0, 1);
++    held.origin.lifetime.cancel();
++    assert!(held.reply_authority.for_replies(&[response]).is_err());
++    let (wrong, _, _, _) = allocation_with_policy().await;
++    assert!(wrong.into_session_end_wait(until).is_err());
++}
++
+ #[tokio::test]
+ async fn allocation_coordinator_wait_releases_both_guards_and_restores_only_same_fresh_original() {
+     let (a, policy, grants, replay) = allocation_with_policy().await;

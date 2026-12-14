@@ -35,6 +35,10 @@ pub(crate) fn replacement_id(tenant: i64, principal: i64, operation: &str) -> Op
     )
 }
 
+pub(crate) fn session_end_id(tenant: i64, principal: i64, operation: &str) -> Option<OriginalId> {
+    scoped_id(b"connect:session.end:v1\0", tenant, principal, operation)
+}
+
 pub(crate) fn offer_id(tenant: i64, principal: i64, operation: &str) -> Option<OriginalId> {
     scoped_id(
         b"connect:connection.offer:v1\0",

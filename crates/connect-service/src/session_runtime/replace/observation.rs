@@ -10,6 +10,7 @@ use connect_store::RuntimeReplacement;
 pub(crate) enum RuntimeObservation {
     Replacement(ReplacementObservation),
     Offer(offer_journal::Observation),
+    SessionEnd(Box<crate::session_runtime::ending::Observation>),
 }
 
 pub(crate) trait Lookup: DurableSink {
@@ -93,7 +94,7 @@ impl<S: Lookup, M: ReplaceMedia> Replacer<S, M> {
     ) -> Result<Option<ReplacementObservation>> {
         match self.classify_operation(key)? {
             Some(RuntimeObservation::Replacement(original)) => Ok(Some(original)),
-            Some(RuntimeObservation::Offer(_)) => Err(
+            Some(RuntimeObservation::Offer(_) | RuntimeObservation::SessionEnd(_)) => Err(
                 crate::session_runtime::replace_submit::refusal(ReplaceRefusal::Conflict),
             ),
             None => Ok(None),

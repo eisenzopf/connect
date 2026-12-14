@@ -127,12 +127,17 @@ impl Runtime {
         let mut cleanup_cutoff = None;
         let mut explicit_end = None;
         if succeeded {
+            let cancel = if matches!(&lease, Attempt::Session(_)) {
+                Some(&operation_stop)
+            } else {
+                cancellation.as_ref()
+            };
             loop {
                 self.follow_native_offer(
                     &native,
                     &id,
                     &physical,
-                    cancellation.as_ref(),
+                    cancel,
                     retirement_notice.as_ref(),
                 )
                 .await;
@@ -141,9 +146,7 @@ impl Runtime {
                     break;
                 };
                 if !native.is_connection_live(&id)
-                    || cancellation
-                        .as_ref()
-                        .is_some_and(|stop| stop.is_cancelled())
+                    || cancel.is_some_and(|stop| stop.is_cancelled())
                     || claim.begin(&self, &physical).is_err()
                 {
                     continue;
@@ -216,17 +219,20 @@ impl Runtime {
                     generation: operation.lease.origin().generation(),
                 };
                 if absent.observe().is_ok() {
-                    let fact = transport
+                    let (fact, settlement) = transport
                         .take()
                         .map(|offer| offer.released(&self))
                         .transpose()?
-                        .flatten();
+                        .unwrap_or_default();
                     operation.released(&self, fact.as_ref()).await?;
                     if let Some(notice) = &retirement_notice {
                         notice.committed();
                     }
                     if let (Some(claim), Some(fact)) = (explicit_end.take(), fact) {
                         claim.released(fact);
+                    }
+                    if let Some(held) = settlement {
+                        held.committed();
                     }
                     break;
                 }

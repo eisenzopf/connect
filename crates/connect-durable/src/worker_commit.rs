@@ -8,6 +8,7 @@ use tokio::sync::mpsc;
 
 /// A job that ran and is waiting for its transaction to commit.
 struct Ready {
+    charges: crate::transition_capacity::Charges,
     offer_changes: Vec<crate::offer_dispatch::Change>,
     issuance: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     reply: Reply,
@@ -41,15 +42,14 @@ impl State {
                             Err(_) => break,
                         }
                     }
-                    self.run_group(group);
+                    self.run_group(group, None);
                 }
             }
         }
     }
 
-    fn execute(&self, sql: &str) -> Result<()> {
-        self.connection
-            .prepare_cached(sql)
+    fn execute(db: &rusqlite::Connection, sql: &str) -> Result<()> {
+        db.prepare_cached(sql)
             .and_then(|mut s| s.execute([]))
             .map(|_| ())
             .map_err(storage)
@@ -66,14 +66,22 @@ impl State {
             .store(counters.journal_deliveries, Ordering::Release);
     }
 
-    fn run_group(&mut self, jobs: Vec<WriteRun>) {
+    // A transition write may borrow the already guarded Store connection to
+    // the same database. It always runs alone, on this same ordered worker.
+    pub(super) fn run_group(
+        &mut self,
+        jobs: Vec<WriteRun>,
+        guarded: Option<&rusqlite::Connection>,
+    ) {
+        debug_assert!(guarded.is_none() || jobs.len() == 1);
         let lone = jobs.len() == 1;
         let mut jobs = jobs.into_iter().peekable();
         while jobs.peek().is_some() {
+            let db = guarded.unwrap_or(&self.connection);
             let begin_at = meter::snapshot();
-            if self.execute("BEGIN IMMEDIATE").is_err() {
+            if Self::execute(db, "BEGIN IMMEDIATE").is_err() {
                 for run in jobs {
-                    self.fail_unrun(run);
+                    Self::fail_unrun(run);
                 }
                 return;
             }
@@ -85,17 +93,18 @@ impl State {
             let mut aborted = false;
             for run in jobs.by_ref() {
                 let started = meter::snapshot();
-                if !lone && self.execute("SAVEPOINT job").is_err() {
-                    self.fail_unrun(run);
+                if !lone && Self::execute(db, "SAVEPOINT job").is_err() {
+                    Self::fail_unrun(run);
                     aborted = true;
                     break;
                 }
                 let job_bounds = (self.keys, self.tally);
                 let mut tx = Tx {
                     issuance: None,
+                    charges: Default::default(),
                     offer_changes: Vec::new(),
                     transition: self.transition.as_ref(),
-                    sql: &self.connection,
+                    sql: db,
                     installation: &self.installation,
                     periods: &self.periods,
                     epoch: self.epoch,
@@ -113,6 +122,7 @@ impl State {
                     continue;
                 };
                 let Tx {
+                    charges,
                     offer_changes,
                     issuance,
                     undo,
@@ -124,23 +134,25 @@ impl State {
                     ..
                 } = tx;
                 let error = poisoned.or(ran.error).or_else(|| {
-                    (pending_control_publications != 0)
+                    (pending_control_publications != 0 || charges.incomplete())
                         .then_some(Error::Conflict("missing control publication"))
                 });
                 // SQLite may have rolled the whole transaction back itself
                 // (I/O error, disk full): nothing of this group survives.
-                if self.connection.is_autocommit() {
+                if db.is_autocommit() {
                     (self.keys, self.tally) = job_bounds;
                     self.live.undo(undo);
+                    drop(charges);
                     (ran.reply)(Err(error.unwrap_or(Error::Storage)));
                     aborted = true;
                     break;
                 }
                 match error {
                     None => {
-                        if !lone && self.execute("RELEASE job").is_err() {
+                        if !lone && Self::execute(db, "RELEASE job").is_err() {
                             (self.keys, self.tally) = job_bounds;
                             self.live.undo(undo);
+                            drop(charges);
                             (ran.reply)(Err(Error::Storage));
                             aborted = true;
                             break;
@@ -148,6 +160,7 @@ impl State {
                         bytes += job_bytes;
                         undo_all.extend(undo);
                         ready.push(Ready {
+                            charges,
                             offer_changes,
                             issuance,
                             reply: ran.reply,
@@ -158,13 +171,14 @@ impl State {
                     }
                     Some(error) => {
                         let rolled = if lone {
-                            self.execute("ROLLBACK")
+                            Self::execute(db, "ROLLBACK")
                         } else {
-                            self.execute("ROLLBACK TO job")
-                                .and_then(|()| self.execute("RELEASE job"))
+                            Self::execute(db, "ROLLBACK TO job")
+                                .and_then(|()| Self::execute(db, "RELEASE job"))
                         };
                         (self.keys, self.tally) = job_bounds;
                         self.live.undo(undo);
+                        drop(charges);
                         (ran.reply)(Err(error));
                         if lone {
                             if rolled.is_err() {
@@ -185,8 +199,8 @@ impl State {
             if lone && ready.is_empty() {
                 // The lone job failed: leave no transaction open, whether it
                 // rolled back cleanly, SQLite aborted it, or ROLLBACK failed.
-                if !self.connection.is_autocommit() {
-                    let _ = self.execute("ROLLBACK");
+                if !db.is_autocommit() {
+                    let _ = Self::execute(db, "ROLLBACK");
                 }
                 return;
             }
@@ -196,26 +210,30 @@ impl State {
                     .suspend(&job.offer_changes, &job.finished, &mut suspended);
             }
             let commit_at = meter::snapshot();
-            let committed = !aborted && self.execute("COMMIT").is_ok();
+            let committed = !aborted && Self::execute(db, "COMMIT").is_ok();
             if !committed {
-                if !self.connection.is_autocommit() {
-                    let _ = self.execute("ROLLBACK");
+                if !db.is_autocommit() {
+                    let _ = Self::execute(db, "ROLLBACK");
                 }
                 crate::offer_dispatch::Signals::rollback(suspended);
                 (self.keys, self.tally) = bounds;
                 self.live.undo(undo_all);
                 for job in ready {
+                    drop(job.charges);
                     (job.reply)(Err(Error::Storage));
                 }
                 if aborted {
                     for run in jobs.by_ref() {
-                        self.fail_unrun(run);
+                        Self::fail_unrun(run);
                     }
                 }
                 continue;
             }
             let commit_cost = meter::since(commit_at);
-            for job in &ready {
+            for job in &mut ready {
+                if let Some(journal) = &self.transition {
+                    job.charges.committed(journal, &job.finished);
+                }
                 self.signals.publish(&job.offer_changes, &job.finished);
             }
             self.publish();
@@ -330,7 +348,7 @@ impl State {
     }
 
     /// A job that never ran because its transaction could not start.
-    fn fail_unrun(&mut self, run: WriteRun) {
+    fn fail_unrun(run: WriteRun) {
         let _ = run(None);
     }
 

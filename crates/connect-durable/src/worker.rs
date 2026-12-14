@@ -41,6 +41,8 @@
 mod commit;
 #[path = "worker_counts.rs"]
 mod counts;
+#[path = "worker_ending.rs"]
+mod ending;
 #[path = "worker_open.rs"]
 mod open;
 #[path = "worker_receipt.rs"]
@@ -120,6 +122,7 @@ struct Published {
 pub struct Tx<'c> {
     /// Allocated only for jobs that issue operation handles.
     pub(crate) issuance: Option<Arc<AtomicBool>>,
+    pub(crate) charges: crate::transition_capacity::Charges,
     pub(crate) offer_changes: Vec<crate::offer_dispatch::Change>,
     pub(crate) sql: &'c Connection,
     pub(crate) transition: Option<&'c TransitionJournal>,

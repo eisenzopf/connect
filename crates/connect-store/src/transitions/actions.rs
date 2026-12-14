@@ -520,7 +520,12 @@ impl Store {
         let final_row = rows::by_record(&tx, &row.record.record_id)?;
         let result = serde_json::json!({"target_operation_id":target,"state_at_decision":final_row.record.state,"disposition":disposition,"evidence_id":match &action {OperationAction::Reconcile{evidence_id,..}=>Some(evidence_id),_=>None}});
         let record = format!("opr_{}", uuid::Uuid::new_v4());
-        tx.execute("INSERT INTO operations(record_id,tenant_id,owner_id,operation_id,digest,command_type,conversation_id,session_id,intent_json,state,result_json,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,'completed',?10,?11,?11)",params![record,tenant,actor.identity_id,own,hash,scope,row.record.conversation_id,row.record.session_id,intent,result.to_string(),crate::now()]).map_err(|_|Error::storage())?;
+        crate::operations::namespace::insert!(
+            tx,
+            "digest,command_type,conversation_id,session_id,intent_json,state,result_json,created_at,updated_at",
+            "?5,?6,?7,?8,?9,'completed',?10,?11,?11",
+            params![record,tenant,actor.identity_id,own,hash,scope,row.record.conversation_id,row.record.session_id,intent,result.to_string(),crate::now()],
+        )?;
         tx.execute(
             "INSERT INTO operation_decisions VALUES(?1,?2,?3)",
             params![

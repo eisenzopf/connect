@@ -1,4 +1,5 @@
 //! Bounded correlation shared by serial callers and the owned SDK driver.
+mod advisory;
 use super::*;
 
 pub(crate) struct Exchange {
@@ -142,7 +143,14 @@ impl CanonicalClient {
         exchange.frames.push(frame);
         Ok(end)
     }
+    // Only the SDK worker calls this fallback, after handling every active
+    // exchange and stream. It never drains the standalone receive() queue.
+    // An unsolicited live snapshot has no remaining consumer here. Preserve
+    // replies, journal evidence, operations and unrecognized extensions.
     pub(crate) fn retain_unmatched_frame(&mut self, frame: Envelope) -> Result<()> {
+        if advisory::consumed(&frame) {
+            return Ok(());
+        }
         self.queue_event(frame)
     }
 }

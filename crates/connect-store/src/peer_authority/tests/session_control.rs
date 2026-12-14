@@ -3,6 +3,9 @@ use connect_protocol::session_control::{Action, Request};
 use serde_json::json;
 #[path = "invitation_resolutions.rs"]
 mod invitation_resolutions;
+#[cfg(feature = "test-support")]
+#[path = "invitation_projection.rs"]
+mod invitation_projection;
 fn request(f: &Fixture) -> Request {
     let target = f.store.create_identity("session-target").unwrap().id;
     let Outcome::Conversation(room) = f

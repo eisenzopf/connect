@@ -137,8 +137,9 @@ pub(crate) fn open_for_store(
     store: &connect_store::Store,
     meter: bool,
 ) -> durable::Result<durable::Durable> {
+    let journal = store.session_capacity(transition_journal()).map_err(|_|durable::Error::Storage)?;
     if !store.is_ephemeral() {
-        return open(store.path(), meter);
+        return open_with_journal(store.path(), meter, journal);
     }
     let lease = store.claim_ephemeral_journal().map_err(|e| {
         if e.code == "installation-busy" {
@@ -171,7 +172,7 @@ pub(crate) fn open_for_store(
             meter,
             installation_id,
             id_secret,
-            transition_journal: Some(transition_journal()),
+            transition_journal: Some(journal),
             ..Default::default()
         },
         lease,
@@ -180,6 +181,10 @@ pub(crate) fn open_for_store(
 
 /// Open connect-durable on the Store's file with this process's owner epoch.
 pub(crate) fn open(state: &Path, meter: bool) -> durable::Result<durable::Durable> {
+    open_with_journal(state, meter, transition_journal())
+}
+
+fn open_with_journal(state: &Path, meter: bool, journal:durable::TransitionJournal) -> durable::Result<durable::Durable> {
     let (installation_id, id_secret) = installation(state).map_err(|_| durable::Error::Storage)?;
     durable::Durable::open(
         state,
@@ -187,7 +192,7 @@ pub(crate) fn open(state: &Path, meter: bool) -> durable::Result<durable::Durabl
             meter,
             installation_id,
             id_secret,
-            transition_journal: Some(transition_journal()),
+            transition_journal: Some(journal),
             ..durable::Config::default()
         },
     )
@@ -197,7 +202,7 @@ pub(crate) fn open(state: &Path, meter: bool) -> durable::Result<durable::Durabl
 /// transition (boundary entry 6): its insert check's functions are
 /// registered on the durable write connection once, at open.
 fn transition_journal() -> durable::TransitionJournal {
-    durable::TransitionJournal::new(
+    connect_store::register_session_end(durable::TransitionJournal::new(
         connect_store::register_runtime_journal_writer,
         |c, key| connect_store::conversation_id_in(c, key).map_err(|_| durable::Error::Storage),
         |c, entries| {
@@ -210,7 +215,7 @@ fn transition_journal() -> durable::TransitionJournal {
             })
         },
         connect_store::RuntimeJournalEntry::bound_bytes,
-    )
+    ))
 }
 
 /// A test configuration: fixed installation, the given owner epoch, metered.

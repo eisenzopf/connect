@@ -2,6 +2,7 @@
 //! refreshes run on the owning writer. The hot path holds no SQLite handle.
 mod controller;
 mod ending;
+pub(crate) use ending::EndScope;
 pub use controller::RuntimeControllerMembership;
 mod invitations;
 pub(crate) use invitations::Signal as InvitationSignal;

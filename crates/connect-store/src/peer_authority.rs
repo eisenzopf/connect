@@ -41,7 +41,7 @@ pub(crate) mod native_data;
 mod native_endpoint;
 mod runtime_replacement;
 pub use runtime_replacement::{
-    RuntimeConnectionCommand, RuntimeController, RuntimeControllerMembership, RuntimeOffer, RuntimeOperationGuard,
+    RuntimeConnectionCommand, RuntimeController, RuntimeControllerMembership, RuntimeEndRecord, RuntimeOffer, RuntimeOperationGuard,
     RuntimeReplacement, RuntimeSessionWitness, RuntimeTarget,
 };
 mod native_streams;
@@ -217,6 +217,7 @@ pub struct PeerAuthorityRequest {
 /// A fresh command holds the exact registered physical origin. A receipt
 /// is only a status read or continuation of its own reserved selection.
 enum OfferAccess {
+    SessionEnd(String),
     Fresh(Arc<crate::NativeMediaOrigin>),
     // Verified conflict only. No operation status, replay or media grant.
     Conflict,
@@ -260,8 +261,14 @@ impl PeerAuthorityGuard {
     pub fn offer_record(&self) -> Option<&str> {
         match self.offer_access.as_ref()? {
             OfferAccess::Fresh(origin) => Some(origin.offer_record_id()),
-            OfferAccess::Conflict => None,
+            OfferAccess::Conflict | OfferAccess::SessionEnd(_) => None,
             OfferAccess::Receipt { record, .. } => Some(record),
+        }
+    }
+    pub fn session_end_record(&self) -> Option<&str> {
+        match &self.offer_access {
+            Some(OfferAccess::SessionEnd(record)) => Some(record),
+            _ => None,
         }
     }
     pub fn rejected_session_control(&self) -> bool {

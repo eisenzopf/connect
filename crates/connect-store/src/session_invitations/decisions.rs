@@ -105,19 +105,40 @@ pub(crate) fn scopes(
     actor: &Actor,
     claim: &SessionInvitationDecisionClaim,
 ) -> Result<Vec<AuthorityScope>> {
+    authorize(store, c, actor, claim).map(|proof| proof.scopes)
+}
+
+struct Authorized {
+    scopes: Vec<AuthorityScope>,
+    original: Option<SessionInvitationDecisionOutcome>,
+    metadata: SessionInvitationMetadata,
+}
+
+// A preflight and the writer each need their own current authorization.
+// Keep its answer only for the duration of that same read or transaction.
+fn authorize(
+    store: &Store,
+    c: &Connection,
+    actor: &Actor,
+    claim: &SessionInvitationDecisionClaim,
+) -> Result<Authorized> {
     let source = &claim.source;
     if !source.owner.current() || source.runtime != store.runtime_epoch {
         return Err(Error::forbidden());
     }
     claim.decision.validate(source)?;
     actor.require(claim.decision.permission())?;
-    let resolved = saved(c, claim)?.is_some();
-    let (view, mut scopes) = metadata_state(c, actor, source, resolved)?;
+    let original = saved(c, claim)?;
+    let (metadata, mut scopes) = metadata_state(c, actor, source, original.is_some())?;
     scopes.push(AuthorityScope::conversation(
-        &view.conversation_id,
+        &metadata.conversation_id,
         AuthorityMode::Write,
     )?);
-    AuthorityScope::merged(&scopes)
+    Ok(Authorized {
+        scopes: AuthorityScope::merged(&scopes)?,
+        original,
+        metadata,
+    })
 }
 impl Store {
     /// Apply a verified owned exchange observation under fresh exact source,
@@ -149,20 +170,21 @@ impl Store {
         }
         self.require_peer_source(&tx, peer, credential)?;
         let actor = crate::identity::actor_from_connection(&tx, credential)?;
-        let needed = scopes(self, &tx, &actor, &claim)?;
-        if !self.authority_covers(Self::peer_scopes(peer), &needed) {
+        let authorized = authorize(self, &tx, &actor, &claim)?;
+        if !self.authority_covers(Self::peer_scopes(peer), &authorized.scopes) {
             return Err(Error::forbidden());
         }
-        if let Some(original) = saved(&tx, &claim)? {
+        if let Some(original) = authorized.original {
             if !physical_current() {
                 return Err(Error::forbidden());
             }
             self.require_peer_source(&tx, peer, credential)?;
             return Ok(original);
         }
-        let (metadata, _) = metadata(&tx, &actor, &claim.source)?;
+        let metadata = authorized.metadata;
         let cid = &metadata.conversation_id;
         let sid = &metadata.session_id;
+        self.require_open_session_turn(sid)?;
         let current = crate::session_control::view(&tx, cid, sid)?;
         if current.topology_revision >= 9_007_199_254_740_991 {
             return Err(Error::new("conflict", "Session revision exhausted"));

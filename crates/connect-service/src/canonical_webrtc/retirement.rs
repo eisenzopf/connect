@@ -72,15 +72,18 @@ impl Runtime {
             OfferAttempt::Session(operation) => {
                 // The exact ticket, never a fresh ID lookup, identifies the
                 // retired attachment. A failed preparation may have none.
-                let fact = owned
+                let (fact, settlement) = owned
                     .transport
                     .take()
                     .map(|offer| offer.released(self))
                     .transpose()?
-                    .flatten();
+                    .unwrap_or_default();
                 operation.released(self, fact.as_ref()).await?;
                 if let Some(token) = retirement {
                     token.committed();
+                }
+                if let Some(held) = settlement {
+                    held.committed();
                 }
                 return Ok(());
             }

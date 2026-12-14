@@ -169,8 +169,9 @@ fn active_end_authority_eliminates_the_topology_reads_but_preserves_receipt_look
     f.apply(0, f.invite());
     f.accept(1, 0);
     let actor = grant(&f, 1, &["session.end"], vec!["*".into()]);
-    let request = end(&f, 1);
-    let measure = || {
+    let measure = |operation: &str| {
+        let mut request = end(&f, 1);
+        request.operation_id = operation.into();
         let mut c = f.store.connection().unwrap();
         SELECTS.set(0);
         c.trace(Some(trace));
@@ -178,11 +179,16 @@ fn active_end_authority_eliminates_the_topology_reads_but_preserves_receipt_look
         c.trace(None);
         (SELECTS.get(), ids)
     };
-    let (before, old) = measure();
+    let (before, old) = measure("unloaded-original");
     f.store.load_runtime_memberships().unwrap();
-    let (after, live) = measure();
-    eprintln!("end scope SELECT statements before={before} active={after}");
+    // A previously looked-up operation ID can reuse the writer's existing
+    // receipt fact. Measure a fresh key first and repeat it separately.
+    let (after, live) = measure("active-original");
+    let (again, repeated) = measure("active-original");
+    eprintln!("end scope SELECT statements before={before} active={after} repeated={again}");
     assert_eq!(live, old);
+    assert_eq!(repeated, live);
     assert!(before > after);
     assert_eq!(after, 1);
+    assert_eq!(again, 0);
 }

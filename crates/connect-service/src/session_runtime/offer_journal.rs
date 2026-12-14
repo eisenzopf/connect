@@ -14,6 +14,7 @@ mod finish;
 mod live;
 mod observation;
 pub(crate) use live::{Confirmation, Operations, Registered};
+pub(super) use observation::failure;
 pub(crate) use observation::Observation;
 mod pending;
 mod ready;

@@ -1,6 +1,10 @@
 //! A whole Session is never the guest's similarly named Connection.
 //! Success must be bound to a committed effect and one writer.
+#[path = "session_end/capacity.rs"]
+mod capacity;
 mod common;
+#[path = "session_end/transition.rs"]
+mod transition;
 use common::*;
 use connect_durable::*;
 use std::sync::Arc;
@@ -44,12 +48,42 @@ async fn begin(d: &Durable, fx: Fixture) -> (Arc<Accepted>, EffectKey) {
     let done = d
         .write(move |tx| {
             let original = accepted(tx.accept_with_source(request(fx), Some(&source()))?);
-            tx.begin_effect_kept(&original, device())
+            let issued = tx.begin_effect_kept(&original, device())?;
+            assert!(!issued.0.session_end_committed());
+            Ok(issued)
         })
         .await
         .unwrap();
     assert_eq!(done.cost.data_statements(), 3);
+    assert!(done.value.0.session_end_committed());
     (Arc::new(done.value.0), done.value.1)
+}
+
+#[tokio::test]
+async fn a_rolled_back_end_ticket_does_not_revive_on_a_later_commit_of_the_same_id() {
+    let d = open(&db("session-end-ticket"));
+    let fx = fixture(&d).await;
+    let (sent, lost) = tokio::sync::oneshot::channel();
+    let refused = d
+        .write_retained(move |tx| {
+            let original = accepted(tx.accept_with_source(request(fx), Some(&source()))?);
+            let signal = tx.begin_effect_kept(&original, device())?;
+            assert!(!signal.0.session_end_committed());
+            assert!(sent.send(signal).is_ok());
+            Err::<(), _>(Error::Conflict("refuse end"))
+        })
+        .await;
+    assert!(matches!(refused, Err(Error::Conflict("refuse end"))));
+    let (first, effect) = lost.await.unwrap();
+    assert!(!first.session_end_committed());
+    let (retry, current) = begin(&d, fx).await;
+    assert!(!first.session_end_committed());
+    assert!(d.control_signal(&first, effect).is_err());
+    assert!(d
+        .control_signal(&retry, current)
+        .unwrap()
+        .permits_session_end(&retry));
+    d.close();
 }
 
 #[tokio::test]

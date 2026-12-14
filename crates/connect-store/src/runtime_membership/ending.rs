@@ -9,6 +9,8 @@ use connect_protocol::{
 
 pub(crate) struct EndScope {
     pub(crate) generation: Generation,
+    pub(crate) enrolled: bool,
+    pub(crate) reconnecting: bool,
     pub(crate) issuer: MemberView,
     pub(crate) targets: Vec<String>,
     pub(crate) view: Arc<crate::session_control::SessionProjection>,
@@ -86,6 +88,8 @@ impl Index {
             }
             Ok(EndScope {
                 generation: session.generation.clone(),
+                enrolled: session.original.values().any(|m| m.enrolled != 0),
+                reconnecting: session.reconnect_deadline.is_some(),
                 issuer: issuer.ok_or_else(Error::forbidden)?,
                 targets: targets.into_iter().collect(),
                 view: session.view.clone(),

@@ -257,7 +257,9 @@ pub struct Session {
     publishing: BTreeSet<OriginalId>,
     cut_waiters: HashMap<OriginalId, OriginalId>,
     ended: bool,
-    membership_claimed: bool,
+    /// Holds the fenced incarnation until its terminal journal commit.
+    pub(crate) terminal_commit: Option<std::sync::Arc<()>>,
+    pub(crate) membership_claimed: bool,
     moves: HashMap<OriginalId, Move>,
     busy: HashMap<ConnectionId, OriginalId>,
     receipts: ReceiptIndex,
@@ -318,6 +320,7 @@ impl Session {
             publishing: BTreeSet::new(),
             cut_waiters: HashMap::new(),
             ended: false,
+            terminal_commit: None,
             membership_claimed: false,
             moves: HashMap::new(),
             busy: HashMap::new(),

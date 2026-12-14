@@ -6,6 +6,7 @@ mod end;
 pub(in crate::canonical) mod isolation;
 mod reconciliations;
 mod selections;
+mod session_end;
 mod updates;
 use crate::sdk::{
     self, Client, Direction, Medium, MutationOptions, NonEmpty, OfferedStream, RequestOptions,
@@ -19,6 +20,9 @@ pub(in crate::canonical) enum Case {
     Codec(codecs::Case),
     Controls(updates::Case),
     End,
+    SessionEnd(session_end::Mode),
+    OfferAtEnd(session_end::Mode),
+    ReusedPendingName,
     EndHandleReuse,
     EndCancelled,
     EndUnknown,
@@ -165,6 +169,7 @@ pub(super) async fn emit(
     let answered=streams.as_array().unwrap().iter().map(|s|json!({"id":s["strm_id"],"kind":s["kind"],"direction":s["direction"],"codec":s["codec"]})).collect::<Vec<_>>();
     let capabilities = first.original()["payload"]["capabilities"].clone();
     let answer = json!({"by_participant":"part_one","substrate":"quic","capabilities":capabilities,"streams_answered":answered,"substrate_setup":setup});
+    let delayed = matches!(case, Case::ReusedPendingName).then(|| answer.clone());
     write(writer, signer, &first, "connection.answer", answer, true).await;
     if matches!(case, Case::WrongDirection | Case::UnofferedCodec) {
         return;
@@ -182,6 +187,17 @@ pub(super) async fn emit(
     if matches!(case, Case::ForeignScope) {
         root["cid"] = json!("foreign-room");
     }
+    if let Some(answer) = delayed {
+        session_end::emit(session_end::Mode::Direct, writer, reader, signer, signal).await;
+        session_end::same_name::emit(writer, reader, signer, &first, answer, payload).await;
+        return;
+    }
+    let barrier = if let Case::OfferAtEnd(mode) = case {
+        session_end::emit(mode, writer, reader, signer, signal).await;
+        Some(read(reader).await)
+    } else {
+        None
+    };
     let callback = write(
         writer,
         signer,
@@ -191,6 +207,10 @@ pub(super) async fn emit(
         false,
     )
     .await;
+    if let Some(barrier) = barrier {
+        session_end::pending::after_end(signer, writer, reader, barrier, callback).await;
+        return;
+    }
     if matches!(case, Case::ChangedSetup | Case::ForeignScope) {
         // A status query may already be in flight; no native confirmation may be signed.
         loop {
@@ -288,6 +308,8 @@ pub(super) async fn emit(
         isolation::emit_sibling(connection, writer, reader, signer, signal, &capabilities).await;
     } else if let Case::Isolation(case) = case {
         isolation::emit(connection, case, writer, reader, signer, signal).await;
+    } else if let Case::SessionEnd(mode) = case {
+        session_end::emit(mode, writer, reader, signer, signal).await;
     } else if matches!(case, Case::Media) {
         media_wire(connection, writer, reader, signer).await;
     } else if matches!(

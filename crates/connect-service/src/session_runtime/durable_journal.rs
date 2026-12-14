@@ -44,6 +44,9 @@ pub(crate) fn closeout_entry(
     recipient: &str,
     conversation: &str,
 ) -> durable::Result<RuntimeJournalEntry> {
+    if record.command == durable::Command::SessionEnd {
+        return crate::session_runtime::ending::terminal(record, record_id, recipient);
+    }
     if matches!(
         record.command,
         durable::Command::ConnectionOffer

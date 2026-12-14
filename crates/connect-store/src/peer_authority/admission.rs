@@ -375,6 +375,9 @@ impl Store {
                 continue;
             };
             let offer_access = match replacement {
+                Some(runtime_replacement::Subject::SessionEnd(original)) => {
+                    Some(OfferAccess::SessionEnd(original.record.clone()))
+                }
                 Some(runtime_replacement::Subject::Control(origin)) => {
                     Some(OfferAccess::Fresh(origin.clone()))
                 }

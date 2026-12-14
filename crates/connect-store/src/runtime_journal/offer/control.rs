@@ -24,7 +24,7 @@ impl Acceptance<'_> {
         let parent = &stored.control_binding.origin;
         if parent.participant_id != self.participant
             || parent.membership_epoch != self.epoch
-            || parent.connection_id != self.connection
+            || Some(parent.connection_id.as_str()) != self.connection
             || parent.record_id == self.record
         {
             return Ok(false);

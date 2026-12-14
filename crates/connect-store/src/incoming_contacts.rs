@@ -143,7 +143,23 @@ pub(crate) fn record(
             "Incoming decision receipt budget exhausted",
         ));
     }
-    c.execute("INSERT INTO operations(record_id,tenant_id,owner_id,operation_id,digest,command_type,intent_json,state,result_json,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,'completed',?8,?9,?9)",params![format!("opr_{}",uuid::Uuid::new_v4()),tenant,actor.identity_id,operation,digest(intent.as_bytes()),kind,intent,encoded(&view(c,actor,&tenant,hold)?)?,crate::now()]).map_err(|_|conflict())?;
+    crate::operations::namespace::insert!(
+        c,
+        "digest,command_type,intent_json,state,result_json,created_at,updated_at",
+        "?5,?6,?7,'completed',?8,?9,?9",
+        params![
+            format!("opr_{}", uuid::Uuid::new_v4()),
+            tenant,
+            actor.identity_id,
+            operation,
+            digest(intent.as_bytes()),
+            kind,
+            intent,
+            encoded(&view(c, actor, &tenant, hold)?)?,
+            crate::now()
+        ],
+        |_| conflict(),
+    )?;
     Ok(())
 }
 /// Caller owns the surrounding transaction and the actual source authority.
@@ -456,7 +472,22 @@ impl Store {
         .map_err(|_| conflict())?;
         tx.execute("INSERT INTO incoming_contact_audit(hold_id,event_type,actor_identity_id,actor_credential_id,operation_id,created_at) VALUES(?1,'rejected',?2,?3,?4,?5)",params![id,actor.identity_id,credential,operation_id,crate::now()]).map_err(|_|Error::storage())?;
         let result = view(&tx, &actor, &tenant, id)?;
-        tx.execute("INSERT INTO operations(record_id,tenant_id,owner_id,operation_id,digest,command_type,intent_json,state,result_json,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,'incoming-contact.reject',?6,'completed',?7,?8,?8)",params![format!("opr_{}",uuid::Uuid::new_v4()),tenant,actor.identity_id,operation_id,intent_digest,intent,encoded(&result)?,crate::now()]).map_err(|_|conflict())?;
+        crate::operations::namespace::insert!(
+            tx,
+            "digest,command_type,intent_json,state,result_json,created_at,updated_at",
+            "?5,'incoming-contact.reject',?6,'completed',?7,?8,?8",
+            params![
+                format!("opr_{}", uuid::Uuid::new_v4()),
+                tenant,
+                actor.identity_id,
+                operation_id,
+                intent_digest,
+                intent,
+                encoded(&result)?,
+                crate::now()
+            ],
+            |_| conflict(),
+        )?;
         if actor.expires_at <= crate::now() {
             return Err(Error::unauthorized());
         }

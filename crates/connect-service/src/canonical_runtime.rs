@@ -92,6 +92,7 @@ pub(crate) struct Runtime {
     pub(crate) durable: Arc<connect_durable::Durable>,
     /// Capacity start-up recovery holds again before the owner admits.
     pub(crate) replace_rehold: Mutex<Vec<connect_session_runtime::recovery::Rehold>>,
+    pub(crate) end_holds: Arc<crate::session_runtime::ending::EndHolds>,
     /// Entry points of runtime-owned `connection.replace`.
     pub(crate) replacer:
         crate::back_reference::Late<Arc<crate::session_runtime::replace_wiring::ServiceReplacer>>,
@@ -381,6 +382,7 @@ impl Runtime {
             endpoints: store.endpoint_directory()?,
             durable,
             replace_rehold: Mutex::new(recovered.rehold),
+            end_holds: crate::session_runtime::ending::EndHolds::new(recovered.unresolved_ends),
             replacer: Default::default(),
             native_session_observe_owner,
             #[cfg(feature = "test-support")]
@@ -433,6 +435,12 @@ impl Runtime {
             consultation_audiences: Mutex::new(Default::default()),
         });
         crate::session_runtime::publications::install(&runtime, &store)?;
+        let live = crate::back_reference::BackRef::from(Arc::downgrade(&runtime));
+        store.bind_session_admission(&runtime.durable, move |sid| {
+            live.upgrade()
+                .ok_or_else(Error::forbidden)?
+                .require_open_session_turn(sid)
+        })?;
         Ok(runtime)
     }
 }
@@ -699,6 +707,7 @@ impl Runtime {
     ) -> Result<()> {
         if self.stop.is_cancelled()
             || crate::canonical_sessions::terminal(&projection.session.state)
+            || self.session_fenced(&projection.session.id)?
             || !projection.present
         {
             return Err(Error::forbidden());

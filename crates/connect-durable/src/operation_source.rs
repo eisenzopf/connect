@@ -3,6 +3,17 @@
 use crate::{check, Command, Error, OpKey, ReplacementTransport, Result};
 use rusqlite::Row;
 
+/// The normalized Session command, including wire assertions and reason.
+/// Live acceptance and the guarded terminal write compare the same bytes.
+pub fn session_end_digest(normalized: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::new()
+        .chain_update(b"connect:session.end:v1\0")
+        .chain_update(normalized)
+        .finalize()
+        .into()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OperationSource {
     pub conversation_id: String,

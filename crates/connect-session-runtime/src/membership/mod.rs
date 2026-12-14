@@ -44,7 +44,7 @@ mod tests;
 pub use conversation::{Conversation, ConversationLimits, Invitation, Member};
 pub use lane::{Coalesce, Mailbox, Next, PriorityCommand};
 pub use lifecycle::{
-    CancelInvitation, CancelledInvitations, EndDispatch, EndFrom, EndJoin, EndKind, EndTurn,
+    CancelInvitation, CancelledInvitations, EndDispatch, EndFrom, EndJoin, EndKind, EndTurn, TerminalFence,
     GraceTimer, InvitationSource, Permission, Phase, Presence, PresenceState, SessionLimits,
     SessionMember, SessionMembership,
 };

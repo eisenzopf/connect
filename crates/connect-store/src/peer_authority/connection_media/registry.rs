@@ -125,6 +125,13 @@ impl Registry {
         }
     }
 
+    /// Include pending appearances. A missing live-flow report does not
+    /// establish the absence of a physical attempt.
+    pub(crate) fn vacant(&self, sid: &str) -> Result<bool> {
+        let lane = self.lane(sid).lock().map_err(|_| Error::storage())?;
+        Ok(lane.get(sid).is_none_or(|s| s.members.is_empty()))
+    }
+
     pub(crate) fn attached(&self, sid: &str, member: Option<(&str, u64)>) -> Result<bool> {
         crate::authority_facts::used_process_state();
         let guard = self.lane(sid).lock().map_err(|_| Error::storage())?;

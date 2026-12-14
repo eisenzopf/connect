@@ -2,6 +2,16 @@ use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+mod capacity;
+
+impl Runtime {
+    /// A completed worker can already have left the live set when the
+    /// requester receives its reply. Count issued polls on this owner only.
+    pub(crate) fn issued_control_polls_for_test(&self) -> u64 {
+        self.control_polls.jobs.lock().unwrap().next
+    }
+}
+
 #[tokio::test]
 async fn owned_control_result_releases_pending_poll_and_preserves_original_result() {
     let (_directory, store, runtime) = fixture();

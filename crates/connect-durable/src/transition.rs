@@ -17,6 +17,8 @@ pub struct TransitionJournal {
     pub(crate) register: fn(&Connection) -> bool,
     conversation: fn(&Connection, i64) -> Result<Option<String>>,
     append: Arc<dyn Any + Send + Sync>,
+    pub(crate) capacity: Option<Arc<dyn crate::TransitionCapacity>>,
+    pub(crate) ending: Option<Arc<dyn Any + Send + Sync>>,
 }
 
 impl std::fmt::Debug for TransitionJournal {
@@ -36,6 +38,8 @@ impl TransitionJournal {
             register,
             conversation,
             append: Arc::new(Appender { write, bytes }),
+            capacity: None,
+            ending: None,
         }
     }
 }
@@ -56,6 +60,7 @@ impl Tx<'_> {
                 "journal writer not registered for this entry",
             ));
         };
+        self.charge_append(entries.len())?;
         match (append.write)(self.sql, entries) {
             Ok(count) if count == entries.len() => {
                 // Count variable bodies too. A single large outcome can spend

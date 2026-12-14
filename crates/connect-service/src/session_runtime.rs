@@ -149,6 +149,7 @@ impl From<RuntimeError> for ProjectError {
 }
 
 pub(crate) struct SessionRuntime {
+    end_holds: Arc<ending::EndHolds>,
     /// The service retains at most this many answered operations, in
     /// addition to pending originals and unresolved physical obligations.
     receipt_capacity: usize,
@@ -166,6 +167,7 @@ pub(crate) struct SessionRuntime {
     /// with the attachment so a switched command authorizes from memory, and
     /// the public connection ID each runtime attachment answers to.
     owners: std::sync::Mutex<Projections>,
+    joins: terminal::Joins,
     publications: publications::Publications,
 }
 
@@ -189,6 +191,7 @@ mod attachments;
 mod projections;
 pub(crate) mod publications;
 mod terminal;
+pub(crate) use terminal::Retirement as OfferRetirement;
 use projections::Projections;
 
 impl SessionRuntime {
@@ -205,6 +208,7 @@ impl SessionRuntime {
             receipt_capacity,
             carriers,
             stop,
+            Default::default(),
         )
     }
 
@@ -215,6 +219,7 @@ impl SessionRuntime {
         receipt_capacity: usize,
         carriers: Arc<dyn Carriers>,
         stop: CancellationToken,
+        end_holds: Arc<ending::EndHolds>,
     ) -> Arc<Self> {
         let (media_tx, media_rx) = unbounded_channel();
         let (owner_tx, owner_rx) = unbounded_channel();
@@ -223,8 +228,10 @@ impl SessionRuntime {
         let depths = Arc::new(Depths::default());
         let runtime = Runtime::with_model(model, shards, receipt_capacity);
         let this = Arc::new(Self {
+            end_holds,
             receipt_capacity: receipt_capacity.max(1),
             deadlines: deadlines::Deadlines::new(runtime.shard_count()),
+            joins: terminal::Joins::new(runtime.shard_count()),
             runtime,
             lanes: Lanes {
                 media: media_tx,
@@ -302,7 +309,7 @@ impl SessionRuntime {
     }
 
     pub(crate) fn open(&self, key: SessionKey) -> Result<SlotRef, RuntimeError> {
-        self.runtime.open(key)
+        self.end_holds.open(&self.runtime, key)
     }
 
     pub(crate) fn resolve(&self, key: &SessionKey) -> Result<SlotRef, RuntimeError> {
@@ -369,7 +376,16 @@ impl SessionRuntime {
         slot: SlotRef,
         ticket: &connect_session_runtime::Negotiation,
     ) -> Result<connect_session_runtime::connection::Observed, RuntimeError> {
-        self.apply_turn(slot, |session| (session.release_offer(ticket), Vec::new()))
+        self.apply_turn(slot, |session| {
+            let observed = session.release_offer(ticket);
+            if matches!(
+                observed,
+                connect_session_runtime::connection::Observed::Applied(_)
+            ) {
+                self.joins.released(slot, ticket);
+            }
+            (observed, Vec::new())
+        })
     }
 
     fn apply_turn<T>(
@@ -377,20 +393,24 @@ impl SessionRuntime {
         slot: SlotRef,
         f: impl FnOnce(&mut Session) -> (T, Vec<Effect>),
     ) -> Result<T, RuntimeError> {
-        let (((value, effects), release), changed) =
+        let (((value, effects), release, joined), changed) =
             self.runtime
                 .turn_with_deadline(slot, self.now(), |session| {
                     let outcome = f(session);
-                    (outcome, session.can_release())
+                    (outcome, session.can_release(), session.awaiting_terminal_commit())
                 })?;
         if changed {
             self.deadlines.wake(slot.shard());
         }
         route(&self.lanes, slot, effects);
+        if joined {
+            // Physical absence permits the terminal write, not slot reuse.
+            self.joins.physical_joined(slot);
+        }
         if release {
             // A simultaneous terminal command can close the slot first.
             // Its generation check prevents either side touching a successor.
-            match self.close(slot) {
+            match self.retire_slot(slot, true) {
                 Ok(()) | Err(RuntimeError::Stale) => {}
                 Err(error) => return Err(error),
             }
@@ -484,6 +504,10 @@ impl SessionRuntime {
 
     /// End and remove a Session; its fences and settlements are routed.
     pub(crate) fn close(&self, slot: SlotRef) -> Result<(), RuntimeError> {
+        self.retire_slot(slot, false)
+    }
+
+    fn retire_slot(&self, slot: SlotRef, observed: bool) -> Result<(), RuntimeError> {
         let (effects, changed) = self.runtime.close_with_deadline(slot)?;
         self.owners
             .lock()
@@ -494,6 +518,7 @@ impl SessionRuntime {
             self.deadlines.wake(slot.shard());
         }
         route(&self.lanes, slot, effects);
+        self.joins.retired(slot, observed);
         Ok(())
     }
 
@@ -636,6 +661,7 @@ pub(crate) mod durable_binding;
 pub(crate) mod durable_keys;
 pub(crate) mod durable_open;
 pub(crate) mod durable_sink;
+pub(crate) mod ending;
 pub(crate) mod offer_journal;
 #[cfg(test)]
 mod operation_wire_fixture;

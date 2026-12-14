@@ -11,18 +11,18 @@ pub(super) enum Audio {
     Held,
 }
 
-struct Tone {
+pub(super) struct Tone {
     io: NativeDatagrams,
     handle: u16,
     next: u32,
-    period: usize,
+    pub(super) period: usize,
 }
 
 #[derive(Debug, Default)]
-struct Counts {
-    sent: usize,
-    audible: usize,
-    matched: usize,
+pub(super) struct Counts {
+    pub(super) sent: usize,
+    pub(super) audible: usize,
+    pub(super) matched: usize,
 }
 
 impl Tone {
@@ -54,7 +54,12 @@ impl Tone {
         self.next += 1;
     }
 
-    async fn measure(&mut self, other_period: usize, start: Instant, end: Instant) -> Counts {
+    pub(super) async fn measure(
+        &mut self,
+        other_period: usize,
+        start: Instant,
+        end: Instant,
+    ) -> Counts {
         let mut counts = Counts::default();
         let mut tick = tokio::time::interval(Duration::from_millis(20));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -100,8 +105,8 @@ fn matches_tone(pcmu: &[u8], period: usize) -> bool {
 }
 
 pub(super) struct Probes {
-    host: Tone,
-    guest: Tone,
+    pub(super) host: Tone,
+    pub(super) guest: Tone,
 }
 
 impl Probes {
@@ -129,7 +134,7 @@ impl Probes {
             self.guest.measure(host_period, start, end),
             async {
                 if let Some(ms) = cadence {
-                    quality_sample(room, ms, end).await;
+                    quality_sample(room, ms, end, matches!(audio, Audio::Muted)).await;
                 }
             },
         );
@@ -146,7 +151,25 @@ impl Probes {
     }
 }
 
-async fn quality_sample(room: &mut Room, interval_ms: u64, end: Instant) {
+// Native quality counts locally accepted datagrams. The independent
+// signed ingress probe checks that muted packets reach Core and are all
+// rejected, while the reverse direction still carries the other marker.
+fn assert_traffic(stream: &Value, muted: bool) {
+    for key in ["packets_sent", "bitrate_bps"] {
+        assert!(
+            stream[key].as_u64().unwrap() > 0,
+            "no {key} in full quality interval"
+        );
+    }
+    let received = stream["packets_received"].as_u64().unwrap();
+    if muted {
+        assert_eq!(received, 0, "muted source counted as accepted ingress");
+    } else {
+        assert!(received > 0, "no packets_received in full quality interval");
+    }
+}
+
+async fn quality_sample(room: &mut Room, interval_ms: u64, end: Instant, muted: bool) {
     let since = chrono::Utc::now();
     let mut previous: Option<(Envelope, Instant)> = None;
     loop {
@@ -184,18 +207,9 @@ async fn quality_sample(room: &mut Room, interval_ms: u64, end: Instant) {
                     delta.abs_diff(Duration::from_millis(actual)) <= Duration::from_millis(350)
                 );
             }
-            for key in ["packets_sent", "packets_received", "bitrate_bps"] {
-                assert!(
-                    stream[key].as_u64().unwrap() > 0,
-                    "no {key} in full quality interval"
-                );
-            }
+            assert_traffic(stream, muted);
             return;
         }
         previous = Some((frame, now));
     }
 }
-
-#[cfg(feature = "test-support")]
-#[path = "session_muted_ingress.rs"]
-mod muted_ingress;

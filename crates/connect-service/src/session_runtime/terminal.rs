@@ -3,6 +3,11 @@
 //! owner until its physical result arrives. The writer keeps its own work.
 use super::*;
 use std::{collections::HashMap, sync::Mutex};
+use tokio::sync::oneshot;
+
+mod joins;
+pub(super) use joins::{Joins, Release};
+pub(crate) use joins::Retirement;
 
 type Named = (SlotRef, OriginalId);
 
@@ -53,6 +58,26 @@ impl Drop for Ticket {
 }
 
 impl SessionRuntime {
+    /// Install the waiter in the same owner turn that withdraws routes.
+    /// A forced directory close drops it without confirming the physical
+    /// attempt. The original slot can only complete through can_release.
+    pub(crate) fn fence_and_join(
+        &self,
+        slot: SlotRef,
+        conversation: &str,
+    ) -> Result<Release, RuntimeError> {
+        self.turn(slot, |s| {
+            if s.conversation() != Some(conversation) {
+                return (Err(RuntimeError::Stale), Vec::new());
+            }
+            let effects = s.end();
+            if effects.is_empty() {
+                return (Err(RuntimeError::Stale), effects);
+            }
+            (Ok(self.joins.fence(slot)), effects)
+        })?
+    }
+
     pub(crate) fn recovery_page(
         &self,
         cursor: connect_session_runtime::ResidentCursor,

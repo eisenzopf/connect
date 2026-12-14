@@ -160,7 +160,7 @@ fn ending() -> MutationOptions {
 fn saved() -> Value {
     json!({"schema":"connect-operation-reference/1","operation_id":"end-original","command":"connection.end","scope":{"conversation_id":"conv_one","session_id":"session_one","connection_id":"connection_one"}})
 }
-async fn ready(session: &sdk::Session) -> sdk::Connection {
+pub(super) async fn ready(session: &sdk::Session) -> sdk::Connection {
     let operation = session
         .offer_connection("connection_one".parse().unwrap(), offered(), mutation())
         .await

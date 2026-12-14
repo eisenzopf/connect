@@ -163,7 +163,7 @@ mod control_origin;
 pub use control_origin::{ControlBinding, ControlOrigin};
 pub use peer_authority::{
     RuntimeController, RuntimeControllerMembership, RuntimeCredentialWitness, RuntimeOperationGuard,
-    RuntimeConnectionCommand, RuntimeOffer, RuntimeReplacement, RuntimeSessionWitness, RuntimeTarget,
+    RuntimeConnectionCommand, RuntimeEndRecord, RuntimeOffer, RuntimeReplacement, RuntimeSessionWitness, RuntimeTarget,
 };
 pub use user_delegation::{IssuedUserDelegation, UserAuthorization};
 mod private_provider;
@@ -185,6 +185,7 @@ pub use provider_message_endpoints::ProviderMessageEndpoint;
 mod endpoint_directory;
 mod provisioning;
 mod runtime_membership;
+pub use session_control::ending::{register_session_end, RuntimeSessionEnd};
 pub use endpoint_directory::{EndpointDirectory, VerifiedEndpoint};
 pub use runtime_membership::RuntimeTelephoneRole;
 #[cfg(feature = "test-support")]

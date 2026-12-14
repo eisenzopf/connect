@@ -14,6 +14,14 @@ struct Inbox {
     ended: bool,
 }
 impl Inbox {
+    fn stream_id(frame: &Envelope) -> Option<&str> {
+        match frame.payload() {
+            Payload::StreamOpened(opened) => Some(opened.stream.strm_id.as_str()),
+            Payload::StreamClosed(closed) => Some(closed.strm_id.as_str()),
+            _ => None,
+        }
+    }
+
     fn push(&mut self, frame: Envelope) -> Result<()> {
         let passive = |e: &Envelope| {
             matches!(
@@ -36,8 +44,7 @@ impl Inbox {
                     && ["cid", "sid", "connid"]
                         .iter()
                         .all(|key| old.original()[key] == frame.original()[key])
-                    && old.original()["payload"]["strm_id"]
-                        == frame.original()["payload"]["strm_id"]
+                    && Self::stream_id(old) == Self::stream_id(&frame)
                     && old.original()["payload"]["by_participant"]
                         == frame.original()["payload"]["by_participant"]
             }) {
@@ -434,3 +441,6 @@ impl CanonicalClient {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod coalescing;

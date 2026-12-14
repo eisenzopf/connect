@@ -3,7 +3,8 @@
 //! Tenants and principals are written by provisioning, when a tenant,
 //! identity, credential or device is created: rare, never per call. Each is
 //! one INSERT with a writer-assigned key; the text ID's UNIQUE index lets
-//! provisioning refuse a duplicate, and nothing on the call path reads it.
+//! provisioning refuse a duplicate. The shared-file operation guard resolves
+//! a bound numeric owner by primary key inside the admission INSERT.
 //! The runtime holds the keys in its credential binding and passes them to
 //! every write, so the durable writer keeps no string-to-key map.
 use crate::check::{self, storage};
@@ -11,6 +12,21 @@ use crate::keys::{Keys, PrincipalKey, TenantKey};
 use crate::worker::{Reads, Tx};
 use crate::{Error, Result};
 use rusqlite::{params, Connection, OptionalExtension};
+
+// A relation usable inside the shared-file INSERT. Keep both name lookups
+// here, with the provisioner. No separate request-path statement or cache.
+macro_rules! public_owner {
+    ($key:literal) => {
+        concat!(
+            "(SELECT t.tenant_id, p.principal_id AS owner_id
+              FROM durable_principals p JOIN durable_tenants t ON t.tenant_k=p.tenant_k
+              WHERE p.principal_k=",
+            $key,
+            ")"
+        )
+    };
+}
+pub(crate) use public_owner;
 
 pub(crate) fn seed(c: &Connection, keys: &mut Keys) -> Result<()> {
     let max = |sql: &str| -> Result<i64> {

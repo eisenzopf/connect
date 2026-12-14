@@ -23,6 +23,40 @@ pub struct ControlSignal {
     effect: EffectKey,
 }
 
+impl Accepted {
+    /// The writer publishes this job's ticket only after the containing
+    /// transaction commits. A reservation may use this fact on rollback.
+    /// Dispatch still requires the original writer's one-use ControlSignal.
+    pub fn session_end_committed(&self) -> bool {
+        self.committing
+            && self.device_signal.is_some()
+            && self
+                .control()
+                .is_some_and(|original| original.command == Command::SessionEnd)
+            && self.issuance.load(Ordering::Acquire)
+    }
+}
+
+impl ControlSignal {
+    /// Verify the still-issued Session dispatch before the physical turn.
+    pub fn permits_session_end(&self, handle: &Accepted) -> bool {
+        self.end_effect(handle).is_ok()
+    }
+
+    pub(crate) fn end_effect(&self, handle: &Accepted) -> Result<EffectKey> {
+        if self.op != handle.op()
+            || !Arc::ptr_eq(&self.issued, &handle.issuance)
+            || handle.device_signal != Some(self.effect)
+            || handle
+                .control()
+                .is_none_or(|a| a.command != Command::SessionEnd || !a.dispatched())
+        {
+            return Err(Error::Conflict("unmatched Session end signal"));
+        }
+        Ok(self.effect)
+    }
+}
+
 impl Durable {
     /// Correlate with this writer's committed BEGIN. This is not an actor
     /// grant. The physical owner checks that separately before dispatch.

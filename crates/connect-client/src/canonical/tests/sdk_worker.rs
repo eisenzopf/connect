@@ -1,8 +1,10 @@
 //! Real signed frames and delayed exchanges test SDK ownership, not a fake SDK.
 use super::*;
+mod advisory;
 use crate::sdk::{self, Client, MutationOptions, NonEmpty, RequestOptions};
 #[derive(Clone, Copy)]
 pub(in crate::canonical) enum Traffic {
+    Notices(advisory::Sequence),
     Query,
     Mutation,
 }
@@ -36,6 +38,9 @@ pub(super) async fn emit(
     signer: &Sig9421Signer,
     ready: &Notify,
 ) {
+    if let Traffic::Notices(sequence) = traffic {
+        return advisory::emit(sequence, first, writer, reader, signer).await;
+    }
     assert_eq!(
         first.kind(),
         if matches!(traffic, Traffic::Query) {

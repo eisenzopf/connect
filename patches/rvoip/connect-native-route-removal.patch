@@ -1,0 +1,97 @@
+diff --git a/crates/uctp/rvoip-uctp/src/v2/native.rs b/crates/uctp/rvoip-uctp/src/v2/native.rs
+--- a/crates/uctp/rvoip-uctp/src/v2/native.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/native.rs
+@@ -112,6 +112,7 @@
+     member: Membership,
+     endpoint: EndpointBinding,
+     cancel: CancellationToken,
++    removed: std::sync::OnceLock<CancellationToken>,
+     installation: Mutex<Option<InstalledMedia>>,
+     subscriptions: Mutex<Option<Arc<super::native_subscriptions::NativeSubscriptionRuntime>>>,
+     dtmf: Mutex<Option<Weak<super::native_dtmf_egress::NativeDtmfRegistration>>>,
+@@ -151,6 +152,18 @@
+     lifecycle: AdapterLifecycleSinkSlot,
+ }
+ impl CanonicalNativeAdapter {
++    /// Arm a latched removal wake under the exact route's map read.
++    /// Cancellation of the peer or a refused controller drain does not
++    /// count. The custodian must still recheck all adapters for absence.
++    pub fn route_removal(
++        &self,
++        id: &ConnectionId,
++    ) -> Option<impl std::future::Future<Output = ()> + Send + 'static> {
++        let route = self.routes.get(id)?;
++        let signal = route.removed.get_or_init(CancellationToken::new);
++        Some(signal.clone().cancelled_owned())
++    }
++
+     pub fn new(transport: Transport) -> Result<Arc<Self>> {
+         Self::build(transport, None, None)
+     }
+@@ -2566,6 +2579,7 @@
+             member: request.frozen_member().clone(),
+             endpoint: request.frozen_endpoint().clone(),
+             cancel: request.cancellation(),
++            removed: Default::default(),
+             installation: Mutex::new(None),
+             subscriptions: Mutex::new(None),
+             dtmf: Mutex::new(None),
+@@ -2659,6 +2673,9 @@
+                 .is_none()
+             {
+                 return Ok(());
++            }
++            if let Some(signal) = route.removed.get() {
++                signal.cancel();
+             }
+             self.lifecycle
+                 .queue_or_deliver_orchestrator_terminal(
+diff --git a/crates/uctp/rvoip-uctp/tests/support/peer_native.rs b/crates/uctp/rvoip-uctp/tests/support/peer_native.rs
+--- a/crates/uctp/rvoip-uctp/tests/support/peer_native.rs
++++ b/crates/uctp/rvoip-uctp/tests/support/peer_native.rs
+@@ -287,6 +287,33 @@
+         .is_err());
+     core_fixture::until(|| a.route_count() == 1 && o.peer().snapshot().connections == 1).await;
+ }
++#[tokio::test]
++async fn route_removal_is_latched_per_connection_across_late_first_poll() {
++    for kind in [Transport::Quic, Transport::WebTransport] {
++        let (f, adapter) = fixture(kind).await;
++        let alice = owner("alice", Default::default());
++        let physical = physical(kind);
++        let first = retain(&f, &alice.peer(), intent(&f, kind), &physical).unwrap();
++        let other = retain(&f, &alice.peer(), intent(&f, kind), &physical).unwrap();
++        let early = adapter.route_removal(&first).unwrap();
++        let late = adapter.route_removal(&first).unwrap();
++        let sibling = adapter.route_removal(&other).unwrap();
++        tokio::pin!(early, sibling);
++        assert!(futures::poll!(&mut early).is_pending());
++        assert!(futures::poll!(&mut sibling).is_pending());
++        adapter.end(first.clone(), EndReason::Normal).await.unwrap();
++        assert!(adapter.route_removal(&first).is_none());
++        assert!(futures::poll!(&mut early).is_ready());
++        tokio::pin!(late);
++        assert!(futures::poll!(&mut late).is_ready());
++        assert!(futures::poll!(&mut sibling).is_pending());
++        assert!(adapter.is_connection_live(&other));
++        adapter.end(other.clone(), EndReason::Normal).await.unwrap();
++        assert!(futures::poll!(&mut sibling).is_ready());
++        assert!(!adapter.is_connection_live(&other));
++    }
++}
++
+ #[tokio::test]
+ async fn native_owner_eof_preserves_other_physical_peer_and_logical_session() {
+     let kind = Transport::Quic;
+@@ -648,8 +675,11 @@
+     ));
+     let i = intent(&f, kind);
+     let pending = prepare(&f, &o.peer(), i.clone(), &s).unwrap();
++    let removed = a.route_removal(&i.connection).unwrap();
++    tokio::pin!(removed);
+     parent.cancel();
+     assert!(a.is_connection_live(&i.connection));
++    assert!(futures::poll!(&mut removed).is_pending());
+     assert!(!a.is_peer_native_preparation_current(&i.connection, &o.peer()));
+     assert!(pending
+         .retain(&actor("alice"), &lease(&f, "alice", kind))

@@ -64,7 +64,7 @@ impl SessionRuntime {
     ) -> Result<(SlotRef, u64), ProjectError> {
         let slot = match self.runtime.resolve(&key) {
             Ok(slot) => slot,
-            Err(RuntimeError::UnknownSession) => match self.runtime.open(key.clone()) {
+            Err(RuntimeError::UnknownSession) => match self.open(key.clone()) {
                 Ok(slot) => slot,
                 Err(RuntimeError::AlreadyOpen) => self.runtime.resolve(&key)?,
                 Err(error) => return Err(error.into()),
