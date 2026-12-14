@@ -3,6 +3,7 @@
 use super::*;
 use connect_protocol::native_streams::{Command, Intent};
 use connect_protocol::provisioning::ProvisioningCommand;
+mod enrollment;
 
 fn wait() -> AuthorityWait {
     AuthorityWait::new(Duration::from_secs(3))
