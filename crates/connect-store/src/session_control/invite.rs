@@ -1,6 +1,32 @@
 //! Original and additional invitations share target resolution, capacity and media checks.
 use super::*;
 use connect_protocol::membership::MemberView;
+use connect_protocol::session_control::Target;
+mod members;
+
+/// Data for one authorized turn. It is consumed inside the same writer
+/// transaction and cannot be reconstructed from a caller-supplied roster.
+pub(crate) struct Invitation {
+    pub(super) request: Request,
+    pub(super) issuer: MemberView,
+    pub(super) targets: Vec<MemberView>,
+}
+
+impl Invitation {
+    pub(crate) fn apply(self, c: &Connection, actor: &Actor, store: &Store) -> Result<Outcome> {
+        if self.issuer.identity_id != actor.identity_id {
+            return Err(Error::forbidden());
+        }
+        super::apply_checked(
+            c,
+            actor,
+            &self.request,
+            store,
+            self.issuer,
+            Some(self.targets),
+        )
+    }
+}
 
 // Resolve only current members of this explicit Conversation. Preserve the
 // original requested references in the receipt/digest; resolution grants no join.
@@ -9,20 +35,32 @@ pub(super) fn targets(
     store: &Store,
     cid: &str,
     references: &[String],
-) -> Result<Vec<MemberView>> {
-    let mut targets = Vec::new();
+) -> Result<(Vec<MemberView>, bool)> {
+    let ordinary = references
+        .iter()
+        .all(|name| matches!(Target::parse(name), Ok(Target::Member(_))));
+    let mut checked = Vec::with_capacity(references.len());
     let mut seen = BTreeSet::new();
-    for reference in references {
-        let target = crate::session_gateways::resolve(c, store, cid, reference)?;
+    let mut add = |target: MemberView| -> Result<()> {
         if !seen.insert(target.participant_id.clone()) {
             return Err(Error::new(
                 "invalid-request",
                 "Repeated Session invitation target",
             ));
         }
-        targets.push(target);
+        checked.push(target);
+        Ok(())
+    };
+    if ordinary {
+        for target in members::resolve(c, cid, references)? {
+            add(target.ok_or_else(Error::forbidden)?)?;
+        }
+    } else {
+        for name in references {
+            add(crate::session_gateways::resolve(c, store, cid, name)?)?;
+        }
     }
-    Ok(targets)
+    Ok((checked, ordinary))
 }
 fn current_count(c: &Connection, r: &Request, targets: &[MemberView]) -> Result<u64> {
     let proposed: BTreeSet<_> = targets
@@ -58,6 +96,7 @@ pub(super) fn apply(
     store: &Store,
     own: &MemberView,
     old: Option<&SessionView>,
+    prepared: Option<Vec<MemberView>>,
 ) -> Result<()> {
     let Action::Invite {
         participants,
@@ -73,7 +112,10 @@ pub(super) fn apply(
     if !supports(capabilities, capabilities, &kinds) {
         return Err(unsupported());
     }
-    let targets = targets(c, store, &r.conversation_id, participants)?;
+    let targets = match prepared {
+        Some(targets) => targets,
+        None => targets(c, store, &r.conversation_id, participants)?.0,
+    };
     let count = if new {
         0
     } else {

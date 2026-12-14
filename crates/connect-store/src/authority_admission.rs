@@ -8,7 +8,7 @@ use crate::{
     AuthorityGuardSet, AuthorityMode, AuthorityScope, AuthorityWait, Store,
 };
 use connect_protocol::{provisioning::ProvisioningCommand, Error, Result};
-pub(crate) use operations::{operation_scopes, operation_writes_authority};
+pub(crate) use operations::{operation_admission, operation_scopes, operation_writes_authority};
 use rusqlite::{Connection, OptionalExtension};
 
 // One acquisition budget for immutable replacement metadata. It includes initial

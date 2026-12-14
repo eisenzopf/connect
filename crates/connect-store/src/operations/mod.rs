@@ -91,11 +91,13 @@ fn execute_context(
 
     let operation = &normalized;
     actor.require(operation.required_scope())?;
+    let mut invitation = None;
     if crate::authority_admission::operation_writes_authority(operation) {
-        let scopes = crate::authority_admission::operation_scopes(c, actor, operation, store)?;
-        if !authority.is_some_and(|held| store.authority_covers(held, &scopes)) {
+        let admission = crate::authority_admission::operation_admission(c, actor, operation, store)?;
+        if !authority.is_some_and(|held| store.authority_covers(held, &admission.scopes)) {
             return Err(Error::forbidden());
         }
+        invitation = admission.invitation;
     }
     if let Operation::Create {
         request_id,
@@ -121,7 +123,10 @@ fn execute_context(
     // Sends replay their frozen audience before resolving a new `all` target.
     // Other commands still validate live resources (including pairing state)
     // before any retained receipt can be returned.
-    let live_resources = if matches!(
+    let (resolved, issue) = invitation.unzip();
+    let live_resources = if resolved.is_some() {
+        resolved
+    } else if matches!(
         operation,
         Operation::Send { .. } | Operation::ArtifactBegin { .. }
     ) {
@@ -238,7 +243,10 @@ fn execute_context(
         )
         .map_err(|_| Error::storage())?;
     }
-    let mut result = mutations::apply(c, actor, operation, &resources, store, create_id);
+    let mut result = match issue {
+        Some(plan) => plan.apply(c, actor, store),
+        None => mutations::apply(c, actor, operation, &resources, store, create_id),
+    };
     if context.is_none() {
         if let Ok(Outcome::Accepted {
             receipt,
