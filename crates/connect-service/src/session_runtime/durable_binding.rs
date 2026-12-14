@@ -149,9 +149,15 @@ impl DurableBinding {
         F: for<'t, 'c> FnOnce(&'t mut durable::Tx<'c>) -> durable::Result<R> + Send + 'static,
         R: Send + 'static,
     {
-        self.runtime
+        let result = self
+            .runtime
             .block_on(self.durable.write(body))
-            .map(|done| self.charge(done))
+            .map(|done| self.charge(done));
+        #[cfg(test)]
+        if tests::telephone::lose_reply() && result.is_ok() {
+            return Err(durable::Error::Storage);
+        }
+        result
     }
 
     fn record_id(&self, op: durable::OpKey) -> String {
