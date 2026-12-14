@@ -4,7 +4,7 @@ use super::{Arc, Error, Observation, OperationState, Registered, Result, Status}
 
 impl Registered {
     pub(crate) fn publish(&self, committed: durable::OperationRecord) -> Result<()> {
-        self.publish_inner(committed, None)
+        self.publish_inner(committed, None, None)
     }
 
     pub(crate) fn publish_control(
@@ -13,7 +13,20 @@ impl Registered {
         plan: &connect_store::PreparedControl,
         slot: &mut connect_store::ControlSlot,
     ) -> Result<()> {
-        self.publish_inner(committed, Some((plan, slot)))
+        self.publish_inner(committed, Some((plan, slot)), None)
+    }
+
+    /// Install future negotiation metadata under the same visibility
+    /// boundary as the selected result. Never run the callback on a stale
+    /// or rolled-back publication, or on a different command.
+    pub(crate) fn publish_catalog(
+        &self,
+        committed: durable::OperationRecord,
+        plan: &connect_store::PreparedControl,
+        slot: &mut connect_store::ControlSlot,
+        install: impl FnOnce(),
+    ) -> Result<()> {
+        self.publish_inner(committed, Some((plan, slot)), Some(Box::new(install)))
     }
 
     fn publish_inner(
@@ -23,6 +36,7 @@ impl Registered {
             &connect_store::PreparedControl,
             &mut connect_store::ControlSlot,
         )>,
+        catalog: Option<Box<dyn FnOnce() + '_>>,
     ) -> Result<()> {
         let expected = self
             .inner
@@ -30,7 +44,9 @@ impl Registered {
             .committed
             .get()
             .ok_or_else(Error::forbidden)?;
-        if expected != &committed {
+        let needs_catalog = expected.command == durable::Command::CapabilityAdvertise
+            && expected.state == durable::OperationState::Succeeded;
+        if expected != &committed || catalog.is_some() != needs_catalog {
             return Err(Error::forbidden());
         }
         let observation = Observation::projected(
@@ -87,6 +103,10 @@ impl Registered {
                 .map_err(|_| Error::storage())?;
             slot.publish(plan, proof.as_mut().ok_or_else(Error::forbidden)?, expected)?;
             proof.take();
+            drop(proof);
+            if let Some(install) = catalog {
+                install();
+            }
         }
         *current = *done;
         Ok(())

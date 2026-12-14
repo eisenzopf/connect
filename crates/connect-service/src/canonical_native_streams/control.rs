@@ -1,6 +1,10 @@
 //! Stage one command against the published Session connection. Replaying
 //! an original never reserves another slot or obtains an engine handle.
 use super::*;
+use rvoip_uctp::v2::{
+    native_capability_delivery::NativeCapabilityDeclaration,
+    native_negotiation::PreparedNativeCapability,
+};
 mod chart;
 use crate::{
     canonical_native::{finish_journal, Reply},
@@ -153,14 +157,33 @@ impl Armed {
     }
 
     pub(crate) async fn finish(
-        mut self,
+        self,
         runtime: &Runtime,
         pending: Pending<durable::OperationRecord>,
     ) -> Result<Reply> {
+        self.settle(runtime, pending, None)
+            .await
+            .map(|(reply, _)| reply)
+    }
+
+    pub(super) async fn settle(
+        mut self,
+        runtime: &Runtime,
+        pending: Pending<durable::OperationRecord>,
+        catalog: Option<PreparedNativeCapability>,
+    ) -> Result<(Reply, Option<NativeCapabilityDeclaration>)> {
         let committed = finish_journal(runtime, &self.open, pending).await?;
         self.observe_applied(&committed)?;
-        self.registered
-            .publish_control(committed, &self.prepared, &mut self.slot)?;
+        let mut installed = None;
+        if let Some(prepared) = catalog {
+            self.registered
+                .publish_catalog(committed, &self.prepared, &mut self.slot, || {
+                    installed = Some(prepared.publish())
+                })?;
+        } else {
+            self.registered
+                .publish_control(committed, &self.prepared, &mut self.slot)?;
+        }
         let result = self
             .registered
             .status(&query(&self.prepared.intent().operation_id))?;
@@ -171,7 +194,7 @@ impl Armed {
         }
         self.capacity
             .completed(result.state == OperationState::Unknown)?;
-        Ok(reply(result))
+        Ok((reply(result), installed))
     }
 
     pub(crate) async fn fail(self, runtime: &Runtime, outcome: OfferOutcome) -> Result<Reply> {
