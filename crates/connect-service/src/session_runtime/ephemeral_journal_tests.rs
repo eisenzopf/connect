@@ -65,6 +65,7 @@ fn ephemeral_bootstrap_shares_one_journal_and_restarts_without_any_prior_state()
         session: "ses".into(),
         connection: Some("conn".into()),
         expected_revision: Some(1),
+        authority: None,
         terminal_reserve: 2,
         expires_at: None,
     };

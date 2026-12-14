@@ -99,6 +99,7 @@ pub(crate) struct ReplaceSubmit {
     pub(crate) conversation: String,
     /// The conversation's integer key, from the Session owner.
     pub(crate) conversation_k: i64,
+    pub(crate) authority: Option<super::durable_sink::ReplacementAuthority>,
     pub(crate) session: String,
     pub(crate) participant: ParticipantId,
     pub(crate) old: ConnectionId,
@@ -1178,6 +1179,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                             session: submit.session.clone(),
                             connection: submit.named.connection_id.clone(),
                             expected_revision: submit.named.expected_revision,
+                            authority: submit.authority.clone(),
                             terminal_reserve: reserve,
                             expires_at: wall_ms()
                                 .and_then(|now| now.checked_add(submit.within))

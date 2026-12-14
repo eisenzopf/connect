@@ -193,6 +193,7 @@ fn records_carry_the_state_and_a_cancel_reply_only_says_requested() {
             session_id: Some("ses".into()),
             connection_id: Some("conn-1".into()),
             expected_revision: Some(7),
+            authority: None,
             created_at: 100,
             updated_at: 110,
             expires_at: Some(120),

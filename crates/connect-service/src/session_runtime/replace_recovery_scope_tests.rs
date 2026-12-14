@@ -76,6 +76,7 @@ fn two_callers_reusing_a_public_id_keep_distinct_runtime_reholds_and_journal_ent
             session: "ses".into(),
             connection: None,
             expected_revision: Some(7),
+            authority: None,
             terminal_reserve: 2,
             expires_at: None,
         };
