@@ -24,6 +24,27 @@ use rusqlite::Connection;
 /// entry from its own data instead of connect-store's `operations` table.
 pub(crate) const MARKER: &str = "runtime_operation";
 
+/// The page has already checked the actor, current membership epoch and
+/// operation.get. Use the current command and recipient grants here, before
+/// projecting any operation data. Missing coverage cannot authorize a
+/// recipient-restricted reader.
+pub(crate) fn visible(actor: &crate::Actor, data: &serde_json::Value) -> bool {
+    if data[MARKER] != serde_json::Value::Bool(true)
+        || data["command_type"] != "connection.replace"
+        || !actor.permits("connection.replace")
+    {
+        return false;
+    }
+    match &data["replacement_subjects"] {
+        serde_json::Value::Array(covered) if covered.len() == 2 => covered.iter().all(|id| {
+            id.as_str()
+                .is_some_and(|id| !id.is_empty() && actor.permits_recipient(id))
+        }),
+        serde_json::Value::Null => actor.scope.recipients.iter().any(|id| id == "*"),
+        _ => false,
+    }
+}
+
 /// One client-visible entry, with the values the runtime owner knew.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RuntimeJournalEntry {
@@ -281,6 +302,8 @@ mod tests {
             kind: "operation_updated".into(),
             data_json: serde_json::json!({
                 "operation_id": "replace-1",
+                "command_type": "connection.replace",
+                "replacement_subjects": ["id-initiator", "id-retained"],
                 "record_id": "7",
                 "state": "completed",
             })
@@ -354,6 +377,33 @@ mod tests {
     }
 
     /// Replace ruling 3: an entry is read only by its append-time audience.
+    #[test]
+    fn an_operation_event_rechecks_the_action_and_both_recipient_ceilings() {
+        let (_dir, store, owner, key, cid) = fixture();
+        let before = cursor(&store, &key, &cid);
+        let both = ["id-initiator", "id-retained"];
+        let read = |grant: bool, ids: &[&str]| {
+            let mut scope = Scope::collaboration(ids.iter().map(|id| id.to_string()).collect());
+            if grant {
+                scope.operations.push("connection.replace".into());
+            }
+            let issued = store.issue(&owner, scope, crate::now() + 3600).unwrap();
+            operation_events(&store, &issued.id, &cid, &before)
+        };
+        store
+            .append_runtime_journal(&[entry("rt-authority", &owner, &cid)])
+            .unwrap();
+        assert!(read(false, &both).is_empty());
+        assert!(read(true, &both[1..]).is_empty());
+        assert!(read(true, &both[..1]).is_empty());
+        let allowed = read(true, &both);
+        assert_eq!(allowed.len(), 1);
+        assert_eq!(allowed[0]["event_id"], "rt-authority");
+        for internal in ["replacement_subjects", "id-initiator", "id-retained"] {
+            assert!(!allowed[0].to_string().contains(internal));
+        }
+    }
+
     /// A conversation member who is not the recipient never sees it.
     #[test]
     fn a_non_recipient_member_cannot_read_a_runtime_entry() {

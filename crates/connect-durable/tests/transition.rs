@@ -309,3 +309,107 @@ fn immediate_same_process_reopens_get_distinct_default_owner_epochs() {
         .collect::<Vec<_>>();
     assert!(epochs.windows(2).all(|pair| pair[1] > pair[0]));
 }
+
+#[tokio::test]
+async fn immutable_authority_is_bounded_and_corrupt_membership_is_never_a_missing_grant() {
+    let path = db("authority");
+    let durable = open(&path);
+    let fx = fixture(&durable).await;
+    let source = OperationSource {
+        conversation_id: "conversation".into(),
+        session_id: "session".into(),
+        connection_id: Some("source".into()),
+        expected_revision: Some(7),
+        authority: Some(ReplacementAuthority {
+            actor_participant_id: "participant".into(),
+            actor_epoch: 4,
+            initiator_identity: "initiator".into(),
+            retained_identity: "retained".into(),
+            source_connection_id: "source".into(),
+            retained_connection_id: "peer".into(),
+            candidate_connection_id: None,
+        }),
+    };
+    for variant in 0..5 {
+        let mut invalid = source.clone();
+        let scope = invalid.authority.as_mut().unwrap();
+        match variant {
+            0 => scope.actor_epoch = 0,
+            1 => scope.actor_participant_id.clear(),
+            2 => scope.source_connection_id = "another".into(),
+            3 => scope.candidate_connection_id = Some("peer".into()),
+            _ => scope.retained_identity = "i".repeat(257),
+        }
+        let result = durable
+            .write(move |tx| tx.accept_with_source(intent(fx, b"bound"), Some(&invalid)))
+            .await;
+        assert!(matches!(result, Err(Error::Invalid(_))), "{result:?}");
+    }
+    assert_eq!(count(&path, "durable_operations"), 0);
+    let accepted_source = source.clone();
+    let operation = durable
+        .write(move |tx| {
+            tx.accept_with_source(intent(fx, b"bound"), Some(&accepted_source))
+                .map(accepted)
+        })
+        .await
+        .unwrap();
+    assert_eq!(operation.cost.data_statements(), 1);
+    let mut changed = source.clone();
+    changed.authority.as_mut().unwrap().actor_epoch += 1;
+    let replay = durable
+        .write(move |tx| tx.accept_with_source(intent(fx, b"bound"), Some(&changed)))
+        .await;
+    assert!(matches!(replay, Err(Error::Conflict(_))));
+    let stored = durable
+        .read(move |reads| reads.operation(fx.owner, b"bound"))
+        .await
+        .unwrap()
+        .value
+        .unwrap();
+    assert_eq!(stored.source.as_ref(), Some(&source));
+    let key = stored.op;
+    // Corrupt a test copy directly. The ordinary reader and the startup
+    // projection must both fail rather than treating partial authority as
+    // the absence of authority.
+    let db = Connection::open(&path).unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE durable_operations SET actor_participant_id=NULL WHERE op_k=?1",
+            [key.get()]
+        )
+        .unwrap(),
+        1
+    );
+    assert!(matches!(
+        durable.read(move |r| r.operation_by_key(key)).await,
+        Err(Error::Storage)
+    ));
+    assert!(matches!(
+        durable.read(|r| r.unfinished_operations()).await,
+        Err(Error::Storage)
+    ));
+}
+
+#[test]
+fn recovery_reads_the_ordered_open_index_without_a_temporary_sort() {
+    let path = db("recovery-index");
+    open(&path).close();
+    let c = Connection::open(&path).unwrap();
+    let mut plan=c.prepare("EXPLAIN QUERY PLAN SELECT * FROM durable_operations o INDEXED BY durable_operations_open WHERE o.state<=2 OR o.state=6 ORDER BY o.op_k").unwrap();
+    let details = plan
+        .query_map([], |row| row.get::<_, String>(3))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert!(
+        details
+            .iter()
+            .any(|s| s.contains("USING INDEX durable_operations_open")),
+        "{details:?}"
+    );
+    assert!(
+        !details.iter().any(|s| s.contains("TEMP B-TREE")),
+        "{details:?}"
+    );
+}
