@@ -237,3 +237,88 @@ fn readiness_requires_exact_track_bindings_and_replay_requires_current_authority
     );
     assert_eq!(book.get(&key).unwrap(), before);
 }
+
+fn bound_session() -> (crate::Session, u64) {
+    let mut session = crate::Session::new(8);
+    session.permit(
+        &pid("alice"),
+        Some(crate::Permit {
+            epoch: 1,
+            may_send: true,
+            may_receive: true,
+        }),
+    );
+    let generation = session.attach(cid("core-1"), pid("alice")).unwrap();
+    (session, generation)
+}
+
+fn allowed() -> std::sync::Arc<dyn Fn(u64) -> OfferAuthority + Send + Sync> {
+    std::sync::Arc::new(|revision| OfferAuthority {
+        current: true,
+        binding: true,
+        expected_revision: Some(revision),
+        capacity: true,
+    })
+}
+
+#[test]
+fn session_turn_accepts_only_its_own_offer_before_the_deadline() {
+    let (mut a, g) = bound_session();
+    let (mut b, g2) = bound_session();
+    assert!(a
+        .accepted_offer(spec("1"), request("1"), g + 1, allowed())
+        .is_err());
+    let first = a
+        .accepted_offer(spec("1"), request("1"), g, allowed())
+        .unwrap();
+    let second = b
+        .accepted_offer(spec("1"), request("1"), g2, allowed())
+        .unwrap();
+    assert!(a.answer_offer(&second, answer(1)).is_err());
+    assert_eq!(b.release_offer(&first), Observed::Stale);
+    assert!(b.ready_offer(&second, ready_report()).is_err());
+    b.answer_offer(&second, answer(1)).unwrap();
+    b.at(99);
+    assert!(matches!(
+        b.ready_offer(&second, ready_report()),
+        Ok(Durable::Finished {
+            outcome: OfferOutcome::Completed,
+            ..
+        })
+    ));
+    let closed = applied(b.release_offer(&second));
+    assert!(matches!(durables(&closed)[..], [Durable::Retired { .. }]));
+    assert_eq!(b.release_offer(&second), Observed::Stale);
+    a.answer_offer(&first, answer(1)).unwrap();
+    a.at(100);
+    assert!(a.ready_offer(&first, ready_report()).is_err());
+    let expired = applied(a.release_offer(&first));
+    assert!(matches!(
+        durables(&expired)[..],
+        [Durable::Finished {
+            outcome: OfferOutcome::Expired,
+            ..
+        }]
+    ));
+}
+
+#[test]
+fn a_membership_change_or_reused_attachment_refuses_the_late_activation() {
+    for revoke in [true, false] {
+        let (mut s, g) = bound_session();
+        let accepted = s
+            .accepted_offer(spec("1"), request("1"), g, allowed())
+            .unwrap();
+        s.answer_offer(&accepted, answer(1)).unwrap();
+        if revoke {
+            s.permit(&pid("alice"), None);
+        } else {
+            s.detach(&cid("core-1"));
+            let next = s.attach(cid("core-1"), pid("alice")).unwrap();
+            assert_ne!(g, next);
+        }
+        assert!(s.ready_offer(&accepted, ready_report()).is_err());
+        assert!(matches!(s.release_offer(&accepted), Observed::Applied(_)));
+        assert_eq!(s.release_offer(&accepted), Observed::Stale);
+    }
+}
