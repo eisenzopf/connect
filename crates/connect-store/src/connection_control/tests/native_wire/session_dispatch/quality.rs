@@ -92,6 +92,30 @@ async fn quality_settlement_is_bound_to_the_issued_cadence_and_current_target() 
         assert_eq!(control.stream_revision(), 1);
         assert!(control.reserve(&f.store, &proof).is_ok());
     }
+    wire.operation_id = "quality-without-proof".into();
+    signed.command = crate::PeerCommand::NativeStream(wire.clone());
+    {
+        let proof = f
+            .store
+            .admit_session_control_peer(
+                &signed,
+                &crate::AuthorityWait::new(Duration::from_secs(1)),
+                None,
+            )
+            .unwrap()
+            .unwrap();
+        let control = f.store.prepare_session_control(&proof).unwrap();
+        let issued = Attempt::begin(&db, &control).await;
+        issued
+            .baseline(&QualityObservation {
+                connection_id: wire.connection_id.clone(),
+                connection_generation: origin.generation(),
+                stream_revision: 1,
+                resources_changed: false,
+                quality_interval_ms: 700,
+            })
+            .await;
+    }
     wire.operation_id = "hold".into();
     wire.payload =
         serde_json::json!({"action":"hold","streams":["voice"],"details":{"direction":"sendonly"}});

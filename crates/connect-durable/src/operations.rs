@@ -346,6 +346,7 @@ impl Tx<'_> {
             return Ok(Accept::New(Accepted {
                 issuance: self.issue(),
                 offer: crate::offer_dispatch::Original::capture(intent, source),
+                control: crate::ControlAcceptance::capture(intent, source),
                 device_signal: None,
                 op,
                 revision: 1,
@@ -392,6 +393,7 @@ impl Tx<'_> {
         Ok(Accept::New(Accepted {
             issuance: self.issue(),
             offer: crate::offer_dispatch::Original::capture(intent, source),
+            control: crate::ControlAcceptance::capture(intent, source),
             device_signal: None,
             op: existing.op.0,
             revision,

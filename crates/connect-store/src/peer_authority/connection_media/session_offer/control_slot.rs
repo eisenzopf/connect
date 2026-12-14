@@ -152,6 +152,7 @@ impl ControlSlot {
         {
             return Err(Error::forbidden());
         }
+        control.require_acceptance(handle.control().ok_or_else(Error::forbidden)?)?;
         let writer = control
             .origin()
             .owner

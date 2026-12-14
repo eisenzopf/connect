@@ -98,6 +98,26 @@ impl Attempt {
         slot.dispatch(plan, &self.handle, self.effect)
     }
 
+    pub(super) async fn baseline(&self, outcome: &impl serde::Serialize) {
+        let handle = self.handle.clone();
+        let effect = self.effect;
+        let bytes = serde_json::to_vec(outcome).unwrap();
+        let done = self
+            .db
+            .write_retained(move |tx| {
+                let row = tx.finish_kept(&handle, d::Outcome::Succeeded(Some(&bytes)))?;
+                tx.settle_effect(effect, d::Settlement::Confirmed, None)?;
+                Ok(row)
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            done.cost.data_statements(),
+            3,
+            "operation UPDATE + outcome INSERT + effect UPDATE"
+        );
+    }
+
     pub(super) async fn finish(
         &self,
         outcome: &impl serde::Serialize,
@@ -141,7 +161,11 @@ impl Attempt {
             leaked.lock().unwrap().take().unwrap()
         } else {
             let done = result.unwrap();
-            assert_eq!(done.cost.data_statements(), 2);
+            assert_eq!(
+                done.cost.data_statements(),
+                3,
+                "no extra statement for the proof"
+            );
             done.value
         }
     }
