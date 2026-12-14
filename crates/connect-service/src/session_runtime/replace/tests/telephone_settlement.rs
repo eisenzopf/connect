@@ -3,13 +3,22 @@
 use super::*;
 use crate::session_runtime::replace::telephone::{Physical, Registration};
 
-async fn registered() -> (Rig, Registration, CancellationToken) {
+async fn pending() -> (Rig, Registration) {
     let r = rig();
     let original = o("phone-1");
+    r.media.hold_preparation.store(true, Ordering::Release);
     r.replacer
         .submit(r.slot, &grant(), submit("phone-1", 60_000))
         .unwrap();
-    prepared(&r, "phone-1").await;
+    eventually("candidate issued", || {
+        r.media
+            .effects
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e,Effect::Prepare{original:id,..} if id==&original))
+    })
+    .await;
     let (candidate, generation) = r
         .media
         .effects
@@ -26,22 +35,99 @@ async fn registered() -> (Rig, Registration, CancellationToken) {
             _ => None,
         })
         .unwrap();
-    let (stamp, stop) = {
+    let stamp = {
         let mut live = r.carriers.lock();
         let entry = live.get_mut(&original).unwrap();
         entry.telephone = Some(Box::default());
-        let stamp = Registration {
+        Registration {
             slot: r.slot,
             original,
             accepted: entry.accepted.clone().unwrap(),
             candidate,
             generation,
-        };
-        let stop = entry.start_telephone(&stamp).unwrap();
-        assert!(entry.start_telephone(&stamp).is_none());
-        (stamp, stop)
+        }
     };
+    (r, stamp)
+}
+
+async fn registered() -> (Rig, Registration, CancellationToken) {
+    let (r, stamp) = pending().await;
+    let stop = r.replacer.start_telephone(&stamp).unwrap();
+    assert!(r.replacer.start_telephone(&stamp).is_none());
     (r, stamp, stop)
+}
+
+#[tokio::test]
+async fn only_the_issued_candidate_generation_can_register() {
+    let (r, stamp) = pending().await;
+    assert!(r
+        .replacer
+        .start_telephone(&Registration {
+            generation: stamp.generation + 1,
+            ..stamp.clone()
+        })
+        .is_none());
+    assert!(r
+        .replacer
+        .start_telephone(&Registration {
+            candidate: c("laptop"),
+            ..stamp.clone()
+        })
+        .is_none());
+    let actual = {
+        let mut live = r.carriers.lock();
+        std::mem::replace(
+            &mut live.get_mut(&stamp.original).unwrap().participant,
+            p("bob"),
+        )
+    };
+    assert!(r.replacer.start_telephone(&stamp).is_none());
+    r.carriers
+        .lock()
+        .get_mut(&stamp.original)
+        .unwrap()
+        .participant = actual;
+    assert!(r.replacer.start_telephone(&stamp).is_some());
+    assert!(r.carriers.telephone_done(&stamp, Physical::Gone));
+    r.replacer.cancel(r.slot, &stamp.original);
+    eventually("committed", || finished(&r, "phone-1").is_some()).await;
+    r.stop.cancel();
+}
+
+#[tokio::test]
+async fn cancellation_or_discard_before_registration_seals_the_call() {
+    for discard in [false, true] {
+        let (r, stamp) = pending().await;
+        if discard {
+            r.carriers
+                .lock()
+                .get(&stamp.original)
+                .unwrap()
+                .request_discard(stamp.slot, &stamp.candidate);
+            assert!(r.replacer.start_telephone(&stamp).is_none());
+        }
+        r.replacer.cancel(r.slot, &stamp.original);
+        assert!(r.replacer.start_telephone(&stamp).is_none());
+        assert!(!r.carriers.telephone_done(&stamp, Physical::Uncertain));
+        eventually("unstarted cancel persisted", || {
+            finished(&r, "phone-1").is_some()
+        })
+        .await;
+        assert_eq!(
+            finished(&r, "phone-1").unwrap().state,
+            DurableState::Cancelled
+        );
+        assert_eq!(
+            r.sink.writes(),
+            Writes {
+                accepts: 1,
+                externals: 0,
+                finishes: 1,
+                journal_entries: 2
+            }
+        );
+        r.stop.cancel();
+    }
 }
 
 #[tokio::test]
