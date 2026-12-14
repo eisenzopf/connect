@@ -11,6 +11,7 @@ mod publication;
 pub(super) struct ControlState {
     pub(super) held: Option<Weak<OfferAudience>>,
     pub(super) selector: Option<Arc<str>>,
+    pub(super) hint: Option<Arc<connect_protocol::native_streams::ReconciliationHint>>,
 }
 
 impl Active {
@@ -133,7 +134,7 @@ impl PreparedControl {
         observed.validate()?;
         if !matches!(
             self.intent().command,
-            Command::Subscribe | Command::Unsubscribe
+            Command::Subscribe | Command::Unsubscribe | Command::Reconcile
         ) || observed.command_type != self.intent().command
             || observed.connection_id != self.origin().connection_id()
             || observed.connection_generation != self.origin().generation()

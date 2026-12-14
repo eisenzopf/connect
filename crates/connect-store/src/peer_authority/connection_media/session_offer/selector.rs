@@ -2,18 +2,39 @@
 //! permission and never crosses physical incarnations or membership epochs.
 use super::*;
 use crate::runtime_membership::{ConnectionScope, Generation};
+use connect_protocol::native_streams::ReconciliationHint;
 
 pub(in crate::peer_authority::connection_media) struct Selector {
     source: Weak<Active>,
     membership: Generation,
     record: Arc<str>,
+    hint: Option<Arc<ReconciliationHint>>,
 }
 
 impl Selector {
     pub(super) fn matches(&self, active: &Arc<Active>, record: Option<&Arc<str>>) -> bool {
-        self.source.ptr_eq(&Arc::downgrade(active))
+        self.hint.is_none()
+            && self.source.ptr_eq(&Arc::downgrade(active))
             && self.membership.current()
             && record.is_some_and(|current| Arc::ptr_eq(current, &self.record))
+    }
+
+    // A delivery interval can never be reused to issue another reoffer.
+    pub(in crate::peer_authority::connection_media) fn delivery(
+        &mut self,
+        record: &str,
+    ) -> Result<ReconciliationHint> {
+        let source = self.source.upgrade().ok_or_else(Error::forbidden)?;
+        let control = source.control.lock().map_err(|_| Error::storage())?;
+        let hint = control
+            .hint
+            .as_ref()
+            .filter(|hint| {
+                hint.record_id == record && hint.subscription_record_id == self.record.as_ref()
+            })
+            .ok_or_else(Error::forbidden)?;
+        self.hint = Some(hint.clone());
+        Ok(hint.as_ref().clone())
     }
 
     pub(in crate::peer_authority::connection_media) fn current(&self, revision: u64) -> bool {
@@ -23,6 +44,12 @@ impl Selector {
                     && origin.phase.load(Ordering::Acquire) == READY
                     && origin.control.lock().is_ok_and(|control| {
                         origin.revision().ok() == Some(revision)
+                            && self.hint.as_ref().is_none_or(|hint| {
+                                control
+                                    .hint
+                                    .as_ref()
+                                    .is_some_and(|current| Arc::ptr_eq(hint, current))
+                            })
                             && control
                                 .selector
                                 .as_ref()
@@ -101,6 +128,7 @@ impl Store {
                 source: Arc::downgrade(active),
                 membership,
                 record,
+                hint: None,
             }),
             credential: metadata.actor.credential_id.clone(),
             key: origin.binding.key_id.clone(),

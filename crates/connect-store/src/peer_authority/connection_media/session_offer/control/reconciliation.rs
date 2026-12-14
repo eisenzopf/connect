@@ -1,6 +1,7 @@
 //! Reserve an internal materialization only from a current, committed
 //! explicit subscription. Peer command parsing never constructs this turn.
 use super::*;
+use connect_protocol::native_streams::{ReconciliationHint, SelectionObservation};
 
 impl Store {
     pub fn prepare_session_reconciliation(
@@ -65,6 +66,44 @@ impl Store {
 }
 
 impl PreparedControl {
+    /// Reconciliation is a child of the last explicit selection. A
+    /// successful automatic child never becomes the next parent.
+    pub(in crate::peer_authority::connection_media::session_offer) fn reconciliation_result(
+        &self,
+        row: &OperationRecord,
+    ) -> Result<(u64, Option<Arc<ReconciliationHint>>)> {
+        if row.command != connect_durable::Command::StreamReconcile {
+            return Err(Error::forbidden());
+        }
+        let observed: SelectionObservation =
+            serde_json::from_slice(row.outcome.as_deref().ok_or_else(Error::forbidden)?)
+                .map_err(|_| Error::forbidden())?;
+        self.require_selection(&observed)?;
+        if self.wire.payload["plan"]["resources_changed"] != observed.resources_changed {
+            return Err(Error::forbidden());
+        }
+        if observed.resources_changed {
+            return Ok((observed.stream_revision, None));
+        }
+        let hint = ReconciliationHint {
+            operation_id: self.wire.operation_id.clone(),
+            record_id: self.committed_record(row)?,
+            command_type: Command::Reconcile,
+            expected_revision: observed.expected_revision,
+            state: connect_protocol::transitions::OperationState::Completed,
+            revision: row.revision,
+            subscription_record_id: self
+                .subscription_record_id()
+                .ok_or_else(Error::forbidden)?
+                .into(),
+            stream_revision: observed.stream_revision,
+            journal_hint: true,
+            resources_changed: false,
+        };
+        hint.validate()?;
+        Ok((observed.stream_revision, Some(Arc::new(hint))))
+    }
+
     /// Validate an outstanding server turn against its original source.
     /// Reading an old receipt or swapping a same-revision selector cannot
     /// supply an adapter dispatch right.

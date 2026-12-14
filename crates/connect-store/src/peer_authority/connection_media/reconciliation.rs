@@ -67,7 +67,12 @@ impl Store {
         NativeReconciliationRead,
         connect_protocol::native_streams::ReconciliationHint,
     )> {
-        let read = self.try_native_reconciliation_read(origin)?;
+        let mut read = self.try_native_reconciliation_read(origin)?;
+        if let Some(selector) = read.selector.as_mut() {
+            let hint = selector.delivery(record)?;
+            read.require(self)?;
+            return Ok((read, hint));
+        }
         let c = self.try_connection()?;
         let (operation_id,expected_revision,revision,stream_revision): (String,u64,u64,u64)=c.query_row(
             "SELECT o.operation_id,o.expected_revision,o.revision,json_extract(o.result_json,'$.stream_revision') FROM operations o JOIN native_stream_operations n ON n.operation_record_id=o.record_id JOIN operation_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id WHERE o.record_id=?1 AND o.command_type='stream.reconcile' AND o.state='completed' AND o.conversation_id=?2 AND o.session_id=?3 AND o.connection_id=?4 AND n.parent_record_id=?5 AND n.credential_id=?6 AND n.key_id=?7 AND n.device_id=?8 AND n.closed=1 AND e.state='confirmed' AND json_extract(o.result_json,'$.server_reconciliation')=1 AND json_extract(o.result_json,'$.resources_changed')=0 AND json_extract(o.result_json,'$.subscription_record_id')=?9 AND json_extract(o.intent_json,'$.payload.subscription_record_id')=?9 AND n.generation=?10 AND json_extract(o.result_json,'$.connection_generation')=?10 AND json_extract(o.result_json,'$.command_type')='stream.reconcile' AND json_extract(o.result_json,'$.expected_revision')=o.expected_revision",
