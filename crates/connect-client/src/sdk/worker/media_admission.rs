@@ -247,6 +247,7 @@ mod tests {
                 authority_expires: chrono::Utc::now() + chrono::Duration::hours(1),
                 invitations: Default::default(),
                 operations: Default::default(),
+                offers: Default::default(),
                 data: Default::default(),
                 requests,
                 stop: CancellationToken::new(),

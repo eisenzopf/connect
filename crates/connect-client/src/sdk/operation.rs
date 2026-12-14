@@ -403,6 +403,9 @@ impl<T> Operation<T> {
                     )?;
                 }
             }
+            let terminal = (key.command == "session.end" && state == OperationState::Completed)
+                .then(|| worker::session_end::Terminal::recovered(key, &batch))
+                .transpose()?;
             let record_id = update
                 .record_id
                 .as_ref()
@@ -418,6 +421,9 @@ impl<T> Operation<T> {
                     return Err(Error::request(ErrorKind::Protocol, None, false));
                 }
                 *known = Some(record.clone());
+            }
+            if let Some(terminal) = terminal {
+                self.client.shared.retire_session(terminal)?;
             }
             if !retired.is_empty() {
                 self.client.shared.retire_transition(key, &retired)?;
