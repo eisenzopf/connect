@@ -48,6 +48,8 @@ pub(crate) use replacement::NativeReplacementPacketFacts;
 mod replacement_activation;
 mod runtime_successor;
 mod session_offer;
+mod registry;
+pub(crate) use registry::Registry as SessionOffers;
 pub(super) use runtime_successor::SignedSuccessor;
 pub use session_offer::{SessionLifetime, SessionOfferLease};
 mod replacement_continuation;

@@ -22,6 +22,9 @@ pub(super) struct Active {
     scopes: Arc<[AuthorityScope]>,
     until: i64,
     phase: AtomicU8,
+    admission: crate::runtime_membership::Generation,
+    stream_revision: std::sync::OnceLock<u64>,
+    audience: Arc<crate::OfferAudience>,
 }
 
 impl Active {
@@ -41,7 +44,7 @@ impl Active {
             && self.generation.current()
             && !self.endpoint.withdrawn()
             && match self.phase.load(Ordering::Acquire) {
-                PENDING => crate::now() < self.until,
+                PENDING => self.admission.current() && crate::now() < self.until,
                 READY => true,
                 _ => false,
             }
@@ -105,7 +108,12 @@ impl SessionOfferLease {
         &self.active.credentials
     }
     pub fn retire(&self) {
-        self.active.phase.store(RETIRED, Ordering::Release);
+        let retire = || self.active.phase.store(RETIRED, Ordering::Release);
+        if let Some(owner) = self.origin.owner.upgrade() {
+            owner.session_offers.remove(&self.origin, retire)
+        } else {
+            retire()
+        }
     }
     pub fn current(&self) -> bool {
         self.active.current()
@@ -153,11 +161,28 @@ impl SessionOfferLease {
         {
             return Err(Error::forbidden());
         }
-        self.active
-            .phase
-            .compare_exchange(PENDING, READY, Ordering::AcqRel, Ordering::Acquire)
-            .map(|_| ())
-            .map_err(|_| Error::forbidden())
+        let stream_revision = record
+            .outcome
+            .as_deref()
+            .and_then(|data| serde_json::from_slice::<serde_json::Value>(data).ok())
+            .and_then(|data| data["stream_revision"].as_u64())
+            .filter(|v| *v > 0)
+            .ok_or_else(Error::storage)?;
+        let owner = self.origin.owner.upgrade().ok_or_else(Error::forbidden)?;
+        owner.session_offers.publish(&self.origin, || {
+            if !self.current() {
+                return Err(Error::forbidden());
+            }
+            self.active
+                .stream_revision
+                .set(stream_revision)
+                .map_err(|_| Error::forbidden())?;
+            self.active
+                .phase
+                .compare_exchange(PENDING, READY, Ordering::AcqRel, Ordering::Acquire)
+                .map(|_| ())
+                .map_err(|_| Error::forbidden())
+        })
     }
 }
 
@@ -234,6 +259,9 @@ impl Store {
             scopes: scopes.into(),
             until: signal.expires_at() / 1000,
             phase: AtomicU8::new(PENDING),
+            admission: plan.generation.clone(),
+            stream_revision: Default::default(),
+            audience: prepared.audience()?,
         });
         let binding = PeerAuthorityRequest {
             credentials: vec![active.actor.credential_id.clone()],

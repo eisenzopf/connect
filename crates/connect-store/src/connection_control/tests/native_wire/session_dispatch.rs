@@ -177,6 +177,10 @@ async fn exercise(changed: bool, activate: bool) {
         assert!(!activation.session_activation_for(origin));
         assert!(lease.publish_ready(&result).is_err());
         drop(activation);
+        let (live, stamp) = f.store.session_roster(&f.cid, "session").unwrap();
+        assert_eq!(live.len(), 1);
+        assert!(Arc::ptr_eq(&live[0], origin));
+        assert!(f.store.session_roster("foreign", "session").is_err());
         let route = f
             .store
             .try_install_native_established_media(origin, None, |facts| {
@@ -218,6 +222,12 @@ async fn exercise(changed: bool, activate: bool) {
         let latest = speaker.packet_epoch();
         assert!(latest.current());
         lease.retire();
+        assert!(!stamp.current());
+        assert!(f
+            .store
+            .session_origins(&f.cid, "session")
+            .unwrap()
+            .is_empty());
         assert!(!latest.current());
         assert!(!packet.current());
         assert!(route.is_terminal());
