@@ -225,6 +225,7 @@ impl Session {
                 readiness,
                 expected,
                 plan: None,
+                projected_cut: false,
                 deferred: Vec::new(),
             },
         );

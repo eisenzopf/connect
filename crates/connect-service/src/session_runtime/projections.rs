@@ -148,12 +148,14 @@ impl SessionRuntime {
             entry.slot
         };
         self.turn(slot, |s| {
-            let current = s.attachment(connection).is_some()
-                && s.project_topology(conversation, revision).is_ok();
-            if current {
-                self.project_role(connection.clone(), role);
+            if s.attachment(connection).is_none() {
+                return (false, Vec::new());
             }
-            (current, Vec::new())
+            let Ok(effects) = s.project_topology(conversation, revision) else {
+                return (false, Vec::new());
+            };
+            self.project_role(connection.clone(), role);
+            (true, effects)
         })
         .unwrap_or(false)
     }

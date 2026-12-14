@@ -247,6 +247,9 @@ pub(crate) struct Move {
     /// The plan handed to the adapter while the cut is in flight. Completion
     /// applies exactly this plan, never a recomputed one.
     pub(crate) plan: Option<CutPlan>,
+    /// A followed Store publication may have projected its revision before
+    /// the physical acknowledgement reaches this Session.
+    pub(crate) projected_cut: bool,
     /// Withdrawals that arrived while the cut was in flight. They are applied
     /// in the same turn that learns the publication outcome.
     pub(crate) deferred: Vec<(ParticipantId, crate::session::Withdrawal, u64)>,

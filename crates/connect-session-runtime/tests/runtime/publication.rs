@@ -84,7 +84,7 @@ fn overlapping() -> Session {
 }
 
 #[test]
-fn opposite_moves_replan_once_the_first_physical_outcome_is_known() {
+fn opposite_moves_require_a_fresh_precondition_after_the_first_publication() {
     let mut s = overlapping();
     let first = s.begin_cut(&o("move"), 1).unwrap();
     for _ in 0..3 {
@@ -101,8 +101,25 @@ fn opposite_moves_replan_once_the_first_physical_outcome_is_known() {
     let effects = s
         .complete_cut(&first.attempt, CutOutcome::Published, 5)
         .unwrap();
-    assert_eq!(effects.iter().filter(|e| **e == wake).count(), 1);
-    let second = s.begin_cut(&o("bobmove"), 6).unwrap();
+    assert!(
+        !effects.contains(&wake),
+        "the original precondition cannot be silently advanced"
+    );
+    assert!(effects.contains(&Effect::Settle {
+        original: o("bobmove"),
+        state: ReceiptState::Revoked
+    }));
+    assert_eq!(s.begin_cut(&o("bobmove"), 6), Err(CutRefusal::NotPreparing));
+    let mut fresh = replace("bob-retry", None);
+    fresh.expected_revision = s.topology_revision();
+    fresh.variant = MoveVariant::ReplaceAttachment {
+        participant: p("bob"),
+        old: c("bob"),
+        new: c("desk"),
+    };
+    fresh.successor_may_receive = [c("phone")].into();
+    prepared(&mut s, fresh);
+    let second = s.begin_cut(&o("bob-retry"), 6).unwrap();
     assert!(second.attempt.route_generation > first.attempt.route_generation);
     s.complete_cut(&second.attempt, CutOutcome::Published, 7)
         .unwrap();
@@ -135,4 +152,29 @@ fn unpublished_releases_a_waiter_and_cancellation_unlinks_it() {
             !cancel
         );
     }
+}
+
+#[test]
+fn already_issued_disjoint_cuts_advance_public_topology_per_publication() {
+    let mut s = two_party();
+    s.admit_attachment(c("carol"), p("carol")).unwrap();
+    s.admit_attachment(c("tablet"), p("carol")).unwrap();
+    let mut other = replace("other", None);
+    other.variant = MoveVariant::ReplaceAttachment {
+        participant: p("carol"),
+        old: c("carol"),
+        new: c("tablet"),
+    };
+    other.successor_may_receive.clear();
+    prepared(&mut s, replace("first", None));
+    prepared(&mut s, other);
+    let first = s.begin_cut(&o("first"), 1).unwrap();
+    let other = s.begin_cut(&o("other"), 2).unwrap();
+    s.complete_cut(&other.attempt, CutOutcome::Published, 3)
+        .unwrap();
+    assert_eq!(s.topology_revision(), 2);
+    s.complete_cut(&first.attempt, CutOutcome::Published, 4)
+        .unwrap();
+    assert_eq!(s.topology_revision(), 3);
+    assert_eq!(s.work().publications, 2);
 }

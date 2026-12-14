@@ -322,7 +322,10 @@ impl ShadowReplace {
                     let _ = s.begin_cut(&self.original, now);
                 }
                 if let Some(issued) = s.issued_cut(&self.original) {
-                    self.attempt.get_or_init(|| issued.clone());
+                    let attempt = self.attempt.get_or_init(|| issued.clone());
+                    if s.follow_store_cut(attempt).is_err() {
+                        return ((), Vec::new());
+                    }
                 }
                 ((), Vec::new())
             });
