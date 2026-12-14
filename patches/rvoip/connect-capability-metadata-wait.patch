@@ -1,0 +1,254 @@
+diff --git a/crates/uctp/rvoip-uctp/src/v2/native.rs b/crates/uctp/rvoip-uctp/src/v2/native.rs
+--- a/crates/uctp/rvoip-uctp/src/v2/native.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/native.rs
+@@ -23,6 +23,7 @@
+ use tokio::sync::mpsc;
+ use tokio_util::sync::CancellationToken;
+ 
++mod catalog;
+ mod subscription_preparation;
+ pub use subscription_preparation::{PreparedNativeSubscription, QuarantinedNativeSubscription};
+ 
+@@ -1881,6 +1882,21 @@
+         super::native_negotiation::PreparedNativeCapability,
+         super::native_negotiation::NativeOfferError,
+     > {
++        match self.begin_capability(core, id, a, policy, false)? {
++            catalog::Preparation::Ready(prepared) => Ok(prepared),
++            catalog::Preparation::Busy(_) => {
++                Err(super::native_negotiation::NativeOfferError::NotReady)
++            }
++        }
++    }
++    fn begin_capability(
++        &self,
++        core: &Arc<rvoip_core::Orchestrator>,
++        id: &ConnectionId,
++        a: &super::auth_dispatch::AuthorizedEnvelope,
++        policy: &dyn super::native_capabilities::NativeCapabilityDeclarationPolicy,
++        observe: bool,
++    ) -> std::result::Result<catalog::Preparation, super::native_negotiation::NativeOfferError> {
+         use super::{native_negotiation::NativeOfferError, payloads::Payload, Scope};
+         let route = self.data_route(id, a)?;
+         let installed = route.installation.lock().unwrap_or_else(|p| p.into_inner());
+@@ -1965,32 +1981,14 @@
+             &route.endpoint,
+             route.cancel.clone(),
+         )?;
+-        let (result, disclosure) = core
+-            .commit_native_capability_declaration(
+-                &route.session,
+-                id,
+-                c,
+-                a.principal(),
+-                expected,
+-                || {
+-                    broker.stage_declaration(slot, remote, || {
+-                        authority.current()
+-                            && a.retain_authority().current()
+-                            && !a.invocation_cancellation().is_cancelled()
+-                    })
+-                },
+-            )
+-            .map_err(super::native_subscriptions::core_error)?;
+-        Ok(super::native_negotiation::PreparedNativeCapability {
+-            change: result?,
+-            original: super::native_capability_delivery::NativeCapabilityDeclaration::new(
+-                a.envelope().clone(),
+-                scope,
+-                origin,
+-                core,
+-                disclosure,
+-            ),
+-        })
++        catalog::Declaration {
++            authority,
++            scope,
++            origin,
++            expected,
++            request: Some((slot, remote)),
++        }
++        .submit(core, id, a, &route, installed, observe)
+     }
+     /// Seal metadata for a listener on its actual successfully confirmed offer.
+     pub fn native_capability_registration(
+diff --git a/crates/uctp/rvoip-uctp/src/v2/native/catalog.rs b/crates/uctp/rvoip-uctp/src/v2/native/catalog.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/uctp/rvoip-uctp/src/v2/native/catalog.rs
+@@ -0,0 +1,175 @@
++//! Park only an unsubmitted declaration on the Core lock that refused it.
++//! The original grant, physical identity, request slot and parsed descriptor
++//! stay together. No installation or media mutex is held over the wait.
++use super::{Arc, CanonicalNativeAdapter, ConnectionId, InstalledMedia, Route, Weak};
++use crate::v2::{
++    auth_dispatch::{capabilities::CapabilitySourceOrigin, AuthorityLease, AuthorizedEnvelope},
++    native_capabilities::NativeCapabilityDeclarationPolicy,
++    native_capability_delivery::NativeCapabilityDeclaration,
++    native_lifecycle::NativeLifecycleScope,
++    native_negotiation::{NativeOfferError, PreparedNativeCapability},
++    native_requests::NativeRequestSlot,
++    native_subscriptions::core_error,
++};
++use rvoip_core::{
++    staged_streams::{metadata_release, StreamController},
++    stream_lifecycle::EndpointMediaCapabilities,
++    Orchestrator,
++};
++use tokio::time::Instant;
++use tokio_util::sync::CancellationToken;
++
++pub(super) struct Declaration {
++    pub scope: NativeLifecycleScope,
++    pub origin: CapabilitySourceOrigin,
++    pub authority: AuthorityLease,
++    pub expected: u64,
++    pub request: Option<(Arc<NativeRequestSlot>, EndpointMediaCapabilities)>,
++}
++
++pub(super) enum Preparation {
++    Ready(PreparedNativeCapability),
++    Busy(Box<Pending>),
++}
++
++pub(super) struct Pending {
++    declaration: Declaration,
++    route: Weak<Route>,
++    backend: Weak<crate::staged_data::NativeMedia>,
++    controller: Weak<StreamController>,
++    cancelled: CancellationToken,
++    release: metadata_release::Refused,
++}
++
++impl Declaration {
++    pub(super) fn submit(
++        mut self,
++        core: &Arc<Orchestrator>,
++        id: &ConnectionId,
++        a: &AuthorizedEnvelope,
++        route: &Arc<Route>,
++        installed: &InstalledMedia,
++        observe: bool,
++    ) -> Result<Preparation, NativeOfferError> {
++        let broker = installed
++            .backend
++            .negotiation
++            .as_ref()
++            .ok_or(NativeOfferError::Unsupported)?;
++        let mut run = || {
++            core.commit_native_capability_declaration(
++                &route.session,
++                id,
++                &installed.controller,
++                a.principal(),
++                self.expected,
++                || {
++                    // No return from this leaf, including a NotReady, can
++                    // ever start a second declaration on this operation.
++                    let (slot, remote) = self.request.take().ok_or(NativeOfferError::Authority)?;
++                    broker.stage_declaration(slot, remote, || {
++                        self.authority.current()
++                            && a.retain_authority().current()
++                            && !a.invocation_cancellation().is_cancelled()
++                            && !route.cancel.is_cancelled()
++                            && !route.physical.context.lifetime.is_cancelled()
++                    })
++                },
++            )
++        };
++        let (result, release) = if observe {
++            metadata_release::recording(run)
++        } else {
++            (run(), metadata_release::Refused::default())
++        };
++        let (change, disclosure) = match result.map_err(core_error) {
++            Err(NativeOfferError::NotReady) if self.request.is_some() && !release.is_empty() => {
++                return Ok(Preparation::Busy(Box::new(Pending {
++                    route: Arc::downgrade(route),
++                    backend: Arc::downgrade(&installed.backend),
++                    controller: Arc::downgrade(&installed.controller),
++                    cancelled: route.cancel.clone(),
++                    declaration: self,
++                    release,
++                })));
++            }
++            other => other?,
++        };
++        Ok(Preparation::Ready(PreparedNativeCapability {
++            change: change?,
++            original: NativeCapabilityDeclaration::new(
++                a.envelope().clone(),
++                self.scope,
++                self.origin,
++                core,
++                disclosure,
++            ),
++        }))
++    }
++}
++
++impl CanonicalNativeAdapter {
++    /// Keep the original reservation while waiting for metadata. A refusal
++    /// without a recorded lock, expiry or stale physical authority is final.
++    pub async fn prepare_native_capabilities_on_release(
++        &self,
++        core: &Arc<Orchestrator>,
++        id: &ConnectionId,
++        a: &AuthorizedEnvelope,
++        policy: &dyn NativeCapabilityDeclarationPolicy,
++        deadline: Instant,
++    ) -> Result<PreparedNativeCapability, NativeOfferError> {
++        if Instant::now() >= deadline {
++            return Err(NativeOfferError::Deadline);
++        }
++        let mut stage = self.begin_capability(core, id, a, policy, true)?;
++        let invocation = a.invocation_cancellation();
++        loop {
++            let pending = match stage {
++                Preparation::Ready(prepared) => return Ok(prepared),
++                Preparation::Busy(pending) => *pending,
++            };
++            let expiry = pending
++                .declaration
++                .authority
++                .deadline()
++                .into_iter()
++                .chain(a.retain_authority().deadline())
++                .fold(deadline, Instant::min);
++            tokio::select! {
++                biased;
++                _ = invocation.cancelled() => return Err(NativeOfferError::Cancelled),
++                _ = pending.cancelled.cancelled() => return Err(NativeOfferError::Cancelled),
++                _ = tokio::time::sleep_until(expiry) => return Err(NativeOfferError::Deadline),
++                _ = pending.release.released() => {}
++            }
++            if Instant::now() >= expiry {
++                return Err(NativeOfferError::Deadline);
++            }
++            let route = self.data_route(id, a)?;
++            if !pending.route.ptr_eq(&Arc::downgrade(&route)) {
++                return Err(NativeOfferError::Authority);
++            }
++            let lock = route.installation.lock().unwrap_or_else(|p| p.into_inner());
++            let installed = lock.as_ref().ok_or(NativeOfferError::NotReady)?;
++            let declaration = pending.declaration;
++            if !pending.backend.ptr_eq(&Arc::downgrade(&installed.backend))
++                || !pending
++                    .controller
++                    .ptr_eq(&Arc::downgrade(&installed.controller))
++                || !declaration.authority.current()
++                || !a.retain_authority().current()
++                || invocation.is_cancelled()
++                || !installed.backend.flow.current()
++            {
++                return Err(NativeOfferError::Authority);
++            }
++            if installed.controller.revision() != declaration.expected
++                || !installed.backend.flow.confirmed_at(declaration.expected)
++            {
++                return Err(NativeOfferError::Conflict);
++            }
++            stage = declaration.submit(core, id, a, &route, installed, true)?;
++        }
++    }
++}

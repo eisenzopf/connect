@@ -18,6 +18,7 @@ impl Runtime {
             Start::Reply(reply) => return Ok(reply),
             Start::Dispatch(armed) => armed,
         };
+        let deadline = armed.deadline();
         let prepare = || {
             armed.check(self, &signed, &physical)?;
             let received = Received::prepare(
@@ -25,7 +26,7 @@ impl Runtime {
                 signed.clone(),
                 metadata::Source::Session(&armed.prepared),
                 &physical,
-                armed.deadline(),
+                deadline,
             )?;
             armed.check(self, &signed, &physical)?;
             Ok::<_, Error>(received)
@@ -44,22 +45,28 @@ impl Runtime {
             return armed.fail(self, refusal).await;
         }
         let store = self.media.store.clone();
-        let submit = || native.prepare_native_capabilities(&self.core, &id, &signed, &received);
-        #[cfg(not(feature = "test-support"))]
-        let submitted = submit();
+        let attempt = native
+            .prepare_native_capabilities_on_release(&self.core, &id, &signed, &received, deadline);
         #[cfg(feature = "test-support")]
-        let submitted = armed
-            .open
-            .observe_catalog_call_for_test(self, async { submit() })
-            .await;
+        let attempt = armed.open.observe_catalog_call_for_test(self, attempt);
+        let submitted = tokio::select! {
+            biased;
+            _ = self.stop.cancelled() => Err(NativeOfferError::Cancelled),
+            _ = physical.lifetime.cancelled() => Err(NativeOfferError::Cancelled),
+            _ = armed.stop.cancelled() => Err(NativeOfferError::Cancelled),
+            submitted = attempt => submitted,
+        };
         let staged = match submitted {
             Ok(observed) => observed,
-            // All synchronous refusals precede the local adapter change.
+            // A refused reservation never stages or publishes a catalog.
             Err(NativeOfferError::Conflict) => {
                 let pending = armed.open.advertisement_conflict(store)?;
                 return armed.finish(self, pending).await;
             }
-            Err(_) => return armed.fail(self, OfferOutcome::Refused).await,
+            Err(_) => {
+                let refusal = armed.refused();
+                return armed.fail(self, refusal).await;
+            }
         };
         let Ok(pending) = armed
             .open

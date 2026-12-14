@@ -4052,6 +4052,12 @@
       "path": "patches/rvoip/connect-capability-contention-test.patch",
       "sha256": "4481b2c00131f07f632b9729db4a7741c8c5d2bcd09c90f18a4359574aa002b9",
       "source": "Exercise a real managed metadata refusal and release before the first wait, once per selected signed capability declaration. Test support only."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-capability-metadata-wait.patch",
+      "sha256": "a618a96f52decd04afdc21b521486b6e005ec003c1cd53ae255166cf8b14e031",
+      "source": "Retain the exact native capability reservation on a recorded pre-submission Core metadata refusal. Resume on that lock's release under the original deadline, current grant and physical installation. Never repeat a staged declaration."
     }
   ]
 }
