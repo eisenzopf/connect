@@ -272,3 +272,26 @@ async fn the_device_signal_must_belong_to_this_exact_control_before_dispatch() {
     let mut actual = plan.reserve(store, &proof).unwrap();
     issued.dispatch(&mut actual, &plan).unwrap();
 }
+
+#[tokio::test]
+async fn a_cancelled_device_attempt_cannot_dispatch_late_even_with_the_original_grant() {
+    let mut s = scene();
+    let draft = Move::accepted(&mut s).await;
+    let writer = draft.db.clone();
+    let origin = draft.origin.clone();
+    origin
+        .confirm_runtime_successor(draft.commit().await)
+        .unwrap();
+    let end = request(&s, Command::End);
+    let store = &s.f.store;
+    let grant = grant(&s, &end).unwrap().unwrap();
+    let plan = store.prepare_session_control(&grant).unwrap();
+    let mut slot = plan.reserve(store, &grant).unwrap();
+    let issued = Attempt::begin(&writer, &plan).await;
+    issued.refuse_before_dispatch().await;
+    plan.check(store, &grant).unwrap();
+    assert!(
+        issued.dispatch(&mut slot, &plan).is_err(),
+        "a cancelled End still owned the physical dispatch"
+    );
+}

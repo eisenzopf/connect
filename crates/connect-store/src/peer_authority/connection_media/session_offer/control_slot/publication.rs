@@ -4,7 +4,7 @@ use super::*;
 use connect_protocol::native_streams::QualityObservation;
 
 impl PreparedControl {
-    pub(super) fn require_acceptance(&self, row: &durable::ControlAcceptance) -> Result<()> {
+    pub(super) fn require_acceptance(&self, row: &durable::DeviceAcceptance) -> Result<()> {
         let wire = self.intent();
         let original = self.reference()?;
         let ceiling = self.audience();

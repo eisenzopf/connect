@@ -44,18 +44,36 @@ pub fn offer_audience_digest(request: &[u8; 32], subjects: &[String]) -> [u8; 32
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct Original(Arc<Facts>);
+pub(crate) struct Original(Arc<DeviceAcceptance>);
+/// Signed metadata shared only with the accepted device attempt. Offers
+/// and controls use the same commit fence but disjoint dispatch rights.
 #[derive(Debug)]
-struct Facts {
-    owner: PrincipalKey,
-    source: OperationSource,
-    digest: [u8; 32],
-    journal: i64,
-    expires_at: i64,
+pub struct DeviceAcceptance {
+    pub command: Command,
+    pub owner: PrincipalKey,
+    pub source: OperationSource,
+    pub digest: [u8; 32],
+    pub journal: i64,
+    pub expires_at: i64,
     claimed: AtomicBool,
     closed: AtomicBool,
     result: std::sync::Mutex<Option<Box<crate::OperationRecord>>>,
     confirmed: AtomicBool,
+}
+
+impl Accepted {
+    pub fn control(&self) -> Option<&DeviceAcceptance> {
+        let original = &self.device.as_ref()?.0;
+        (original.command != Command::ConnectionOffer).then_some(original)
+    }
+}
+
+impl DeviceAcceptance {
+    pub(crate) fn claim(&self) -> bool {
+        !self.closed.load(Ordering::Acquire)
+            && !self.claimed.swap(true, Ordering::AcqRel)
+            && !self.closed.load(Ordering::Acquire)
+    }
 }
 
 impl Original {
@@ -63,12 +81,14 @@ impl Original {
         input: AcceptIntent<'_>,
         source: Option<&OperationSource>,
     ) -> Option<Self> {
-        if input.command != Command::ConnectionOffer {
-            return None;
-        }
         let source = source?;
-        source.offer()?;
-        Some(Self(Arc::new(Facts {
+        if input.command == Command::ConnectionOffer {
+            source.offer()?;
+        } else {
+            source.control(input.command)?;
+        }
+        Some(Self(Arc::new(DeviceAcceptance {
+            command: input.command,
             owner: input.owner,
             source: source.clone(),
             digest: *input.digest,
@@ -85,7 +105,7 @@ impl Original {
 /// One successful begin of the original device signal. Its immutable IDs
 /// remain meaningful even when another installation uses the same counters.
 pub struct OfferDispatch<'a> {
-    original: &'a Arc<Facts>,
+    original: &'a Arc<DeviceAcceptance>,
     handle: &'a Accepted,
     writer: &'a Durable,
 }
@@ -102,16 +122,16 @@ impl Durable {
         signal: EffectKey,
     ) -> Result<OfferDispatch<'a>> {
         let original = &handle
-            .offer
+            .device
             .as_ref()
+            .filter(|item| item.0.command == Command::ConnectionOffer)
             .ok_or(Error::Invalid("not a scoped offer"))?
             .0;
         if handle.writer != self.writer
             || !handle.committing
             || handle.device_signal != Some(signal)
             || !handle.issuance.load(Ordering::Acquire)
-            || original.closed.load(Ordering::Acquire)
-            || original.claimed.swap(true, Ordering::AcqRel)
+            || !original.claim()
         {
             return Err(Error::Conflict("device signal is not dispatchable"));
         }
@@ -125,7 +145,7 @@ impl Durable {
 
 /// The writer fills this one-use receipt only after both terminal writes
 /// committed in one job. Never authorize activation from a mutable row alone.
-pub struct OfferPublication(Arc<Facts>);
+pub struct OfferPublication(Arc<DeviceAcceptance>);
 impl OfferPublication {
     pub fn consume(&self, observed: &crate::OperationRecord) -> bool {
         let Ok(mut guard) = self.0.result.lock() else {
@@ -180,7 +200,7 @@ impl OfferDispatch<'_> {
 /// reference to its dispatch rights. No retained operation or outcome.
 #[derive(Default)]
 pub(crate) struct Signals(
-    std::collections::HashMap<crate::OpKey, (EffectKey, std::sync::Weak<Facts>)>,
+    std::collections::HashMap<crate::OpKey, (EffectKey, std::sync::Weak<DeviceAcceptance>)>,
 );
 pub(crate) enum Change {
     Begin(crate::OpKey, EffectKey, Original),
@@ -204,7 +224,12 @@ impl Signals {
             .chain(
                 finished
                     .iter()
-                    .filter(|r| r.command == Command::ConnectionOffer)
+                    .filter(|r| {
+                        r.command == Command::ConnectionOffer
+                            || r.source
+                                .as_ref()
+                                .is_some_and(|s| s.control(r.command).is_some())
+                    })
                     .map(|r| r.op),
             )
             .collect()

@@ -170,3 +170,18 @@ impl Attempt {
         }
     }
 }
+
+impl Attempt {
+    pub(super) async fn refuse_before_dispatch(&self) {
+        let handle = self.handle.clone();
+        let effect = self.effect;
+        self.db
+            .write_retained(move |tx| {
+                tx.finish_kept(&handle, d::Outcome::Cancelled(None))?;
+                tx.settle_effect(effect, d::Settlement::Failed, None)?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+}
