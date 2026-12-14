@@ -1,5 +1,48 @@
 use super::*;
 
+#[test]
+fn matching_public_names_cannot_fence_a_sibling_route_owner() {
+    let (mut m, mut first) = call();
+    let (other, mut second) = call();
+    assert_eq!(m.session(), other.session());
+    assert_eq!(m.conversation(), other.conversation());
+    assert!(matches!(
+        m.begin_end(&mut second, &orig("end"), &a("bob"), Some(1), 486, "done"),
+        Err(Refusal::WrongScope)
+    ));
+    assert_eq!(first.edges().count(), 2);
+    assert_eq!(second.edges().count(), 2);
+    assert!(m.permits(&p("bob"), Permission::Receive));
+    let ticket = begin(&mut m, &mut first);
+    assert!(m.end_joined(&mut second, &ticket, true).is_err());
+    assert!(m.end_joined(&mut first, &ticket, true).is_ok());
+    assert_eq!(second.edges().count(), 2);
+}
+
+#[test]
+fn equal_grace_clocks_are_not_the_same_owner_or_deadline() {
+    let expiring = || {
+        let (mut m, mut routes, _) = opened("alice", &[]);
+        m.attach(&mut routes, &a("alice"), c("a")).unwrap();
+        m.revoke(&mut routes, &revocation("alice", 1));
+        let timer = m.grace_timer().unwrap().clone();
+        routes.at(timer.at);
+        (m, routes, timer)
+    };
+    let (mut m, mut a_routes, timer) = expiring();
+    let (_, mut other, other_timer) = expiring();
+    assert_eq!(timer.at, other_timer.at);
+    assert!(m.grace_expiry(&mut other, &timer, false).is_err());
+    assert!(m.grace_expiry(&mut a_routes, &other_timer, false).is_err());
+    assert!(!other.can_release() && !a_routes.can_release());
+    m.grace_expiry(&mut a_routes, &timer, false).unwrap();
+    assert!(m
+        .grace_joined(&mut a_routes, &other_timer, &orig("expired").id, true)
+        .is_err());
+    m.grace_joined(&mut a_routes, &timer, &orig("expired").id, true)
+        .unwrap();
+}
+
 fn begin(m: &mut SessionMembership, routes: &mut Session) -> EndJoin {
     let EndDispatch::Join { ticket, effects } = m
         .begin_end(routes, &orig("end"), &a("bob"), Some(1), 486, "done")
