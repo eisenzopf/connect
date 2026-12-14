@@ -146,9 +146,24 @@ impl ControlSlot {
             .stream_revision
             .compare_exchange(self.revision, revision, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| Error::forbidden())?;
-        if capture.is_some() {
-            current.capture = capture;
-        }
+        // A physical change can commit without a descriptor. If that cost
+        // this connection its prior readiness, a later complete capture may
+        // now satisfy the last missing member without new packet evidence.
+        let recovered = if let Some(next) = capture {
+            let complete = next.capabilities.is_some();
+            let prior = current.capture.replace(next);
+            complete
+                && prior.is_some_and(|old| {
+                    old.capabilities.is_none()
+                        && self
+                            .active
+                            .first_flow
+                            .get()
+                            .is_some_and(|flow| flow.stream_revision < old.revision)
+                })
+        } else {
+            false
+        };
         if selector.is_some()
             || revision != self.revision
             || control.intent().command == Command::Reconcile
@@ -162,6 +177,17 @@ impl ControlSlot {
             self.active.catalog.store(Some(item));
         }
         self.resolved = true;
+        drop(current);
+        if recovered {
+            let origin = control.origin();
+            if let Some(owner) = origin.owner.upgrade() {
+                owner.store_changed(
+                    &[crate::StoreChange::SessionInput(origin.session_id().into())],
+                    false,
+                    &[],
+                );
+            }
+        }
         Ok(())
     }
 }
