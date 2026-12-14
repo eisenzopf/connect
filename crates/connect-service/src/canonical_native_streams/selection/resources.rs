@@ -25,6 +25,7 @@ impl Selection<'_> {
         drop(initial);
         let original = Arc::try_unwrap(a)
             .map_err(|_| Error::new("conflict", "Subscription planning is still retained"))?;
+        self.disclosure = Disclosure::Preparing;
         let prepared = tokio::select! { biased;
             _ = self.runtime.stop.cancelled() => return Err(Error::forbidden()),
             _ = self.physical.lifetime.cancelled() => return Err(Error::forbidden()),
@@ -32,6 +33,7 @@ impl Selection<'_> {
             result = staged.prepare(original) => result.map_err(refused)?,
         };
         let resource = prepared.authorized();
+        self.disclosure = Disclosure::Exchanged(resource.clone());
         let grant = resource
             .reauthorize_subscription_resource_preparation(
                 &self.runtime.stop,

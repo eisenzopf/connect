@@ -59,7 +59,7 @@ fn reply(record: OperationRecord) -> Reply {
     }
 }
 
-fn query(id: &str) -> PeerOperationClaim {
+pub(super) fn query(id: &str) -> PeerOperationClaim {
     PeerOperationClaim {
         action: OperationAction::Get {
             operation_id: id.into(),
@@ -208,6 +208,17 @@ impl Armed {
 
     pub(super) async fn settle(
         mut self,
+        runtime: &Runtime,
+        pending: Pending<durable::OperationRecord>,
+        catalog: Option<PreparedNativeCapability>,
+    ) -> Result<(Reply, Option<NativeCapabilityDeclaration>)> {
+        self.settle_held(runtime, pending, catalog).await
+    }
+
+    // A signed parameter exchange needs to observe this exact registration
+    // under a new policy read after publication, before dropping the slot.
+    pub(super) async fn settle_held(
+        &mut self,
         runtime: &Runtime,
         pending: Pending<durable::OperationRecord>,
         catalog: Option<PreparedNativeCapability>,

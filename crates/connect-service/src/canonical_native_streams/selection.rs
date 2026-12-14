@@ -11,7 +11,9 @@ use rvoip_uctp::v2::{
     native_negotiation::NativeOfferError,
     native_subscriptions::{NativeSubscriptionOutcome, NativeSubscriptionPlan},
 };
+mod disclosure;
 mod resources;
+use disclosure::Disclosure;
 
 fn refused(error: NativeOfferError) -> Error {
     match error {
@@ -36,6 +38,7 @@ struct Selection<'a> {
     id: ConnectionId,
     deadline: Instant,
     attempted: bool,
+    disclosure: Disclosure,
 }
 
 impl Runtime {
@@ -59,65 +62,59 @@ impl Runtime {
             armed,
             id,
             attempted: false,
+            disclosure: Disclosure::Original,
             deadline,
         };
         let result = selection.perform(a).await;
-        let Selection {
-            armed,
-            id,
-            attempted,
-            ..
-        } = selection;
-        let outcome = match result {
-            Ok(result) => result,
-            Err(error) => {
-                tracing::debug!(code=%error.code,attempted,"Session subscription stopped");
-                let outcome = if attempted {
-                    OfferOutcome::Unknown
-                } else {
-                    armed.refused()
-                };
-                if matches!(outcome, OfferOutcome::Refused) {
-                    let pending = armed.open.selection_refused(
-                        self.media.store.clone(),
-                        &armed.prepared,
-                        &error.code,
-                    )?;
-                    return armed.finish(self, pending).await;
-                }
-                return armed.fail(self, outcome).await;
-            }
-        };
-        let plan = &armed.prepared;
-        #[cfg(feature = "test-support")]
-        let observer = super::selection_probe::watch(self, plan);
-        let observed = SelectionObservation {
-            connection_id: plan.origin().connection_id().to_owned(),
-            command_type: plan.intent().command,
-            connection_generation: plan.origin().generation(),
-            expected_revision: plan.stream_revision(),
-            stream_revision: outcome.revision,
-            resources_changed: outcome.resources_changed,
-            stream_bindings: captured_projection(self, &id, outcome.revision),
-        };
-        let receipt = match armed
-            .open
-            .selection(self.media.store.clone(), plan, &observed)
-        {
-            Ok(receipt) => receipt,
-            Err(_) => return armed.fail(self, OfferOutcome::Unknown).await,
-        };
-        let reply = armed.finish(self, receipt).await?;
-        self.refresh_native_quic_routes(&id);
-        #[cfg(feature = "test-support")]
-        if let Some(probe) = observer {
-            probe.pause(&reply.record).await;
-        }
-        Ok(reply)
+        selection.finish(result).await
     }
 }
 
 impl Selection<'_> {
+    async fn finish(mut self, result: Result<NativeSubscriptionOutcome>) -> Result<Reply> {
+        let plan = &self.armed.prepared;
+        let open = &self.armed.open;
+        let store = &self.runtime.media.store;
+        let pending = match result {
+            Ok(outcome) => {
+                let observed = SelectionObservation {
+                    connection_id: plan.origin().connection_id().to_owned(),
+                    command_type: plan.intent().command,
+                    connection_generation: plan.origin().generation(),
+                    expected_revision: plan.stream_revision(),
+                    stream_revision: outcome.revision,
+                    resources_changed: outcome.resources_changed,
+                    stream_bindings: captured_projection(self.runtime, &self.id, outcome.revision),
+                };
+                open.selection(store.clone(), plan, &observed)
+                    .or_else(|_| open.settle(store.clone(), OfferOutcome::Unknown))?
+            }
+            Err(error) => {
+                tracing::debug!(code=%error.code,attempted=self.attempted,"Session subscription stopped");
+                let outcome = if self.attempted {
+                    OfferOutcome::Unknown
+                } else {
+                    self.armed.refused()
+                };
+                if matches!(outcome, OfferOutcome::Refused) {
+                    open.selection_refused(store.clone(), plan, &error.code)?
+                } else {
+                    open.settle(store.clone(), outcome)?
+                }
+            }
+        };
+        let (reply, _) = self.armed.settle_held(self.runtime, pending, None).await?;
+        if reply.record.state == OperationState::Completed {
+            self.runtime.refresh_native_quic_routes(&self.id);
+        }
+        #[cfg(feature = "test-support")]
+        if let Some(probe) = super::selection_probe::watch(self.runtime, &self.armed.prepared) {
+            probe.pause(&reply.record).await;
+        }
+        self.authorize_reply(&reply).await?;
+        Ok(reply)
+    }
+
     fn committing(&mut self) -> Result<()> {
         if Instant::now() >= self.deadline
             || self.physical.lifetime.is_cancelled()
