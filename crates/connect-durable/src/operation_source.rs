@@ -18,6 +18,7 @@ pub struct OperationSource {
 pub enum OperationAuthority {
     Offer(OfferAuthority),
     End(OfferAuthority),
+    Update(OfferAuthority),
     Subscribe(OfferAuthority),
     Unsubscribe(OfferAuthority),
     Replacement(ReplacementAuthority),
@@ -111,6 +112,7 @@ impl OperationSource {
     pub fn control(&self, command: Command) -> Option<&OfferAuthority> {
         match (command, self.authority.as_ref()?) {
             (Command::ConnectionEnd, OperationAuthority::End(a))
+            | (Command::ConnectionUpdate, OperationAuthority::Update(a))
             | (Command::StreamSubscribe, OperationAuthority::Subscribe(a))
             | (Command::StreamUnsubscribe, OperationAuthority::Unsubscribe(a)) => Some(a),
             _ => None,
@@ -126,6 +128,7 @@ impl OperationSource {
             ),
             OperationAuthority::Offer(a)
             | OperationAuthority::End(a)
+            | OperationAuthority::Update(a)
             | OperationAuthority::Subscribe(a)
             | OperationAuthority::Unsubscribe(a) => (
                 &a.actor_participant_id,
@@ -150,6 +153,7 @@ impl OperationSource {
             command,
             Command::ConnectionOffer
                 | Command::ConnectionEnd
+                | Command::ConnectionUpdate
                 | Command::StreamSubscribe
                 | Command::StreamUnsubscribe
         ) {
@@ -203,6 +207,7 @@ impl OperationSource {
             match command {
                 Command::ConnectionOffer
                 | Command::ConnectionEnd
+                | Command::ConnectionUpdate
                 | Command::StreamSubscribe
                 | Command::StreamUnsubscribe => {
                     for col in 15..=19 {
@@ -218,6 +223,7 @@ impl OperationSource {
                     Some(match command {
                         Command::ConnectionOffer => OperationAuthority::Offer(scope),
                         Command::ConnectionEnd => OperationAuthority::End(scope),
+                        Command::ConnectionUpdate => OperationAuthority::Update(scope),
                         Command::StreamSubscribe => OperationAuthority::Subscribe(scope),
                         Command::StreamUnsubscribe => OperationAuthority::Unsubscribe(scope),
                         _ => return Err(rusqlite::Error::InvalidQuery),
