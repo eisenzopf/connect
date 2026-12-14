@@ -447,3 +447,6 @@ mod admission;
 
 #[path = "replace/tests/reservation.rs"]
 mod reservation;
+
+#[path = "replace/tests/telephone_review.rs"]
+mod telephone_review;
