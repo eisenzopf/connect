@@ -82,3 +82,148 @@ fn pending_control_reads_only_the_original_receipt_and_fences_its_exact_epoch() 
         assert_eq!(view.state, if accept { "accepted" } else { "invited" });
     }
 }
+
+fn additional() -> Fixture {
+    let mut f = Fixture::new();
+    f.keys[1] = f
+        .store
+        .issue(&f.ids[1], Scope::operator(), crate::now() + 3600)
+        .unwrap()
+        .id;
+    let invitation = |id: &str, rev, recipient: usize| {
+        let mut r = f.invite();
+        r.operation_id = id.into();
+        r.expected_revision = rev;
+        let Action::Invite { participants, .. } = &mut r.action else {
+            unreachable!()
+        };
+        *participants = vec![f.pids[recipient].clone()];
+        r
+    };
+    f.apply(0, invitation("initial-manager", None, 1));
+    f.accept(1, 0);
+    f.apply(1, invitation("manager-issued", Some(1), 2));
+    f
+}
+
+#[test]
+fn additional_invitation_requires_both_owner_and_issuer_for_accept_and_reject() {
+    for live in [false, true] {
+        for accept in [false, true] {
+            let f = additional();
+            if live {
+                f.store.load_runtime_memberships().unwrap();
+            }
+            let action = if accept {
+                Action::Accept {
+                    capabilities: json!({"audio":["g.711-mu"]}),
+                }
+            } else {
+                Action::Reject {
+                    reason_code: 486,
+                    reason: "busy".into(),
+                }
+            };
+            let request = f.request("additional-reply", Some(2), action);
+            for allowed in [0, 1] {
+                let narrow = f
+                    .store
+                    .issue(
+                        &f.ids[2],
+                        Scope::collaboration(vec![f.ids[allowed].clone()]),
+                        crate::now() + 3600,
+                    )
+                    .unwrap();
+                let rejected = f.store.execute(
+                    &narrow.id,
+                    &Operation::SessionControl {
+                        request: request.clone(),
+                    },
+                );
+                assert_eq!(
+                    rejected.err().map(|e| e.code).as_deref(),
+                    Some("forbidden"),
+                    "live={live} accept={accept} allowed={allowed}"
+                );
+            }
+            let actor = f.store.revalidate(&f.keys[2]).unwrap();
+            let actual = crate::session_control::resources(
+                &f.store.connection().unwrap(),
+                &f.store,
+                &actor,
+                &request,
+            )
+            .unwrap();
+            let mut expected = f.ids[..3].to_vec();
+            expected.sort();
+            assert_eq!(actual, expected);
+            let outcome = f.apply(2, request.clone());
+            assert_eq!(outcome, f.apply(2, request));
+        }
+    }
+}
+
+#[test]
+fn manager_readmission_never_revives_an_earlier_invitation() {
+    use connect_protocol::membership::{MembershipAction, MembershipRequest};
+    for live in [false, true] {
+        let f = additional();
+        if live {
+            f.store.load_runtime_memberships().unwrap();
+        }
+        for (id, change) in [
+            (
+                "remove-manager",
+                MembershipAction::Remove {
+                    participant_id: f.pids[1].clone(),
+                    reason: None,
+                },
+            ),
+            (
+                "readmit-manager",
+                MembershipAction::Add {
+                    identity_id: f.ids[1].clone(),
+                    kind: IdentityKind::Ai,
+                    role: "participant".into(),
+                },
+            ),
+        ] {
+            let rev = f
+                .store
+                .membership_snapshot(&f.keys[0], &f.cid)
+                .unwrap()
+                .revision;
+            f.store
+                .execute_membership(
+                    &f.keys[0],
+                    MembershipRequest {
+                        operation_id: id.into(),
+                        conversation_id: f.cid.clone(),
+                        expected_revision: rev,
+                        change,
+                    },
+                )
+                .unwrap();
+            let rev = f
+                .store
+                .session_view(&f.keys[0], &f.cid, "main-session")
+                .unwrap()
+                .topology_revision;
+            let request = f.request(
+                "stale-reply",
+                Some(rev),
+                Action::Accept {
+                    capabilities: json!({"audio":["g.711-mu"]}),
+                },
+            );
+            let result = f
+                .store
+                .execute(&f.keys[2], &Operation::SessionControl { request });
+            assert_eq!(
+                result.err().map(|e| e.code).as_deref(),
+                Some("forbidden"),
+                "live={live} after={id}"
+            );
+        }
+    }
+}
