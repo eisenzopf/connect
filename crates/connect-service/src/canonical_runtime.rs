@@ -2,6 +2,7 @@
 mod audience_metadata;
 mod control_work;
 mod guarded_media;
+mod listeners;
 #[cfg(test)]
 mod packet_observers;
 mod role_scopes;
@@ -114,11 +115,8 @@ pub(crate) struct Runtime {
     // physical/Core transport and never a detached test/channel adapter.
     quic_native: Arc<CanonicalNativeAdapter>,
     pub(crate) webtransport_native: Arc<CanonicalNativeAdapter>,
-    pub(crate) capability_listeners: Mutex<
-        std::collections::BTreeMap<String, Weak<crate::canonical_capability_delivery::Listener>>,
-    >,
-    pub(crate) dtmf_listeners:
-        Mutex<std::collections::BTreeMap<String, Weak<crate::canonical_native_dtmf::Listener>>>,
+    pub(crate) capability_listeners: listeners::Listeners<crate::canonical_capability_delivery::Listener>,
+    pub(crate) dtmf_listeners: listeners::Listeners<crate::canonical_native_dtmf::Listener>,
     pub(crate) telephone: Mutex<Option<Arc<crate::telephone_replacement::TelephoneRuntime>>>,
     pub(crate) initial_telephone_host: std::sync::OnceLock<Weak<crate::initial_telephone::Host>>,
     pub(crate) media: Arc<crate::canonical_media::Policy>,
@@ -409,8 +407,8 @@ impl Runtime {
             core,
             quic_native: native,
             webtransport_native,
-            capability_listeners: Mutex::new(Default::default()),
-            dtmf_listeners: Mutex::new(Default::default()),
+            capability_listeners: Default::default(),
+            dtmf_listeners: Default::default(),
             telephone: Mutex::new(None),
             initial_telephone_host: std::sync::OnceLock::new(),
             media: crate::canonical_media::Policy::new(store.clone(), limits.connections),
@@ -585,25 +583,9 @@ impl Runtime {
                 entries.values().filter(|r| r.handle.is_committed()).count(),
             )
         });
-        let listeners = self.capability_listeners.try_lock().ok().map(|entries| {
-            (
-                entries.len(),
-                entries
-                    .values()
-                    .filter(|owner| owner.strong_count() > 0)
-                    .count(),
-            )
-        });
+        let listeners = self.capability_listeners.counts();
+        let dtmf = self.dtmf_listeners.counts();
         let codec = self.codec_origins.counts();
-        let dtmf = self.dtmf_listeners.try_lock().ok().map(|entries| {
-            (
-                entries.len(),
-                entries
-                    .values()
-                    .filter(|owner| owner.strong_count() > 0)
-                    .count(),
-            )
-        });
         serde_json::json!({
             "physical_weak_entries": physical.map(|(entries, _)| entries),
             "physical_weak_with_strong_owner": physical.map(|(_, live)| live),
