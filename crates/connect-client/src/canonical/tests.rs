@@ -8,6 +8,7 @@ pub(super) mod native_media;
 mod native_queue;
 mod owned_signaling;
 mod public_audio_subscription;
+mod replacement_allocation;
 mod sdk_administration;
 mod sdk_capabilities;
 mod sdk_compatibility;
@@ -89,6 +90,7 @@ pub(super) enum Fault {
     SdkDecision(sdk_decisions::Case),
     SdkConsultation(sdk_consultations::Case),
     SdkMovement(sdk_movements::Case),
+    ReplacementAllocation(replacement_allocation::Case),
     ForeignScope,
     ReplyCount,
     ReplyBytes,
@@ -221,6 +223,11 @@ pub(super) async fn controlled(
             sdk_snapshots::emit(case, request, &mut writer, &mut reader, &signer, &signal).await;
             connection.closed().await;
             server.close(0u32.into(), b"SDK snapshot fixture complete");
+            return;
+        }
+        if let Fault::ReplacementAllocation(case) = fault {
+            replacement_allocation::emit(case, &request, &mut writer, &signer).await;
+            connection.closed().await;
             return;
         }
         if let Fault::SdkMovement(case) = fault {

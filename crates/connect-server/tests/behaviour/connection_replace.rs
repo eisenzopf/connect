@@ -13,6 +13,8 @@
 
 #[path = "replace_harness.rs"]
 mod replace_harness;
+#[path = "replacement_allocation.rs"]
+mod replacement_allocation;
 use replace_harness::*;
 
 use connect_client::sdk::{self, MoveInput, MoveTarget, MutationOptions};
@@ -483,6 +485,7 @@ async fn replace_target_revoked_before_readiness_never_completes_and_call_contin
     let command = replace_command("replace-revoked-target", &call.cid, revision, &endpoint);
     let mut controller = Controller::open(&host, REPLACE_OPS).await;
     let mut target = Target::open(&target_config).await;
+    let start = tokio::time::Instant::now();
     let (outcome, during) = while_talking(&mut call.remote, &mut call.old, async {
         controller.http.transition(command.clone()).await.unwrap();
         let prepared = wait_preparing(&mut controller, &command).await;
@@ -495,25 +498,21 @@ async fn replace_target_revoked_before_readiness_never_completes_and_call_contin
         // Readiness from a revoked device must not be accepted.
         let confirmed = target.confirm_ready().await;
         let terminal = wait_terminal(&mut controller, &command).await;
-        (confirmed.is_ok(), terminal)
+        (confirmed, prepared, terminal)
     })
     .await;
-    let (confirmed, terminal) = outcome;
-    eprintln!(
-        "CONTRACT-OBSERVATION target-revoked readiness_accepted={confirmed} finish={}",
-        state_of(&terminal)
-    );
+    let (confirmed, prepared, terminal) = outcome;
+    replacement_allocation::assert_continuous(&during, start);
+    replacement_allocation::assert_revoked(confirmed);
+    assert!(prepared.record_id.is_some());
+    assert_eq!(terminal.record_id, prepared.record_id);
+    assert_eq!(terminal.operation_id.as_str(), command.operation_id);
     assert_ne!(
         state_of(&terminal),
         "completed",
         "readiness from a revoked device must not complete the move"
     );
     assert!(terminal.result.is_none());
-    assert!(
-        during.max_gap <= MAX_PRE_CUT_GAP,
-        "target revocation disturbed established media: gap {:?}",
-        during.max_gap
-    );
     assert_eq!(topology_revision(&reader, &call.cid).await, revision);
     assert_eq!(
         connection_state(&reader, &call.cid, OLD).await,
@@ -838,7 +837,7 @@ async fn replace_completed_result_survives_restart() {
 async fn strict_replace_allocation_is_accepted_as_soon_as_status_says_preparing() {
     for attempt in 0..5 {
         let host = Host::start("EdDSA").await;
-        let call = establish_call(&host).await;
+        let mut call = establish_call(&host).await;
         let (reader, _) = host.device(&host.owner.identity_id, "replace-reader", &[]);
         let (target_config, endpoint) = host.device(
             &host.owner.identity_id,
@@ -849,13 +848,24 @@ async fn strict_replace_allocation_is_accepted_as_soon_as_status_says_preparing(
         let command = replace_command("replace-strict-allocate", &call.cid, revision, &endpoint);
         let mut controller = Controller::open(&host, REPLACE_OPS).await;
         let mut target = Target::open(&target_config).await;
-        controller.http.transition(command.clone()).await.unwrap();
-        let prepared = wait_preparing(&mut controller, &command).await;
-        let allocated = target.allocate(&command, &prepared).await;
-        assert!(
-            allocated.is_ok(),
-            "attempt {attempt}: status said preparing but allocation was refused: {:?}",
-            allocated.err()
+        let start = tokio::time::Instant::now();
+        let (_, during) = while_talking(
+            &mut call.remote,
+            &mut call.old,
+            replacement_allocation::first_offer(
+                &mut controller,
+                &mut target,
+                &target_config,
+                &command,
+                attempt,
+            ),
+        )
+        .await;
+        replacement_allocation::assert_continuous(&during, start);
+        assert_eq!(topology_revision(&reader, &call.cid).await, revision);
+        assert_eq!(
+            connection_state(&reader, &call.cid, OLD).await,
+            Some(("ready".into(), 1))
         );
         let _ = target.client.shutdown().await;
         let _ = call.old.client.shutdown().await;

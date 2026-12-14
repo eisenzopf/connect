@@ -123,7 +123,7 @@ async fn read(reader: &mut quinn::RecvStream) -> Option<Envelope> {
     reader.read_exact(&mut bytes).await.ok()?;
     Some(Envelope::parse(&bytes).unwrap())
 }
-async fn write(
+pub(super) async fn write(
     writer: &mut quinn::SendStream,
     signer: &Sig9421Signer,
     request: &Envelope,
