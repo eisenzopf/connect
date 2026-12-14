@@ -1,5 +1,6 @@
 //! A real activated owner and credential, no assumed Core release here.
 use super::*;
+use crate::connection_control::tests::control_receipt::Attempt;
 use crate::{AuthorityWait, PeerCommand, RuntimeConnectionCommand, RuntimeOffer};
 use connect_protocol::native_streams::{Command, Intent};
 use std::time::Duration;
@@ -194,11 +195,17 @@ async fn end_requires_the_original_active_route_then_replays_only_the_exact_inte
         ),
     ] {
         let mut request = signed.clone();
-        let input = Intent {
+        let mut input = Intent {
             command,
             payload,
             ..wire.clone()
         };
+        request.command = PeerCommand::NativeStream(input.clone());
+        assert!(
+            grant(&f, &request, Some(&original)).is_err(),
+            "same ID cannot change commands"
+        );
+        input.operation_id = command.name().into();
         request.command = PeerCommand::NativeStream(input.clone());
         let proof = grant(&f, &request, None).unwrap().unwrap();
         let control = f.store.prepare_session_control(&proof).unwrap();
@@ -218,6 +225,7 @@ async fn end_requires_the_original_active_route_then_replays_only_the_exact_inte
         assert!(grant(&f, &request, Some(&original)).is_err());
         let hash = control.audience().request_digest();
         let subscription = RuntimeOffer {
+            operation: input.operation_id.clone(),
             observed_generation: None,
             command: if command == Command::Subscribe {
                 RuntimeConnectionCommand::Subscribe(hash)
@@ -250,8 +258,9 @@ async fn end_requires_the_original_active_route_then_replays_only_the_exact_inte
             .unwrap();
         assert!(rx.current() && sources.iter().any(|(origin,read)| Arc::ptr_eq(origin,publisher.origin()) && read.current()));
         drop((rx, sources));
-        assert!(slot.dispatch(&second).is_err());
-        assert!(slot.dispatch(&prepared).is_err());
+        let issued = Attempt::begin(&db, &control).await;
+        assert!(issued.dispatch(&mut slot, &second).is_err());
+        assert!(issued.dispatch(&mut slot, &prepared).is_err());
         let mut receipt = connect_protocol::native_streams::SelectionObservation {
             command_type: command,
             connection_id: wire.connection_id.clone(),
@@ -265,14 +274,29 @@ async fn end_requires_the_original_active_route_then_replays_only_the_exact_inte
             resources_changed: false,
             stream_bindings: None,
         };
-        assert!(slot.publish_selection(&control, &receipt).is_err());
-        slot.dispatch(&control).unwrap();
-        assert!(slot.dispatch(&control).is_err());
+        let (aborted, mut lost) = issued.finish(&receipt, true).await;
+        assert!(slot.publish(&control, &mut lost, &aborted).is_err());
+        issued.dispatch(&mut slot, &control).unwrap();
+        assert!(issued.dispatch(&mut slot, &control).is_err());
+        assert!(
+            slot.publish(&control, &mut lost, &aborted).is_err(),
+            "rolled-back proof"
+        );
+        let (row, mut proof) = issued.finish(&receipt, false).await;
+        assert!(
+            slot.publish(&control, &mut lost, &aborted).is_err(),
+            "retry cannot revive aborted proof"
+        );
+        let mut altered = row.clone();
         receipt.connection_generation += 1;
-        assert!(slot.publish_selection(&control, &receipt).is_err());
-        receipt.connection_generation -= 1;
-        slot.publish_selection(&control, &receipt).unwrap();
-        assert!(slot.publish_selection(&control, &receipt).is_err());
+        altered.outcome = Some(serde_json::to_vec(&receipt).unwrap());
+        assert!(slot.publish(&control, &mut proof, &altered).is_err());
+        let mut other = row.clone();
+        other.digest[0] ^= 1;
+        assert!(slot.publish(&control, &mut proof, &other).is_err());
+        assert!(slot.publish(&second, &mut proof, &row).is_err());
+        slot.publish(&control, &mut proof, &row).unwrap();
+        assert!(slot.publish(&control, &mut proof, &row).is_err());
         drop(slot);
         assert!(control
             .check_resumed(&f.store, &resume, &subscription)
@@ -283,7 +307,10 @@ async fn end_requires_the_original_active_route_then_replays_only_the_exact_inte
     let two = f.store.prepare_session_control(&updated).unwrap();
     assert_eq!(two.stream_revision(), 2);
     let mut uncertain = two.reserve(&f.store, &updated).unwrap();
-    uncertain.dispatch(&two).unwrap();
+    Attempt::begin(&db, &two)
+        .await
+        .dispatch(&mut uncertain, &two)
+        .unwrap();
     drop(uncertain);
     assert!(matches!(two.reserve(&f.store,&updated),Err(e) if e.code=="conflict"));
     drop(updated);

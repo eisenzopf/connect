@@ -1,7 +1,9 @@
 //! One accepted control per physical connection. A worker lost after the
 //! irreversible boundary leaves the slot closed, even on task cancellation.
 use super::*;
+use connect_durable as durable;
 use connect_protocol::native_streams::{Command, SelectionObservation};
+mod publication;
 
 impl Active {
     pub(super) fn revision(&self) -> Result<u64> {
@@ -17,13 +19,13 @@ pub struct ControlSlot {
     active: Arc<Active>,
     audience: Weak<OfferAudience>,
     revision: u64,
-    dispatched: bool,
+    dispatched: Option<durable::ControlSignal>,
     resolved: bool,
 }
 
 impl Drop for ControlSlot {
     fn drop(&mut self) {
-        if !self.dispatched || self.resolved {
+        if self.dispatched.is_none() || self.resolved {
             let mut held = self
                 .active
                 .control_held
@@ -61,7 +63,7 @@ impl PreparedControl {
             active: active.clone(),
             audience,
             revision: self.stream_revision(),
-            dispatched: false,
+            dispatched: None,
             resolved: false,
         };
         self.check(store, proof)?;
@@ -133,9 +135,16 @@ impl ControlSlot {
     }
 
     /// Seal the one acknowledged dispatch before issuing it.
-    pub fn dispatch(&mut self, control: &PreparedControl) -> Result<()> {
+    pub fn dispatch(
+        &mut self,
+        control: &PreparedControl,
+        handle: &durable::Accepted,
+        effect: durable::EffectKey,
+    ) -> Result<()> {
         if !self.original(control)
-            || self.dispatched
+            || self.dispatched.is_some()
+            || self.resolved
+            || handle.link().operation_id() != control.intent().operation_id.as_bytes()
             || !control.revision_matches()
             || crate::now() >= control.expires_at()
             || !self.active.current()
@@ -143,57 +152,22 @@ impl ControlSlot {
         {
             return Err(Error::forbidden());
         }
-        self.dispatched = true;
+        let writer = control
+            .origin()
+            .owner
+            .upgrade()
+            .and_then(|owner| owner.session_writer.get()?.durable.upgrade())
+            .ok_or_else(Error::forbidden)?;
+        self.dispatched = Some(
+            writer
+                .control_signal(handle, effect)
+                .map_err(|_| Error::forbidden())?,
+        );
         Ok(())
     }
 
     /// A known pre-effect refusal can release the original after settlement.
     pub fn no_effect(&mut self) {
         self.resolved = true;
-    }
-
-    /// Confirm the synchronous adapter setter without changing the stream
-    /// revision or granting a new source. The adapter owns the live cadence.
-    pub fn confirm_quality(&mut self, control: &PreparedControl, interval_ms: u64) -> Result<()> {
-        if !self.original(control)
-            || !self.dispatched
-            || self.resolved
-            || control.intent().quality_interval_ms() != Some(interval_ms)
-            || control.intent().expected_revision != Some(self.revision)
-        {
-            return Err(Error::forbidden());
-        }
-        self.resolved = true;
-        Ok(())
-    }
-
-    pub fn publish_gate(
-        &mut self,
-        control: &PreparedControl,
-        observed: &connect_protocol::native_gates::GateObservation,
-    ) -> Result<()> {
-        control.require_gate(observed)?;
-        self.advance(control, observed.stream_revision)
-    }
-
-    pub fn publish_selection(
-        &mut self,
-        control: &PreparedControl,
-        observed: &SelectionObservation,
-    ) -> Result<()> {
-        control.require_selection(observed)?;
-        self.advance(control, observed.stream_revision)
-    }
-
-    fn advance(&mut self, control: &PreparedControl, next: u64) -> Result<()> {
-        if !self.original(control) || !self.dispatched || self.resolved {
-            return Err(Error::forbidden());
-        }
-        self.active
-            .stream_revision
-            .compare_exchange(self.revision, next, Ordering::AcqRel, Ordering::Acquire)
-            .map_err(|_| Error::forbidden())?;
-        self.resolved = true;
-        Ok(())
     }
 }

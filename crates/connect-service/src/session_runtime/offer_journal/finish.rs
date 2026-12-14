@@ -60,6 +60,16 @@ impl Answer {
             match self {
                 Self::Ready(_) | Self::Control(_) => {
                     tx.settle_effect(effect, Settlement::Confirmed, None)?;
+                    if matches!(self, Self::Control(_))
+                        && row.command != durable::Command::ConnectionEnd
+                    {
+                        let proof = tx.control_publication(handle, &row)?;
+                        *open
+                            .attempt
+                            .control
+                            .lock()
+                            .map_err(|_| durable::Error::Storage)? = Some(proof);
+                    }
                 }
                 Self::Failed(_) | Self::Cancelled => {
                     tx.settle_effect(effect, Settlement::Failed, None)?;

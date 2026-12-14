@@ -22,6 +22,9 @@ pub(super) struct Attempt {
     pub(super) retirement: OnceLock<(u64, u64)>,
     pub(super) retired: AtomicBool,
     pub(super) answer: OnceLock<Answer>,
+    // A rolled back job's proof cannot be used. Only a retried write for
+    // this very same answer may replace it.
+    pub(super) control: std::sync::Mutex<Option<durable::ControlPublication>>,
     pub(super) written_revision: std::sync::atomic::AtomicU64,
     #[cfg(test)]
     pub(super) lose_begin: AtomicBool,

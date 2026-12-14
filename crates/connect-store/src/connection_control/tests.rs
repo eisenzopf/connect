@@ -9,6 +9,7 @@ mod consultation_presence;
 mod consultation_reads;
 mod consultation_returns;
 mod consultation_sql_contention;
+mod control_receipt;
 mod credential_refresh_writer;
 mod handoff_custody;
 mod handoff_lifetimes;
