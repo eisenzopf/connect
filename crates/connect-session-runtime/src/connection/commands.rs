@@ -83,7 +83,8 @@ impl<B> ConnectionBook<B> {
             return Err(ConnectionError::Conflict);
         }
         if let Some(op) = &e.offer {
-            if !(self.authority)(&e.binding, &e.spec, e.revision).current {
+            let facts = (self.authority)(&e.binding, &e.spec, e.revision);
+            if !facts.current || !facts.binding {
                 return Err(ConnectionError::WrongState);
             }
             return if op.digest == request.digest {

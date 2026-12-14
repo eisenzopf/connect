@@ -393,9 +393,18 @@ fn a_refused_acceptance_after_a_cancel_records_nothing() {
     book.prepare(spec("1")).unwrap();
     accepted(book.offer(request("1"), 0).unwrap());
     assert!(book.cancel(&oid("op-1")).unwrap().is_empty());
-    assert!(book.reservation_failed(&oid("op-1")).unwrap().is_empty());
+    // ORCH-OPERATION/offer-reserve-refused-cancelling ends the
+    // previously visible declaration. Only that local hint can escape.
+    let refused = book.reservation_failed(&oid("op-1")).unwrap();
+    assert!(durables(&refused).is_empty());
+    assert!(
+        matches!(refused.as_slice(),[ConnectionEffect::Hint{fact,..}] if fact.state==ConnectionState::Retired && fact.generation==2)
+    );
     let view = book.get(&cid("c-1")).unwrap();
-    assert_eq!(view.fact.state, ConnectionState::Preparing);
+    assert_eq!(view.fact.state, ConnectionState::Retired);
+    assert_eq!(view.fact.generation, 2);
+    assert_eq!(book.stats().live, 0);
+    assert!(book.offer(request("1"), 1).is_err());
     assert_eq!(view.offer, None);
     assert!(
         book.reserved(&oid("op-1"), 1).is_err(),
