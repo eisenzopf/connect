@@ -1,0 +1,61 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/subscription_plan.rs b/crates/foundation/rvoip-core/src/staged_streams/subscription_plan.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/subscription_plan.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/subscription_plan.rs
+@@ -115,6 +115,14 @@
+     }
+     pub fn requires_reconciliation(&self) -> bool {
+         self.future
++    }
++    /// No program needs a commit. An explicit route is never inferred to
++    /// be unchanged from matching ports, revisions, or a source name.
++    pub fn unchanged_reconciliation(&self) -> bool {
++        self.future
++            && self.change.audio.is_none()
++            && self.change.direct.is_none()
++            && self.change.selection.as_ref().is_some_and(|s| !s.changed())
+     }
+     pub fn future_media(&self) -> BTreeSet<Medium> {
+         self.change
+diff --git a/crates/uctp/rvoip-uctp/src/v2/native_subscriptions.rs b/crates/uctp/rvoip-uctp/src/v2/native_subscriptions.rs
+--- a/crates/uctp/rvoip-uctp/src/v2/native_subscriptions.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/native_subscriptions.rs
+@@ -258,6 +258,13 @@
+ /// Metadata and wake hints never replace this fresh authorization step.
+ #[async_trait::async_trait]
+ pub trait NativeSubscriptionPolicy: super::native_requests::NativeRequestPolicy {
++    /// Opt in only when the host needs no observation for a fresh catalog
++    /// with identical committed intent, no routing delta and no new ports.
++    /// Existing operations always keep their own observer and original ID.
++    fn skip_unchanged_reconciliation(&self) -> bool {
++        false
++    }
++
+     async fn reconcile(
+         &self,
+         scope: &super::native_requests::NativeRequestScope,
+diff --git a/crates/uctp/rvoip-uctp/src/v2/native_subscriptions/runtime.rs b/crates/uctp/rvoip-uctp/src/v2/native_subscriptions/runtime.rs
+--- a/crates/uctp/rvoip-uctp/src/v2/native_subscriptions/runtime.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/native_subscriptions/runtime.rs
+@@ -149,6 +149,22 @@
+                 plan
+             } else { Ok(None) };
+             let wanted = match plan {
++                Ok(Some(plan))
++                    if runtime.origin.ready()
++                        && pending.is_none()
++                        && known.is_none()
++                        && !plan.changes_resources()
++                        && plan.selection().unchanged_reconciliation()
++                        && runtime.policy.skip_unchanged_reconciliation() =>
++                {
++                    // An unchanged catalog acknowledges only the clock sampled
++                    // above. It is not an authorization or a committed plan.
++                    // Reconsider the next change even if its ports look alike.
++                    authorization_pending = false;
++                    retry = false;
++                    last = None;
++                    None
++                }
+                 Ok(Some(plan))
+                     if runtime.origin.ready()
+                         && (known.is_some()

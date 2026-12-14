@@ -4028,6 +4028,12 @@
       "path": "patches/rvoip/connect-native-lifecycle-wakes.patch",
       "sha256": "cd86d339eef13c42e85efe12ff725414118a0bb1e3962567720f08c0b0c3bb37",
       "source": "Wait on final invocation release, receipt completion, flow changes, actual quality cadence and retirement. Preserve guarded frame admission and retry a transient busy observation only after actual flow."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-skip-unchanged-reconciliation.patch",
+      "sha256": "9586c076f3f2a3a09590a3a1151591861df74ef21dbd19bf8756fe351c326046",
+      "source": "Skip Session reconciliation only for an unchanged committed selector with no routing or resource change and no outstanding operation. Preserve exact routing-only commits, held observations, future publishers and the signed offer protocol."
     }
   ]
 }
