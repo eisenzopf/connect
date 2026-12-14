@@ -607,11 +607,12 @@ def graph():
         require(g['priority'] in (1,2) and g['refs'] and g['review'] and g['observation'],g['id'])
         add(g['id'],'Gap',g['title'],'docs/developer/connect-contract-gaps.json#/'+str(n),
             g['methods'],g['flows'],'Open',g['observation']+' '+g['review'],g['refs'])
-        rows[g['id']].update(priority=g['priority'],category=g['category'],review=g['review'],note=g['observation'])
+        require(g['first'] in LAYERS and g['alignment'].strip(), 'Direction '+g['id'])
+        rows[g['id']].update(first=g['first'],alignment=g['alignment'],priority=g['priority'],category=g['category'],review=g['review'],note=g['observation'])
     require({k for q in gaps for k in q['flows']}==tx.keys(),'Missing transaction in gap register')
     pinned.update(['docs/developer/connect-sdk-routes.json','docs/developer/connect-runtime-contract-audit.json',
                    'docs/developer/session-runtime-transactions.html','docs/developer/connect-orchestration-contract-audit.json'])
-    return audit,rows,pinned
+    return audit,rows,pinned,mapping
 
 
 def verify(rows):
@@ -690,23 +691,186 @@ def csv_table(rows):
     return out.getvalue()
 
 
+REVIEW = DOC / 'connect-transaction-review.json'
+KINDS = {'merge', 'remove', 'conditional', 'outside', 'keep', 'redesign'}
+LAYERS = ('Model', 'Contract', 'YAML', 'Server', 'SDK', 'Evidence')
+
+
+def step_numbers(spec, count):
+    result = []
+    for part in spec.split(','):
+        require(re.fullmatch(r'[1-9]\d*(?:-[1-9]\d*)?', part), 'Bad site range '+spec)
+        start, _, end = part.partition('-')
+        first, last = int(start), int(end or start)
+        require(first <= last <= count and (not result or first > result[-1]), 'Invalid site '+spec)
+        result.extend(range(first, last+1))
+    return result
+
+
+def chart_tokens(authority):
+    return list(dict.fromkeys(token.rstrip('.') for token in re.findall(
+        r'ORCH-[A-Z-]+(?:/[\w.:-]+)?', authority['yaml'])))
+
+
+def verify_review(review, audit, rows, paths):
+    routes = read(DOC/'connect-sdk-routes.json')
+    methods, groups = review['methods'], review['groups']
+    require(review['product'] == audit['product'], 'Review baseline changed')
+    require(groups.keys() == audit['transactions'].keys(), 'Transaction scope changed')
+    require(methods.keys() == routes.keys(), 'Review every method')
+    paths.add(str(REVIEW.relative_to(ROOT)))
+
+    def references(refs, prefix=''):
+        require(refs, 'Missing review evidence')
+        for ref in refs:
+            require(ref.startswith(prefix) and location(ref), 'Missing review line '+ref)
+            paths.add(ref.split(':')[0])
+
+    rules = {k for k, row in rows.items() if row['kind'] == 'YAML v3'}
+    rules.update(key.split('/')[0] for key in list(rules))
+    for key, group in groups.items():
+        require(group['kind'] in KINDS and len(group['path']) >= 2 and all(group['path']), key)
+        require(all(group[f].strip() for f in ['action','saving','guard','impact','case','baseline','comparison']), key)
+        for action in group.get('supports', []):
+            require('Action/'+action in rows, 'Missing supporting action '+action)
+        references(group['refs'])
+        a = group['authority']
+        require(a['model'] and a['contract'] and a['yaml'], 'Missing authority for '+key)
+        references(a['refs'], 'docs/developer/connect-voip3-uctp-design.html:')
+        references(a['contracts'], 'contracts/')
+        tokens = chart_tokens(a)
+        require((tokens or 'outside' in a['yaml'].lower()) and set(tokens) <= rules,
+                'Missing rule or unclassified boundary '+key+' '+str(set(tokens)-rules))
+        require(any(row['kind']=='Gap' and key in row['flows'] for row in rows.values()),
+                'Missing gap disposition '+key)
+    for method, item in methods.items():
+        chain = routes[method]['chain']
+        raw = json.dumps(chain,sort_keys=True,separators=(',',':')).encode()
+        require(hashlib.sha256(raw).hexdigest() == item['route_sha256'], 'Re-review route '+method)
+        previous = 0
+        for end, label in item['stages']:
+            require(previous < end <= len(chain) and label.strip(), 'Invalid stage '+method)
+            previous = end
+        require(previous == len(chain) and item['moves'], 'Incomplete review '+method)
+        classified = set()
+        for move in item['moves']:
+            require(move['kind'] in KINDS and move['why'] and move['guard'], method)
+            references(move['refs'])
+            for n in step_numbers(move['steps'], len(chain)):
+                classified.add(n)
+                ref = rows[f'{method}/{n:02d}']
+                require(ref['source'] == chain[n-1]['ref'] and ref['methods']==[method], ref['id'])
+        require(len(classified) == len(chain), 'Unclassified source sites on '+method)
+
+
+def review_controls(review, audit, rows):
+    def alter(data):
+        return data['methods']['session.invite']
+    for mutate in [lambda x: x['groups'].pop('read'),
+                   lambda x: x['methods'].pop('events'),
+                   lambda x: alter(x)['stages'].pop(),
+                   lambda x: alter(x)['moves'].pop(0),
+                   lambda x: alter(x)['moves'][0].update(steps='2-1'),
+                   lambda x: alter(x).update(route_sha256='stale'),
+                   lambda x: x['groups']['invite']['authority'].update(yaml='ORCH-INVITE/missing')]:
+        copy = json.loads(json.dumps(review))
+        mutate(copy)
+        try:
+            verify_review(copy, audit, rows, set())
+        except ValueError:
+            continue
+        raise ValueError('Invalid transaction review accepted')
+    print('Detected missing group, missing method, lost stage, unclassified site, reversed range, stale route and missing rule.')
+
+
+def transaction_data(review, audit, rows, mapping):
+    # Derive both directions from the verified graph. Never copy step labels or method ownership by hand.
+    for key, _, _, _, owner, _, _, budget, _ in mapping['tx']:
+        g = review['groups'][key]
+        g.update(target=owner, budget=budget, writes=audit['transactions'][key]['writes'],
+                 runtime=audit['transactions'][key]['runtime'], rules=chart_tokens(g['authority']),
+                 gaps=[r['id'] for r in rows.values() if r['kind']=='Gap' and key in r['flows']])
+        for method in rows['TX/'+key]['methods']:
+            item = review['methods'][method]
+            item['flow'] = key
+            item['sites'] = []
+            first = 1
+            for index, (end, label) in enumerate(item['stages'], 1):
+                for n in range(first, end+1):
+                    item['sites'].append(dict(stage=index, moves=[]))
+                first = end+1
+            for index, move in enumerate(item['moves'], 1):
+                move['id'] = f'{method}/R{index:02d}'
+                move['numbers'] = step_numbers(move['steps'], len(item['sites']))
+                for n in move['numbers']:
+                    item['sites'][n-1]['moves'].append(index-1)
+    review['metrics'] = audit['metrics']
+    for row in rows.values():
+        if row['kind'] == 'Action':
+            row['support'] = [key for key,g in review['groups'].items() if row['title'] in g.get('supports',[])]
+    return review
+
+
+def review_csv(review, rows):
+    out = io.StringIO(newline='')
+    writer = csv.writer(out, lineterminator='\n')
+    columns = 'type flow method id sites stage title disposition proposal potential_saving guard evidence model contract yaml current_owner current_sql target_owner target_budget gaps cost_area comparison_case source_estimate target_comparison supports'.split()
+    writer.writerow(columns)
+
+    def emit(kind, flow, **fields):
+        fields.update(type=kind, flow=flow)
+        def cell(value):
+            v = ' | '.join(value) if isinstance(value,list) else str(value)
+            return "'"+v if v.startswith(('=','+','-','@')) else v
+        writer.writerow([cell(fields.get(k,'')) for k in columns])
+
+    for key, g in review['groups'].items():
+        a = g['authority']
+        tx = rows['TX/'+key]
+        emit('Transaction', key, id=tx['id'], method=tx['methods'], title=' → '.join(g['path']),
+             disposition=g['kind'], proposal=g['action'], potential_saving=g['saving'], guard=g['guard'],
+             evidence=a['refs']+a['contracts']+g['refs'], model=a['model'], contract=a['contract'],
+             yaml=a['yaml'], current_owner=g['runtime'], current_sql=g['writes'], target_owner=g['target'],
+             target_budget=g['budget'], gaps=g['gaps'], cost_area=g['impact'], comparison_case=g['case'],
+             source_estimate=g['baseline'], target_comparison=g['comparison'], supports=g.get('supports',[]))
+        for method in tx['methods']:
+            item = review['methods'][method]
+            for n, site in enumerate(item['sites'],1):
+                r = rows[f'{method}/{n:02d}']
+                moves = [item['moves'][i]['id'] for i in site['moves']]
+                emit('Site', key, method=method, id=r['id'], sites=n, stage=item['stages'][site['stage']-1][1],
+                     title=r['title'], disposition=moves, evidence=r['source'])
+            for move in item['moves']:
+                emit('Proposal', key, method=method, id=move['id'], sites=move['steps'], disposition=move['kind'],
+                     proposal=move['why'], guard=move['guard'], evidence=move['refs'])
+    for row in rows.values():
+        if row['kind']=='Gap':
+            emit('Gap', row['flows'], method=row['methods'], id=row['id'], title=row['title'],
+                 disposition=row['first'], proposal=row['alignment'], guard=row['review'], evidence=row['refs'])
+    return out.getvalue()
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--write',action='store_true',help='Render reviewed inputs, including their source fingerprints')
     parser.add_argument('--strict',action='store_true',help='Also require no open or unqualified obligations')
     parser.add_argument('--self-test',action='store_true',help='Run negative controls on an in-memory copy')
     args=parser.parse_args()
-    audit,rows,paths=graph()
+    audit,rows,paths,mapping=graph()
+    review=read(REVIEW)
+    verify_review(review,audit,rows,paths)
     counts=verify(rows)
     if args.self_test:
         negative_checks(rows)
-    payload={'product':audit['product'],'date':audit['date'],'sources':{p:digest(p) for p in sorted(paths)},
+        review_controls(review,audit,rows)
+    transaction_data(review,audit,rows,mapping)
+    payload={'review':review,'product':audit['product'],'date':audit['date'],'sources':{p:digest(p) for p in sorted(paths)},
              'rows':list(rows.values())}
     template=(ROOT/'scripts/contract-master-template.html').read_text()
     encoded=json.dumps(payload,ensure_ascii=False,separators=(',',':')).replace('<',r'\u003c')
     page=template.replace('@@DATA@@',encoded)
-    for ext,text in [('html',page),('csv',csv_table(rows))]:
-        target=BASE.with_suffix('.'+ext)
+    for target,text in [(BASE.with_suffix('.html'),page), (BASE.with_suffix('.csv'),csv_table(rows)),
+                        (REVIEW.with_suffix('.csv'),review_csv(review,rows))]:
         if args.write:
             target.write_text(text)
         require(target.read_text()==text,'Stale '+target.name+'. Review changed links and sources before --write.')

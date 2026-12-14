@@ -322,6 +322,34 @@ The reverse view groups by function label and module. Scope associations are
 candidates, including SQL references in shared helper bodies. A missing static
 reference cannot establish that a table is unused.
 
+The [transaction review](connect-contract-master.html#transactions) groups SDK
+source sites by stage and separates setup, alternate branches and effects. The
+[comparisons](connect-contract-master.html#savings) identify specific branches,
+likely savings and the behaviors that must survive. Review the
+[structured input](connect-transaction-review.json) and
+[CSV](connect-transaction-review.csv) together. The CSV joins each Site to
+its Proposal IDs. Group and Gap rows use the same transaction keys. Some sites
+have multiple proposals. Every site requires an explicit treatment and guard.
+
+1. Start from the [model actions](connect-contract-master.html#actions). Use
+   the first affected layer on each gap to find where a decision is needed.
+   Follow the contract and actual v3 selection through server ownership and
+   the public SDK. Document cross-cutting work and deliberate exceptions.
+2. Trace back from the client result through its producer and persistence to
+   the rule and contract. Test the failure case and restart under changed
+   authority. Preserve original gate IDs and independent reviews.
+3. Compare identical workloads, isolating setup, warm and cold reads, fresh
+   commits, retries and recovery. Include fanout and number of Sessions.
+   Record SQL reads, data writes, controls, affected rows, triggers and their
+   bodies, VM steps and elapsed time by phase and across the entire command.
+   Check the maximum of two data statements per journal append independently.
+   Do not sum overlapping alternatives or mark static savings as measured.
+
+Each stage ends at the inclusive site number in the ordered SDK route.
+The route hash covers the complete ordered chain encoded with sorted JSON
+keys and compact separators. Revisit sites and their decisions before changing
+the hash. The original route and review remain separate inputs.
+
 Run the source checks after preparing the pinned dependencies.
 
 ```sh
@@ -330,14 +358,14 @@ python3 -B scripts/check-contract-master.py --strict
 python3 -B scripts/probe-contract-alignment.py
 ```
 
-The first check validates coverage, source fingerprints, JSON pointers, and six deliberately broken associations in memory. The strict check
+The first check validates coverage, source fingerprints, JSON pointers, and thirteen deliberately broken associations or review inputs in memory. The strict check
 also rejects unresolved findings and missing qualification. The final probe uses
 the Gate 6 verification environment with jsonschema. It compares current source
 payloads and the HTTP request schema with their consumers. Exit 1 reports
 disagreements. Exit 2 requires a probe update. The strict check and probe remain
 red at this checkpoint. Review affected references, case IDs, counter-tests and
 scope before using `--write` on the mapping checker. This refreshes the HTML
-and CSV together. Keep this historical checkpoint distinct from future gate
+and both CSV files together. Keep this historical checkpoint distinct from future gate
 acceptance.
 
 The [December 14 runtime audit](connect-runtime-contract-audit.html) compares

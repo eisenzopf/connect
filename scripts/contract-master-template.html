@@ -31,6 +31,16 @@ pre,code{font:13px/1.55 ui-monospace,monospace;white-space:pre-wrap;overflow-wra
 footer{padding:20px 0 55px;color:var(--sub)}.hint{max-width:100ch}#table{margin-top:12px}
 @media(max-width:930px){header>div{align-items:stretch;flex-direction:column;gap:10px}.stats b{font-size:24px}.stats{flex-wrap:wrap;gap:14px}nav{gap:15px}}
 @media(max-width:700px){table,td,tr,tbody{display:block}tr{padding:13px 0;border-top:1px solid var(--line)}td{max-width:none!important;border:0;padding:5px 13px}td:before{content:attr(data-title);font-size:11px;color:var(--sub);display:block;text-transform:uppercase;letter-spacing:.05em;font-weight:650;margin-bottom:4px}thead{display:none}select{flex:1}h2{font-size:22px}header>div{padding:22px 0}.tools{gap:6px}}
+.path{padding-left:1.45em;margin:0}.path li::marker,.authority li::marker{color:var(--teal);font-weight:700}
+#help .path{display:flex;flex-wrap:wrap;gap:7px;list-style:none;counter-reset:step;padding:0;margin:.85em 0}
+#help .path li{counter-increment:step;background:white;border-radius:5px;padding:5px 10px}#help .path li:before{content:counter(step) "  ";font-weight:700;color:var(--teal)}
+.walks{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,295px),1fr));gap:12px;margin-top:12px}
+.walk{background:white;border:1px solid var(--line);padding:13px 15px;border-radius:8px;font-size:14px;overflow-wrap:anywhere}
+.walk details{margin:6px 0}.walk .tag{min-width:54px;text-align:center}.walk summary{color:var(--ink)}
+.authority li{margin:12px 0}.authority li div{max-width:110ch}
+.metrics{background:white}.metrics td{min-width:0}.metrics tr{display:table-row}.metrics tbody{display:table-row-group}.metrics td{display:table-cell}.metrics td:before{display:none}.metrics thead{display:table-header-group}
+#help .metrics{min-width:780px}nav a:focus-visible,summary:focus-visible{outline:2px solid var(--blue);outline-offset:-2px}
+@media(min-width:701px){.walks:has(.walk:only-child) .walk{columns:2;column-gap:24px}.walk details{break-inside:avoid}.walk>div{column-span:all}}
 </style>
 </head>
 <body>
@@ -48,6 +58,7 @@ footer{padding:20px 0 55px;color:var(--sub)}.hint{max-width:100ch}#table{margin-
 <div class="tools">
 <input id="filter" type="search" aria-label="Search this view" placeholder="Filter by ID, name, source path, requirement or table">
 <select id="priority" aria-label="Review priority"><option value="">All priorities</option><option value="1">P1 only</option><option value="2">P2 only</option></select>
+<select id="layer" aria-label="First alignment review" hidden></select>
 <select id="kind" aria-label="Category"></select>
 <select id="method" aria-label="SDK method"></select>
 <select id="flow" aria-label="Transaction"></select>
@@ -57,6 +68,7 @@ footer{padding:20px 0 55px;color:var(--sub)}.hint{max-width:100ch}#table{margin-
 <div id="table" class="scroll"></div>
 <div id="pages" class="pages"></div>
 <details><summary>How to validate and interpret the mapping</summary>
+<p><a href="#transactions">Review transactions</a> from the model down and from SDK methods back to authority. Each simplification is a proposal. Each site has at least one proposed treatment. Two reviews, counter-tests and before and after measurements are needed for critical changes.</p>
 <p>Use <a href="../../scripts/check-contract-master.py">the validation script</a> after preparing dependencies. It checks identifiers, source fingerprints, JSON pointers, route coverage and reverse edges. A changed source requires a fresh review before regeneration.</p>
 <pre>python3 -B scripts/check-contract-master.py --self-test
 python3 -B scripts/check-contract-master.py --strict</pre>
@@ -70,7 +82,7 @@ python3 -B scripts/check-contract-master.py --strict</pre>
 <script type="application/json" id="data">@@DATA@@</script>
 <script>
 const $=id=>document.getElementById(id);
-const {rows,product,sources}=JSON.parse($('data').textContent);
+const {rows,product,sources,review}=JSON.parse($('data').textContent);
 const byId=new Map(rows.map(r=>[r.id,r]));
 const gaps=rows.filter(r=>r.kind==='Gap').sort((a,b)=>a.priority-b.priority||a.id.localeCompare(b.id));
 const sdk=rows.filter(r=>r.kind==='SDK method'), tx=rows.filter(r=>r.kind==='Transaction');
@@ -79,7 +91,7 @@ const E=s=>String(s??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceA
 const hash=(v,s='')=>'#'+v+(s?'='+encodeURIComponent(s):'');
 const jump=(v,s,label=s)=>'<a class="pill" href="'+hash(v,s)+'">'+E(label)+'</a>';
 const unique=values=>[...new Set(values)];
-const bind=r=>r.methods.map(k=>jump('route',k)).join('')+r.flows.map(k=>jump('tx',k,'↳ '+k)).join('');
+const bind=r=>r.methods.map(k=>jump('route',k)).join('')+r.flows.map(k=>jump('review',k,'↳ '+k)).join('');
 const L=(src,label='')=>{
  const parts=src.split('#'), base=parts[0].split(':'), href='../../'+base[0]+(base[1]?'#L'+base[1]:parts[1]?'#'+parts[1]:'');
  return '<a href="'+E(href)+'" title="'+E(src)+'">'+E(label||parts[0].split('/').at(-1))+'</a>';
@@ -88,8 +100,8 @@ const site=src=>'<span class="ref">'+L(src)+' '+jump('ref',src,'↩')+'</span>';
 const refs=(arr,n=3)=>arr.slice(0,n).map(site).join('')+(arr.length>n?'<details><summary>All '+arr.length+' references</summary>'+arr.map(s=>'<p>'+site(s)+'</p>').join('')+'</details>':'');
 const tag=(v,style='')=>'<span class="tag '+style+'">'+E(v)+'</span>';
 const cat=r=>r.category||r.kind;
-const views={gaps:'Gaps',sdk:'SDK matrix',contracts:'Contract items',functions:'Functions',storage:'SQL tables',yaml:'YAML v3',wire:'Wire and HTTP',all:'All rows'};
-const labels={gaps:'Review before finalizing',sdk:'25 public method paths',contracts:'Contract inventory',functions:'Functions and callers',storage:'Storage dependencies',yaml:'Model version 3',wire:'Server and transport inventory',all:'Master register'};
+const views={transactions:'Transactions',savings:'Savings',gaps:'Gaps',actions:'Model actions',sdk:'SDK matrix',contracts:'Contract items',functions:'Functions',storage:'SQL tables',yaml:'YAML v3',wire:'Wire and HTTP',all:'All rows'};
+const labels={savings:'Cost comparisons by transaction',transactions:'27 transactions · where work can be reduced',actions:'VoIP 3 actions and their transaction paths',gaps:'Review before finalizing',sdk:'25 public method paths',contracts:'Contract inventory',functions:'Functions and callers',storage:'Storage dependencies',yaml:'Model version 3',wire:'Server and transport inventory',all:'Master register'};
 const reverse=new Map();
 for(const r of rows)for(const ref of unique([r.source,...r.refs])){if(!reverse.has(ref))reverse.set(ref,[]);reverse.get(ref).push(r)}
 const functions=new Map();
@@ -102,58 +114,173 @@ for(const r of steps){
 }
 let list=[],found=[],page=0,view='',arg='',limit=40;
 const options=(label,items)=>'<option value="">'+label+'</option>'+items.map(k=>'<option>'+E(k)+'</option>').join('');
-$('stats').innerHTML=[[gaps.length,'review items'],[gaps.filter(g=>g.priority===1).length,'priority one'],[steps.length.toLocaleString('en-US'),'route steps']].map(a=>'<div><b>'+a[0]+'</b>'+a[1]+'</div>').join('');
+$('stats').innerHTML=[[gaps.length,'review items'],[gaps.filter(g=>g.priority===1).length,'priority one'],[steps.length.toLocaleString('en-US'),'source sites']].map(a=>'<div><b>'+a[0]+'</b>'+a[1]+'</div>').join('');
 $('method').innerHTML=options('All SDK methods',sdk.map(r=>r.methods[0]));
 $('flow').innerHTML=options('All transactions',tx.map(r=>r.flows[0]));
 $('footer').innerHTML='Product <code>'+E(product)+'</code> · '+Object.keys(sources).length+' source fingerprints · <a href="session-runtime-migration-plan.html#current">Migration plan</a> · <a href="#gaps">Review gaps</a>';
+const kinds={merge:'Combine',remove:'Remove if proven',conditional:'Run only if needed',outside:'Count separately',keep:'Preserve',redesign:'Redesign'};
+const reviewLink=key=>jump('review',key,'Review '+key+' →');
+const gapLinks=g=>g.gaps.map(id=>jump('item',id)).join('');
+const flowPath=g=>'<ol class="path">'+g.path.map(v=>'<li>'+E(v)+'</li>').join('')+'</ol>';
+const budgetNote='<b>Append ceiling</b> &nbsp; One fact INSERT and at most one batched delivery INSERT per journal append. Count all appends, other writes, transaction controls, reads, trigger work, VM steps and elapsed time across the whole command. A source location is a review reference. Only a measured trace establishes runtime cost.';
+const savingsNote='<p><strong>Source estimates</strong> apply only to the named branch. Count data statements attempted separately from rows changed, trigger work, reads and COMMITs. Shared code appears under several transactions. Never add overlapping estimates.</p><p>'+budgetNote+'</p><p>Write candidates appear first. Compare identical inputs before and after a change. Record recipient count, cold or warm owner, success, refusal and replay. Check recovery and authorization before accepting a reduction. '+L('docs/developer/connect-runtime-contract-audit.html#cost','Measured fixture')+'</p>'+metricTable();
+function savingsCells(r){
+ const g=review.groups[r.flows[0]];
+ return ['<b>'+E(r.title)+'</b><p>'+reviewLink(r.flows[0])+'</p>'+tag(g.impact),E(g.case)+'<details><summary>Preserve</summary>'+E(g.guard)+'</details>',
+         E(g.baseline)+'<details><summary>Current route and sources</summary>'+E(g.writes)+'<p>'+refs(g.refs,2)+'</p></details>',
+         E(g.comparison)+'<details><summary>Target owner and budget</summary><b>'+E(g.target)+'</b><p>'+E(g.budget)+'</p></details>'];
+}
+const firstLayers=['Model','Contract','YAML','Server','SDK','Evidence'];
+$('layer').innerHTML='<option value="">All starting points</option>'+firstLayers.map(name=>'<option value="'+name+'">'+name+' · '+gaps.filter(r=>r.first===name).length+'</option>').join('');
+const flowRows=tx.map(t=>{
+ const key=t.flows[0],g=review.groups[key],a=g.authority;
+ return {...t,category:g.impact,decision:kinds[g.kind],path:g.path,proposal:g.action,saving:g.saving,guard:g.guard,
+  model:a.model,contract:a.contract,yaml:a.yaml,scenario:g.case,baseline:g.baseline,comparison:g.comparison,target:g.target,budget:g.budget,sql:g.writes,gaps:g.gaps,
+  refs:unique([...g.refs,...a.refs,...a.contracts,...t.refs])};
+});
+function metricTable(){
+ const body=review.metrics.map(m=>'<tr>'+[m.recipients,m.writes,m.controls,m.reads,m.triggers,m.bodies,m.vm,m.median_us,m.worker_us].map(v=>'<td>'+E(v)+'</td>').join('')+'</tr>').join('');
+ return '<details><summary>Measured append costs by recipient count</summary><p>Each call submits one immediate fact for one Session. The direct WAL fixture reports nine samples per size. The ordered worker reports one separate elapsed sample. These exclude the server, authorization and media.</p><div class="scroll"><table class="metrics"><thead><tr>'+
+ ['Recipients','Writes','Controls','Reads','Triggers','Bodies','VM steps','Median µs','Worker µs'].map(v=>'<th>'+v+'</th>').join('')+'</tr></thead><tbody>'+body+'</tbody></table></div></details>';
+}
+const reviewIntro='<p>Follow the VoIP 3 action through contracts and YAML v3 to server ownership and the SDK. Select a transaction for its sources, conditions, proposed changes and counter-tests. Filter by the main cost affected.</p><p>'+budgetNote+'</p>'+
+ '<p>'+jump('savings','','Compare savings')+' <strong>Proposals only.</strong> Each reduction needs a same-input comparison, including retries and failure paths. '+L('docs/developer/connect-transaction-review.csv','Download the review CSV')+' · '+L('docs/developer/connect-transaction-review.json','Structured review')+'</p>'+metricTable();
+function methodWalk(key){
+ const m=review.methods[key];
+ const stages=m.stages.map(([end,label],i)=>{
+  const start=i?m.stages[i-1][0]+1:1;
+  const targets=m.sites.slice(start-1,end).map((_,offset)=>siteDetail(key,start+offset)).join('');
+  return '<details><summary>'+tag(start===end?start:start+'–'+end)+' '+E(label)+'</summary>'+targets+'</details>';
+ }).join('');
+ return '<div class="walk"><b>'+E(key)+'</b> · '+m.stages.length+' stages · '+jump('route',key,m.sites.length+' source sites')+' '+jump('issues',key,'SDK gaps')+stages+'</div>';
+}
+function siteDetail(key,n){
+ const r=byId.get(key+'/'+String(n).padStart(2,'0'));
+ return '<p class="small">'+jump('item',r.id,String(n))+' '+E(r.title)+' '+site(r.source)+'</p>';
+}
+function routeReview(r){
+ const key=r.methods[0],m=review.methods[key],x=m.sites[Number(r.id.split('/').at(-1))-1];
+ const related=x.moves.map(idx=>{
+  const move=m.moves[idx];
+  return '<details><summary>'+E(kinds[move.kind])+' · '+E(move.id.split('/').at(-1))+'</summary>'+E(move.why)+'<p><b>Preserve</b> '+E(move.guard)+'</p>'+refs(move.refs,1)+'</details>';
+ }).join('');
+
+ return [tag(r.id.split('/').at(-1))+' '+E(r.kind.slice(7))+'<p class="small">'+x.stage+' · '+E(m.stages[x.stage-1][1])+'</p>','<b>'+E(r.title)+'</b>'+related,E(r.note),site(r.source)+'<div class="small">'+E(r.source)+'</div>'];
+}
+function yamlLinks(g){
+ return g.rules.map(token=>byId.has(token)?jump('item',token):jump('family',token)).join('');
+}
+function guidance(key){
+ const g=review.groups[key],a=g.authority,t=byId.get('TX/'+key);
+ const actions=rows.filter(r=>r.kind==='Action'&&(r.flows.includes(key)||r.support.includes(key))).map(r=>jump('item',r.id,r.title)).join('');
+ const sdkLinks=t.methods.map(k=>jump('route',k)).join('')||'No dedicated frozen method. Review the protocol, adapter or worker evidence.';
+ const steps=[
+  ['VoIP 3 model',E(a.model)+'<div>'+actions+'</div>'+refs(a.refs,1)],
+  ['Contract',E(a.contract)+'<div>'+refs(a.contracts,2)+'</div>'],
+  ['YAML v3',E(a.yaml)+'<div>'+yamlLinks(g)+'</div>'],
+  ['Server and storage',E(g.runtime)+'<p><b>Current SQLite work</b> '+E(g.writes)+'</p><p><b>Target</b> '+E(g.target)+' · '+E(g.budget)+'</p>'+refs(t.refs,2)],
+  ['SDK and profiles',sdkLinks+' '+jump('tx',key,'All related evidence')]
+ ];
+ return '<details class="authority"><summary>Trace the model, contract, YAML, server and SDK</summary><ol>'+steps.map(([label,body])=>'<li><b>'+label+'</b><div>'+body+'</div></li>').join('')+'</ol></details>';
+}
+function reviewRows(key){
+ const t=byId.get('TX/'+key),g=review.groups[key];
+ const summary={id:t.id,kind:'Proposal',category:kinds[g.kind],title:t.title,methods:t.methods,flows:[key],note:g.action,guard:g.guard,refs:g.refs,source:t.source,sites:[],saving:g.saving};
+ return [summary,...t.methods.flatMap(method=>review.methods[method].moves.map(move=>({
+  id:move.id,kind:'Proposal',category:kinds[move.kind],title:method,methods:[method],flows:[key],note:move.why,guard:move.guard,refs:move.refs,source:move.refs[0],sites:move.numbers,range:move.steps
+ })))];
+}
+const proposals=tx.flatMap(t=>reviewRows(t.flows[0]));
+for(const r of [...flowRows,...proposals.filter(r=>r.sites.length)]){
+ for(const ref of r.refs){
+  if(!reverse.has(ref))reverse.set(ref,[]);
+  if(!reverse.get(ref).some(s=>s.id===r.id))reverse.get(ref).push(r);
+ }
+}
+function reviewHeader(key){
+ const g=review.groups[key],s=byId.get('TX/'+key);
+ const related=g.gaps.map(id=>byId.get(id));
+ return jump('transactions','','All transactions')+jump('tx',key,'Evidence')+L(s.source,'Audit')+
+ flowPath(g)+'<p><b>Current SQLite work</b> '+E(g.writes)+'</p><p><b>Proposed savings</b> '+E(g.saving)+'</p>'+
+ '<details><summary>Cost comparison for this branch</summary><p><b>'+E(g.case)+'</b></p><p>'+E(g.baseline)+'</p><p>'+E(g.comparison)+'</p>'+jump('savings','','Compare all transactions')+'</details>'+
+ guidance(key)+
+ '<details><summary>'+related.length+' open alignment items</summary>'+related.map(r=>'<p>'+jump('item',r.id)+' '+tag('P'+r.priority,'p'+r.priority)+' '+E(r.title)+'<br><b>'+E(r.first)+'</b> · '+E(r.alignment)+'</p>').join('')+'</details>'+
+ (s.methods.length?'<details open><summary>Stages and source sites by SDK method</summary><div class="walks">'+s.methods.map(methodWalk).join('')+'</div></details>':
+ '<p>No dedicated frozen SDK method. The path above uses protocol, worker or adapter evidence.</p>')+
+ '<p class="small">The first row covers the whole transaction. Site numbers refer to the method named on each row. A site can participate in several proposals. A conditional branch or setup cost may already be separate. Count savings only after measurement.</p>';
+}
+function transactionCells(r){
+ const g=review.groups[r.flows[0]],key=r.flows[0];
+ return ['<b>'+E(r.title)+'</b><p>'+reviewLink(key)+'</p>'+tag(g.impact)+'<p class="small">'+(r.methods.map(E).join(' · ')||'No dedicated SDK method')+'</p>',
+ flowPath(g)+'<details><summary>Current SQLite work</summary>'+E(g.writes)+'</details>',
+ tag(kinds[g.kind])+'<p>'+E(g.action)+'</p><p><b>Potential saving</b> '+E(g.saving)+'</p>',
+ E(g.guard)+'<details><summary>'+g.gaps.length+' open items</summary>'+gapLinks(g)+'</details>'+L(r.source,'Audit and sources')];
+}
+function proposalCells(r){
+ const src=r.sites.length?'<p>'+jump('route',r.title)+'</p><details><summary>Sites '+E(r.range)+'</summary>'+r.sites.map(n=>siteDetail(r.title,n)).join('')+'</details>':'<p>Whole transaction</p>';
+ return [tag(r.category)+src+'<small>'+E(r.id)+'</small>',E(r.note)+(r.saving?'<p><b>Potential saving</b> '+E(r.saving)+'</p>':''),E(r.guard),refs(r.refs,2)];
+}
+
 function navigate(){
  const [v,k]=location.hash.slice(1).split('=',2);view=v||'gaps';arg=decodeURIComponent(k||'');
  let title=labels[view],note='';
- $('nav').innerHTML=Object.entries(views).map(([key,name])=>'<a href="#'+key+'" class="'+(view===key?'active':'')+'">'+name+'</a>').join('');
- if(view==='gaps'){list=gaps;note='P1 affects durable identity, recovery, public behavior or data custody. P2 covers remaining migration work, specification questions and evidence. <strong>These are review items, not a count of failed tests.</strong> Each has a stable ID and a proposed check.<p>Four source and schema comparisons reproduced mismatches in '+jump('item','ALIGN-001','cancellation replies')+jump('item','ALIGN-042','departure reason')+jump('item','ALIGN-044','HTTP invitation scope')+'</p>'}
+ $('nav').innerHTML=Object.entries(views).map(([key,name])=>'<a href="#'+key+'" class="'+((view===key||view==='review'&&key==='transactions'||view==='route'&&key==='sdk')?'active':'')+'">'+name+'</a>').join('');
+ if(view==='transactions'){list=flowRows;note=reviewIntro}
+ else if(view==='savings'){
+  list=[...flowRows].sort((a,b)=>Number(b.category==='SQLite writes')-Number(a.category==='SQLite writes'));
+  note=savingsNote
+ }
+ else if(view==='actions'){list=rows.filter(r=>r.kind==='Action');note='Start at '+L('docs/developer/connect-voip3-uctp-design.html#verbs','the model actions')+'. A model verb can span multiple transactions or reuse another command. Select a transaction to check contracts, YAML v3 and owners.'}
+ else if(view==='review'&&byId.has('TX/'+arg)){title=E(byId.get('TX/'+arg).title);list=proposals.filter(r=>r.flows.includes(arg)).sort((a,b)=>Number(a.sites.length>0)-Number(b.sites.length>0)||Number(a.category===kinds.keep)-Number(b.category===kinds.keep));note=reviewHeader(arg)}
+ else if(view==='family'&&arg.startsWith('ORCH-')){title=E(arg);list=rows.filter(r=>r.kind==='YAML v3'&&r.id.startsWith(arg+'/'));note='Scope associations require a real trace to verify dispatch. '+jump('transactions','','Review transactions')}
+ else if(view==='gaps'){list=gaps;note='<p>'+jump('transactions','','Review all transactions')+' Follow the model → contracts → YAML v3 → server → SDK. Filter by the earliest layer that needs review. Evidence items need a new check or trace.</p>P1 affects durable identity, recovery, public behavior or data custody. P2 covers remaining migration work, specification questions and evidence. <strong>These are review items, not a count of failed tests.</strong> Each has a stable ID and a proposed check.<p>Four source and schema comparisons reproduced mismatches in '+jump('item','ALIGN-001','cancellation replies')+jump('item','ALIGN-042','departure reason')+jump('item','ALIGN-044','HTTP invitation scope')+'</p>'}
  else if(view==='sdk'){list=sdk;note='Select any method to inspect its complete traced route, including alternate paths, branches and acknowledgements. Node and Python use the managed helper by default. The browser has a separate peer implementation.'}
  else if(view==='route'&&byId.has('SDK/'+arg)){
    const s=byId.get('SDK/'+arg);title=E(arg)+' &nbsp; → &nbsp; '+E(s.title);
    list=steps.filter(x=>x.methods.includes(arg));
    note=E(s.note)+'<p>'+s.refs.map((p,i)=>L(p,['Rust','Node','Browser','Python'][i])).join(' · ')+' · '+L(byId.get('Bridge/'+arg).source,'Managed Rust helper')+'</p>'+
-     jump('related',arg,'Related obligations')+jump('issues',arg,'Review items')+jump('sdk','','All methods')+
+     reviewLink(s.flows[0])+jump('related',arg,'Related obligations')+jump('issues',arg,'Review items')+jump('sdk','','All methods')+
      '<p class="small">Steps are source evidence for the normal path and identified branches. Conditional steps, setup and response paths do not all run in one request. Select ↩ to find users of a source location.</p>';limit=120;
  }else if(view==='related'||view==='issues'){title=E(arg);list=(view==='issues'?gaps:rows).filter(r=>r.methods.includes(arg)&&!r.kind.startsWith('Call · '));note=jump('route',arg,'Open traced steps')+' Related items include indirect transaction associations.'}
- else if(view==='tx'&&byId.has('TX/'+arg)){const s=byId.get('TX/'+arg);title=E(s.title);note=E(s.note)+'<p>'+L(s.source,'Read transaction evidence')+'</p>';list=rows.filter(r=>r.flows.includes(arg))}
+ else if(view==='tx'&&byId.has('TX/'+arg)){const s=byId.get('TX/'+arg);title=E(s.title);note=reviewLink(arg)+E(s.note)+'<p>'+L(s.source,'Read transaction evidence')+'</p>';list=rows.filter(r=>r.flows.includes(arg))}
  else if(view==='ref'){list=reverse.get(arg)||[];title='Source usage';note=L(arg,arg)+'<p>Every occurrence of this exact anchor is listed. Search the file name in All rows for adjacent call sites.</p>'}
  else if(view==='functions'){list=[...functions.values(),...rows.filter(r=>r.kind==='Rust SDK')];note='Reverse lookup groups traced sites by module path and function label. SDK-local accessors and collection methods are included. Search a file, function name or SDK ID.'}
  else if(view==='storage'){list=rows.filter(r=>r.kind==='SQL table');note='148 fresh Store tables and 20 durable DDL declarations. Mappings are conservative candidate references from the reviewed sites, including shared SQL helpers. Dynamic per-period tables are outside this count. <strong>An empty row does not authorize deletion.</strong>'}
  else if(view==='contracts'){list=rows.filter(r=>r.source.startsWith('contracts/'));note='Sections, clauses, schema components, fixtures and declared SDK surfaces are indexed separately. Boundary rows identify their authority without claiming an implementation.'}
  else if(view==='yaml'){list=rows.filter(r=>r.kind==='YAML v3');note='Family links identify the affected transaction. They cannot establish that a real request selected a row. '+L('docs/developer/connect-runtime-contract-audit.html#rules','Inspect chart evidence')}
  else if(view==='wire'){list=rows.filter(r=>['Wire','HTTP variant','OpenAPI operation','SDK transport'].includes(r.kind));note='25 frozen method IDs and 70 envelopes have different scopes. Profile-specific notifications and intentional refusals have separate boundaries.'}
- else if(view==='item'&&byId.has(arg)){const s=byId.get(arg);title=E(s.id);list=[s];note=jump('gaps','','Review register')+jump('all','','Master register')}
+ else if(view==='item'&&byId.has(arg)){const s=byId.get(arg);title=E(s.id);list=[s];note=jump('gaps','','Review register')+jump('all','','Master register')+
+  (s.kind==='YAML v3'?flowRows.filter(t=>review.groups[t.flows[0]].rules.some(token=>arg===token||arg.startsWith(token+'/'))).map(t=>reviewLink(t.flows[0])).join(''):'')}
  else{list=rows;title=labels.all;note='Search across every ID, function, source, contract note and assessment.'}
  $('help').innerHTML='<h3>'+title+'</h3><div>'+note+'</div>';
  $('kind').innerHTML=options('All categories',unique(list.map(cat)).sort());
- if(view!=='route')limit=40;
- $('priority').hidden=!['gaps','issues'].includes(view);
- for(const k of ['method','flow','filter','priority'])$(k).value='';
+ if(view!=='route')limit=view==='review'?100:40;
+ $('layer').hidden=$('priority').hidden=!['gaps','issues'].includes(view);
+ for(const k of ['method','flow','filter','priority','layer'])$(k).value='';
  filter();
 }
 function filter(){
  page=0;
  const q=$('filter').value.trim().toLowerCase().split(/\s+/).filter(Boolean);
- found=list.filter(r=>(!$('priority').value||r.priority===Number($('priority').value))&&(!$('kind').value||cat(r)===$('kind').value)&&(!$('method').value||r.methods.includes($('method').value))&&
-   (!$('flow').value||r.flows.includes($('flow').value))&&q.every(s=>Object.values(r).join(' ').toLowerCase().includes(s)));
+ found=list.filter(r=>(!$('layer').value||r.first===$('layer').value)&&(!$('priority').value||r.priority===Number($('priority').value))&&(!$('kind').value||cat(r)===$('kind').value)&&(!$('method').value||r.methods.includes($('method').value))&&
+   (!$('flow').value||r.flows.includes($('flow').value)||r.support?.includes($('flow').value))&&q.every(s=>Object.values(r).join(' ').toLowerCase().includes(s)));
  render();
 }
 function render(){
  const type=view==='gaps'||view==='issues'||(view==='item'&&list[0]?.kind==='Gap')?'gaps':view;
- const heads=type==='gaps'?['Priority / ID','Finding','What to resolve or test','Trace and sources']:type==='sdk'?['Public API / route','Source bindings','Rust owners and persistence','Review']:type==='route'?['Step','Function','Branch or responsibility','Source / reverse']:['Item','Boundary or finding','SDK and transaction','Source / reverse'];
+ const heads=type==='savings'?['Transaction','Compare this branch','Current work · source estimate','Target to verify']:type==='transactions'?['Transaction','Logical stages','What could change','What must hold']:type==='review'?['Scope and sites','Proposed treatment','Guard or counter-test','Evidence']:type==='gaps'?['Priority / ID','Finding','What to resolve or test','Trace and sources']:type==='sdk'?['Public API / route','Source bindings','Rust owners and persistence','Review']:type==='route'?['Site and stage','Function and review','Branch or responsibility','Source / reverse']:['Item','Boundary or finding','SDK and transaction','Source / reverse'];
  const line=cells=>'<tr>'+cells.map((c,i)=>'<td data-title="'+E(heads[i])+'">'+c+'</td>').join('')+'</tr>';
  const output=found.slice(page*limit,(page+1)*limit).map(r=>{
- if(type==='gaps')return line([tag('P'+r.priority,'p'+r.priority)+'<p>'+jump('item',r.id)+'</p>'+E(r.category),'<b>'+E(r.title)+'</b><p>'+E(r.note)+'</p>',E(r.review),bind(r)+'<div>'+refs(r.refs,2)+'</div>']);
+ if(type==='savings')return line(savingsCells(r));
+ if(type==='transactions')return line(transactionCells(r));
+ if(type==='review')return line(proposalCells(r));
+ if(type==='gaps')return line([tag('P'+r.priority,'p'+r.priority)+'<p>'+jump('item',r.id)+'</p>'+E(r.category),'<b>'+E(r.title)+'</b><p>'+E(r.note)+'</p>',tag(r.first)+'<p>'+E(r.alignment)+'</p><details><summary>Verification</summary>'+E(r.review)+'</details>',bind(r)+'<div>'+refs(r.refs,2)+'</div>']);
  if(type==='sdk'){
    const key=r.methods[0],chain=steps.filter(x=>x.methods.includes(key)),parts=unique(chain.filter(x=>['Call · store','Call · runtime','Call · durable'].includes(x.kind)).map(x=>x.title));
-   return line(['<b>'+jump('route',key)+'</b><p>'+E(r.title)+'</p>'+tag(chain.length+' steps'),r.refs.map((p,i)=>L(p,['Rust','Node','Browser','Python'][i])+' · '+site(p)).join('<br>'),r.flows.map(f=>jump('tx',f)).join('')+'<p>'+E(parts.slice(0,4).join(' · '))+'</p>'+jump('route',key,'Inspect all steps'),jump('issues',key,'Gaps')+jump('related',key,'Contracts')+'<p>'+E(r.note)+'</p>'])}
- if(type==='route')return line([tag(r.id.split('/').at(-1))+' '+E(r.kind.slice(7)),'<b>'+E(r.title)+'</b>',E(r.note),site(r.source)+'<div class="small">'+E(r.source)+'</div>']);
+   return line(['<b>'+jump('route',key)+'</b><p>'+E(r.title)+'</p>'+tag(review.methods[key].stages.length+' stages · '+chain.length+' sites')+'<p>'+reviewLink(r.flows[0])+'</p>',r.refs.map((p,i)=>L(p,['Rust','Node','Browser','Python'][i])+' · '+site(p)).join('<br>'),r.flows.map(f=>jump('tx',f)).join('')+'<p>'+E(parts.slice(0,4).join(' · '))+'</p>'+jump('route',key,'Inspect all steps'),jump('issues',key,'Gaps')+jump('related',key,'Contracts')+'<p>'+E(r.note)+'</p>'])}
+ if(type==='route')return line(routeReview(r));
  return line([tag(r.kind)+'<p><b>'+E(r.title)+'</b></p><code>'+E(r.id)+'</code>',(r.status?tag(r.status):'')+'<p>'+E(r.note)+'</p>'+E(r.review),
-   bind(r)||'<small>No direct command assigned</small>',site(r.source)+'<div class="small">'+E(r.source)+'</div>'+refs(r.refs.filter(x=>x!==r.source),2)]);
+   (bind(r)||'<small>No direct command assigned</small>')+(r.support?.length?'<p>Supporting work</p>'+r.support.map(reviewLink).join(''):''),site(r.source)+'<div class="small">'+E(r.source)+'</div>'+refs(r.refs.filter(x=>x!==r.source),2)]);
  }).join('');
  $('table').innerHTML='<table><thead><tr>'+heads.map(h=>'<th>'+h+'</th>').join('')+'</tr></thead><tbody>'+output+'</tbody></table>';
  $('count').textContent=found.length+' of '+list.length+' entries · '+rows.length.toLocaleString('en-US')+' total';
@@ -162,11 +289,11 @@ function render(){
  $('controls').innerHTML=pages>1?pager:'';
  $('pages').innerHTML=pages>1?'<span>'+pager+'</span>':'';
 }
-for(const k of ['filter','kind','method','flow','priority'])$(k).addEventListener('input',filter);
+for(const k of ['filter','kind','method','flow','priority','layer'])$(k).addEventListener('input',filter);
 $('reset').onclick=navigate;
 document.addEventListener('click',e=>{if(e.target.dataset.page){page+=Number(e.target.dataset.page);render();$('help').scrollIntoView()}});
 $('save').onclick=()=>{
- const data=JSON.stringify({product,view,arg,rows:found},null,2),a=document.createElement('a');
+ const data=JSON.stringify({product,view,arg,rows:found,...(view==='review'?{transaction:review.groups[arg]}:{})},null,2),a=document.createElement('a');
  const url=URL.createObjectURL(new Blob([data],{type:'application/json'}));a.href=url;a.download='connect-'+view+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);
 };
 window.addEventListener('hashchange',()=>{navigate();$('nav').scrollIntoView()});

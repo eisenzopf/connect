@@ -26,7 +26,9 @@
       "crates/connect-service/src/canonical.rs:235",
       "crates/connect-store/src/transitions/actions.rs:513",
       "scripts/probe-contract-alignment.py:23"
-    ]
+    ],
+    "first": "Server",
+    "alignment": "Keep the decision contract. Produce the full scoped decision in both handlers and verify all decoders and restored status."
   },
   {
     "id": "ALIGN-002",
@@ -54,7 +56,9 @@
       "crates/connect-service/src/canonical_session_codecs/runtime.rs:14",
       "crates/connect-service/src/canonical_session_codecs/runtime.rs:193",
       "crates/connect-service/src/canonical_native_streams/control.rs:333"
-    ]
+    ],
+    "first": "Contract",
+    "alignment": "Define the aggregate operation and its frozen targets. Bind v3 outcomes, owner recovery and the SDK status and cancellation handles to it."
   },
   {
     "id": "ALIGN-003",
@@ -78,7 +82,9 @@
       "crates/connect-store/src/events/journal.rs:74",
       "crates/connect-store/src/events/session_inbox.rs:40",
       "crates/connect-store/src/events/session_inbox.rs:190"
-    ]
+    ],
+    "first": "Contract",
+    "alignment": "Specify a comparable cursor across both sources. Require one server order and the same resume and retention semantics in every client."
   },
   {
     "id": "ALIGN-004",
@@ -96,7 +102,9 @@
       "orchestration/connect.yaml:2769",
       "contracts/openapi-canonical-http.json:6333",
       "crates/connect-store/src/sessions.rs:342"
-    ]
+    ],
+    "first": "Model",
+    "alignment": "Settle explicit close with active children separately from idle expiry. Encode ordering, blocked joins and refusal through v3, service and SDK."
   },
   {
     "id": "ALIGN-005",
@@ -116,7 +124,9 @@
       "contracts/webrtc-ice-restart.md:132",
       "crates/connect-store/migrations/116_webrtc_ice_custody.sql:49",
       "crates/connect-store/src/transitions/native_streams.rs:474"
-    ]
+    ],
+    "first": "Server",
+    "alignment": "Enforce private custody in the schema and owner. Keep public intent, status and SDK projections opaque."
   },
   {
     "id": "ALIGN-006",
@@ -136,7 +146,9 @@
       "contracts/connect-operations.md:101",
       "crates/connect-store/src/transitions/actions.rs:513",
       "crates/connect-store/src/transitions/actions.rs:535"
-    ]
+    ],
+    "first": "Server",
+    "alignment": "Keep append-only semantics. Allocate the link with the decision and project both identities from immutable facts."
   },
   {
     "id": "ALIGN-007",
@@ -164,7 +176,9 @@
       "crates/connect-service/src/session_runtime/offer_journal/finish.rs:41",
       "crates/connect-service/src/canonical_native_streams/control.rs:228",
       "crates/connect-service/src/canonical_native_streams/control/chart.rs:70"
-    ]
+    ],
+    "first": "YAML",
+    "alignment": "Check that the successful transition requires applied evidence. Enforce that order before settlement and expose only the verified disposition."
   },
   {
     "id": "ALIGN-008",
@@ -194,7 +208,9 @@
       "crates/connect-service/src/canonical_native_streams/end.rs:1",
       "crates/connect-store/src/peer_authority/session_admission.rs:239",
       "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:333"
-    ]
+    ],
+    "first": "Contract",
+    "alignment": "Specify what survives revocation after a physical fence. Bind the v3 uncertain outcome, recorded proof and client recovery to that rule."
   },
   {
     "id": "ALIGN-009",
@@ -221,7 +237,9 @@
       "crates/connect-durable/src/worker_commit.rs:132",
       "crates/connect-durable/src/worker_commit.rs:257",
       "crates/connect-store/src/authority_writer_boundary/route_changes.rs:163"
-    ]
+    ],
+    "first": "Server",
+    "alignment": "Fence revoked jobs immediately through commit. Keep one fresh precommit check at most and reject stale publication."
   },
   {
     "id": "ALIGN-010",
@@ -242,7 +260,9 @@
       "crates/connect-store/src/transitions/native_streams.rs:415",
       "crates/connect-store/src/transitions/native_streams.rs:476",
       "crates/connect-store/src/transitions/native_streams/dtmf.rs:544"
-    ]
+    ],
+    "first": "Contract",
+    "alignment": "Set a tone retention and replay rule before changing the intent, persistence and exposed result."
   },
   {
     "id": "ALIGN-011",
@@ -273,7 +293,9 @@
       "crates/connect-service/src/session_runtime/offer_journal/finish.rs:172",
       "crates/connect-service/src/session_runtime/durable_binding/finish.rs:49",
       "crates/connect-store/src/journal_append.rs:73"
-    ]
+    ],
+    "first": "Contract",
+    "alignment": "Define append and whole-command budgets independently. Instrument every branch including effects before changing projections."
   },
   {
     "id": "ALIGN-012",
@@ -298,7 +320,9 @@
       "crates/connect-store/src/transitions/native_consultations.rs:368",
       "crates/connect-store/src/transitions/native_returns/custody.rs:946",
       "crates/connect-store/src/events/session_journal.rs:57"
-    ]
+    ],
+    "first": "Contract",
+    "alignment": "Define a single atomic order and audience for movement and ordinary events. Preserve v3 decisions in both read paths and SDK replay."
   },
   {
     "id": "ALIGN-013",
@@ -324,7 +348,9 @@
       "crates/connect-client/src/canonical/calls.rs:252",
       "crates/connect-client/src/canonical/calls.rs:353",
       "crates/connect-client/src/sdk/raw.rs:149"
-    ]
+    ],
+    "first": "Model",
+    "alignment": "Decide which actions require shared typed handles. Update the public surface and each supported transport without inventing wire commands."
   },
   {
     "id": "ALIGN-014",
@@ -347,7 +373,9 @@
       "sdk/typescript/src/browser_sdk.ts:3067",
       "sdk/python/connect_sdk/sdk_sessions.py:127",
       "contracts/sdk-gate-6-api.json:470"
-    ]
+    ],
+    "first": "Contract",
+    "alignment": "Distinguish open and reinvite variants under the existing ID. Verify both v3 branches and all supported SDK bindings."
   },
   {
     "id": "ALIGN-015",
@@ -368,7 +396,9 @@
       "crates/connect-client/src/sdk/connection_updates.rs:31",
       "sdk/typescript/src/browser_sdk.ts:3582",
       "orchestration/connect.yaml:5095"
-    ]
+    ],
+    "first": "Contract",
+    "alignment": "Separate transient repair from explicit browser restart in the cost contract. Verify chart bindings, custody and platform capability."
   },
   {
     "id": "ALIGN-016",
@@ -395,7 +425,9 @@
       "sdk/typescript/src/browser_sdk_events.ts:371",
       "sdk/typescript/src/node_events.ts:366",
       "sdk/python/connect_sdk/_sdk_readers.py:101"
-    ]
+    ],
+    "first": "Contract",
+    "alignment": "Specify notification loss, reconnect and absolute deadlines. Align server wakeups, managed IPC and browser waits with that contract."
   },
   {
     "id": "ALIGN-017",
@@ -412,7 +444,9 @@
       "crates/connect-service/src/idle_policy.rs:184",
       "crates/connect-service/src/idle_policy.rs:200",
       "crates/connect-store/src/conversation_control/idle.rs:37"
-    ]
+    ],
+    "first": "Server",
+    "alignment": "Wake on the child or authority change and retain true expiry deadlines. Prove quiet idle behavior through the public client."
   },
   {
     "id": "ALIGN-018",
@@ -433,7 +467,9 @@
       "contracts/connect-uctp.md:11",
       "contracts/connect-events.md:28",
       "crates/connect-service/src/canonical_sessions.rs:618"
-    ]
+    ],
+    "first": "YAML",
+    "alignment": "Resolve the solo branch against the model. Trace the selected rule through the real handler and client or add the missing transition."
   },
   {
     "id": "ALIGN-019",
@@ -468,7 +504,9 @@
       "crates/connect-store/src/transitions/native_consultations.rs:546",
       "crates/connect-store/src/transitions/native_consultations.rs:339",
       "crates/connect-store/src/transitions/native_returns/custody.rs:913"
-    ]
+    ],
+    "first": "YAML",
+    "alignment": "Trace each allowed consultation and handoff variant to a selected rule. Require matching adapter proof and client result for every branch."
   },
   {
     "id": "ALIGN-020",
@@ -495,7 +533,9 @@
       "crates/connect-store/src/runtime_membership/snapshots.rs:12",
       "crates/connect-store/src/peer_credentials/lookup.rs:29",
       "crates/connect-store/src/cached_sql.rs:7"
-    ]
+    ],
+    "first": "Server",
+    "alignment": "Provide current Rust authority on the resident path. Keep immediate fences across live HTTP and signed requests."
   },
   {
     "id": "ALIGN-021",
@@ -520,7 +560,9 @@
       "crates/connect-store/src/membership/mutations.rs:318",
       "crates/connect-service/src/session_runtime/membership_journal/host.rs:356",
       "crates/connect-store/migrations/019_gate6.sql:50"
-    ]
+    ],
+    "first": "Server",
+    "alignment": "Project epoch and grant changes once. Carry withdrawal through dependent owners and validate SDK history and replay."
   },
   {
     "id": "ALIGN-022",
@@ -543,7 +585,9 @@
       "crates/connect-store/src/messages.rs:143",
       "crates/connect-store/src/messages.rs:167",
       "crates/connect-store/migrations/024_recipient_receipts.sql:24"
-    ]
+    ],
+    "first": "Server",
+    "alignment": "Build one immutable recipient set. Project queued state and prove identical recipient visibility after restart."
   },
   {
     "id": "ALIGN-023",
@@ -567,7 +611,9 @@
       "crates/connect-store/src/recipient_receipts.rs:92",
       "crates/connect-store/src/recipient_receipts.rs:134",
       "crates/connect-store/migrations/024_recipient_receipts.sql:36"
-    ]
+    ],
+    "first": "Server",
+    "alignment": "Apply private preferences and monotone receipts per epoch. Preserve the contract on provider and native paths separately."
   },
   {
     "id": "ALIGN-024",
@@ -588,7 +634,9 @@
       "crates/connect-store/src/artifacts.rs:210",
       "crates/connect-store/src/artifacts.rs:246",
       "crates/connect-store/migrations/027_event_provenance.sql:11"
-    ]
+    ],
+    "first": "Server",
+    "alignment": "Move bulk content outside live SQL. Bind verification, retirement and retained SDK references to the same generation."
   },
   {
     "id": "ALIGN-025",
@@ -609,7 +657,9 @@
       "crates/connect-store/src/artifacts.rs:137",
       "crates/connect-store/src/artifacts.rs:157",
       "crates/connect-store/migrations/027_event_provenance.sql:13"
-    ]
+    ],
+    "first": "Server",
+    "alignment": "Stage recoverable offsets outside SQLite. Prove the same retry semantics for direct and linked transfers."
   },
   {
     "id": "ALIGN-026",
@@ -629,7 +679,9 @@
       "crates/connect-store/src/records/outcomes.rs:155",
       "crates/connect-store/src/records/retention.rs:122",
       "crates/connect-store/src/records/retention.rs:228"
-    ]
+    ],
+    "first": "Server",
+    "alignment": "Separate domain facts from provider attempts. Tie delegated effects and replay to current grants and expose only authorized outcomes."
   },
   {
     "id": "ALIGN-027",
@@ -652,7 +704,9 @@
       "crates/connect-durable/src/worker_receipt.rs:29",
       "crates/connect-durable/src/worker_commit.rs:132",
       "crates/connect-durable/src/worker_commit.rs:257"
-    ]
+    ],
+    "first": "Server",
+    "alignment": "Bind live reads and mutation fences to current authority. Test every caller under revocation, reuse and restart."
   },
   {
     "id": "ALIGN-028",
@@ -673,7 +727,9 @@
       "crates/connect-store/src/external_effects.rs:72",
       "crates/connect-store/src/external_effects.rs:112",
       "crates/connect-store/src/external_effects.rs:140"
-    ]
+    ],
+    "first": "Server",
+    "alignment": "Retain the attempt across uncertain dispatch. Verify assistant and telephone adapters against actual observed outcomes before publication."
   },
   {
     "id": "ALIGN-029",
@@ -697,7 +753,9 @@
       "crates/connect-service/src/session_runtime/membership_journal/recovery.rs:96",
       "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:113",
       "crates/connect-store/src/external_effects.rs:112"
-    ]
+    ],
+    "first": "Server",
+    "alignment": "Build and recheck an ordered fold with idempotent repairs. Compare live and recovered status and event cursors."
   },
   {
     "id": "ALIGN-030",
@@ -726,7 +784,9 @@
       "crates/connect-service/src/session_runtime/membership_journal.rs:368",
       "crates/connect-session-runtime/src/membership/lifecycle/cancellation.rs:70",
       "docs/developer/session-decisions.md:6"
-    ]
+    ],
+    "first": "YAML",
+    "alignment": "Trace winner and readiness guards under races. Check corresponding server events and SDK observations after restart."
   },
   {
     "id": "ALIGN-031",
@@ -747,7 +807,9 @@
       "scripts/check-gate6-sdk-contract.py:35",
       "scripts/check-gate6-sdk-contract.py:195",
       "contracts/sdk-api/README.md:5"
-    ]
+    ],
+    "first": "Evidence",
+    "alignment": "Move the existing positive and counter-tests onto current owners. Keep the frozen qualification flags open until behavior passes."
   },
   {
     "id": "ALIGN-032",
@@ -771,7 +833,9 @@
       "scripts/generate-gate6-conversation-reference.py:25",
       "scripts/generate-gate6-membership-reference.py:1",
       "scripts/generate-application-family-references.py:1"
-    ]
+    ],
+    "first": "Evidence",
+    "alignment": "Choose the authoritative input for each existing reference. Regenerate server and SDK projections and compare both directions."
   },
   {
     "id": "ALIGN-033",
@@ -793,7 +857,9 @@
       "contracts/gate6-event-writers.json:70",
       "contracts/gate6-authority-writers.json:4",
       "crates/connect-store/migrations/155_runtime_session_owner.sql:1"
-    ]
+    ],
+    "first": "Evidence",
+    "alignment": "Rebuild current writer inventories from reachable owners. Preserve historical scope and trace each supported reader."
   },
   {
     "id": "ALIGN-034",
@@ -809,7 +875,9 @@
     "refs": [
       "contracts/gate6-transport-matrix.json:107",
       "docs/developer/session-runtime-migration-status.html:145"
-    ]
+    ],
+    "first": "Evidence",
+    "alignment": "Keep original failure IDs. Compare server, adapter and SDK behavior with independent positive and negative evidence."
   },
   {
     "id": "ALIGN-035",
@@ -829,7 +897,9 @@
       "contracts/connect-uctp.md:36",
       "contracts/schemas/uctp-envelope-2.schema.json:1",
       "contracts/sdk-gate-6-api.json:69"
-    ]
+    ],
+    "first": "Model",
+    "alignment": "Decide which profile owns each open wire capability. Specify each exception before assigning a v3 binding and an SDK obligation."
   },
   {
     "id": "ALIGN-036",
@@ -852,7 +922,9 @@
       "crates/connect-durable/src/schema.rs:184",
       "crates/connect-durable/src/session_invitation_turn.rs:16",
       "crates/connect-durable/src/session_invitees.rs:118"
-    ]
+    ],
+    "first": "Server",
+    "alignment": "Prove remaining library callers and startup dependencies before retiring any old writer. Verify recovery from supported data."
   },
   {
     "id": "ALIGN-037",
@@ -868,7 +940,9 @@
     "refs": [
       "contracts/sdk-api/README.md:3",
       "docs/developer/connect-orchestration-verification-guide.md:14"
-    ]
+    ],
+    "first": "Evidence",
+    "alignment": "Bind fields and variants to assertions. Compare contract, rule, producer and all supported decoders in both directions."
   },
   {
     "id": "ALIGN-038",
@@ -896,7 +970,9 @@
       "crates/connect-store/src/operations/namespace.rs:73",
       "crates/connect-durable/src/operations.rs:231",
       "crates/connect-service/src/canonical_operations.rs:108"
-    ]
+    ],
+    "first": "Server",
+    "alignment": "Enforce scoped originality across owners before effects. Use one lookup for SDK retries and status across restarts."
   },
   {
     "id": "ALIGN-039",
@@ -926,7 +1002,9 @@
       "crates/connect-client/src/sdk/movements.rs:316",
       "sdk/typescript/src/node_sdk.ts:999",
       "sdk/python/connect_sdk/client.py:335"
-    ]
+    ],
+    "first": "Contract",
+    "alignment": "Specify exact saved-reference variants and conditions. Round-trip every declared shape through all supported SDKs."
   },
   {
     "id": "ALIGN-040",
@@ -951,7 +1029,9 @@
       "sdk/typescript/src/node_sdk.ts:785",
       "sdk/typescript/src/browser_sdk.ts:687",
       "sdk/typescript/src/browser_sdk.ts:768"
-    ]
+    ],
+    "first": "Contract",
+    "alignment": "Choose portable names or document deliberate language differences. Check declarations, packages and restore examples."
   },
   {
     "id": "ALIGN-041",
@@ -976,7 +1056,9 @@
       "crates/connect-client/src/sdk/connections.rs:226",
       "crates/connect-client/src/sdk/connections.rs:240",
       "contracts/native-activation-profile.md:16"
-    ]
+    ],
+    "first": "Model",
+    "alignment": "Separate application actions from adapter preparation. Assign a supported route for each public variant and verify the SDK calls it."
   },
   {
     "id": "ALIGN-042",
@@ -1000,7 +1082,9 @@
       "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/reconcile.rs:103",
       "crates/connect-service/src/canonical_session_lifecycle.rs:63",
       "scripts/probe-contract-alignment.py:23"
-    ]
+    ],
+    "first": "Contract",
+    "alignment": "Resolve the permitted cause without losing meaning. Align the v3 event, server projection, schema and replay decoders."
   },
   {
     "id": "ALIGN-043",
@@ -1021,7 +1105,9 @@
       "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/reconcile.rs:119",
       "crates/connect-service/src/canonical_session_lifecycle.rs:60",
       "crates/connect-store/src/conversation_control.rs:137"
-    ]
+    ],
+    "first": "Server",
+    "alignment": "Honor the original display name and epoch in the emitted fact. Compare live and restored client payloads."
   },
   {
     "id": "ALIGN-044",
@@ -1044,7 +1130,9 @@
       "crates/connect-service/src/canonical_http.rs:33",
       "crates/connect-service/src/canonical_sessions.rs:100",
       "scripts/probe-contract-alignment.py:23"
-    ]
+    ],
+    "first": "Contract",
+    "alignment": "Express the HTTP restriction separately from peer correlation. Check schema, actual handlers and client builders together."
   },
   {
     "id": "ALIGN-045",
@@ -1070,7 +1158,9 @@
       "crates/connect-client/src/sdk/sessions.rs:401",
       "crates/connect-client/src/sdk/capabilities.rs:58",
       "crates/connect-client/src/sdk/raw.rs:47"
-    ]
+    ],
+    "first": "Contract",
+    "alignment": "Separate portable declarations from target-specific members. Require the same capability semantics across published bindings."
   },
   {
     "id": "ALIGN-046",
@@ -1093,7 +1183,9 @@
       "crates/connect-durable/src/operations.rs:703",
       "crates/connect-durable/src/operations.rs:712",
       "crates/connect-durable/src/operations.rs:765"
-    ]
+    ],
+    "first": "Contract",
+    "alignment": "Set the post-purge deduplication and gone behavior. Prove retention of a minimal intent witness before enabling cleanup."
   },
   {
     "id": "ALIGN-047",
@@ -1115,7 +1207,9 @@
       "sdk/typescript/src/browser_sdk.ts:1305",
       "sdk/typescript/src/browser_sdk.ts:1846",
       "sdk/typescript/src/node_sdk.ts:954"
-    ]
+    ],
+    "first": "SDK",
+    "alignment": "Bind recovery to independent result-kind provenance and fail locally on mismatch. Verify against server scope and saved-reference variants."
   },
   {
     "id": "ALIGN-048",
@@ -1142,6 +1236,77 @@
       "crates/connect-session-runtime/src/membership/lifecycle/state.rs:107",
       "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:171",
       "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:214"
-    ]
+    ],
+    "first": "Server",
+    "alignment": "Resolve a resident miss against retained original evidence before re-admission. Check retry, conflict and status across eviction."
+  },
+  {
+    "id": "ALIGN-049",
+    "priority": 2,
+    "category": "Transport scope",
+    "title": "Settled Session decisions encounter different refusal paths",
+    "flows": [
+      "decision",
+      "read"
+    ],
+    "methods": [
+      "operation.cancel",
+      "operation.reconcile",
+      "operation.status"
+    ],
+    "observation": "Signed admission sends an original found in Session membership to a Get-only check. Cancel and reconcile can therefore return forbidden before the service checks for a settled command and returns conflict. The source comparison does not establish which response each transport should expose.",
+    "review": "With matching, absent and revoked authority, compare signed and HTTP decisions for the same settled original. Preserve the refusal for an unauthorized issuer and prevent fallback to another owner. Verify the SDK error class and absence of new writes.",
+    "refs": [
+      "contracts/connect-operations.md:77",
+      "crates/connect-service/src/peer_authority/replacement.rs:166",
+      "crates/connect-service/src/peer_authority/replacement.rs:186",
+      "crates/connect-store/src/peer_authority/session_admission.rs:84",
+      "crates/connect-service/src/canonical_sessions.rs:242"
+    ],
+    "first": "Contract",
+    "alignment": "Define disclosure and refusal semantics per transport for settled decisions. Verify authority ordering and the mapped SDK errors."
+  },
+  {
+    "id": "ALIGN-050",
+    "priority": 2,
+    "category": "Runtime storage",
+    "title": "Journal capacity still counts live work in SQLite",
+    "flows": [
+      "offer",
+      "replace",
+      "control",
+      "select",
+      "end",
+      "admin"
+    ],
+    "methods": [
+      "connection.offer",
+      "connection.replace",
+      "connection.update",
+      "connection.end",
+      "stream.subscribe",
+      "stream.unsubscribe"
+    ],
+    "observation": "A fresh ready-offer or replacement reservation with the Store capacity policy reads current usage. The source has one journal and task event count plus four outstanding-work SELECTs. An ordinary append can invoke the same scan on a permit miss. A covered finish and a permit hit have different costs. These reads are outside the two journal INSERTs.",
+    "review": "Run admission and finish with free, exhausted and preempted permits. Race a task write against an offer, abort a group and restart. Compare reconstructed counts with a direct ledger fold. Reject overbooking and preserve previously promised terminal deliveries.",
+    "refs": [
+      "crates/connect-service/src/session_runtime/durable_open.rs:141",
+      "crates/connect-durable/src/transition_capacity.rs:123",
+      "crates/connect-durable/src/transition_capacity.rs:129",
+      "crates/connect-store/src/session_control/ending/budget.rs:112",
+      "crates/connect-store/src/session_control/ending/budget.rs:146",
+      "crates/connect-store/src/session_control/ending/budget.rs:192",
+      "crates/connect-store/src/session_control/ending/budget/offers.rs:147",
+      "crates/connect-store/src/session_control/ending/budget/shared.rs:19",
+      "crates/connect-store/src/session_control/ending/budget/shared.rs:26",
+      "crates/connect-store/src/session_control/ending/budget/shared.rs:75",
+      "crates/connect-store/src/tasks/budget.rs:6",
+      "crates/connect-store/src/tasks/budget.rs:14",
+      "crates/connect-store/src/tasks/budget.rs:25",
+      "crates/connect-store/src/tasks/budget.rs:33",
+      "crates/connect-store/src/authority_facts/statements.rs:13"
+    ],
+    "first": "Server",
+    "alignment": "Keep the capacity guarantee. Give one Rust owner responsibility for reservations, releases and recovery across task and media writers. Retire per-request SQL counts only after every writer participates. A cache of earlier query results cannot enforce this invariant."
   }
 ]
