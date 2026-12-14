@@ -106,6 +106,10 @@ impl NativeMove {
                 "Provisional original cleanup remains unresolved",
             ));
         }
-        lane.release()
+        lane.release()?;
+        // Retirement invalidates the original media lifetime views. Wait
+        // on those same two publications before the one Core reservation.
+        // A withdrawn controller or expired source still wins this wait.
+        self.admit_current_pair().await
     }
 }
