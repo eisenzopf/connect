@@ -23,6 +23,7 @@ fn key() -> SessionKey {
 fn caller() -> Caller {
     Caller {
         credential: "cred".into(),
+        binding: None,
         identity: "idn-alice".into(),
         tenant: "tnt".into(),
         may_replace: true,

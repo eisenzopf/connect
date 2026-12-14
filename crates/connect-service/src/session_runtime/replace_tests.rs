@@ -1208,6 +1208,7 @@ fn scoped(operation: &str) -> ReplaceSubmit {
     use connect_protocol::transitions::{TransitionIntent, TransitionRequest};
     let mut submit = submit(operation, 60_000);
     submit.scope = ReplaceScope {
+            native: None,
         request: Some(TransitionRequest {
             operation_id: operation.into(),
             conversation_id: "cnv".into(),

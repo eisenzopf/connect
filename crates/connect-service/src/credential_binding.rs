@@ -17,6 +17,7 @@ pub struct StoreCredentialBinding {
     /// The store actor's operation grant for `connection.replace`, read with
     /// the credential (`Actor::permits`), so a runtime replace needs no
     /// Store read to authorize.
+    pub(crate) actor: Arc<connect_store::Actor>,
     pub(crate) may_replace: bool,
     pub(crate) may_read_operation: bool,
     pub(crate) may_cancel_operation: bool,
@@ -72,6 +73,7 @@ impl StoreCredentialBinding {
             credential_id: id.into(),
             issued_at: meta.issued_at,
             tenant_id: meta.tenant_id.clone(),
+            actor: Arc::new(meta.actor.clone()),
             may_replace: meta.actor.permits("connection.replace"),
             may_read_operation: meta.actor.permits("operation.get"),
             may_cancel_operation: meta.actor.permits("operation.cancel"),

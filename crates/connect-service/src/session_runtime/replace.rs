@@ -12,6 +12,8 @@
 //! revoked by another process ([`ReplaceGrant::revocable_elsewhere`]).
 #[path = "replace_index.rs"]
 mod index;
+#[path = "replace_adapter.rs"]
+pub(crate) mod adapter;
 use super::durable_sink::{
     Accept, AcceptRecord, AcceptedRef, DurableError, DurableKeys, DurableRecord, DurableSink,
     DurableState, ExternalAttempt, Finish, JournalNote, OperationKey,
@@ -89,6 +91,7 @@ pub(crate) struct ReplaceGrant {
 /// Session owner; none of it is read back from the Store.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ReplaceScope {
+    pub(crate) native: Option<Arc<crate::canonical_media::owner_move::NativeMove>>,
     pub(crate) request: Option<connect_protocol::transitions::TransitionRequest>,
     pub(crate) retained: Option<ConnectionId>,
     pub(crate) candidate: Option<String>,
@@ -1236,7 +1239,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                         tenant: submit.key.tenant.clone(),
                         may_replace: grant.may_replace,
                         credential_expires_at: grant.credential_expires_at,
-                        target: None,
+                        target: submit.scope.native.as_ref().map(|plan| plan.target()),
                         route: None,
                         created_at: wall_ms().map_or(0, |ms| i64::try_from(ms / 1000).unwrap_or(0)),
                         accept_settled: false,
@@ -1258,7 +1261,10 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                 new: submit.new,
             },
             required: submit.required,
-            deadline: self.owner.now().saturating_add(submit.within),
+            deadline: self.owner.now().saturating_add(submit.scope.native.as_ref().map_or(submit.within, |plan| {
+                let remaining = plan.deadline.saturating_duration_since(tokio::time::Instant::now());
+                submit.within.min(u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX))
+            })),
             drain: None,
             durable: true,
             successor_may_receive: Default::default(),

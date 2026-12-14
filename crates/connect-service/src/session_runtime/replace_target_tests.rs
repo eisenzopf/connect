@@ -180,6 +180,7 @@ async fn rig() -> Rig {
             ..Default::default()
         },
         scope: ReplaceScope {
+            native: None,
             request: Some(TransitionRequest {
                 operation_id: operation.into(),
                 conversation_id: "cnv".into(),

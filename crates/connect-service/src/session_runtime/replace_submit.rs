@@ -26,6 +26,7 @@ pub(crate) const COMMAND_TYPE: &str = "connection.replace";
 pub(crate) struct Caller {
     /// The credential the fresh check at the switch revalidates.
     pub(crate) credential: String,
+    pub(crate) binding: Option<crate::StoreCredentialBinding>,
     pub(crate) identity: String,
     pub(crate) tenant: String,
     pub(crate) may_replace: bool,
@@ -42,6 +43,7 @@ impl Caller {
         let principal = binding.principal();
         Self {
             credential: credential.to_owned(),
+            binding: Some(binding.clone()),
             identity: principal.subject.clone(),
             tenant: binding.tenant_id.clone(),
             may_replace: binding.may_replace,
@@ -233,6 +235,7 @@ pub(crate) fn admission(
             recipients: vec![caller.identity.clone()],
             named: Named::of(command),
             scope: ReplaceScope {
+            native: None,
                 request: Some(command.with_expiry(expires_at(within))),
                 retained: Some(retained.runtime),
                 candidate: candidate_connid.clone(),

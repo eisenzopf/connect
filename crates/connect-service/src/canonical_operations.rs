@@ -260,6 +260,7 @@ impl Service {
         let meta = self.store.credential_metadata(credential_id)?;
         let caller = crate::session_runtime::replace_submit::Caller {
             credential: credential_id.to_owned(),
+            binding: None,
             identity: meta.actor.identity_id.clone(),
             tenant: meta.tenant_id.clone(),
             may_replace: meta.actor.permits("connection.replace"),

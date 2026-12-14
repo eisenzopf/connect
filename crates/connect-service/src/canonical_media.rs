@@ -24,6 +24,7 @@ pub(crate) mod public_continuation;
 mod publication_fixture;
 pub(crate) mod reconciliation;
 pub(crate) mod replacement;
+pub(crate) mod owner_move;
 #[cfg(feature = "test-support")]
 pub(crate) mod route_enrollment_fixture;
 pub(crate) mod sip_installed;
@@ -80,6 +81,9 @@ pub(crate) type PrivateRouteEntries = [Option<Arc<Connection>>; 3];
 pub(crate) struct Connection {
     domain: crate::back_reference::BackRef<Policy>,
     pub origin: Arc<NativeMediaOrigin>,
+    /// Original negotiated input to owner-driven media changes. Current
+    /// lifetime, credential and exact registry generation are checked at use.
+    pub(crate) original_view: Arc<PeerConnectionProjection>,
     pub principal: AuthenticatedPrincipal,
     pub profile: Arc<NativeMediaProfile>,
     pub plan: NativeOfferPlan,
@@ -999,6 +1003,7 @@ impl Policy {
         }
         let negotiated_remote = Published::new(plan.remote_capabilities().clone());
         let connection = Arc::new(Connection {
+            original_view: Arc::new(read.target().clone()),
             domain: Arc::downgrade(self).into(),
             origin,
             principal,

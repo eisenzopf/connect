@@ -217,7 +217,10 @@ impl Service {
         use crate::session_runtime::replace_submit as submit;
         let runtime = self.canonical_runtime.get().ok_or_else(Error::storage)?;
         let replacer = runtime.replacer.get().ok_or_else(Error::forbidden)?.clone();
-        let admission = submit::admission(replacer.owner(), caller, command)?;
+        let mut admission = submit::admission(replacer.owner(), caller, command)?;
+        crate::canonical_media::owner_move::NativeMove::capture(
+            runtime, caller.binding.as_ref().ok_or_else(Error::forbidden)?, &mut admission,
+        )?;
         let original = admission
             .submit
             .key
