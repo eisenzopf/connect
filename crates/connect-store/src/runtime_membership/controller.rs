@@ -26,7 +26,7 @@ impl Member {
         Endpoint {
             role: physical.role_generation(),
             physical,
-            sender: role != "observer",
+            sender: connect_protocol::session_control::role_permits_rtp_source(role),
         }
     }
 }
@@ -111,6 +111,22 @@ impl RuntimeControllerMembership {
         self.telephone.as_ref().is_some_and(|ends| {
             let source = &ends[usize::from(!from_target)];
             self.telephone_present() && source.sender && source.role.current()
+        })
+    }
+
+    /// Observe one current role under the originally admitted physical pair.
+    /// A later role can only be used in a new Core projection, never to
+    /// change the result of the original sender or pending-move checks.
+    pub fn telephone_role(&self, from_target: bool) -> Option<RuntimeTelephoneRole> {
+        let source = &self.telephone.as_ref()?[usize::from(!from_target)];
+        let role = source.physical.observe_telephone_role();
+        self.telephone_role_current(from_target, &role)
+            .then_some(role)
+    }
+
+    pub fn telephone_role_current(&self, from_target: bool, role: &RuntimeTelephoneRole) -> bool {
+        self.telephone.as_ref().is_some_and(|ends| {
+            self.telephone_present() && role.exact(&ends[usize::from(!from_target)].physical)
         })
     }
 

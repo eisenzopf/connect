@@ -151,3 +151,49 @@ fn native_controller_membership_never_substitutes_for_a_telephone_pair() {
     assert!(!scope.telephone_sender_current(true) && !scope.telephone_sender_current(false));
     assert!(pin!(scope.telephone_retired()).poll(&mut cx).is_ready());
 }
+
+#[test]
+fn reissue_needs_the_same_endpoint_in_a_new_current_role() {
+    let (_other, foreign) = line();
+    for source in [0, 1] {
+        let (f, scope) = line();
+        let target = source == 0;
+        let id = &f.pids[source];
+        let before = scope.telephone_role(target).unwrap();
+        let unaffected = scope.telephone_role(!target).unwrap();
+        assert!(scope.telephone_role_current(target, &before) && before.observed());
+        assert!(!foreign.telephone_role_current(target, &before));
+        assert!(!scope.telephone_role_current(!target, &before));
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut changed = pin!(before.changed());
+        assert!(changed.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(f.change_fixture().execute(OBSERVE, [id]).unwrap(), 1);
+        assert!(changed.poll(&mut cx).is_ready());
+        let observer = scope.telephone_role(target).unwrap();
+        assert_eq!(observer.role(), "observer");
+        assert!(observer.observed() && !before.observed());
+        assert!(scope.telephone_role_current(!target, &unaffected));
+        assert!(!unaffected.observed());
+        {
+            let held = f.change_fixture();
+            assert_eq!(held.execute(
+                "UPDATE session_participants SET role='speaker' WHERE session_id='session' AND participant_id=?1",
+                [id]).unwrap(), 1);
+            assert!(scope.telephone_role(target).is_none());
+            assert!(!scope.telephone_role_current(target, &observer));
+        }
+        assert!(pin!(observer.changed()).poll(&mut cx).is_ready());
+        let speaker = scope.telephone_role(target).unwrap();
+        assert_eq!(speaker.role(), "speaker");
+        assert!(speaker.observed() && !observer.observed());
+        assert!(!scope.telephone_sender_current(target));
+        assert!(scope.telephone_role_current(target, &speaker));
+        assert!(!scope.telephone_role_current(target, &before));
+        assert!(!scope.telephone_role_current(target, &observer));
+        assert!(!scope.telephone_role_current(!target, &speaker));
+        assert!(scope.telephone_role_current(!target, &unaffected));
+        assert_eq!(f.change_fixture().execute(OBSERVE, [id]).unwrap(), 1);
+        assert!(!scope.telephone_role_current(target, &speaker));
+        assert!(pin!(speaker.changed()).poll(&mut cx).is_ready());
+    }
+}
