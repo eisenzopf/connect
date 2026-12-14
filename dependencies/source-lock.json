@@ -4094,6 +4094,12 @@
       "path": "patches/rvoip/connect-uctp-datagram-retirement.patch",
       "sha256": "de493a38cf1ad81b4153c985de4f227c3b1e434af85c235c333d7b24b0eabd91",
       "source": "Fence the final local QUIC and WebTransport handoff for retired streams, including queued VP8 fragments. Keep admitted sends owned by the peer pump."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-core-indexed-publisher-cleanup.patch",
+      "sha256": "2cb615e5a17a414d6848f73b3e35a6a94ffcd3eefce3000a1f351c2ebe9f6fd4",
+      "source": "Index publisher cleanup by Session and physical Connection, retaining exact registration tokens, participant order and admission under the original mutation lock."
     }
   ]
 }

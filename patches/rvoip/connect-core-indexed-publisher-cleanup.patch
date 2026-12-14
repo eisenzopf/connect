@@ -1,0 +1,812 @@
+diff --git a/crates/foundation/rvoip-core/src/subscriptions.rs b/crates/foundation/rvoip-core/src/subscriptions.rs
+index 0754d25271cb2597692a59f4a65c6d8988174f72..7a0c7d4d5fa5a040400a8624a678aecefc9d7386 100644
+--- a/crates/foundation/rvoip-core/src/subscriptions.rs
++++ b/crates/foundation/rvoip-core/src/subscriptions.rs
+@@ -16,7 +16,6 @@
+ 
+ use std::collections::{HashMap, HashSet};
+ use std::fmt;
+-use std::sync::atomic::{AtomicU64, Ordering};
+ use std::sync::{Arc, Mutex};
+ 
+ use dashmap::DashMap;
+@@ -25,6 +24,9 @@ use crate::ids::{ConnectionId, SessionId, StreamId};
+ 
+ pub(crate) mod delivery;
+ pub use delivery::SubscriberStream;
++mod publishers;
++pub(crate) use publishers::PublisherRegistrationId;
++pub use publishers::{PublisherEntry, PublisherRegistry};
+ mod routes;
+ pub use routes::SessionSubscriptions;
+ 
+@@ -260,365 +262,6 @@ impl SubscriptionRegistry {
+     }
+ }
+ 
+-// =====================================================================
+-// Publisher registry — maps a Session's logical `strm_id` (the string
+-// the wire uses) to the ConnectionId that publishes it. Populated by
+-// adapters at `stream.opened` time so the SubscriptionHandler can
+-// resolve subscribers' subscribe requests.
+-// =====================================================================
+-
+-/// Rich publisher metadata. v0.x MP2 stored only the `ConnectionId`;
+-/// MP2.5 extended this to support `from_participant` and `kinds`-form
+-/// subscriptions by carrying the participant_id and the Stream's kind
+-/// (audio/video/data) alongside. MP3c (plan B1) adds the negotiated
+-/// codec so [`crate::Orchestrator::fanout_frame`] can hand the right
+-/// `CodecInfo` to the subscriber-side adapter when allocating a fresh
+-/// per-subscription MediaStream.
+-#[derive(Clone)]
+-pub struct PublisherEntry {
+-    pub connection: ConnectionId,
+-    /// The Participant that published this Stream. From the wire
+-    /// `connection.offer.by_participant`. Powers `from_participant`
+-    /// subscription resolution.
+-    pub participant: String,
+-    /// The Stream's `kind` (`"audio"`, `"video"`, `"data"`). Powers
+-    /// the `kinds` filter on `stream.subscribe` requests.
+-    pub kind: String,
+-    /// The codec the publisher negotiated for this Stream. Populated
+-    /// from the chosen codec in `negotiate_streams`' answer. `None`
+-    /// means the publisher's coordinator never propagated codec info
+-    /// (older test paths, or future stream kinds where codec doesn't
+-    /// apply); fanout falls back to [`crate::capability::default_audio_codec`].
+-    pub codec: Option<crate::capability::CodecInfo>,
+-}
+-
+-impl fmt::Debug for PublisherEntry {
+-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+-        formatter
+-            .debug_struct("PublisherEntry")
+-            .field("connection", &self.connection)
+-            .field("participant_present", &!self.participant.is_empty())
+-            .field("participant_bytes", &self.participant.len())
+-            .field("kind_present", &!self.kind.is_empty())
+-            .field("kind_bytes", &self.kind.len())
+-            .field("codec_present", &self.codec.is_some())
+-            .finish()
+-    }
+-}
+-
+-/// `(SessionId, strm_id-string) -> PublisherEntry`.
+-///
+-/// MP2 introduced the registry keyed by `strm_id`; MP2.5 added a
+-/// secondary index `(SessionId, participant_id) -> Vec<strm_id>` so
+-/// `from_participant` lookups don't have to scan the whole table.
+-pub struct PublisherRegistry {
+-    inner: DashMap<(SessionId, String), PublisherRecord>,
+-    /// Participant → streams index. Snapshots stay coherent with
+-    /// `inner` because every mutating path updates both.
+-    by_participant: DashMap<(SessionId, String), Vec<String>>,
+-    /// Serializes the small control-plane mutations that must update both
+-    /// indexes. Media fanout reads remain lock-free.
+-    mutation_lock: Mutex<()>,
+-    next_registration_id: AtomicU64,
+-}
+-
+-#[derive(Clone, Debug)]
+-struct PublisherRecord {
+-    entry: PublisherEntry,
+-    registration_id: PublisherRegistrationId,
+-}
+-
+-/// Generation token for an owning publisher registration.
+-///
+-/// This stays crate-private: public callers keep using the compatible
+-/// overwrite-oriented [`PublisherRegistry::register`] API, while managed
+-/// orchestrator resources use the token to ensure an old handle can never
+-/// remove a newer registration that reused the same Session/Stream key.
+-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+-pub(crate) struct PublisherRegistrationId(u64);
+-
+-impl Default for PublisherRegistry {
+-    fn default() -> Self {
+-        Self {
+-            inner: DashMap::new(),
+-            by_participant: DashMap::new(),
+-            mutation_lock: Mutex::new(()),
+-            next_registration_id: AtomicU64::new(1),
+-        }
+-    }
+-}
+-
+-impl PublisherRegistry {
+-    pub fn new() -> Self {
+-        Self::default()
+-    }
+-
+-    /// Record a Stream published by `entry.connection` (which is owned
+-    /// by `entry.participant`) on `(sid, strm_id)`. Adapters call this
+-    /// when their connection emits `stream.opened`. Idempotent — repeat
+-    /// registrations overwrite cleanly.
+-    pub fn register(&self, sid: SessionId, strm_id: String, entry: PublisherEntry) {
+-        let _guard = self
+-            .mutation_lock
+-            .lock()
+-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+-        let registration_id = self.next_registration_id();
+-        let participant_key = (sid.clone(), entry.participant.clone());
+-        if let Some(previous) = self.inner.insert(
+-            (sid.clone(), strm_id.clone()),
+-            PublisherRecord {
+-                entry,
+-                registration_id,
+-            },
+-        ) {
+-            self.remove_participant_stream(&sid, &previous.entry.participant, &strm_id);
+-        }
+-        self.add_participant_stream(participant_key, strm_id);
+-    }
+-
+-    /// Install an owning publisher row only when the canonical
+-    /// `(SessionId, StreamId)` is unoccupied.
+-    ///
+-    /// The returned generation is required for exact managed cleanup. It
+-    /// prevents a delayed Drop from deleting a replacement registered after
+-    /// the managed publisher stopped.
+-    pub(crate) fn register_managed(
+-        &self,
+-        sid: SessionId,
+-        strm_id: String,
+-        entry: PublisherEntry,
+-    ) -> std::result::Result<PublisherRegistrationId, PublisherEntry> {
+-        let _guard = self
+-            .mutation_lock
+-            .lock()
+-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+-        let key = (sid.clone(), strm_id.clone());
+-        if let Some(existing) = self.inner.get(&key) {
+-            return Err(existing.entry.clone());
+-        }
+-
+-        let registration_id = self.next_registration_id();
+-        let participant_key = (sid, entry.participant.clone());
+-        self.inner.insert(
+-            key,
+-            PublisherRecord {
+-                entry,
+-                registration_id,
+-            },
+-        );
+-        self.add_participant_stream(participant_key, strm_id);
+-        Ok(registration_id)
+-    }
+-
+-    pub(crate) fn registration_is_current(
+-        &self,
+-        sid: &SessionId,
+-        strm_id: &str,
+-        registration_id: PublisherRegistrationId,
+-    ) -> bool {
+-        self.inner
+-            .get(&(sid.clone(), strm_id.to_string()))
+-            .is_some_and(|record| record.registration_id == registration_id)
+-    }
+-
+-    /// Remove only the row installed by `register_managed`.
+-    pub(crate) fn remove_registration(
+-        &self,
+-        sid: &SessionId,
+-        strm_id: &str,
+-        registration_id: PublisherRegistrationId,
+-    ) -> bool {
+-        let _guard = self
+-            .mutation_lock
+-            .lock()
+-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+-        let key = (sid.clone(), strm_id.to_string());
+-        let Some(record) = self.inner.get(&key) else {
+-            return false;
+-        };
+-        if record.registration_id != registration_id {
+-            return false;
+-        }
+-        drop(record);
+-        let Some((_, removed)) = self.inner.remove(&key) else {
+-            return false;
+-        };
+-        self.remove_participant_stream(sid, &removed.entry.participant, strm_id);
+-        true
+-    }
+-
+-    fn next_registration_id(&self) -> PublisherRegistrationId {
+-        PublisherRegistrationId(self.next_registration_id.fetch_add(1, Ordering::Relaxed))
+-    }
+-
+-    fn add_participant_stream(&self, participant_key: (SessionId, String), strm_id: String) {
+-        self.by_participant
+-            .entry(participant_key)
+-            .and_modify(|v| {
+-                if !v.iter().any(|s| s == &strm_id) {
+-                    v.push(strm_id.clone());
+-                }
+-            })
+-            .or_insert_with(|| vec![strm_id]);
+-    }
+-
+-    fn remove_participant_stream(&self, sid: &SessionId, participant: &str, strm_id: &str) {
+-        let participant_key = (sid.clone(), participant.to_string());
+-        if let Some(mut streams) = self.by_participant.get_mut(&participant_key) {
+-            streams.retain(|stream| stream != strm_id);
+-        }
+-        let empty = self
+-            .by_participant
+-            .get(&participant_key)
+-            .is_some_and(|streams| streams.is_empty());
+-        if empty {
+-            self.by_participant.remove(&participant_key);
+-        }
+-    }
+-
+-    /// Resolve a wire-level `strm_id` to its publishing Connection.
+-    /// MP2-era API; preserved for back-compat.
+-    pub fn publisher(&self, sid: &SessionId, strm_id: &str) -> Option<ConnectionId> {
+-        self.inner
+-            .get(&(sid.clone(), strm_id.to_string()))
+-            .map(|record| record.entry.connection.clone())
+-    }
+-
+-    /// Full publisher entry — used by MP2.5+ for codec / kind / participant
+-    /// resolution. Returns `None` if no publisher has registered.
+-    pub fn entry(&self, sid: &SessionId, strm_id: &str) -> Option<PublisherEntry> {
+-        self.inner
+-            .get(&(sid.clone(), strm_id.to_string()))
+-            .map(|record| record.entry.clone())
+-    }
+-
+-    /// All `strm_id`s published by `participant` in `sid`. Returns an
+-    /// empty Vec if the Participant has no registered streams.
+-    /// Used by `OrchestratorSubscriptionHandler` to resolve
+-    /// `from_participant`-form subscriptions.
+-    pub fn streams_for_participant(&self, sid: &SessionId, participant: &str) -> Vec<String> {
+-        self.by_participant
+-            .get(&(sid.clone(), participant.to_string()))
+-            .map(|e| e.value().clone())
+-            .unwrap_or_default()
+-    }
+-
+-    /// Execute one admission operation only while every resolved
+-    /// `(publisher, stream)` pair is still current.
+-    ///
+-    /// Publisher removal uses this same mutation lock. Keeping it through the
+-    /// synchronous subscription-registry operation establishes one ordering:
+-    /// either admission wins and teardown subsequently removes its routes, or
+-    /// teardown wins and admission observes a stale publisher without
+-    /// mutating. Callers must not re-enter this PublisherRegistry from
+-    /// `operation`.
+-    pub fn with_current_routes<R>(
+-        &self,
+-        sid: &SessionId,
+-        routes: &[(ConnectionId, StreamId)],
+-        operation: impl FnOnce() -> R,
+-    ) -> Option<R> {
+-        let _guard = self
+-            .mutation_lock
+-            .lock()
+-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+-        let all_current = routes.iter().all(|(publisher, stream)| {
+-            self.inner
+-                .get(&(sid.clone(), stream.as_str().to_string()))
+-                .is_some_and(|record| &record.entry.connection == publisher)
+-        });
+-        all_current.then(operation)
+-    }
+-
+-    /// Remove exactly one published stream and its participant-index row.
+-    /// Idempotent: unknown streams are a no-op.
+-    pub fn remove_stream(&self, sid: &SessionId, strm_id: &str) {
+-        let _guard = self
+-            .mutation_lock
+-            .lock()
+-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+-        let key = (sid.clone(), strm_id.to_string());
+-        let Some((_, removed)) = self.inner.remove(&key) else {
+-            return;
+-        };
+-        self.remove_participant_stream(sid, &removed.entry.participant, strm_id);
+-    }
+-
+-    /// Remove a Stream only when its current registration belongs to the
+-    /// expected publishing Connection.
+-    ///
+-    /// Transport teardown must use this conditional form: a delayed close for
+-    /// an older publisher must not delete a same-named replacement that was
+-    /// registered by another Connection in the meantime.
+-    pub fn remove_stream_if_publisher(
+-        &self,
+-        sid: &SessionId,
+-        strm_id: &str,
+-        publisher: &ConnectionId,
+-    ) -> bool {
+-        let _guard = self
+-            .mutation_lock
+-            .lock()
+-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+-        let key = (sid.clone(), strm_id.to_string());
+-        let belongs_to_publisher = self
+-            .inner
+-            .get(&key)
+-            .is_some_and(|record| &record.entry.connection == publisher);
+-        if !belongs_to_publisher {
+-            return false;
+-        }
+-        let Some((_, removed)) = self.inner.remove(&key) else {
+-            return false;
+-        };
+-        self.remove_participant_stream(sid, &removed.entry.participant, strm_id);
+-        true
+-    }
+-
+-    /// Drop every registration that names `connid` as publisher (i.e.,
+-    /// the connection ended). Called by
+-    /// `crate::Orchestrator::forget_connection`.
+-    pub fn drop_publisher(&self, connid: &ConnectionId) {
+-        let _guard = self
+-            .mutation_lock
+-            .lock()
+-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+-        // Collect keys to remove; we can't mutate `inner` while
+-        // iterating it under DashMap.
+-        let to_remove: Vec<(SessionId, String, PublisherRegistrationId)> = self
+-            .inner
+-            .iter()
+-            .filter(|record| &record.entry.connection == connid)
+-            .map(|e| {
+-                let (sid, strm) = e.key();
+-                (sid.clone(), strm.clone(), e.registration_id)
+-            })
+-            .collect();
+-        for (sid, strm, registration_id) in to_remove {
+-            let key = (sid.clone(), strm.clone());
+-            let is_same_registration = self
+-                .inner
+-                .get(&key)
+-                .is_some_and(|record| record.registration_id == registration_id);
+-            if is_same_registration {
+-                if let Some((_, removed)) = self.inner.remove(&key) {
+-                    self.remove_participant_stream(&sid, &removed.entry.participant, &strm);
+-                }
+-            }
+-        }
+-    }
+-
+-    /// Drop every registration for a Session. Called on session.ended.
+-    pub fn drop_session(&self, sid: &SessionId) {
+-        let _guard = self
+-            .mutation_lock
+-            .lock()
+-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+-        self.inner.retain(|(s, _), _| s != sid);
+-        self.by_participant.retain(|(s, _), _| s != sid);
+-    }
+-}
+-
+ #[cfg(test)]
+ mod publisher_registry_tests {
+     use super::*;
+diff --git a/crates/foundation/rvoip-core/src/subscriptions/publishers.rs b/crates/foundation/rvoip-core/src/subscriptions/publishers.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..415cbd69c8fd86c744a320e2126807bf0d75a54e
+--- /dev/null
++++ b/crates/foundation/rvoip-core/src/subscriptions/publishers.rs
+@@ -0,0 +1,300 @@
++//! A single Session bucket holds both the wire Stream lookup and its
++//! participant list. The original mutation lock also owns the Connection
++//! index, so admission and terminal cleanup use the same ordering.
++use crate::ids::{ConnectionId, SessionId, StreamId};
++use dashmap::DashMap;
++use std::{
++    collections::{HashMap, HashSet},
++    fmt,
++    sync::Mutex,
++};
++
++/// Rich publisher metadata. v0.x MP2 stored only the `ConnectionId`;
++/// MP2.5 extended this to support `from_participant` and `kinds`-form
++/// subscriptions by carrying the participant_id and the Stream's kind
++/// (audio/video/data) alongside. MP3c (plan B1) adds the negotiated
++/// codec so [`crate::Orchestrator::fanout_frame`] can hand the right
++/// `CodecInfo` to the subscriber-side adapter when allocating a fresh
++/// per-subscription MediaStream.
++#[derive(Clone)]
++pub struct PublisherEntry {
++    pub connection: ConnectionId,
++    /// The Participant that published this Stream. From the wire
++    /// `connection.offer.by_participant`. Powers `from_participant`
++    /// subscription resolution.
++    pub participant: String,
++    /// The Stream's `kind` (`"audio"`, `"video"`, `"data"`). Powers
++    /// the `kinds` filter on `stream.subscribe` requests.
++    pub kind: String,
++    /// The codec the publisher negotiated for this Stream. Populated
++    /// from the chosen codec in `negotiate_streams`' answer. `None`
++    /// means the publisher's coordinator never propagated codec info
++    /// (older test paths, or future stream kinds where codec doesn't
++    /// apply); fanout falls back to [`crate::capability::default_audio_codec`].
++    pub codec: Option<crate::capability::CodecInfo>,
++}
++
++impl fmt::Debug for PublisherEntry {
++    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
++        formatter
++            .debug_struct("PublisherEntry")
++            .field("connection", &self.connection)
++            .field("participant_present", &!self.participant.is_empty())
++            .field("participant_bytes", &self.participant.len())
++            .field("kind_present", &!self.kind.is_empty())
++            .field("kind_bytes", &self.kind.len())
++            .field("codec_present", &self.codec.is_some())
++            .finish()
++    }
++}
++
++/// A delayed managed cleanup must never remove a replacement with the same
++/// public Session, Connection and Stream IDs.
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub(crate) struct PublisherRegistrationId(u64);
++
++struct Record {
++    entry: PublisherEntry,
++    registration: PublisherRegistrationId,
++}
++
++#[derive(Default)]
++struct Publications {
++    streams: HashMap<String, Record>,
++    by_participant: HashMap<String, Vec<String>>,
++}
++
++impl Publications {
++    fn remove(&mut self, id: &str) -> Option<Record> {
++        let removed = self.streams.remove(id)?;
++        let participant = &removed.entry.participant;
++        if let Some(list) = self.by_participant.get_mut(participant) {
++            list.retain(|key| key != id);
++            if list.is_empty() {
++                self.by_participant.remove(participant);
++            }
++        }
++        Some(removed)
++    }
++}
++
++#[derive(Default)]
++struct Owners {
++    next: u64,
++    by_connection: HashMap<ConnectionId, HashSet<(SessionId, String)>>,
++}
++
++impl Owners {
++    fn add(&mut self, sid: &SessionId, id: &str, owner: &ConnectionId) -> PublisherRegistrationId {
++        self.next = self.next.wrapping_add(1);
++        self.by_connection
++            .entry(owner.clone())
++            .or_default()
++            .insert((sid.clone(), id.to_owned()));
++        PublisherRegistrationId(self.next)
++    }
++
++    fn remove(&mut self, sid: &SessionId, id: &str, owner: &ConnectionId) {
++        if let Some(routes) = self.by_connection.get_mut(owner) {
++            routes.remove(&(sid.clone(), id.to_owned()));
++            if routes.is_empty() {
++                self.by_connection.remove(owner);
++            }
++        }
++    }
++}
++
++/// Canonical wire Stream ownership. Ordinary media lookups only read the
++/// requested Session and never enter the control-plane mutation lock.
++#[derive(Default)]
++pub struct PublisherRegistry {
++    sessions: DashMap<SessionId, Publications>,
++    owners: Mutex<Owners>,
++}
++
++impl PublisherRegistry {
++    pub fn new() -> Self {
++        Self::default()
++    }
++
++    fn owners(&self) -> std::sync::MutexGuard<'_, Owners> {
++        self.owners
++            .lock()
++            .unwrap_or_else(|poisoned| poisoned.into_inner())
++    }
++
++    /// Replace the previous wire registration, including its participant list.
++    pub fn register(&self, sid: SessionId, strm_id: String, entry: PublisherEntry) {
++        let _ = self.install(sid, strm_id, entry, true);
++    }
++
++    /// Managed registrations require an unoccupied Stream.
++    pub(crate) fn register_managed(
++        &self,
++        sid: SessionId,
++        strm_id: String,
++        entry: PublisherEntry,
++    ) -> Result<PublisherRegistrationId, PublisherEntry> {
++        self.install(sid, strm_id, entry, false)
++    }
++
++    fn install(
++        &self,
++        sid: SessionId,
++        id: String,
++        entry: PublisherEntry,
++        replace: bool,
++    ) -> Result<PublisherRegistrationId, PublisherEntry> {
++        let mut owners = self.owners();
++        let mut session = self.sessions.entry(sid.clone()).or_default();
++        if !replace {
++            if let Some(old) = session.streams.get(&id) {
++                return Err(old.entry.clone());
++            }
++        }
++        if let Some(old) = session.remove(&id) {
++            owners.remove(&sid, &id, &old.entry.connection);
++        }
++        let registration = owners.add(&sid, &id, &entry.connection);
++        session
++            .by_participant
++            .entry(entry.participant.clone())
++            .or_default()
++            .push(id.clone());
++        session.streams.insert(
++            id,
++            Record {
++                entry,
++                registration,
++            },
++        );
++        Ok(registration)
++    }
++
++    fn read<T>(&self, sid: &SessionId, id: &str, read: impl FnOnce(&Record) -> T) -> Option<T> {
++        let session = self.sessions.get(sid)?;
++        session.streams.get(id).map(read)
++    }
++
++    pub(crate) fn registration_is_current(
++        &self,
++        sid: &SessionId,
++        strm_id: &str,
++        registration_id: PublisherRegistrationId,
++    ) -> bool {
++        self.read(sid, strm_id, |row| row.registration) == Some(registration_id)
++    }
++
++    pub fn publisher(&self, sid: &SessionId, strm_id: &str) -> Option<ConnectionId> {
++        self.read(sid, strm_id, |row| row.entry.connection.clone())
++    }
++
++    pub fn entry(&self, sid: &SessionId, strm_id: &str) -> Option<PublisherEntry> {
++        self.read(sid, strm_id, |row| row.entry.clone())
++    }
++
++    pub fn streams_for_participant(&self, sid: &SessionId, participant: &str) -> Vec<String> {
++        self.sessions
++            .get(sid)
++            .and_then(|session| session.by_participant.get(participant).cloned())
++            .unwrap_or_default()
++    }
++
++    /// Admission holds the same mutation lock as publisher removal until
++    /// subscription insertion completes. No Session shard guard crosses
++    /// the operation. Callers must not reenter this registry for mutation.
++    pub fn with_current_routes<R>(
++        &self,
++        sid: &SessionId,
++        routes: &[(ConnectionId, StreamId)],
++        operation: impl FnOnce() -> R,
++    ) -> Option<R> {
++        let _ownership = self.owners();
++        let current = {
++            let session = self.sessions.get(sid);
++            routes.iter().all(|(publisher, stream)| {
++                session
++                    .as_ref()
++                    .and_then(|s| s.streams.get(stream.as_str()))
++                    .is_some_and(|row| &row.entry.connection == publisher)
++            })
++        };
++        current.then(operation)
++    }
++
++    fn remove_if(
++        &self,
++        owners: &mut Owners,
++        sid: &SessionId,
++        id: &str,
++        accept: impl FnOnce(&Record) -> bool,
++    ) -> bool {
++        let Some(mut session) = self.sessions.get_mut(sid) else {
++            return false;
++        };
++        if !session.streams.get(id).is_some_and(accept) {
++            return false;
++        }
++        let removed = session
++            .remove(id)
++            .expect("matched Stream under its Session guard");
++        owners.remove(sid, id, &removed.entry.connection);
++        if session.streams.is_empty() {
++            drop(session);
++            self.sessions.remove(sid);
++        }
++        true
++    }
++
++    pub(crate) fn remove_registration(
++        &self,
++        sid: &SessionId,
++        strm_id: &str,
++        registration_id: PublisherRegistrationId,
++    ) -> bool {
++        self.remove_if(&mut self.owners(), sid, strm_id, |row| {
++            row.registration == registration_id
++        })
++    }
++
++    pub fn remove_stream(&self, sid: &SessionId, strm_id: &str) {
++        self.remove_if(&mut self.owners(), sid, strm_id, |_| true);
++    }
++
++    /// Delayed transport cleanup cannot delete another publisher's Stream.
++    pub fn remove_stream_if_publisher(
++        &self,
++        sid: &SessionId,
++        strm_id: &str,
++        publisher: &ConnectionId,
++    ) -> bool {
++        self.remove_if(&mut self.owners(), sid, strm_id, |row| {
++            &row.entry.connection == publisher
++        })
++    }
++
++    pub fn drop_publisher(&self, connid: &ConnectionId) {
++        let mut owners = self.owners();
++        let Some(routes) = owners.by_connection.remove(connid) else {
++            return;
++        };
++        for (sid, id) in routes {
++            self.remove_if(&mut owners, &sid, &id, |row| {
++                &row.entry.connection == connid
++            });
++        }
++    }
++
++    pub fn drop_session(&self, sid: &SessionId) {
++        let mut owners = self.owners();
++        let Some((_, session)) = self.sessions.remove(sid) else {
++            return;
++        };
++        for (id, row) in session.streams {
++            owners.remove(sid, &id, &row.entry.connection);
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests;
+diff --git a/crates/foundation/rvoip-core/src/subscriptions/publishers/tests.rs b/crates/foundation/rvoip-core/src/subscriptions/publishers/tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..1e4702bcfd48ba96ab56590947fbb2f9b419e405
+--- /dev/null
++++ b/crates/foundation/rvoip-core/src/subscriptions/publishers/tests.rs
+@@ -0,0 +1,112 @@
++use super::*;
++use std::{
++    sync::{mpsc, Arc},
++    time::Duration,
++};
++
++fn entry(connection: &ConnectionId, participant: &str) -> PublisherEntry {
++    PublisherEntry {
++        connection: connection.clone(),
++        participant: participant.to_owned(),
++        kind: "audio".to_owned(),
++        codec: None,
++    }
++}
++
++#[test]
++fn session_and_publisher_cleanup_skip_a_locked_unrelated_shard() {
++    let registry = Arc::new(PublisherRegistry::new());
++    let ending = SessionId::new();
++    let sibling = SessionId::new();
++    let unrelated = (0..1024)
++        .map(|_| SessionId::new())
++        .find(|id| {
++            let shard = registry.sessions.determine_map(id);
++            shard != registry.sessions.determine_map(&ending)
++                && shard != registry.sessions.determine_map(&sibling)
++        })
++        .unwrap();
++    let publisher = ConnectionId::new();
++    let other = ConnectionId::new();
++    for _ in 0..8192 {
++        registry.register(
++            SessionId::new(),
++            "audio".into(),
++            entry(&ConnectionId::new(), "other"),
++        );
++    }
++    registry.register(unrelated.clone(), "audio".into(), entry(&other, "other"));
++    for sid in [&ending, &sibling] {
++        for id in ["audio", "video"] {
++            registry.register(sid.clone(), id.to_owned(), entry(&publisher, "active"));
++        }
++        registry.register(sid.clone(), "kept".into(), entry(&other, "other"));
++    }
++    let held = registry.sessions.get_mut(&unrelated).unwrap();
++    let (tx, rx) = mpsc::channel();
++    let worker = {
++        let registry = registry.clone();
++        let ending = ending.clone();
++        let publisher = publisher.clone();
++        std::thread::spawn(move || {
++            registry.drop_session(&ending);
++            registry.drop_publisher(&publisher);
++            tx.send(()).unwrap();
++        })
++    };
++    let completed = rx.recv_timeout(Duration::from_secs(3));
++    drop(held);
++    worker.join().unwrap();
++    completed.expect("publisher cleanup crossed an unrelated Session shard");
++    assert!(registry.sessions.get(&ending).is_none());
++    assert!(registry
++        .streams_for_participant(&sibling, "active")
++        .is_empty());
++    assert_eq!(registry.publisher(&sibling, "kept"), Some(other.clone()));
++    assert_eq!(registry.publisher(&unrelated, "audio"), Some(other.clone()));
++    assert_eq!(registry.sessions.len(), 8194);
++    assert_eq!(registry.owners().by_connection[&other].len(), 2);
++    assert!(!registry.owners().by_connection.contains_key(&publisher));
++}
++
++#[test]
++fn same_id_replacement_preserves_current_owners_and_atomic_admission() {
++    let registry = PublisherRegistry::new();
++    let sid = SessionId::new();
++    let old = ConnectionId::new();
++    let next = ConnectionId::new();
++    let stream = StreamId::new();
++    let key = stream.as_str();
++    let managed = registry
++        .register_managed(sid.clone(), key.to_owned(), entry(&old, "old"))
++        .unwrap();
++    assert!(registry
++        .register_managed(sid.clone(), key.to_owned(), entry(&next, "new"))
++        .is_err());
++    assert!(registry.registration_is_current(&sid, key, managed));
++    assert!(registry.remove_registration(&sid, key, managed));
++    let rebound = registry
++        .register_managed(sid.clone(), key.to_owned(), entry(&old, "rebound"))
++        .unwrap();
++    assert_ne!(managed, rebound);
++    assert!(!registry.remove_registration(&sid, key, managed));
++    registry.register(sid.clone(), key.to_owned(), entry(&next, "new"));
++    assert!(!registry.remove_registration(&sid, key, rebound));
++    assert!(!registry.remove_stream_if_publisher(&sid, key, &old));
++    assert!(registry.streams_for_participant(&sid, "rebound").is_empty());
++    registry.drop_publisher(&old);
++    assert_eq!(
++        registry.with_current_routes(&sid, &[(old, stream.clone())], || panic!("stale admission")),
++        None
++    );
++    assert_eq!(
++        registry.with_current_routes(&sid, &[(next.clone(), stream.clone())], || {
++            assert!(registry.owners.try_lock().is_err());
++            registry.publisher(&sid, key)
++        }),
++        Some(Some(next.clone()))
++    );
++    assert!(registry.remove_stream_if_publisher(&sid, key, &next));
++    assert!(registry.owners().by_connection.is_empty());
++    assert!(registry.sessions.is_empty());
++}
