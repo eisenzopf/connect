@@ -328,7 +328,7 @@ fn project(
                 if row.epoch != epoch {
                     return Ok(None);
                 }
-                let visible = if data["command_type"] == "connection.offer" {
+                let visible = if matches!(data["command_type"].as_str(), Some("connection.offer" | "connection.end")) {
                     crate::runtime_journal::offer::visible(
                         c, actor, cid, &row.participant, epoch, &data,
                     )?

@@ -1,0 +1,247 @@
+//! A fresh End needs the exact published physical origin. An original
+//! receipt only authorizes observation under today's caller permissions.
+use super::*;
+use crate::runtime_membership::{ConnectionScope, Generation};
+use connect_protocol::native_streams::{Command, Intent};
+
+fn intent(request: &PeerAuthorityRequest) -> Result<&Intent> {
+    let PeerCommand::NativeStream(intent) = &request.command else {
+        return Err(Error::forbidden());
+    };
+    if intent.command != Command::End {
+        return Err(Error::forbidden());
+    }
+    intent.validate()?;
+    Ok(intent)
+}
+
+fn digest(wire: &Intent) -> Result<[u8; 32]> {
+    let (hash, _) =
+        crate::transitions::digest(&serde_json::to_value(wire).map_err(|_| Error::storage())?)?;
+    let mut bytes = [0; 32];
+    hex::decode_to_slice(hash, &mut bytes).map_err(|_| Error::storage())?;
+    Ok(bytes)
+}
+
+impl RuntimeOffer {
+    pub fn require_end(&self, wire: &Intent) -> Result<()> {
+        let RuntimeConnectionCommand::End(original) = self.command else {
+            return Err(Error::forbidden());
+        };
+        if wire.command != Command::End
+            || wire.operation_id != self.operation
+            || wire
+                .by_participant
+                .as_ref()
+                .is_some_and(|p| p != &self.participant)
+        {
+            return Err(Error::forbidden());
+        }
+        wire.validate()?;
+        if wire.session_id != self.session
+            || wire.conversation_id != self.conversation
+            || wire.connection_id != self.source
+            || digest(wire)? != original
+        {
+            return Err(Error::new(
+                "conflict",
+                "Operation ID already names a different intent",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl NativeMediaOrigin {
+    fn end_source(
+        &self,
+        meta: &CredentialMetadata,
+        request: &PeerAuthorityRequest,
+    ) -> Result<&Active> {
+        let wire = intent(request)?;
+        let active = self.session_active().ok_or_else(Error::forbidden)?;
+        meta.actor.require("connection.offer")?;
+        meta.actor.require("connection.end")?;
+        if !active.current()
+            || active.phase.load(Ordering::Acquire) != READY
+            || !matches!(
+                active.view.endpoint_transport,
+                EndpointTransport::Quic | EndpointTransport::Webtransport
+            )
+            || !active.audience.matches_principal(meta)
+            || self.credential_epoch != 0
+            || self.rtp_credential_projection.is_some()
+            || meta.actor.credential_id != active.actor.credential_id
+            || request.credentials.last() != self.binding.credentials.last()
+            || request.device != self.binding.device
+            || request.key_id != self.binding.key_id
+            || request.algorithm != self.binding.algorithm
+            || wire.conversation_id != self.conversation_id()
+            || wire.session_id != self.session_id()
+            || wire.connection_id != self.connection_id()
+            || wire
+                .by_participant
+                .as_deref()
+                .is_some_and(|pid| pid != self.participant_id())
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(active)
+    }
+
+    pub(in crate::peer_authority) fn end_grant(
+        &self,
+        store: &Store,
+        meta: &CredentialMetadata,
+        request: &PeerAuthorityRequest,
+    ) -> Result<(Vec<AuthorityScope>, i64, Option<Generation>)> {
+        let owner = current_owner(store, self)?;
+        let active = self.end_source(meta, request)?;
+        let generation = owner.memberships.connection(
+            &meta.actor,
+            ConnectionScope {
+                tenant: &meta.tenant_id,
+                conversation: self.conversation_id(),
+                session: self.session_id(),
+                participant: self.participant_id(),
+                epoch: self.membership_epoch(),
+                subjects: active.audience.recipients(),
+            },
+        )?;
+        let mut scopes = active.scopes.to_vec();
+        scopes.push(AuthorityScope::connection(
+            self.connection_id(),
+            AuthorityMode::Read,
+        )?);
+        scopes.push(AuthorityScope::record(&active.record, AuthorityMode::Read)?);
+        Ok((scopes, active.credentials.deadline(), Some(generation)))
+    }
+}
+
+impl Store {
+    /// Only absence from both the scoped operation owner and the active
+    /// registry permits the caller to consider a different connection owner.
+    pub fn admit_session_end_peer(
+        &self,
+        request: &PeerAuthorityRequest,
+        wait: &AuthorityWait,
+        retained: Option<&RuntimeOffer>,
+    ) -> Result<Option<PeerAuthorityGuard>> {
+        let wire = intent(request)?;
+        let mode = PeerAdmissionMode::Read;
+        if let Some(prior) = retained {
+            return self
+                .admit_peer_scoped(
+                    request,
+                    wait,
+                    mode,
+                    Some(runtime_replacement::Subject::Offer(prior)),
+                )
+                .map(Some);
+        }
+        let owner = self.require_runtime_owner()?;
+        let Some(origin) = owner
+            .session_offers
+            .lookup(&wire.session_id, &wire.connection_id)?
+        else {
+            return Ok(None);
+        };
+        self.admit_peer_scoped(
+            request,
+            wait,
+            mode,
+            Some(runtime_replacement::Subject::End(&origin)),
+        )
+        .map(Some)
+    }
+
+    pub fn prepare_session_end(&self, proof: &PeerAuthorityGuard) -> Result<PreparedEnd> {
+        let wire = intent(&proof.request)?;
+        let owner = self.require_runtime_owner()?;
+        let origin = owner
+            .session_offers
+            .lookup(&wire.session_id, &wire.connection_id)?
+            .ok_or_else(Error::forbidden)?;
+        let active = origin.end_source(&proof.metadata, &proof.request)?;
+        let end = PreparedEnd {
+            stream_revision: *active.stream_revision.get().ok_or_else(Error::forbidden)?,
+            conversation: active.view.session.conversation_k,
+            tenant: proof.metadata.tenant_id.clone(),
+            owner: active.actor.identity_id.clone(),
+            keys: proof.metadata.durable_keys.ok_or_else(Error::forbidden)?,
+            audience: active.audience.end(&wire.operation_id, digest(wire)?),
+            wire: wire.clone(),
+            until: proof
+                .expires_at()
+                .min(active.credentials.deadline())
+                .min(crate::now() + 30),
+            origin,
+        };
+        end.check(self, proof)?;
+        Ok(end)
+    }
+}
+
+pub struct PreparedEnd {
+    origin: Arc<NativeMediaOrigin>,
+    audience: Arc<OfferAudience>,
+    wire: Intent,
+    owner: String,
+    tenant: String,
+    conversation: i64,
+    keys: (i64, i64),
+    stream_revision: u64,
+    until: i64,
+}
+
+impl PreparedEnd {
+    pub fn intent(&self) -> &Intent {
+        &self.wire
+    }
+    pub fn origin(&self) -> &Arc<NativeMediaOrigin> {
+        &self.origin
+    }
+    pub fn audience(&self) -> &Arc<OfferAudience> {
+        &self.audience
+    }
+    pub fn owner(&self) -> &str {
+        &self.owner
+    }
+    pub fn tenant(&self) -> &str {
+        &self.tenant
+    }
+    pub fn conversation_key(&self) -> i64 {
+        self.conversation
+    }
+    pub fn keys(&self) -> (i64, i64) {
+        self.keys
+    }
+    pub fn expires_at(&self) -> i64 {
+        self.until
+    }
+    pub fn revision_matches(&self) -> bool {
+        self.wire
+            .expected_revision
+            .is_none_or(|rev| rev == self.stream_revision)
+    }
+
+    pub fn check(&self, store: &Store, proof: &PeerAuthorityGuard) -> Result<()> {
+        let origin = &self.origin;
+        let owner = current_owner(store, origin)?;
+        let active = origin.end_source(&proof.metadata, &proof.request)?;
+        if !proof.current()
+            || !Arc::ptr_eq(&owner, &proof._owner)
+            || proof.membership.is_none()
+            || proof.offer_record() != Some(active.record.as_str())
+            || proof.native_member() != Some((origin.participant_id(), origin.membership_epoch()))
+            || intent(&proof.request)? != &self.wire
+            || self.until <= crate::now()
+            || self.until > proof.expires_at()
+            || active.stream_revision.get() != Some(&self.stream_revision)
+            || !store.authority_covers(&proof._scopes, &active.scopes)
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(())
+    }
+}

@@ -55,6 +55,7 @@ impl Observation {
             return Err(Error::forbidden());
         }
         let scope = RuntimeOffer {
+            command: connect_store::RuntimeConnectionCommand::Offer,
             tenant: key.tenant.clone(),
             owner: key.owner.clone(),
             durable_keys: (key.keys.tenant, key.keys.principal),

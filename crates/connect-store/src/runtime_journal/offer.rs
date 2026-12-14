@@ -40,11 +40,11 @@ pub(crate) fn visible(
     epoch: u64,
     data: &Value,
 ) -> Result<bool> {
-    if !actor.permits("operation.get")
-        || !actor.permits("connection.offer")
-        || data[MARKER] != true
-        || data["command_type"] != "connection.offer"
-    {
+    let Some(command @ ("connection.offer" | "connection.end")) = data["command_type"].as_str()
+    else {
+        return Ok(false);
+    };
+    if !actor.permits("operation.get") || !actor.permits(command) || data[MARKER] != true {
         return Ok(false);
     }
     let text = |field: &str| {
@@ -58,6 +58,7 @@ pub(crate) fn visible(
         .filter(|v| *v > 0)
         .ok_or_else(Error::storage)?;
     Acceptance {
+        command,
         conversation,
         participant,
         epoch,
@@ -73,6 +74,7 @@ pub(crate) fn visible(
 /// Resolve the exact acceptance for both the historical event page and a
 /// cold operation request. The caller checks the requested action.
 pub(crate) struct Acceptance<'a> {
+    pub command: &'a str,
     pub conversation: &'a str,
     pub participant: &'a str,
     pub epoch: u64,
@@ -85,7 +87,9 @@ pub(crate) struct Acceptance<'a> {
 
 impl Acceptance<'_> {
     pub(crate) fn permits(&self, c: &Connection, actor: &crate::Actor) -> Result<bool> {
-        if !actor.permits("connection.offer") {
+        if !matches!(self.command, "connection.offer" | "connection.end")
+            || !actor.permits(self.command)
+        {
             return Ok(false);
         }
         let (record, conversation, participant, epoch, revision, session) = (
@@ -131,7 +135,7 @@ impl Acceptance<'_> {
         {
             return Ok(false);
         }
-        if original["command_type"] != "connection.offer"
+        if original["command_type"] != self.command
             || original["record_id"] != record
             || original["operation_id"] != self.operation
             || original["session_id"] != session

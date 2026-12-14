@@ -195,6 +195,7 @@ impl Operations {
         }
         let writer = open.writer.upgrade().ok_or_else(Error::storage)?;
         let scope = RuntimeOffer {
+            command: connect_store::RuntimeConnectionCommand::Offer,
             tenant: key.tenant.clone(),
             owner: key.owner.clone(),
             operation: key.operation.clone(),

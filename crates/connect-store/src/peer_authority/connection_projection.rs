@@ -50,6 +50,7 @@ pub struct PreparedOffer {
 /// Only a verified preparation can produce a live audience. This is an
 /// immutable set of subjects to recheck, never a token permitting media.
 pub struct OfferAudience {
+    command: RuntimeConnectionCommand,
     installation: std::sync::Weak<InstallationOwnership>,
     owner: String,
     operation: String,
@@ -65,6 +66,31 @@ pub struct OfferAudience {
 }
 
 impl OfferAudience {
+    pub(super) fn end(&self, operation: &str, digest: [u8; 32]) -> Arc<Self> {
+        // A child operation inherits its parent's exact read ceiling.
+        // Only the parent may emit a public Connection event.
+        Arc::new(Self {
+            command: RuntimeConnectionCommand::End(digest),
+            installation: self.installation.clone(),
+            owner: self.owner.clone(),
+            operation: operation.to_owned(),
+            connection: self.connection.clone(),
+            conversation: self.conversation.clone(),
+            session: self.session.clone(),
+            participant: self.participant.clone(),
+            epoch: self.epoch,
+            keys: self.keys,
+            recipients: self.recipients.clone(),
+            request_digest: digest,
+            delivery: None,
+        })
+    }
+
+    pub(super) fn matches_principal(&self, meta: &CredentialMetadata) -> bool {
+        Some(self.keys) == meta.durable_keys
+            && self.owner == meta.actor.identity_id
+    }
+
     pub fn request_digest(&self) -> [u8; 32] {
         self.request_digest
     }
@@ -75,6 +101,7 @@ impl OfferAudience {
         offer: &RuntimeOffer,
     ) -> bool {
         self.installation.as_ptr() == Arc::as_ptr(owner)
+            && self.command == offer.command
             && self.owner == offer.owner
             && self.operation == offer.operation
             && self.conversation == offer.conversation
@@ -107,6 +134,7 @@ impl PreparedOffer {
         let mut request_digest = [0; 32];
         hex::decode_to_slice(self.digest()?, &mut request_digest).map_err(|_| Error::storage())?;
         Ok(Arc::new(OfferAudience {
+            command: RuntimeConnectionCommand::Offer,
             installation: self.installation.clone(),
             owner: self.view.session.actor.identity_id.clone(),
             operation: self.intent.operation_id.clone(),

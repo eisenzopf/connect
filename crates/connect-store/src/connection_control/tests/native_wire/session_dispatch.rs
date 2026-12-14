@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 mod lifetime_wake;
 mod role_wake;
+mod end;
 
 fn open(f: &Fixture) -> Arc<durable::Durable> {
     let config = durable::Config {

@@ -2,6 +2,15 @@
 //! different purposes. A later join cannot extend either party's rights.
 use super::*;
 
+pub(crate) struct ConnectionScope<'a> {
+    pub tenant: &'a str,
+    pub conversation: &'a str,
+    pub session: &'a str,
+    pub participant: &'a str,
+    pub epoch: u64,
+    pub subjects: &'a [String],
+}
+
 impl Index {
     pub(crate) fn offer(
         &self,
@@ -9,23 +18,44 @@ impl Index {
         offer: &crate::RuntimeOffer,
         subjects: &[String],
     ) -> Result<Generation> {
-        self.resolve(&offer.session, |session| {
-            actor.identity_id == offer.owner
-                && session.view.session.conversation_id == offer.conversation
-                && session.tenant == offer.tenant
+        if actor.identity_id != offer.owner {
+            return Err(Error::forbidden());
+        }
+        self.connection(
+            actor,
+            ConnectionScope {
+                tenant: &offer.tenant,
+                conversation: &offer.conversation,
+                session: &offer.session,
+                participant: &offer.participant,
+                epoch: offer.epoch,
+                subjects,
+            },
+        )
+    }
+
+    pub(crate) fn connection(
+        &self,
+        actor: &Actor,
+        scope: ConnectionScope<'_>,
+    ) -> Result<Generation> {
+        self.resolve(scope.session, |session| {
+            session.view.session.conversation_id == scope.conversation
+                && session.tenant == scope.tenant
                 && session
                     .source
                     .as_deref()
                     .is_some_and(|id| actor.permits_recipient(id))
                 && session
                     .original
-                    .get(&offer.participant)
+                    .get(scope.participant)
                     .is_some_and(|member| {
                         member.active
-                            && member.identity == offer.owner
-                            && member.epoch == offer.epoch
+                            && member.identity == actor.identity_id
+                            && member.epoch == scope.epoch
                     })
-                && subjects
+                && scope
+                    .subjects
                     .iter()
                     .all(|id| session.identities.contains(id) && actor.permits_recipient(id))
         })?

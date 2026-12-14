@@ -158,10 +158,10 @@ pub use peer_authority::{
     PeerSubscriptionCommand, PeerSubscriptionRead, PeerSubscriptionSource, SessionRoleMediaRead,
     SipAudienceOrigin, SipAudienceRead,
 };
-pub use peer_authority::{NativeSessionOwner, NativeSessionReservation, RuntimeCandidate, SessionOfferLease};
+pub use peer_authority::{NativeSessionOwner, NativeSessionReservation, PreparedEnd, RuntimeCandidate, SessionOfferLease};
 pub use peer_authority::{
     RuntimeController, RuntimeControllerMembership, RuntimeCredentialWitness, RuntimeOperationGuard,
-    RuntimeOffer, RuntimeReplacement, RuntimeSessionWitness, RuntimeTarget,
+    RuntimeConnectionCommand, RuntimeOffer, RuntimeReplacement, RuntimeSessionWitness, RuntimeTarget,
 };
 pub use user_delegation::{IssuedUserDelegation, UserAuthorization};
 mod private_provider;

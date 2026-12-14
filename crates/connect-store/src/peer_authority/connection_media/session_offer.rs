@@ -8,6 +8,8 @@ use connect_protocol::provisioning::EndpointTransport;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 mod wake;
+mod end;
+pub use end::PreparedEnd;
 
 const PENDING: u8 = 0;
 const READY: u8 = 1;
