@@ -88,42 +88,13 @@ pub(crate) fn resources(c: &Connection, actor: &Actor, r: &PrepareRequest) -> Re
     }
     Ok(ids)
 }
-pub(crate) fn apply(
-    c: &Connection,
-    actor: &Actor,
-    r: &PrepareRequest,
-    store: &Store,
-) -> Result<Outcome> {
-    let member = own(c, actor, r)?;
-    handoff_preparation::current(c, actor, &r.intent)?;
-    private_consultation::current(store, c, &r.intent, Some(&r.endpoint_id))?;
-    let exists: bool = c
-        .query_row_cached("SELECT EXISTS(SELECT 1 FROM connections WHERE id=?1 UNION ALL SELECT 1 FROM native_replacements WHERE candidate_connection_id=?1)", [&r.intent.connection_id],
-            |row| row.get(0))
-        .map_err(|_| Error::storage())?;
-    if exists
-        || r.intent
-            .expected_revision
-            .is_some_and(|revision| revision != 0)
-    {
-        return Err(conflict());
-    }
-    let session = crate::session_control::view(c, &r.intent.conversation_id, &r.intent.session_id)?;
-    if !matches!(session.state.as_str(), "accepted" | "ready" | "active") {
-        return Err(Error::new(
-            "not-ready",
-            "Session has not accepted its media intent",
-        ));
-    }
-    let accepted:Option<String>=c.query_row_cached("SELECT cap.capabilities_json FROM session_participants sp JOIN session_presence_capabilities cap ON cap.session_id=sp.session_id AND cap.participant_id=sp.participant_id AND cap.membership_epoch=sp.membership_epoch WHERE sp.session_id=?1 AND sp.participant_id=?2 AND sp.membership_epoch=?3 AND sp.state='present'", params![r.intent.session_id,member.participant_id,member.membership_epoch],|row|row.get(0)).optional().map_err(|_|Error::storage())?;
-    let accepted: Value = serde_json::from_str(&accepted.ok_or_else(Error::forbidden)?)
-        .map_err(|_| Error::storage())?;
-    let transport = r.intent.endpoint_transport()?;
-    let endpoint:Option<(String,String)>=c.query_row_cached("SELECT e.tenant_id,e.capabilities_json FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.tenant_id=e.tenant_id AND d.revoked=0 WHERE e.id=?1 AND e.identity_id=?2 AND e.transport=?3 AND e.verification_state='verified'", params![r.endpoint_id,actor.identity_id,transport.as_str()],|row|Ok((row.get(0)?,row.get(1)?))).optional().map_err(|_|Error::storage())?;
-    let (tenant, endpoint_caps) = endpoint.ok_or_else(Error::forbidden)?;
-    let endpoint_caps: Vec<String> =
-        serde_json::from_str(&endpoint_caps).map_err(|_| Error::storage())?;
-    for stream in r.intent.offer["streams_offered"]
+pub(crate) fn check_profile(
+    intent: &OfferIntent,
+    session: &connect_protocol::session_control::SessionView,
+    endpoint_caps: &[String],
+    accepted: &Value,
+) -> Result<()> {
+    for stream in intent.offer["streams_offered"]
         .as_array()
         .ok_or_else(Error::storage)?
     {
@@ -171,6 +142,45 @@ pub(crate) fn apply(
             ));
         }
     }
+    Ok(())
+}
+
+pub(crate) fn apply(
+    c: &Connection,
+    actor: &Actor,
+    r: &PrepareRequest,
+    store: &Store,
+) -> Result<Outcome> {
+    let member = own(c, actor, r)?;
+    handoff_preparation::current(c, actor, &r.intent)?;
+    private_consultation::current(store, c, &r.intent, Some(&r.endpoint_id))?;
+    let exists: bool = c
+        .query_row_cached("SELECT EXISTS(SELECT 1 FROM connections WHERE id=?1 UNION ALL SELECT 1 FROM native_replacements WHERE candidate_connection_id=?1)", [&r.intent.connection_id],
+            |row| row.get(0))
+        .map_err(|_| Error::storage())?;
+    if exists
+        || r.intent
+            .expected_revision
+            .is_some_and(|revision| revision != 0)
+    {
+        return Err(conflict());
+    }
+    let session = crate::session_control::view(c, &r.intent.conversation_id, &r.intent.session_id)?;
+    if !matches!(session.state.as_str(), "accepted" | "ready" | "active") {
+        return Err(Error::new(
+            "not-ready",
+            "Session has not accepted its media intent",
+        ));
+    }
+    let accepted:Option<String>=c.query_row_cached("SELECT cap.capabilities_json FROM session_participants sp JOIN session_presence_capabilities cap ON cap.session_id=sp.session_id AND cap.participant_id=sp.participant_id AND cap.membership_epoch=sp.membership_epoch WHERE sp.session_id=?1 AND sp.participant_id=?2 AND sp.membership_epoch=?3 AND sp.state='present'", params![r.intent.session_id,member.participant_id,member.membership_epoch],|row|row.get(0)).optional().map_err(|_|Error::storage())?;
+    let accepted: Value = serde_json::from_str(&accepted.ok_or_else(Error::forbidden)?)
+        .map_err(|_| Error::storage())?;
+    let transport = r.intent.endpoint_transport()?;
+    let endpoint:Option<(String,String)>=c.query_row_cached("SELECT e.tenant_id,e.capabilities_json FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.tenant_id=e.tenant_id AND d.revoked=0 WHERE e.id=?1 AND e.identity_id=?2 AND e.transport=?3 AND e.verification_state='verified'", params![r.endpoint_id,actor.identity_id,transport.as_str()],|row|Ok((row.get(0)?,row.get(1)?))).optional().map_err(|_|Error::storage())?;
+    let (tenant, endpoint_caps) = endpoint.ok_or_else(Error::forbidden)?;
+    let endpoint_caps: Vec<String> =
+        serde_json::from_str(&endpoint_caps).map_err(|_| Error::storage())?;
+    check_profile(&r.intent, &session, &endpoint_caps, &accepted)?;
     let count:u64=c.query_row_cached("SELECT COUNT(*) FROM connections WHERE state NOT IN ('retired','failed','interrupted')", [],|row|row.get(0)).map_err(|_|Error::storage())?;
     if count >= store.limits.connections as u64 {
         return Err(Error::new(

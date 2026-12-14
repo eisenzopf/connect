@@ -6,7 +6,9 @@ use rusqlite::Connection;
 
 impl Session {
     fn dependencies(&self) -> impl Iterator<Item = Key> + '_ {
-        std::iter::once(Key::new("conversation", &self.conversation, None))
+        ["conversation", "conversation-view"]
+            .into_iter()
+            .map(|kind| Key::new(kind, &self.view.session.conversation_id, None))
             .chain(
                 self.original
                     .keys()
@@ -16,7 +18,7 @@ impl Session {
                 self.identities
                     .iter()
                     .chain(self.source.iter())
-                    .chain(std::iter::once(&self.initiator))
+                    .chain(std::iter::once(&self.view.initiator_identity))
                     .map(|identity| Key::new("identity", identity, None)),
             )
     }

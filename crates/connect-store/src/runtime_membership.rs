@@ -2,6 +2,7 @@
 //! refreshes run on the owning writer. The hot path holds no SQLite handle.
 mod load;
 mod offer;
+pub(crate) use offer::NativeMember;
 mod writer;
 
 use crate::media_authorization::established::Key;
@@ -33,13 +34,15 @@ struct Member {
     /// An invited or departed member can still recover an owned operation.
     /// Only present Session members can bind a new target.
     present_role: Option<String>,
+    kind: connect_protocol::provisioning::IdentityKind,
+    role: String,
+    accepted: Option<Arc<serde_json::Value>>,
 }
 
 struct Session {
     id: Arc<str>,
-    conversation: String,
+    view: Box<crate::session_control::SessionProjection>,
     tenant: String,
-    initiator: String,
     source: Option<String>,
     original: HashMap<String, Member>,
     identities: HashSet<String>,
@@ -49,9 +52,9 @@ struct Session {
 impl Session {
     fn permits(&self, actor: &Actor, original: &RuntimeReplacement) -> bool {
         actor.identity_id == original.owner
-            && self.conversation == original.conversation
+            && self.view.session.conversation_id == original.conversation
             && self.tenant == original.tenant
-            && self.initiator == original.initiator
+            && self.view.initiator_identity == original.initiator
             && self
                 .source
                 .as_deref()
@@ -123,8 +126,8 @@ impl Index {
                     })
             };
             session.tenant == pair.tenant
-                && session.conversation == pair.source.conversation_id()
-                && session.initiator == pair.initiator
+                && session.view.session.conversation_id == pair.source.conversation_id()
+                && session.view.initiator_identity == pair.initiator
                 && session
                     .source
                     .as_deref()
@@ -140,6 +143,18 @@ impl Index {
         session_id: &str,
         permitted: impl FnOnce(&Session) -> bool,
     ) -> Result<Option<Generation>> {
+        self.inspect(session_id, |session| {
+            permitted(session)
+                .then(|| session.generation.clone())
+                .ok_or_else(Error::forbidden)
+        })
+    }
+
+    fn inspect<T>(
+        &self,
+        session_id: &str,
+        read: impl FnOnce(&Session) -> Result<T>,
+    ) -> Result<Option<T>> {
         let index = self
             .0
             .get()
@@ -154,10 +169,10 @@ impl Index {
         let Some(session) = directory.sessions.get(session_id) else {
             return Ok(None);
         };
-        if !permitted(session) || !session.generation.current() {
+        if !session.generation.current() {
             return Err(Error::forbidden());
         }
-        Ok(Some(session.generation.clone()))
+        read(session).map(Some)
     }
 }
 
