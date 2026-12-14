@@ -74,6 +74,9 @@ pub struct InstallationOwnership {
     lock_path: PathBuf,
     lock_identity: Fingerprint,
     _file: File,
+    /// Acquired by a server or repair ([`Self::acquire`]): never joined by a
+    /// Store opening, and no offline writer runs under it.
+    exclusive: bool,
     retired: Arc<AtomicBool>,
     ephemeral_database_claimed: AtomicBool,
     epoch: String,
@@ -164,6 +167,7 @@ impl InstallationOwnership {
             lock_path,
             lock_identity,
             _file: file,
+            exclusive: !join,
             retired: Arc::new(AtomicBool::new(false)),
             ephemeral_database_claimed: AtomicBool::new(false),
             epoch: format!("runtime_{}", uuid::Uuid::new_v4().simple()),
@@ -861,6 +865,22 @@ impl Store {
             store: self,
             owner: self.require_runtime_owner()?,
         })
+    }
+    /// The installation ownership this Store opened itself (initialize or
+    /// open with no running server), for a writer that runs beside this
+    /// Store with no server, such as offline connect-durable provisioning.
+    /// Holding the returned value keeps the installation's lock. Refused with
+    /// `installation-busy` when a server holds the installation: this
+    /// Store borrows a server's ownership, or joined one in this process, or
+    /// (another process) could not have opened at all.
+    pub fn hold_installation_offline(&self) -> Result<Arc<InstallationOwnership>> {
+        match &self.runtime_ownership {
+            Binding::Owned(owner) if !owner.exclusive => {
+                owner.check(&self.path)?;
+                Ok(owner.clone())
+            }
+            _ => Err(busy()),
+        }
     }
     pub(crate) fn require_runtime_owner(&self) -> Result<Arc<InstallationOwnership>> {
         self.runtime_ownership

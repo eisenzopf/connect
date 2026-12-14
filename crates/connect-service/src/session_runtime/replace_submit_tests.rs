@@ -60,8 +60,9 @@ fn owner() -> (Arc<SessionRuntime>, SlotRef, CancellationToken) {
         .project_attach(key(), c("rt-laptop"), alice, 1)
         .unwrap();
     owner.project_attach(key(), c("rt-bob"), bob, 1).unwrap();
-    owner.project_owner(c("rt-laptop"), "conn-laptop", "idn-alice", slot);
-    owner.project_owner(c("rt-bob"), "conn-bob", "idn-bob", slot);
+    owner.project_owner(c("rt-laptop"), "conn-laptop", "idn-alice", slot, "cnv");
+    owner.project_owner(c("rt-bob"), "conn-bob", "idn-bob", slot, "cnv");
+    assert_eq!(owner.load_conversation("cnv", || Some(7)), Some(7));
     (owner, slot, stop)
 }
 
@@ -100,7 +101,7 @@ async fn connections_the_owner_does_not_hold_are_refused() {
             1,
         )
         .unwrap();
-    owner.project_owner(c("rt-tablet"), "conn-tablet", "idn-alice", slot);
+    owner.project_owner(c("rt-tablet"), "conn-tablet", "idn-alice", slot, "cnv");
     for (source, retained) in [
         ("conn-unknown", "conn-bob"),
         ("conn-laptop", "conn-unknown"),
@@ -122,6 +123,30 @@ async fn connections_the_owner_does_not_hold_are_refused() {
         &command("conn-laptop", "conn-bob", None),
     )
     .unwrap_err();
+    assert_eq!(refused.code, "forbidden");
+    stop.cancel();
+}
+
+/// Validator 02 finding 2: the conversation a replace's durable record and
+/// journal entries are addressed to comes from the Session owner's
+/// projection, as the durable keys come from the binding. A request naming
+/// another conversation is refused; nothing is interned or looked up.
+#[tokio::test]
+async fn the_conversation_comes_from_the_owner_and_another_is_refused() {
+    let (owner, _slot, stop) = owner();
+    let admitted = admission(&owner, &caller(), &command("conn-laptop", "conn-bob", None)).unwrap();
+    assert_eq!(admitted.submit.conversation, "cnv");
+    assert_eq!(admitted.submit.conversation_k, 7, "the owner's key");
+    // A later projection for the same Session keeps the key loaded first.
+    assert_eq!(
+        owner.load_conversation("cnv", || panic!("duplicate load")),
+        Some(7)
+    );
+    let again = admission(&owner, &caller(), &command("conn-laptop", "conn-bob", None)).unwrap();
+    assert_eq!(again.submit.conversation_k, 7);
+    let mut elsewhere = command("conn-laptop", "conn-bob", None);
+    elsewhere.conversation_id = "cnv-other".into();
+    let refused = admission(&owner, &caller(), &elsewhere).unwrap_err();
     assert_eq!(refused.code, "forbidden");
     stop.cancel();
 }
@@ -172,4 +197,45 @@ fn records_carry_the_state_and_a_cancel_reply_only_says_requested() {
     );
     assert_eq!(failed.state, OperationState::Failed);
     assert_eq!(failed.problem, Some(serde_json::json!({"code": "expired"})));
+}
+
+#[tokio::test]
+async fn activation_is_shared_across_sessions_and_released_at_last_detach() {
+    let (owner, slot, stop) = owner();
+    let other = SessionKey {
+        session: SessionId::new("other").unwrap(),
+        ..key()
+    };
+    let slot2 = owner
+        .project_attach(other, c("rt-peer"), ParticipantId::new("peer").unwrap(), 1)
+        .unwrap();
+    owner.project_owner(c("rt-peer"), "conn-peer", "idn-peer", slot2, "cnv");
+    owner.project_detach(slot, &c("rt-laptop")).unwrap();
+    owner.project_detach(slot, &c("rt-bob")).unwrap();
+    assert_eq!(
+        owner.load_conversation("cnv", || panic!("duplicate activation")),
+        Some(7)
+    );
+    owner.project_owner(c("rt-peer"), "new-public", "idn-peer", slot2, "cnv");
+    assert_eq!(
+        owner.attached("new-public").unwrap().conversation_k,
+        Some(7)
+    );
+    assert!(owner.attached("conn-peer").is_none());
+    owner.project_detach(slot2, &c("rt-peer")).unwrap();
+    assert_eq!(
+        owner.load_conversation("cnv", || panic!("owner retained")),
+        None
+    );
+    stop.cancel();
+}
+
+#[tokio::test]
+async fn an_attachment_in_a_different_conversation_cannot_be_retained() {
+    let (owner, slot, stop) = owner();
+    owner.project_owner(c("rt-bob"), "conn-bob", "idn-bob", slot, "different");
+    let refused =
+        admission(&owner, &caller(), &command("conn-laptop", "conn-bob", None)).unwrap_err();
+    assert_eq!(refused.code, "forbidden");
+    stop.cancel();
 }

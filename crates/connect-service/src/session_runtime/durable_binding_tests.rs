@@ -1,48 +1,90 @@
 use super::*;
 use crate::session_runtime::durable_sink::DurableSink;
-use std::sync::Mutex;
 
 const DIGEST: &str = "0000000000000000000000000000000000000000000000000000000000000001";
 const OTHER: &str = "0000000000000000000000000000000000000000000000000000000000000002";
 
-/// connect-store's journal writer as the binding sees it, with an injected
-/// failure.
-#[derive(Default)]
-pub(super) struct MemoryJournal {
-    entries: Mutex<Vec<RuntimeJournalEntry>>,
-    fail_next: Mutex<Option<DurableError>>,
+/// connect-store's journal writer, appending inside the durable job, with
+/// an injected failure after the append ran (so the job fails holding both
+/// the finish and the entry in its savepoint).
+pub(super) struct TestJournal {
+    pub(super) store: Arc<connect_store::Store>,
+    fail_after_append: std::sync::atomic::AtomicBool,
 }
 
-impl MemoryJournal {
-    pub(super) fn entries(&self) -> Vec<RuntimeJournalEntry> {
-        self.entries.lock().unwrap().clone()
-    }
-    pub(super) fn fail_next(&self, error: DurableError) {
-        *self.fail_next.lock().unwrap() = Some(error);
-    }
-}
-
-impl JournalWriter for MemoryJournal {
-    fn append(&self, entries: &[RuntimeJournalEntry]) -> Result<(), DurableError> {
-        if let Some(error) = self.fail_next.lock().unwrap().take() {
-            return Err(error);
+impl TestJournal {
+    pub(super) fn new(store: Arc<connect_store::Store>) -> Self {
+        Self {
+            store,
+            fail_after_append: Default::default(),
         }
-        let mut stored = self.entries.lock().unwrap();
-        for entry in entries {
-            if !stored.iter().any(|e| e.id == entry.id) {
-                stored.push(entry.clone());
-            }
+    }
+    pub(super) fn fail_next(&self) {
+        self.fail_after_append
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
+impl JournalWriter for TestJournal {
+    fn append_in(
+        &self,
+        tx: &mut durable::Tx<'_>,
+        entries: &[RuntimeJournalEntry],
+    ) -> durable::Result<()> {
+        self.store.append_in(tx, entries)?;
+        if self
+            .fail_after_append
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            return Err(durable::Error::Storage);
         }
         Ok(())
     }
+    fn unit(&self, rows: usize) -> Result<Option<connect_store::RuntimeJournalUnit>, DurableError> {
+        self.store.unit(rows)
+    }
+    fn conversation_in(
+        &self,
+        tx: &mut durable::Tx<'_>,
+        key: i64,
+    ) -> durable::Result<Option<String>> {
+        self.store.conversation_in(tx, key)
+    }
+}
+
+thread_local! {
+    /// The fixture's conversation and owner identity, for the helpers.
+    static WORLD: std::cell::RefCell<(String, String, i64)> = Default::default();
+}
+
+fn conversation() -> String {
+    WORLD.with(|w| w.borrow().0.clone())
+}
+
+fn conversation_k() -> i64 {
+    WORLD.with(|w| w.borrow().2)
+}
+
+fn owner() -> String {
+    WORLD.with(|w| w.borrow().1.clone())
 }
 
 struct Fixture {
     dir: tempfile::TempDir,
     _runtime: tokio::runtime::Runtime,
     durable: Arc<durable::Durable>,
-    journal: Arc<MemoryJournal>,
+    journal: Arc<TestJournal>,
+    world: crate::session_runtime::durable_open::TestStore,
+    /// A client position before the fixture's first append.
+    start: String,
     sink: DurableBinding,
+}
+
+impl Fixture {
+    /// The owner's operation entries a client reads, oldest first.
+    fn entries(&self) -> Vec<serde_json::Value> {
+        self.world.operation_events(&self.start)
+    }
 }
 
 fn fixture() -> Fixture {
@@ -52,21 +94,30 @@ fn fixture() -> Fixture {
         .enable_all()
         .build()
         .unwrap();
-    let durable = Arc::new(
-        durable::Durable::open(
-            &dir.path().join("state.sqlite"),
-            crate::session_runtime::durable_open::test_config(1),
+    let path = dir.path().join("state.sqlite");
+    let world = crate::session_runtime::durable_open::TestStore::create(&path);
+    WORLD.with(|w| {
+        *w.borrow_mut() = (
+            world.conversation.clone(),
+            world.owner.clone(),
+            world.conversation_k,
         )
-        .unwrap(),
+    });
+    let durable = Arc::new(
+        durable::Durable::open(&path, crate::session_runtime::durable_open::test_config(1))
+            .unwrap(),
     );
-    crate::session_runtime::durable_open::test_provision(&durable, &runtime);
-    let journal = Arc::new(MemoryJournal::default());
+    crate::session_runtime::durable_open::test_provision_as(&durable, &runtime, &world.owner);
+    let journal = Arc::new(TestJournal::new(world.store.clone()));
     let sink = DurableBinding::new(durable.clone(), journal.clone(), runtime.handle().clone());
+    let start = world.cursor();
     Fixture {
         dir,
         _runtime: runtime,
         durable,
         journal,
+        world,
+        start,
         sink,
     }
 }
@@ -75,13 +126,14 @@ fn record(operation: &str, digest: &str) -> AcceptRecord {
     AcceptRecord {
         key: OperationKey {
             tenant: "tnt".into(),
-            owner: "idn".into(),
+            owner: owner(),
             operation: operation.into(),
             keys: crate::session_runtime::durable_open::TEST_KEYS,
         },
         command_type: "connection.replace",
         digest: digest.into(),
-        conversation: "cnv".into(),
+        conversation: conversation(),
+        conversation_k: conversation_k(),
         session: "ses".into(),
         terminal_reserve: 1,
         expires_at: None,
@@ -122,15 +174,17 @@ fn stored(f: &Fixture, operation: &str) -> durable::OperationRecord {
 #[test]
 fn accept_is_one_statement_and_reads_nothing() {
     let f = fixture();
-    // M3: the first accept in a conversation (per process) interns its
-    // journal address: one more statement, once.
+    // The conversation comes with the record from the Session owner and
+    // is stored by the accept INSERT: the first accept in a conversation
+    // costs what every other does (no interning).
     let before = f.sink.spent();
     accept(&f.sink, "op-0");
     assert_eq!(
         f.sink.spent().data_statements() - before.data_statements(),
-        2,
+        1,
         "first accept in a conversation"
     );
+    assert_eq!(stored(&f, "op-0").journal, Some(conversation_k()));
     let before = f.sink.spent();
     accept(&f.sink, "op-1");
     let spent = f.sink.spent();
@@ -168,20 +222,32 @@ fn a_replace_is_accepted_committing_and_finished_with_its_journal_in_few_stateme
     };
     let record = f
         .sink
-        .finish(&accepted, &done, &[note("idn-a"), note("idn-b")])
+        .finish(&accepted, &done, &[note(&owner()), note(&owner())])
         .unwrap();
     assert_eq!(record.state, DurableState::Completed);
     assert_eq!(record.outcome, Some(done.clone()));
     let finish = f.sink.spent();
-    // The finish transaction: the UPDATE, the outcome row (the result has a
-    // payload) and, M3, the owed entries (was 2 before M3); then one DELETE
-    // clearing them after connect-store's writer appended (boundary entry
-    // 6), never durable_journal.
+    let cost = durable::Cost {
+        statements: finish.statements - before.statements,
+        control_statements: finish.control_statements - before.control_statements,
+        vm_steps: finish.vm_steps - before.vm_steps,
+    };
+    println!(
+        "budget runtime finish (2 entries): data_statements={} control_statements={} vm_steps={}",
+        cost.data_statements(),
+        cost.control_statements,
+        cost.vm_steps
+    );
+    // One transaction: the UPDATE, the outcome row (the result has a
+    // payload) and connect-store's one journal INSERT for both entries plus the attempt settlement
+    // (boundary entry 6), never durable_journal. Nothing is owed, so
+    // nothing is cleared afterwards.
     assert_eq!(
-        finish.data_statements() - before.data_statements(),
-        4,
+        cost.data_statements(),
+        FINISH_STATEMENTS,
         "finish statements"
     );
+    assert_eq!(cost.control_statements, 2, "one transaction");
     // Finishing again with the same outcome answers from the record.
     assert_eq!(
         f.sink.finish(&accepted, &done, &[]).unwrap().state,
@@ -200,16 +266,37 @@ fn a_replace_is_accepted_committing_and_finished_with_its_journal_in_few_stateme
         0,
         "durable_journal stays unused"
     );
-    let journal = f.journal.entries();
-    assert_eq!(journal.len(), 2);
-    assert_eq!(journal[0].recipient, "idn-a");
-    assert_eq!(journal[0].kind, "operation_updated");
-    assert_eq!(journal[0].conversation_id, "cnv");
-    let data: serde_json::Value = serde_json::from_str(&journal[0].data_json).unwrap();
-    assert_eq!(data["operation_id"], "op-1");
-    assert_eq!(data["state"], "completed");
-    assert_eq!(data["record_id"], accepted.record_id);
+    let journal = f.entries();
+    assert_eq!(journal.len(), 2, "{journal:?}");
+    let finished = stored(&f, "op-1");
+    for (n, entry) in journal.iter().enumerate() {
+        assert_eq!(
+            entry["event_id"],
+            format!("rt-{}-{}-{n}", accepted.record_id, finished.revision)
+        );
+        assert_eq!(entry["conversation_id"], f.world.conversation);
+        assert_eq!(entry["kind"], "operation_updated");
+        assert_eq!(entry["operation_id"], "op-1");
+        assert_eq!(entry["revision"], finished.revision);
+        assert_eq!(
+            entry["data"],
+            serde_json::json!({
+                "kind": "operation",
+                "data": {"operation_id": "op-1", "record_id": accepted.record_id, "state": "completed"}
+            })
+        );
+    }
 }
+
+/// The finish's data statements as SQLite's trace hook counts them: the
+/// operation UPDATE, effect UPDATE, outcome row and journal INSERT, plus the
+/// journal's three insert trigger programs (`journal_append_derived`,
+/// `freeze_session_terminal_fact`, `freeze_conversation_closure`), which the
+/// hook reports once per inserted row each.
+const FINISH_STATEMENTS: u64 = 4 + 2 * JOURNAL_TRIGGERS_PER_ENTRY;
+
+/// Trigger programs the trace hook reports for each journal row inserted.
+const JOURNAL_TRIGGERS_PER_ENTRY: u64 = 3;
 
 #[test]
 fn a_replay_answers_from_the_record_and_another_digest_conflicts() {
@@ -305,59 +392,65 @@ fn a_failed_finish_keeps_the_handle_and_the_retry_finishes_once() {
     let done = Finish::Completed {
         result_json: "{}".into(),
     };
-    let failed = f.sink.finish(&accepted, &done, &[note("idn-a")]);
+    let failed = f.sink.finish(&accepted, &done, &[note(&owner())]);
     assert!(
         matches!(failed, Err(DurableError::Unknown | DurableError::Refused)),
         "{failed:?}"
     );
     assert_eq!(stored(&f, "op-7").state, durable::OperationState::Accepted);
-    assert!(
-        f.journal.entries().is_empty(),
-        "no notice before the finish"
-    );
     release.send(()).unwrap();
     f._runtime.block_on(held).unwrap().unwrap();
+    // Read once the other writer let go (a client read takes the Store's
+    // own write lock for its bookkeeping).
+    assert!(f.entries().is_empty(), "no notice before the finish");
     let record = f
         .sink
-        .finish(&accepted, &done, &[note("idn-a")])
+        .finish(&accepted, &done, &[note(&owner())])
         .expect("the retry finishes");
     assert_eq!(record.state, DurableState::Completed);
     assert_eq!(record.accepted, accepted, "same operation and record");
     assert_eq!(stored(&f, "op-7").state, durable::OperationState::Succeeded);
-    assert_eq!(f.journal.entries().len(), 1);
+    assert_eq!(f.entries().len(), 1);
 }
 
-/// Ruling 3, journal side: the finish committed but connect-store's journal
-/// writer failed. The entry stays owed; the retry appends it once.
+/// Validator 02 finding 1: the journal entries are appended inside the
+/// finish's own transaction. When the job fails after the append ran (the
+/// process dying before COMMIT looks the same to the file), neither the
+/// finish nor the entry is there; the handle stays open and the retry
+/// finishes and appends once. No owed row exists at any point.
 #[test]
-fn a_failed_journal_append_is_owed_and_appended_once_on_retry() {
+fn a_failed_finish_job_leaves_neither_the_finish_nor_the_entry() {
     let f = fixture();
     let accepted = accept(&f.sink, "op-8");
-    f.journal.fail_next(DurableError::Unknown);
+    f.journal.fail_next();
     assert_eq!(
         f.sink
-            .finish(&accepted, &Finish::Cancelled, &[note("idn-a")]),
+            .finish(&accepted, &Finish::Cancelled, &[note(&owner())]),
         Err(DurableError::Unknown)
     );
-    assert_eq!(stored(&f, "op-8").state, durable::OperationState::Cancelled);
-    assert!(f.journal.entries().is_empty());
-    // Another outcome cannot replace the committed one.
-    assert_eq!(
-        f.sink
-            .finish(&accepted, &Finish::expired(), &[note("idn-a")]),
-        Err(DurableError::NotOpen)
-    );
+    assert_eq!(stored(&f, "op-8").state, durable::OperationState::Accepted);
+    assert!(f.entries().is_empty(), "the append rolled back with it");
     let record = f
         .sink
-        .finish(&accepted, &Finish::Cancelled, &[note("idn-a")])
+        .finish(&accepted, &Finish::Cancelled, &[note(&owner())])
         .unwrap();
     assert_eq!(record.state, DurableState::Cancelled);
-    assert_eq!(f.journal.entries().len(), 1);
-    // Once paid, a further retry answers from the record.
+    assert_eq!(stored(&f, "op-8").state, durable::OperationState::Cancelled);
+    assert_eq!(f.entries().len(), 1);
+    // A further retry answers from the record and appends nothing.
     f.sink
-        .finish(&accepted, &Finish::Cancelled, &[note("idn-a")])
+        .finish(&accepted, &Finish::Cancelled, &[note(&owner())])
         .unwrap();
-    assert_eq!(f.journal.entries().len(), 1);
+    assert_eq!(f.entries().len(), 1);
+    // Counter: an entry connect-store refuses fails the finish too.
+    let refused = accept(&f.sink, "op-9");
+    let mut wrong = note(&owner());
+    wrong.kind = "message_created";
+    assert_eq!(
+        f.sink.finish(&refused, &Finish::Cancelled, &[wrong]),
+        Err(DurableError::Refused)
+    );
+    assert_eq!(stored(&f, "op-9").state, durable::OperationState::Accepted);
 }
 
 /// G5b, one mapping: a deadline after an attempt is Unknown unless the
@@ -434,3 +527,77 @@ fn a_same_id_retry_after_an_interruption_is_accepted() {
     let record = f.sink.finish(&sent, &Finish::Interrupted, &[]).unwrap();
     assert_eq!(record.state, DurableState::Unknown);
 }
+
+/// Validator 02 finding 1, cost: a runtime finish with one journal entry is
+/// one transaction of two issued data statements (the UPDATE and
+/// connect-store's journal INSERT, whose trigger programs the trace hook
+/// also counts); before, it was the UPDATE plus an owed-row INSERT, then
+/// the Store's append in its own transaction, then a DELETE in a third.
+#[test]
+fn a_finish_with_its_entry_is_one_transaction_of_two_statements() {
+    let f = fixture();
+    let mut measured = (durable::Cost::default(), durable::Cost::default());
+    for round in 0..3 {
+        let bare = accept(&f.sink, &format!("op-bare-{round}"));
+        let before = f.sink.spent();
+        f.sink.finish(&bare, &Finish::Cancelled, &[]).unwrap();
+        let without = f.sink.spent();
+        let noted = accept(&f.sink, &format!("op-noted-{round}"));
+        let between = f.sink.spent();
+        f.sink
+            .finish(&noted, &Finish::Cancelled, &[note(&owner())])
+            .unwrap();
+        let with = f.sink.spent();
+        let delta = |a: durable::Cost, b: durable::Cost| durable::Cost {
+            statements: b.statements - a.statements,
+            control_statements: b.control_statements - a.control_statements,
+            vm_steps: b.vm_steps - a.vm_steps,
+        };
+        measured = (delta(before, without), delta(between, with));
+    }
+    for (name, cost) in [
+        ("finish (no entry)", measured.0),
+        ("finish (1 entry)", measured.1),
+    ] {
+        println!(
+            "budget runtime {name}: data_statements={} control_statements={} vm_steps={}",
+            cost.data_statements(),
+            cost.control_statements,
+            cost.vm_steps
+        );
+    }
+    assert_eq!(measured.0.data_statements(), 1);
+    // Issued: the UPDATE and the journal INSERT; traced: plus the INSERT's
+    // trigger programs.
+    assert_eq!(measured.1.data_statements(), 2 + JOURNAL_TRIGGERS_PER_ENTRY);
+    assert_eq!(measured.1.control_statements, 2, "one transaction");
+    assert_eq!(f.entries().len(), 3);
+}
+
+/// Integrator ruling (foreign keys): the durable write connection enforces
+/// the Store's foreign keys, so a finish whose journal entry names a
+/// conversation the Store does not have is refused, and the finish rolls
+/// back with it. Counter: the same finish for the real conversation lands.
+#[test]
+fn a_journal_append_to_a_missing_conversation_is_refused() {
+    let f = fixture();
+    let mut missing = record("op-fk", DIGEST);
+    missing.conversation = "conv_missing".into();
+    let Accept::New(accepted) = f.sink.accept(&missing).unwrap() else {
+        panic!("new accept")
+    };
+    assert!(f
+        .sink
+        .finish(&accepted, &Finish::Cancelled, &[note(&owner())])
+        .is_err());
+    assert_eq!(stored(&f, "op-fk").state, durable::OperationState::Accepted);
+    assert!(f.entries().is_empty());
+    let real = accept(&f.sink, "op-fk-real");
+    f.sink
+        .finish(&real, &Finish::Cancelled, &[note(&owner())])
+        .unwrap();
+    assert_eq!(f.entries().len(), 1);
+}
+
+#[path = "durable_effect_tests.rs"]
+mod effects;

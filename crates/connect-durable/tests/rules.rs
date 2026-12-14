@@ -2355,3 +2355,64 @@ async fn o8_an_old_epoch_kept_handle_cannot_finish() {
         .expect("row");
     assert_eq!(row.state, OperationState::Accepted, "left for close-out");
 }
+
+#[tokio::test]
+async fn a_later_effect_cannot_bypass_the_committing_revision() {
+    let path = db("continued-effect");
+    let durable = open(&path);
+    let fx = fixture(&durable).await;
+    let handle = accept(&durable, fx, "op-1").await;
+    let (mut handle, first) = durable
+        .write(move |tx| tx.begin_effect_kept(&handle, effect()))
+        .await
+        .unwrap()
+        .value;
+    let done = durable
+        .write(move |tx| {
+            tx.settle_effect(first, Settlement::Confirmed, None)?;
+            tx.finish_kept(&handle, Outcome::Succeeded(None))?;
+            Ok(handle)
+        })
+        .await
+        .unwrap()
+        .value;
+    handle = done;
+    let stale = durable
+        .write(move |tx| tx.begin_effect(&mut handle, effect()))
+        .await;
+    assert!(matches!(stale, Err(Error::Conflict(_))), "{stale:?}");
+    assert_eq!(count(&path, "durable_external_effects"), 1);
+    assert_eq!(
+        stored(&durable, fx, b"op-1").await.unwrap().state,
+        OperationState::Succeeded
+    );
+}
+
+#[tokio::test]
+async fn a_rolled_back_begin_does_not_advance_the_kept_handle() {
+    use std::sync::Arc;
+    let path = db("aborted-begin");
+    let durable = open(&path);
+    let fx = fixture(&durable).await;
+    let handle = Arc::new(accept(&durable, fx, "op-1").await);
+    let failed = handle.clone();
+    let aborted = durable
+        .write(move |tx| {
+            tx.begin_effect_kept(&failed, effect())?;
+            Err::<(), _>(Error::Storage)
+        })
+        .await;
+    assert!(matches!(aborted, Err(Error::Storage)));
+    assert_eq!(count(&path, "durable_external_effects"), 0);
+    assert_eq!(
+        stored(&durable, fx, b"op-1").await.unwrap().state,
+        OperationState::Accepted
+    );
+    let (next, _) = durable
+        .write(move |tx| tx.begin_effect_kept(&handle, effect()))
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(next.revision(), 2);
+    assert_eq!(count(&path, "durable_external_effects"), 1);
+}

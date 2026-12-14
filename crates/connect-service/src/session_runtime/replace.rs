@@ -97,6 +97,8 @@ pub(crate) struct ReplaceSubmit {
     pub(crate) key: OperationKey,
     pub(crate) digest: String,
     pub(crate) conversation: String,
+    /// The conversation's integer key, from the Session owner.
+    pub(crate) conversation_k: i64,
     pub(crate) session: String,
     pub(crate) participant: ParticipantId,
     pub(crate) old: ConnectionId,
@@ -295,6 +297,11 @@ pub(crate) struct ReplaceCarriers<S: DurableSink, M: ReplaceMedia> {
     lane: OnceLock<tokio::sync::mpsc::UnboundedSender<(SlotRef, MediaEffect)>>,
     /// The target side of each replace (E-b), owner memory only.
     targets: Mutex<HashMap<OriginalId, target::TargetLive>>,
+    /// The service runtime the durable lane, the cut send and finish
+    /// retries run on. Held from construction, so a media or rvoip thread
+    /// outside tokio still hands its effects to the lane: no durable write
+    /// ever runs on the thread that returned the effect.
+    runtime: tokio::runtime::Handle,
 }
 
 impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
@@ -303,6 +310,7 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
         media: Arc<M>,
         fresh: Arc<dyn FreshAuthority>,
         budgets: Arc<dyn CapacityBudgets>,
+        runtime: tokio::runtime::Handle,
     ) -> Arc<Self> {
         Arc::new_cyclic(|me| Self {
             me: me.clone(),
@@ -316,6 +324,7 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
             leases: Mutex::new(LiveGenerations::default()),
             lane: OnceLock::new(),
             targets: Mutex::new(HashMap::new()),
+            runtime,
         })
     }
 
@@ -538,19 +547,14 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
         }
     }
 
-    /// Hand durable effects to the durable lane, in order. Without a tokio
-    /// runtime (synchronous callers) they are written inline.
+    /// Hand durable effects to the durable lane, in order. Always the lane,
+    /// on the service runtime held since construction, whichever thread
+    /// calls (a media or rvoip thread outside tokio included): there is no
+    /// inline write.
     fn to_durable_lane(&self, slot: SlotRef, durable: Vec<MediaEffect>) {
-        let Ok(handle) = tokio::runtime::Handle::try_current() else {
-            for effect in durable {
-                let recorded = self.record_durable(&effect).is_ok();
-                self.recorded(slot, &effect, recorded);
-            }
-            return;
-        };
         let lane = self.lane.get_or_init(|| {
             let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-            handle.spawn(durable_lane(self.me.clone(), rx));
+            self.runtime.spawn(durable_lane(self.me.clone(), rx));
             tx
         });
         for effect in durable {
@@ -765,13 +769,10 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
         }
     }
 
-    /// Start the retry of an owed finish. False when no runtime can run it.
+    /// Start the retry of an owed finish on the service runtime.
     fn retry_later(&self, original: OriginalId) -> bool {
-        let Ok(handle) = tokio::runtime::Handle::try_current() else {
-            return false;
-        };
         let me = self.me.clone();
-        handle.spawn(async move {
+        self.runtime.spawn(async move {
             let mut delay = FINISH_RETRY_FIRST;
             loop {
                 tokio::time::sleep(delay).await;
@@ -940,12 +941,9 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
                 }
             }
         };
-        match tokio::runtime::Handle::try_current() {
-            Ok(handle) => {
-                handle.spawn_blocking(send);
-            }
-            Err(_) => send(),
-        }
+        // Off the calling thread always: the send re-checks authority and
+        // may write.
+        self.runtime.spawn_blocking(send);
     }
 
     fn durable(&self, _slot: SlotRef, effect: &Effect) -> DurableOutcome {
@@ -1185,6 +1183,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                             command_type: "connection.replace",
                             digest: submit.digest.clone(),
                             conversation: submit.conversation.clone(),
+                            conversation_k: submit.conversation_k,
                             session: submit.session.clone(),
                             terminal_reserve: reserve,
                             expires_at: wall_ms()

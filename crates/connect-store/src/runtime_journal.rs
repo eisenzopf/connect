@@ -4,7 +4,7 @@
 //! The journal moves as its own step, its writer and every reader together.
 //! Until then a switched command's client-visible entries go through the one
 //! journal writer, [`crate::journal_append`], called by the service's durable
-//! binding when the command's finish has committed in `connect-durable`. So
+//! binding within the same transaction as the durable outcome. So
 //! there is one journal and one writer, and no switched command writes
 //! `durable_journal`.
 //!
@@ -18,14 +18,14 @@
 //! entry once.
 use crate::journal_append::{append_new, JournalRow};
 use connect_protocol::{Error, Result};
+use rusqlite::Connection;
 
 /// Set by this writer only: the event reader projects a marked operation
 /// entry from its own data instead of connect-store's `operations` table.
 pub(crate) const MARKER: &str = "runtime_operation";
 
 /// One client-visible entry, with the values the runtime owner knew.
-/// Serializable so connect-durable can hold it while owed.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RuntimeJournalEntry {
     /// Stable across retries of the same finish.
     pub id: String,
@@ -42,65 +42,185 @@ pub struct RuntimeJournalEntry {
     pub membership: Option<(String, u64)>,
 }
 
+/// Refuse anything but operation entries that name their operation.
+fn marked_data(entries: &[RuntimeJournalEntry]) -> Result<Vec<String>> {
+    let mut marked = Vec::with_capacity(entries.len());
+    for entry in entries {
+        if !entry.kind.starts_with("operation_") {
+            return Err(Error::new(
+                "invalid-request",
+                "A runtime journal entry must be an operation entry",
+            ));
+        }
+        let mut data: serde_json::Value =
+            serde_json::from_str(&entry.data_json).map_err(|_| Error::storage())?;
+        if data["operation_id"].as_str().is_none()
+            || data["record_id"].as_str().is_none()
+            || data["state"].as_str().is_none()
+        {
+            return Err(Error::new(
+                "invalid-request",
+                "A runtime journal entry must name its operation",
+            ));
+        }
+        data[MARKER] = serde_json::Value::Bool(true);
+        marked.push(serde_json::to_string(&data).map_err(|_| Error::storage())?);
+    }
+    Ok(marked)
+}
+
+/// Append `entries` on `c`, inside the caller's open transaction, skipping
+/// any whose ID is already in the journal (in the same statement). Returns
+/// how many were written. Reads no capacity: the runtime reserved room for
+/// these terminal facts at admission.
+///
+/// `c` is either a Store connection or connect-durable's write connection
+/// inside a job ([`register_runtime_journal_writer`] ran on it), so the
+/// entries commit in the same transaction as the finish or close-out that
+/// produced them. The caller holds a [`RuntimeJournalUnit`] around that
+/// transaction so this Store's in-process facts see the change.
+pub fn append_runtime_journal_in(c: &Connection, entries: &[RuntimeJournalEntry]) -> Result<usize> {
+    if entries.is_empty() {
+        return Ok(0);
+    }
+    let marked = marked_data(entries)?;
+    let rows: Vec<JournalRow<'_>> = entries
+        .iter()
+        .zip(marked)
+        .map(|(entry, data)| JournalRow {
+            data_json: Some(data),
+            resource_revision: Some(entry.resource_revision),
+            recipient_participant_id: entry.membership.as_ref().map(|m| m.0.as_str()),
+            recipient_epoch: entry.membership.as_ref().map(|m| m.1),
+            ..JournalRow::new(
+                entry.id.clone(),
+                &entry.recipient,
+                &entry.conversation_id,
+                &entry.kind,
+            )
+        })
+        .collect();
+    append_new(c, &rows)
+}
+
+/// The conversation's integer key: its rowid in this Store, stable for the
+/// life of the row (the Store never VACUUMs). The Session owner reads it
+/// once, when the Session opens (boundary entry 3's transition), and a
+/// runtime operation's durable record carries it.
+pub fn conversation_key_in(c: &Connection, conversation_id: &str) -> Result<Option<i64>> {
+    c.prepare_cached("SELECT rowid FROM conversations WHERE id=?1")
+        .and_then(|mut s| {
+            rusqlite::OptionalExtension::optional(s.query_row([conversation_id], |r| r.get(0)))
+        })
+        .map_err(|_| Error::storage())
+}
+
+/// The conversation ID a key names (start-up close-outs, which journal from
+/// the durable row alone).
+pub fn conversation_id_in(c: &Connection, key: i64) -> Result<Option<String>> {
+    c.prepare_cached("SELECT id FROM conversations WHERE rowid=?1")
+        .and_then(|mut s| rusqlite::OptionalExtension::optional(s.query_row([key], |r| r.get(0))))
+        .map_err(|_| Error::storage())
+}
+
+/// Prepare a connection that is not a Store handle (connect-durable's write
+/// connection) for [`append_runtime_journal_in`]: enforce the Store's
+/// foreign keys on it, as every Store connection does, and register the two
+/// SQL functions the journal's insert check calls. The writer guard registered
+/// here admits only the journal append's own bookkeeping, and only while
+/// the append runs on that thread: every other guarded Store write through
+/// this connection is refused. False if registration failed.
+pub fn register_runtime_journal_writer(c: &Connection) -> bool {
+    use rusqlite::functions::FunctionFlags;
+    let guard = c.create_scalar_function(
+        crate::authority_writer_boundary::FUNCTION,
+        2,
+        FunctionFlags::SQLITE_UTF8,
+        |context| {
+            let kind = context.get::<String>(0)?;
+            let id = context.get::<Option<String>>(1)?;
+            if kind == "bookkeeping" && id.is_none() && crate::journal_append::appending() {
+                Ok(1_i64)
+            } else {
+                Err(rusqlite::Error::UserFunctionError(Box::new(
+                    std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "Only the runtime journal append writes through this connection",
+                    ),
+                )))
+            }
+        },
+    );
+    guard.is_ok()
+        && crate::journal_append::register(c).is_ok()
+        && c.execute_batch("PRAGMA foreign_keys=ON").is_ok()
+        && c.query_row("PRAGMA foreign_keys", [], |r| r.get::<_, i64>(0))
+            .is_ok_and(|on| on == 1)
+}
+
+/// Held around a transaction that appends runtime journal entries on a
+/// connection that is not a Store handle, from before it begins until it has
+/// committed or rolled back. While held, this Store uses no remembered state
+/// fact (they are read from SQL); when dropped, it counts a commit, forgets
+/// them, and raises its bound on the journal's size by the rows appended, so
+/// capacity checks never undercount.
+#[must_use]
+pub struct RuntimeJournalUnit {
+    owner: std::sync::Arc<crate::installation_ownership::InstallationOwnership>,
+    rows: u64,
+    _change: crate::authority_facts::Change,
+}
+
+impl RuntimeJournalUnit {
+    /// The rows the transaction appended, when only known after it ran
+    /// (start-up close-outs). Counts toward the bound when dropped.
+    pub fn appended(&mut self, rows: usize) {
+        self.rows = u64::try_from(rows).unwrap_or(u64::MAX);
+    }
+}
+
+impl Drop for RuntimeJournalUnit {
+    fn drop(&mut self) {
+        crate::authority_facts::rows_changed(&self.owner, self.rows);
+    }
+}
+
 impl crate::Store {
-    /// Append `entries` in one transaction, skipping any whose ID is already
-    /// in the journal. Returns how many were written. Reads no capacity: the
-    /// runtime reserved room for these terminal facts at admission.
+    /// [`conversation_key_in`] on this Store.
+    pub fn conversation_key(&self, conversation_id: &str) -> Result<Option<i64>> {
+        let c = self.connection()?;
+        conversation_key_in(&c, conversation_id)
+    }
+
+    /// The unit for an append of at most `rows` entries outside this Store's
+    /// own connections; see [`RuntimeJournalUnit`].
+    pub fn runtime_journal_unit(&self, rows: usize) -> Result<RuntimeJournalUnit> {
+        let owner = match self.runtime_ownership.permit(&self.path)? {
+            Some(owner) => owner,
+            None => crate::installation_ownership::InstallationOwnership::for_store(&self.path)?,
+        };
+        let change = crate::authority_facts::Change::begin(
+            Some(owner.clone()),
+            crate::authority_facts::Kind::State,
+        );
+        Ok(RuntimeJournalUnit {
+            owner,
+            rows: u64::try_from(rows).unwrap_or(u64::MAX),
+            _change: change,
+        })
+    }
+
+    /// Append `entries` in one transaction of this Store, skipping any whose
+    /// ID is already in the journal. Returns how many were written.
     pub fn append_runtime_journal(&self, entries: &[RuntimeJournalEntry]) -> Result<usize> {
         if entries.is_empty() {
             return Ok(0);
-        }
-        for entry in entries {
-            if !entry.kind.starts_with("operation_") {
-                return Err(Error::new(
-                    "invalid-request",
-                    "A runtime journal entry must be an operation entry",
-                ));
-            }
-            let data: serde_json::Value =
-                serde_json::from_str(&entry.data_json).map_err(|_| Error::storage())?;
-            if data["operation_id"].as_str().is_none()
-                || data["record_id"].as_str().is_none()
-                || data["state"].as_str().is_none()
-            {
-                return Err(Error::new(
-                    "invalid-request",
-                    "A runtime journal entry must name its operation",
-                ));
-            }
         }
         let mut connection = self.connection_for_local_mutation()?;
         let tx = connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
-        // Entries already appended are skipped by the insert itself.
-        let owed: Vec<&RuntimeJournalEntry> = entries.iter().collect();
-        let marked: Vec<String> = owed
-            .iter()
-            .map(|entry| {
-                let mut data: serde_json::Value =
-                    serde_json::from_str(&entry.data_json).map_err(|_| Error::storage())?;
-                data[MARKER] = serde_json::Value::Bool(true);
-                serde_json::to_string(&data).map_err(|_| Error::storage())
-            })
-            .collect::<Result<_>>()?;
-        let rows: Vec<JournalRow<'_>> = owed
-            .iter()
-            .zip(&marked)
-            .map(|(entry, data)| JournalRow {
-                data_json: Some(data.clone()),
-                resource_revision: Some(entry.resource_revision),
-                recipient_participant_id: entry.membership.as_ref().map(|m| m.0.as_str()),
-                recipient_epoch: entry.membership.as_ref().map(|m| m.1),
-                ..JournalRow::new(
-                    entry.id.clone(),
-                    &entry.recipient,
-                    &entry.conversation_id,
-                    &entry.kind,
-                )
-            })
-            .collect();
-        let written = append_new(&tx, &rows)?;
+        let written = append_runtime_journal_in(&tx, entries)?;
         tx.commit().map_err(|_| Error::storage())?;
         Ok(written)
     }
@@ -336,5 +456,97 @@ mod tests {
             assert_eq!(error.code, "invalid-request");
         }
         assert!(operation_events(&store, &key, &cid, &before).is_empty());
+    }
+
+    /// A connection that is not a Store handle (as connect-durable's write
+    /// connection is), prepared by the writer's own set-up.
+    fn foreign(store: &Store) -> rusqlite::Connection {
+        let c = rusqlite::Connection::open(store.path()).unwrap();
+        c.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+        assert!(register_runtime_journal_writer(&c));
+        c
+    }
+
+    /// Validator 02 finding 1: the entries are appended inside another
+    /// writer's transaction (the finish's), commit with it, and roll back
+    /// with it. The Store's facts see the change through the unit.
+    #[test]
+    fn a_runtime_entry_commits_or_rolls_back_with_the_foreign_transaction() {
+        let (_dir, store, owner, key, cid) = fixture();
+        let before = cursor(&store, &key, &cid);
+        let mut c = foreign(&store);
+        {
+            let _unit = store.runtime_journal_unit(1).unwrap();
+            let tx = c.transaction().unwrap();
+            assert_eq!(
+                append_runtime_journal_in(&tx, &[entry("rt-f-0", &owner, &cid)]).unwrap(),
+                1
+            );
+            tx.rollback().unwrap();
+        }
+        assert!(operation_events(&store, &key, &cid, &before).is_empty());
+        {
+            let _unit = store.runtime_journal_unit(1).unwrap();
+            let tx = c.transaction().unwrap();
+            append_runtime_journal_in(&tx, &[entry("rt-f-0", &owner, &cid)]).unwrap();
+            tx.commit().unwrap();
+        }
+        assert_eq!(operation_events(&store, &key, &cid, &before).len(), 1);
+    }
+
+    /// The guard registered on the foreign connection admits only the
+    /// journal append: any other guarded Store write through it is refused,
+    /// and a journal INSERT that is not the append is refused too.
+    #[test]
+    fn the_foreign_guard_admits_only_the_journal_append() {
+        let (_dir, store, owner, _key, cid) = fixture();
+        let c = foreign(&store);
+        assert!(
+            c.execute(
+                "UPDATE conversations SET revision=revision+1 WHERE id=?1",
+                [&cid]
+            )
+            .is_err(),
+            "an ordinary Store write is refused"
+        );
+        assert!(c
+            .execute(
+                "INSERT INTO journal(id,recipient,conversation_id,kind,observed_at,resource_revision) VALUES('rt-raw',?1,?2,'operation_updated',1,1)",
+                params![owner, cid],
+            )
+            .is_err(), "a raw journal insert is refused");
+    }
+
+    /// Coordinator ruling 2: the foreign connection enforces the Store's
+    /// foreign keys, so an entry for a missing conversation is refused.
+    #[test]
+    fn a_foreign_append_to_a_missing_conversation_is_refused() {
+        let (_dir, store, owner, _key, _cid) = fixture();
+        let c = foreign(&store);
+        let on: i64 = c
+            .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(on, 1);
+        let refused = append_runtime_journal_in(&c, &[entry("rt-m-0", &owner, "cnv_missing")]);
+        assert!(refused.is_err(), "{refused:?}");
+        // And for a recipient that is no identity.
+        let (_d2, store2, _o, _k, cid2) = fixture();
+        let c2 = foreign(&store2);
+        assert!(append_runtime_journal_in(&c2, &[entry("rt-m-1", "idn_missing", &cid2)]).is_err());
+    }
+
+    /// Coordinator ruling 1: the conversation's integer key is its rowid,
+    /// and names the conversation back.
+    #[test]
+    fn a_conversation_key_names_the_conversation() {
+        let (_dir, store, _owner, _key, cid) = fixture();
+        let key = store.conversation_key(&cid).unwrap().unwrap();
+        let c = foreign(&store);
+        assert_eq!(
+            conversation_id_in(&c, key).unwrap().as_deref(),
+            Some(cid.as_str())
+        );
+        assert_eq!(store.conversation_key("cnv_missing").unwrap(), None);
+        assert_eq!(conversation_id_in(&c, key + 1000).unwrap(), None);
     }
 }

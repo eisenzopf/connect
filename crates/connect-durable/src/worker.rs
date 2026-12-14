@@ -87,7 +87,13 @@ pub struct Config {
     /// This installation's secret for [`IdCodec`]. Never stored in the
     /// database and never logged. All zero is refused.
     pub id_secret: [u8; 32],
+    /// Run once on the write connection after it is opened and migrated:
+    /// the transition journal writer registers its SQL functions here
+    /// ([`Tx::append_transition_journal`]). None registers nothing.
+    pub transition_journal: Option<TransitionJournal>,
 }
+
+use crate::transition::TransitionJournal;
 
 impl Default for Config {
     fn default() -> Self {
@@ -104,6 +110,7 @@ impl Default for Config {
             period_rows: 0,
             installation_id: [0; 16],
             id_secret: [0; 32],
+            transition_journal: None,
         }
     }
 }
@@ -257,6 +264,7 @@ fn add_counts(map: &mut HashMap<i64, TenantCounts>, tenant: i64, operations: i64
 /// its SQL.
 pub struct Tx<'c> {
     pub(crate) sql: &'c Connection,
+    pub(crate) transition: Option<&'c TransitionJournal>,
     pub(crate) installation: &'c [u8; 16],
     pub(crate) periods: &'c [Period],
     pub(crate) epoch: i64,
@@ -362,6 +370,7 @@ type JournalWaiter = (
 
 pub(crate) struct State {
     pub(crate) connection: Connection,
+    transition: Option<TransitionJournal>,
     installation: [u8; 16],
     pub(crate) periods: Vec<Period>,
     epoch: i64,
@@ -417,11 +426,16 @@ fn open_connection(path: &Path, config: &Config) -> Result<Connection> {
     // does, off the write path.
     connection
         .execute_batch(
-            "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA wal_autocheckpoint=0;",
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA wal_autocheckpoint=0; PRAGMA foreign_keys=ON;",
         )
         .map_err(storage)?;
     connection.set_prepared_statement_cache_capacity(256);
     schema::migrate(&mut connection)?;
+    if let Some(setup) = &config.transition_journal {
+        if !(setup.register)(&connection) {
+            return Err(Error::Storage);
+        }
+    }
     if config.meter {
         meter::install(&mut connection);
     }
@@ -533,6 +547,7 @@ impl Durable {
                         }
                     };
                 let mut state = State {
+                    transition: config.transition_journal,
                     connection,
                     installation,
                     periods,
@@ -959,6 +974,7 @@ impl State {
                 }
                 let job_bounds = (self.keys, self.tally);
                 let mut tx = Tx {
+                    transition: self.transition.as_ref(),
                     sql: &self.connection,
                     installation: &self.installation,
                     periods: &self.periods,

@@ -7,12 +7,14 @@
 //! operation ending Unknown still owes (an Interrupted close-out is a
 //! finished failure and holds nothing). Nothing is resent.
 //! This is the only place durable records inform the replace path.
+use super::durable_binding::JournalWriter;
 use connect_durable as durable;
 use connect_session_runtime::recovery::{
     self, EffectPhase, OperationClose, OperationPhase, Reach, RecoveryInput, RecoveryPlan, Rehold,
     Reservation, Reserved,
 };
 use connect_session_runtime::OriginalId;
+use std::{collections::HashMap, sync::Arc};
 
 /// What recovery did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -23,9 +25,15 @@ pub(crate) struct Recovered {
     pub(crate) effects: usize,
     /// Capacity entries to hold again before admission.
     pub(crate) rehold: Vec<Rehold>,
-    /// Records skipped because they are not readable as runtime operations
-    /// (a malformed operation ID, say). Reported, never guessed at.
-    pub(crate) skipped: usize,
+    /// An unsettled dial is returned to its adapter for teardown by the
+    /// Call-ID recorded before dispatch. A restart never redials.
+    pub(crate) teardown: Vec<Teardown>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Teardown {
+    pub(crate) operation: String,
+    pub(crate) call_id: String,
 }
 
 /// The terminal reserve the accept recorded, if it is a native command that
@@ -65,28 +73,38 @@ fn effect_phase(state: durable::EffectState) -> EffectPhase {
 }
 
 /// Plan and apply recovery in one durable transaction. `now_ms` is wall time
-/// in Unix milliseconds, the unit of `expires_at`.
+/// in Unix milliseconds, the unit of `expires_at`. Each close-out's journal
+/// entry is appended by `journal` in the same transaction.
 pub(crate) async fn recover_unfinished(
     durable: &durable::Durable,
+    journal: Arc<dyn JournalWriter>,
     now_ms: u64,
 ) -> Result<Recovered, durable::Error> {
-    let current = durable.owner_epoch().to_string();
+    let current_epoch = durable.owner_epoch();
+    let current = current_epoch.to_string();
     let ids = durable.ids().clone();
-    durable
+    let mut unit = journal.unit(0).map_err(|_| durable::Error::Storage)?;
+    let recovered = durable
         .write(move |tx| {
             let (operations, effects) = {
                 let reads = tx.reads();
                 (reads.unfinished_operations()?, reads.unfinished_effects()?)
             };
-            let mut skipped = 0;
+            // The writer is shared. Recover only this command's operations
+            // and effects. Retain stable keys and input order, with one
+            // index per collection instead of a scan for every decision.
+            let mut by_op = HashMap::with_capacity(operations.len());
             let mut inputs = Vec::with_capacity(operations.len());
-            for record in &operations {
+            for record in operations
+                .iter()
+                .filter(|op| op.command == durable::Command::ConnectionReplace)
+            {
+                by_op.insert(record.op.get(), record);
                 let original = std::str::from_utf8(&record.operation_id)
                     .ok()
                     .and_then(|id| OriginalId::new(id).ok());
                 let (Some(phase), Some(original)) = (phase(record), original) else {
-                    skipped += 1;
-                    continue;
+                    return Err(durable::Error::Invalid("invalid unfinished replacement"));
                 };
                 inputs.push(recovery::OperationRecord {
                     record: record.op.get().to_string().into(),
@@ -98,9 +116,28 @@ pub(crate) async fn recover_unfinished(
                     reservation: reservation(record),
                 });
             }
-            let effect_inputs: Vec<recovery::EffectRecord> = effects
-                .iter()
-                .map(|effect| recovery::EffectRecord {
+            let mut by_effect = HashMap::with_capacity(effects.len());
+            let mut teardown = Vec::new();
+            let mut effect_inputs = Vec::with_capacity(effects.len());
+            for effect in &effects {
+                let Some(record) = by_op.get(&effect.op.get()) else {
+                    continue;
+                };
+                by_effect.insert(effect.effect.get(), effect);
+                if effect.provider == durable::Provider::SipReplace
+                    && effect.owner_epoch != current_epoch
+                {
+                    let call_id = effect
+                        .provider_ref
+                        .clone()
+                        .filter(|id| !id.is_empty())
+                        .ok_or(durable::Error::Invalid("missing dial Call-ID"))?;
+                    let operation = std::str::from_utf8(&record.operation_id)
+                        .map_err(|_| durable::Error::Invalid("invalid dial original"))?
+                        .to_owned();
+                    teardown.push(Teardown { operation, call_id });
+                }
+                effect_inputs.push(recovery::EffectRecord {
                     effect: effect.effect.get().to_string().into(),
                     attempt: effect.effect.get().to_string().into(),
                     record: effect.op.get().to_string().into(),
@@ -108,8 +145,8 @@ pub(crate) async fn recover_unfinished(
                     reach: Reach::External,
                     phase: effect_phase(effect.state),
                     epoch: effect.owner_epoch.to_string().into(),
-                })
-                .collect();
+                });
+            }
             let plan: RecoveryPlan = recovery::recover(&RecoveryInput {
                 current_epoch: &current,
                 now: now_ms,
@@ -119,45 +156,37 @@ pub(crate) async fn recover_unfinished(
             .map_err(|_| durable::Error::Invalid("recovery input breaks uniqueness"))?;
             let mut closed = Vec::with_capacity(plan.operations.len());
             for decision in &plan.operations {
-                let Some(record) = operations
-                    .iter()
-                    .find(|r| r.op.get().to_string() == *decision.record)
-                else {
-                    continue;
-                };
+                let record = decision
+                    .record
+                    .parse::<i64>()
+                    .ok()
+                    .and_then(|k| by_op.get(&k))
+                    .ok_or(durable::Error::Invalid("unknown close-out record"))?;
                 let close = match decision.to {
                     OperationClose::Interrupted => durable::Close::Interrupted,
                     OperationClose::Expired => durable::Close::Expired,
                     OperationClose::Unknown => durable::Close::Unknown,
                 };
-                // Interrupted rows from an earlier pass stay as they are.
-                if record.state == durable::OperationState::Failed {
-                    continue;
-                }
                 let done = tx.close_operation(record.op, record.state, record.revision, close)?;
-                // M3: a close-out journals too, owed in the same transaction
-                // and paid by `pay_owed` before admission.
-                if let Some(journal) = done.journal {
-                    let (recipient, conversation) = {
-                        let reads = tx.reads();
-                        (
-                            reads.principal_id(done.owner)?,
-                            reads.journal_conversation(journal)?,
-                        )
-                    };
-                    if let (Some(recipient), Some(conversation)) = (recipient, conversation) {
-                        let entry = super::durable_binding::closeout_entry(
-                            &done,
-                            &ids.encode(done.op),
-                            &recipient,
-                            &conversation,
-                        );
-                        tx.owe_journal(
-                            done.op,
-                            &super::durable_binding::encode_owed(std::slice::from_ref(&entry))?,
-                        )?;
-                    }
-                }
+                // No close-out can commit without its owner-visible journal
+                // fact. An incomplete mapping aborts the whole recovery job.
+                let address = done
+                    .journal
+                    .ok_or(durable::Error::Invalid("missing journal conversation key"))?;
+                let conversation = journal
+                    .conversation_in(tx, address)?
+                    .ok_or(durable::Error::Invalid("unresolved journal conversation"))?;
+                let recipient = tx
+                    .reads()
+                    .principal_id(done.owner)?
+                    .ok_or(durable::Error::Invalid("unresolved journal principal"))?;
+                let entry = super::durable_binding::closeout_entry(
+                    &done,
+                    &ids.encode(done.op),
+                    &recipient,
+                    &conversation,
+                );
+                journal.append_in(tx, std::slice::from_ref(&entry))?;
                 closed.push(done);
             }
             let mut closed_effects = 0;
@@ -167,12 +196,12 @@ pub(crate) async fn recover_unfinished(
                 {
                     continue;
                 }
-                let Some(effect) = effects
-                    .iter()
-                    .find(|e| e.effect.get().to_string() == *decision.effect)
-                else {
-                    continue;
-                };
+                let effect = decision
+                    .effect
+                    .parse::<i64>()
+                    .ok()
+                    .and_then(|k| by_effect.get(&k))
+                    .ok_or(durable::Error::Invalid("unknown close-out effect"))?;
                 tx.close_effect_unknown(effect.effect, effect.owner_epoch)?;
                 closed_effects += 1;
             }
@@ -180,11 +209,16 @@ pub(crate) async fn recover_unfinished(
                 closed,
                 effects: closed_effects,
                 rehold: plan.rehold,
-                skipped,
+                teardown,
             })
         })
         .await
-        .map(|done| done.value)
+        .map(|done| done.value);
+    if let (Some(unit), Ok(recovered)) = (unit.as_mut(), &recovered) {
+        unit.appended(recovered.closed.len());
+    }
+    drop(unit);
+    recovered
 }
 
 #[cfg(test)]

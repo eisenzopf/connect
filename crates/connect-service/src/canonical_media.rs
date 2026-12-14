@@ -1046,10 +1046,23 @@ impl Policy {
             participant,
             membership_epoch: origin.membership_epoch(),
             public: origin.connection_id(),
+            conversation: origin.conversation_id(),
             identity: &connection.principal.subject,
             role,
         }) {
             Ok(slot) => {
+                // Load the conversation key once on activation, outside
+                // any owner turn or projection lock (boundary entry 3).
+                let conversation = origin.conversation_id();
+                if owner
+                    .load_conversation(conversation, || {
+                        self.store.conversation_key(conversation).ok().flatten()
+                    })
+                    .is_none()
+                {
+                    tracing::warn!(target: "connect_service::session_runtime",
+                        "Session conversation key unavailable");
+                }
                 if let Ok(view) = owner.route_view(slot) {
                     let _ = connection.owner_view.set(view);
                 }
