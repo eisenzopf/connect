@@ -595,6 +595,7 @@ fn session_codec_fresh_attempt_read_requires_exact_original_stream_and_selected_
     assert_eq!(f.count("operation_effects"), 2);
 }
 
+mod idle;
 mod recovery;
 
 #[test]

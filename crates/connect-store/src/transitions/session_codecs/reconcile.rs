@@ -58,6 +58,11 @@ mod tests {
 
     #[test]
     fn one_late_result_must_not_rewrite_unresolved_siblings_or_hide_lagging_parent() {
+        verify_late_sibling(false, "refused");
+        verify_late_sibling(true, "cancelled");
+    }
+
+    fn verify_late_sibling(cancelled: bool, failed: &str) {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch(
             "CREATE TABLE operations(record_id TEXT PRIMARY KEY,state,result_json,cancel_requested);
@@ -70,6 +75,11 @@ mod tests {
                                                       ('batch','C','unknown');
              CREATE TRIGGER no_repeat BEFORE UPDATE OF state ON session_codec_targets
              WHEN OLD.state=NEW.state BEGIN SELECT RAISE(ABORT,'unchanged'); END;",
+        )
+        .unwrap();
+        c.execute(
+            "UPDATE operations SET cancel_requested=?1 WHERE record_id='batch'",
+            [cancelled],
         )
         .unwrap();
         assert!(candidates(&c, 1).unwrap().is_empty());
@@ -90,7 +100,7 @@ mod tests {
             )
             .unwrap()
         };
-        assert_eq!(states(), "refused,unchanged,unknown");
+        assert_eq!(states(), format!("{failed},unchanged,unknown"));
         assert!(candidates(&c, 1).unwrap().is_empty());
         c.execute(
             "UPDATE operations SET state='completed' WHERE record_id='C'",
@@ -99,7 +109,7 @@ mod tests {
         .unwrap();
         assert_eq!(candidates(&c, 1).unwrap(), ["batch"]);
         observe_children(&c, "batch").unwrap();
-        assert_eq!(states(), "refused,unchanged,updated");
+        assert_eq!(states(), format!("{failed},unchanged,updated"));
         assert_eq!(candidates(&c, 1).unwrap(), ["batch"]);
         c.execute(
             "UPDATE operations SET state='completed' WHERE record_id='batch'",
