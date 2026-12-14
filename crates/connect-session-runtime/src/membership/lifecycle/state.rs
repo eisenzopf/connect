@@ -2,7 +2,12 @@
 use super::*;
 
 impl SessionMembership {
-    pub(super) fn insert(&mut self, grant: Grant, state: PresenceState) {
+    pub(super) fn insert(&mut self, grant: Grant, invitation: Option<Arc<InvitationSource>>) {
+        let state = if invitation.is_some() {
+            PresenceState::Invited
+        } else {
+            PresenceState::Accepted
+        };
         if let Some(old) = self.presence.get(&grant.participant) {
             if old.state.live() {
                 self.live -= 1;
@@ -20,6 +25,7 @@ impl SessionMembership {
                 epoch: grant.epoch,
                 role: grant.role,
                 state,
+                invitation,
                 connections: BTreeSet::new(),
                 registered: true,
             },
@@ -37,6 +43,9 @@ impl SessionMembership {
             _ => {}
         }
         p.state = state;
+        if state != PresenceState::Invited {
+            p.invitation = None;
+        }
     }
 
     /// The actor's participant, if its presence is under an open epoch.
@@ -75,7 +84,10 @@ impl SessionMembership {
             session: Some(self.session.clone()),
             base_revision: self.revision.saturating_sub(1),
             revision: self.revision,
-            audience: self.audience(extra),
+            audience: match &fact {
+                Fact::Cancelled { invitations, .. } => invitations.audience(),
+                _ => self.audience(extra),
+            },
             fact,
         }
     }
