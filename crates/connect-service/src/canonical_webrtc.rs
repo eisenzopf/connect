@@ -305,34 +305,28 @@ impl Runtime {
                     _=handler_finished.cancelled()=>true,
                 };
                 if finished {
-                    let mut reconciled_role = None;
                     let admission: OriginalWorker<'_, admission::Ready> =
                         Box::pin(self.webrtc_admit(&mut owned, physical.clone(), &credential));
                     match admission.await {
-                        Ok(ready) => loop {
-                            tokio::select! { biased;
-                                _=self.stop.cancelled()=>break,
-                                _=physical.lifetime.cancelled()=>break,
-                                _=attempt.closed()=>break,
-                                _=tokio::time::sleep(Duration::from_millis(100))=>{},
-                            }
-                            match ready.current() {
-                                Ok(()) => {}
-                                Err(e) if e.code == "authority-busy" => continue,
-                                Err(error) => {
-                                    tracing::debug!(target: "connect_service::canonical_webrtc::ready",
-                                        connection=?owned.id, code=%error.code, "RTC idle observation retired original media");
-                                    break;
+                        Ok(ready) => {
+                            if let (Some(id), Some(entry)) = (&owned.id, &owned.entry) {
+                                let observe = || match ready.current() {
+                                    Ok(()) => Ok(true),
+                                    Err(e) if e.code == "authority-busy" => Err(e),
+                                    Err(error) => {
+                                        tracing::debug!(target: "connect_service::canonical_webrtc::ready",
+                                            connection=?id, code=%error.code, "RTC liveness observation retired original media");
+                                        Ok(false)
+                                    }
+                                };
+                                tokio::select! { biased;
+                                    _=attempt.closed()=>{},
+                                    _=self.follow_live_offer(
+                                        id, &physical, None, &entry.physical_retirement, &observe
+                                    )=>{},
                                 }
                             }
-                            // Project the latest durable Session role under its
-                            // own bounded current read; no offer reader survives
-                            // into this idle loop or becomes role authority.
-                            if let Some(id) = &owned.id {
-                                self.reconcile_connection_role_generation(id, &mut reconciled_role)
-                                    .await;
-                            }
-                        },
+                        }
                         Err(e) => {
                             tracing::debug!(code=%e.code,"RTC original media admission refused")
                         }
