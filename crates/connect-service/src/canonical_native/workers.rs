@@ -24,6 +24,9 @@ struct Lane {
     cancellation: CancellationToken,
     active: BTreeSet<u64>,
     provisional: Option<pending::Provisional<Pending>>,
+    // Only a replacement consuming this exact pending worker owes the
+    // provisional callback a rejection after the initial offer answer.
+    claimed_invocation: Option<u64>,
     closed: bool,
     failed: bool,
     changed: Arc<Notify>,
@@ -122,6 +125,7 @@ impl Workers {
                 cancellation: stop.child_token(),
                 active: Default::default(),
                 provisional: None,
+                claimed_invocation: None,
                 closed: false,
                 failed: false,
                 changed: Arc::new(Notify::new()),
@@ -157,6 +161,7 @@ impl Workers {
                     cancellation: stop.child_token(),
                     active: Default::default(),
                     provisional: None,
+                    claimed_invocation: None,
                     closed: true,
                     failed: false,
                     changed: Arc::new(Notify::new()),
