@@ -426,6 +426,26 @@ pub(super) fn change(
     result: Option<serde_json::Value>,
     store: &Store,
 ) -> Result<()> {
+    change_with_reason(c, row, next, result, store, false)
+}
+
+/// A successor confirmed the old runtime's local transport is absent.
+/// Keep the interruption reason in the terminal update's transaction.
+pub(super) fn interrupted_offer(c: &Connection, row: &Saved, store: &Store) -> Result<()> {
+    if !row.native || row.record.cancel_requested || row.record.state.terminal() {
+        return Err(conflict());
+    }
+    change_with_reason(c, row, OperationState::Failed, None, store, true)
+}
+
+fn change_with_reason(
+    c: &Connection,
+    row: &Saved,
+    next: OperationState,
+    result: Option<serde_json::Value>,
+    store: &Store,
+    interrupted: bool,
+) -> Result<()> {
     if !row.record.state.permits(next) {
         return Err(conflict());
     }
@@ -438,7 +458,14 @@ pub(super) fn change(
     let result = result
         .map(|v| serde_json::to_string(&v).map_err(|_| Error::storage()))
         .transpose()?;
-    c.execute_cached("UPDATE operations SET state=?2,revision=revision+1,result_json=?3,updated_at=?4 WHERE record_id=?1", params![row.record.record_id,next.as_str(),result,crate::now()]).map_err(|_|Error::storage())?;
+    let sql = if interrupted {
+        r#"UPDATE operations SET state=?2,revision=revision+1,result_json=?3,updated_at=?4,
+          problem_json='{"code":"interrupted"}' WHERE record_id=?1"#
+    } else {
+        "UPDATE operations SET state=?2,revision=revision+1,result_json=?3,updated_at=?4 WHERE record_id=?1"
+    };
+    c.execute_cached(sql, params![row.record.record_id,next.as_str(),result,crate::now()])
+        .map_err(|_|Error::storage())?;
     event(c, &row.record.record_id, "operation_updated", store)
 }
 pub(super) fn event(c: &Connection, record: &str, kind: &str, store: &Store) -> Result<()> {

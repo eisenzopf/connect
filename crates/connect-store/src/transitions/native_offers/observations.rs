@@ -355,17 +355,15 @@ impl Store {
                 rows::change(&tx, &current, OperationState::Interrupted, None, self)?;
                 current = rows::by_record(&tx, &lease.record)?
             }
-            rows::change(
-                &tx,
-                &current,
-                if current.record.cancel_requested {
-                    OperationState::Cancelled
-                } else {
-                    OperationState::Failed
-                },
-                None,
-                self,
-            )?;
+            if current.record.cancel_requested {
+                rows::change(&tx, &current, OperationState::Cancelled, None, self)?;
+            } else if lease.runtime != self.runtime_epoch() {
+                // Only the exclusive successor can issue a foreign-epoch
+                // cleanup. The exact adapter absence is rechecked at commit.
+                rows::interrupted_offer(&tx, &current, self)?;
+            } else {
+                rows::change(&tx, &current, OperationState::Failed, None, self)?;
+            }
         }
         tx.execute_cached(
             "UPDATE native_connection_lifetimes SET retired=1 WHERE operation_record_id=?1",
