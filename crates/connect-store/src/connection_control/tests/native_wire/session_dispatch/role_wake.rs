@@ -24,7 +24,17 @@ pub(super) async fn activate_signed(
         .record_identity_durable_keys(&identity, principal.tenant().get(), principal.get())
         .unwrap();
     let request = f.native_request_for(idx, 600, &format!("active-{idx}"));
-    let proof = f.admit(&request);
+    activate_request(f, writer, principal, idx, &request).await
+}
+
+async fn activate_request(
+    f: &Fixture,
+    writer: &durable::Durable,
+    principal: durable::PrincipalKey,
+    idx: usize,
+    request: &crate::PeerAuthorityRequest,
+) -> crate::SessionOfferLease {
+    let proof = f.admit(request);
     let plan = f.store.plan_session_offer(&f.keys[idx], &proof).unwrap();
     let (handle, key) = issue(writer, principal, &plan, false).await;
     let signal = writer.claim_offer(&handle, key).unwrap();
@@ -189,4 +199,47 @@ async fn role_projection_requires_the_exact_current_roster_with_the_sql_lane_occ
     assert!(!next.current());
     drop(next);
     assert!(read(one, epoch).is_err());
+}
+
+#[tokio::test]
+async fn a_second_live_origin_for_the_same_member_must_be_represented() {
+    let f = Fixture::new();
+    let writer = open(&f);
+    f.store.bind_session_writer(&writer).unwrap();
+    f.store.load_runtime_memberships().unwrap();
+    f.store.endpoint_directory().unwrap();
+    let guest = writer
+        .write(|tx| {
+            let tenant = tx.provision_tenant("tenant")?;
+            tx.provision_principal(tenant, "guest")
+        })
+        .await
+        .unwrap()
+        .value;
+    let identity = f.store.revalidate(&f.keys[1]).unwrap().identity_id;
+    f.store
+        .record_identity_durable_keys(&identity, guest.tenant().get(), guest.get())
+        .unwrap();
+    let mut request = f.native_request_for(1, 600, "primary");
+    let primary = activate_request(&f, &writer, guest, 1, &request).await;
+    request.command = crate::PeerCommand::NativeConnectionOffer(f.request(1, "other").intent);
+    let second = activate_request(&f, &writer, guest, 1, &request).await;
+    let sources = [primary.origin().clone(), second.origin().clone()];
+    let read = |list: &[Arc<crate::NativeMediaOrigin>]| {
+        f.store.try_session_role_media_read(
+            list,
+            &[],
+            &f.cid,
+            "session",
+            primary.origin().participant_id(),
+            primary.origin().membership_epoch(),
+        )
+    };
+    let _held = f.store.connection().unwrap();
+    assert!(read(&sources[..1]).is_err());
+    assert!(read(&sources[1..]).is_err());
+    assert!(read(&sources).unwrap().current());
+    second.retire();
+    assert!(read(&sources).is_err());
+    assert!(read(&sources[..1]).unwrap().current());
 }
