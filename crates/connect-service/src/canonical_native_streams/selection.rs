@@ -89,6 +89,8 @@ impl Runtime {
             }
         };
         let plan = &armed.prepared;
+        #[cfg(feature = "test-support")]
+        let observer = super::selection_probe::watch(self, plan);
         let observed = SelectionObservation {
             connection_id: plan.origin().connection_id().to_owned(),
             command_type: plan.intent().command,
@@ -107,6 +109,10 @@ impl Runtime {
         };
         let reply = armed.finish(self, receipt).await?;
         self.refresh_native_quic_routes(&id);
+        #[cfg(feature = "test-support")]
+        if let Some(probe) = observer {
+            probe.pause(&reply.record).await;
+        }
         Ok(reply)
     }
 }

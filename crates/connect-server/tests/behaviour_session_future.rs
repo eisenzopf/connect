@@ -34,6 +34,9 @@ use packets::{audio_only, drain, receive, revision, send, stream};
 #[cfg(feature = "test-support")]
 #[path = "behaviour/session_future_cancel.rs"]
 mod cancellation;
+#[cfg(feature = "test-support")]
+#[path = "behaviour/session_future_reply.rs"]
+mod resource_reply;
 #[path = "behaviour/session_future_room.rs"]
 mod room;
 use room::one;
