@@ -11,9 +11,15 @@ pub struct CanonicalHistoryPage {
 macro_rules! canonical_calls { ($client:ty) => { impl $client {
     /// Apply a Session control decision. A completed local receipt does not
     /// establish a ready Connection or promise physical media completion.
+    ///
+    /// For `session.end`, supply the original expected topology revision.
+    /// [`ClientError::SessionEnd`] preserves an authorized operation update
+    /// without a completed Session. Keep its ID and original command for
+    /// status or exact replay, including after uncertainty.
     pub async fn session_command(&mut self, mut request: connect_protocol::session_control::Request) -> Result<Outcome> {
         use connect_protocol::session_control::Action;
         request.normalize()?;
+        let end = end_receipt::original(&request)?;
         let body=match &request.action {
             Action::Invite{participants,medium,intent,capabilities}=>json!({"from":request.by_participant,"to":participants,"medium":medium,"intent":intent,"capabilities_offer":capabilities}),
             Action::Accept{capabilities}=>json!({"by":request.by_participant,"capabilities_answer":capabilities}),
@@ -26,6 +32,15 @@ macro_rules! canonical_calls { ($client:ty) => { impl $client {
         let batch=self.request(typed(request.action.required_scope(),body)?,CommandScope {
             operation_id:Some(request.operation_id.clone()),conversation_id:Some(request.conversation_id.clone()),session_id:Some(request.session_id.clone()),expected_revision:request.expected_revision,..Default::default()
         }).await?;
+        if let Some(original) = end {
+            return end_receipt::check(
+                &batch,
+                &request.operation_id,
+                &request.conversation_id,
+                &request.session_id,
+                Some(original),
+            )?.outcome();
+        }
         let update=operation_reply(&batch,&request.operation_id)?;
         if serde_json::to_value(update.state).map_err(|_|ClientError::Protocol)?!=json!("completed")||update.problem.is_some(){return Err(ClientError::Protocol);}
         let outcome:Outcome=serde_json::from_value(update.result.ok_or(ClientError::Protocol)?).map_err(|_|ClientError::Protocol)?;

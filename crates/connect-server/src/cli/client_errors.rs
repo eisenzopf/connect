@@ -5,6 +5,9 @@ use connect_protocol::Error;
 pub(super) fn client_error(error: ClientError) -> Error {
     match error {
         ClientError::Application(error) => error,
+        receipt @ ClientError::SessionEnd(_) => {
+            Error::new("session-end-incomplete", &receipt.to_string())
+        }
         ClientError::Configuration => Error::new(
             "configuration",
             "Invalid client configuration or trust material",

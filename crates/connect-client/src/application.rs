@@ -394,4 +394,4 @@ fn sanitized_error(error: Error) -> ClientError {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

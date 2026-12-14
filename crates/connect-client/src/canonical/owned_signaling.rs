@@ -170,6 +170,7 @@ fn copy_terminal_error(error: &ClientError) -> ClientError {
         ClientError::Cancelled => ClientError::Cancelled,
         ClientError::Authentication => ClientError::Authentication,
         ClientError::Protocol => ClientError::Protocol,
+        ClientError::SessionEnd(update) => ClientError::SessionEnd(update.clone()),
         ClientError::Application(error) => ClientError::Application(error.clone()),
     }
 }

@@ -104,7 +104,9 @@ impl Error {
             E::Protocol => ErrorKind::Protocol,
             E::Transport | E::MediaEnded => ErrorKind::TransportUncertain,
             E::MediaBackpressure => ErrorKind::Backpressure,
-            E::Application(_) => ErrorKind::Application,
+            // The SDK receives the original batch directly. This typed
+            // application outcome is specific to the direct convenience.
+            E::Application(_) | E::SessionEnd(_) => ErrorKind::Application,
         };
         Self::request(kind, operation, submitted)
     }

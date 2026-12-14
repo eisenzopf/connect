@@ -1049,6 +1049,7 @@ mod trust;
 pub use records::{CanonicalRecord, CanonicalRecordPage, CanonicalRecordSelector, RecordTlsConfig};
 mod capabilities;
 mod dtmf;
+pub(crate) mod end_receipt;
 pub mod http;
 mod native;
 mod native_admission;

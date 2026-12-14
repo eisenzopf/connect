@@ -62,6 +62,20 @@ The current signed native and explicit HTTP clients expose
 current authorization and operation ledger. General control and the local native multi-participant coordinator are installed. See [canonical HTTP](canonical-http.md) and the generated
 [HTTP reference](../../contracts/openapi-canonical-http.json).
 
+For `session.end`, save the original operation ID, Conversation and Session IDs,
+expected topology revision, reason code and reason before submitting. A valid
+completion returns `Outcome::SessionControl` for the ended Session at the next
+topology revision. Both direct clients return `ClientError::SessionEnd(update)`
+for a verified receipt in any other state, including `unknown`, `failed` and
+`cancelled`. Inspect `update.state` and retain its `operation_id`, `record_id`
+and `revision`. Error formatting omits the problem details and IDs.
+
+Recover an outstanding operation under current authority with `operation_get`
+and the original Conversation and Session scope, or replay the exact command.
+Check the original record and command before acting on a status read. Keep the
+same logical operation ID through uncertainty. The owned Rust SDK returns an
+observable operation from `Session::end` and checks record continuity on status.
+
 A Session contains conversation-scoped Participant appearances at explicit
 membership epochs. An invitation accepts Participant IDs, Identity IDs, or
 configured `tel:`/`sip:` gateway references for current members of that
