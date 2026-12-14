@@ -41,7 +41,7 @@ impl Joins {
         }
     }
 
-    pub(super) fn fence(&self, slot: SlotRef) -> Release {
+    pub(in crate::session_runtime) fn fence(&self, slot: SlotRef) -> Release {
         let mut all = self.lock(slot);
         let pending = all.entry(slot).or_default();
         let (sender, finished) = oneshot::channel();

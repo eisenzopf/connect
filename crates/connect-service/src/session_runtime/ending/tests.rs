@@ -13,6 +13,8 @@ fn open(path: &std::path::Path, epoch: u64) -> durable::Durable {
     durable::Durable::open(path, test_config(epoch)).unwrap()
 }
 
+mod physical;
+
 fn invitation(world: &TestStore) -> Request {
     Request {
         operation_id: "open".into(),

@@ -71,7 +71,7 @@ impl EndTurn {
 }
 
 impl TerminalFence {
-    pub fn committed(self, session: &mut Session) -> Result<(), Refusal> {
+    pub fn committed(&self, session: &mut Session) -> Result<(), Refusal> {
         if !session.awaiting_terminal_commit()
             || !session.terminal_commit.as_ref().is_some_and(|t| Arc::ptr_eq(t, &self.0))
         {

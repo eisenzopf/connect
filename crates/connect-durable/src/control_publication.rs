@@ -24,6 +24,11 @@ pub struct ControlSignal {
 }
 
 impl ControlSignal {
+    /// Verify the still-issued Session dispatch before the physical turn.
+    pub fn permits_session_end(&self, handle: &Accepted) -> bool {
+        self.end_effect(handle).is_ok()
+    }
+
     pub(crate) fn end_effect(&self, handle: &Accepted) -> Result<EffectKey> {
         if self.op != handle.op()
             || !Arc::ptr_eq(&self.issued, &handle.issuance)

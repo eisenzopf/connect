@@ -6,6 +6,7 @@ use connect_protocol::session_control::{Action, Request};
 use std::sync::Arc;
 
 mod journal;
+mod physical;
 pub(super) use journal::terminal;
 
 pub(super) fn source(
@@ -48,6 +49,24 @@ pub(crate) struct Admission {
 }
 
 impl Admission {
+    pub(super) fn from_grant(
+        grant: &connect_store::RuntimeSessionEnd,
+    ) -> durable::Result<Arc<Self>> {
+        let expires = grant
+            .expires_at()
+            .checked_mul(1_000)
+            .ok_or(durable::Error::Invalid("Session end expiry"))?;
+        Self::new(
+            grant.principal(),
+            grant.issuer(),
+            grant.request().clone(),
+            grant.subjects().to_vec(),
+            grant.conversation_key(),
+            expires,
+        )
+        .map(Arc::new)
+    }
+
     pub(crate) fn new(
         owner: durable::PrincipalKey,
         issuer: durable::OfferAuthority,

@@ -44,4 +44,12 @@ fn a_completed_join_cannot_be_reused_or_removed_before_its_exact_terminal_commit
     assert_ne!(first, directory.open(key("first")).unwrap());
     assert_eq!(directory.resolve(&key("second")), Ok(second));
     assert!(matches!(directory.close(second), Err(RuntimeError::Stale)));
+    directory
+        .turn(second, 2, |session| {
+            foreign.committed(session).unwrap();
+            assert!(foreign.committed(session).is_err());
+            assert!(session.can_release());
+        })
+        .unwrap();
+    directory.close(second).unwrap();
 }

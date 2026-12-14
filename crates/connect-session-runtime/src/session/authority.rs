@@ -196,6 +196,10 @@ impl Session {
         self.terminal_commit.is_none() && self.physically_released()
     }
 
+    pub fn fenced_for_end(&self) -> bool {
+        self.ended
+    }
+
     pub fn awaiting_terminal_commit(&self) -> bool {
         self.terminal_commit.is_some() && self.physically_released()
     }

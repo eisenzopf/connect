@@ -699,6 +699,7 @@ impl Runtime {
     ) -> Result<()> {
         if self.stop.is_cancelled()
             || crate::canonical_sessions::terminal(&projection.session.state)
+            || self.session_fenced(&projection.session.id)?
             || !projection.present
         {
             return Err(Error::forbidden());

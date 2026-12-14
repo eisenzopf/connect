@@ -105,6 +105,15 @@ impl RuntimeSessionEnd {
     pub fn session(&self) -> &SessionView {
         &self.scope.view.session
     }
+    pub fn reconnecting(&self) -> bool {
+        self.scope.reconnecting
+    }
+
+    pub fn vacant(&self) -> Result<bool> {
+        Ok(self.current() && !self.scope.enrolled
+            && self.owner.session_offers.vacant(&self.request.session_id)?)
+    }
+
     pub fn current(&self) -> bool {
         self.owner.current() && self.scope.generation.current() && self.expires > crate::now()
     }
@@ -139,14 +148,13 @@ impl RuntimeSessionEnd {
         Ok(())
     }
 
-    fn apply(&self, c: &Connection, handle: &durable::Accepted) -> durable::Result<Vec<u8>> {
+    pub fn verify_original(&self, handle: &durable::Accepted) -> durable::Result<()> {
         let original = handle
             .control()
             .ok_or(durable::Error::Invalid("missing end signal"))?;
         let request = &self.request;
         let scope = &original.source;
-        if c.is_autocommit()
-            || !self.current()
+        if !self.current()
             || handle.link().operation_id() != request.operation_id.as_bytes()
             || original.command != durable::Command::SessionEnd
             || original.owner != self.principal
@@ -161,6 +169,15 @@ impl RuntimeSessionEnd {
                 "Session end changed before settlement",
             ));
         }
+        Ok(())
+    }
+
+    fn apply(&self, c: &Connection, handle: &durable::Accepted) -> durable::Result<Vec<u8>> {
+        if c.is_autocommit() {
+            return Err(durable::Error::Storage);
+        }
+        self.verify_original(handle)?;
+        let request = &self.request;
         let _spending = self.owner.facts().session_budget().spend(c, handle.op())?;
         c.execute(
             "INSERT INTO journal_context VALUES(1,?1,?2)",

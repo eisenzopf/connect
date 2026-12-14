@@ -388,16 +388,20 @@ impl SessionRuntime {
         slot: SlotRef,
         f: impl FnOnce(&mut Session) -> (T, Vec<Effect>),
     ) -> Result<T, RuntimeError> {
-        let (((value, effects), release), changed) =
+        let (((value, effects), release, joined), changed) =
             self.runtime
                 .turn_with_deadline(slot, self.now(), |session| {
                     let outcome = f(session);
-                    (outcome, session.can_release())
+                    (outcome, session.can_release(), session.awaiting_terminal_commit())
                 })?;
         if changed {
             self.deadlines.wake(slot.shard());
         }
         route(&self.lanes, slot, effects);
+        if joined {
+            // Physical absence permits the terminal write, not slot reuse.
+            self.joins.retired(slot, true);
+        }
         if release {
             // A simultaneous terminal command can close the slot first.
             // Its generation check prevents either side touching a successor.
