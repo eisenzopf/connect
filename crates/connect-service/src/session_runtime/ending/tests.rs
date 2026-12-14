@@ -13,6 +13,7 @@ fn open(path: &std::path::Path, epoch: u64) -> durable::Durable {
     durable::Durable::open(path, test_config(epoch)).unwrap()
 }
 
+mod local;
 mod physical;
 #[cfg(feature = "test-support")]
 mod receipt;

@@ -101,7 +101,13 @@ impl Service {
             let credential = self
                 .authorize_local_principal(&principal, None, Some(connect_protocol::REQUIRED_SCOPE))
                 .await?;
-            return self.execute(credential, operation).await;
+            return self
+                .execute_with_expiry(
+                    credential,
+                    operation,
+                    principal.expires_at.map(|at| at.timestamp()),
+                )
+                .await;
         }
         if principal
             .expires_at

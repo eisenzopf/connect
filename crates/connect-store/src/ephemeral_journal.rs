@@ -138,4 +138,23 @@ impl Store {
         }
         Ok(())
     }
+
+    /// Standalone transition fixtures have no physical owner. A running
+    /// installation must use its Session dispatcher for a new terminal
+    /// command. The ordinary engine resolves retained receipts first.
+    pub(crate) fn require_standalone_end(&self) -> Result<()> {
+        if self
+            .runtime_ownership
+            .permit(&self.path)?
+            .as_ref()
+            .and_then(|owner| owner.session_writer.get()?.admission.get())
+            .is_some()
+        {
+            return Err(Error::new(
+                "unsupported-command",
+                "Use the Session runtime to end a Session",
+            ));
+        }
+        Ok(())
+    }
 }

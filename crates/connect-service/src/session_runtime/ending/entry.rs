@@ -1,12 +1,12 @@
 //! One Session-end dispatch across the canonical signed and HTTP adapters.
 //! The reply always holds current rights for the same logical operation.
-use super::{dispatch::Dispatch, Input, Observation, Request};
+use super::{dispatch::Dispatch, Request};
 use crate::{
-    canonical::reply, canonical_runtime::Runtime, peer_authority::Grant,
-    session_runtime::replace_submit::Caller, CanonicalHandler, StoreInvocationAuthority,
+    canonical::reply, peer_authority::Grant, session_runtime::replace_submit::Caller,
+    CanonicalHandler, StoreInvocationAuthority,
 };
 use connect_protocol::{transitions::OperationRecord, Error, Result};
-use connect_store::{AuthorityWait, RuntimeOperationGuard};
+use connect_store::RuntimeOperationGuard;
 use rvoip_uctp::v2::{auth_dispatch::AuthorizedEnvelope, Envelope};
 use serde_json::json;
 use std::{sync::Arc, time::Duration};
@@ -27,42 +27,13 @@ fn end_reply(original: &Envelope, record: OperationRecord) -> Result<Envelope> {
     reply(original, "operation.updated", payload)
 }
 
-fn cutoff(caller: &Caller) -> Result<Instant> {
-    let end = caller.expires_at.ok_or_else(Error::forbidden)?;
+pub(super) fn cutoff(end: i64) -> Result<Instant> {
     let start = Instant::now();
     let remaining = chrono::DateTime::from_timestamp(end, 0)
         .and_then(|until| (until - chrono::Utc::now()).to_std().ok())
         .filter(|time| !time.is_zero())
         .ok_or_else(Error::forbidden)?;
     Ok(start + remaining.min(Duration::from_secs(30)))
-}
-
-impl Runtime {
-    async fn validate_end_reply(
-        &self,
-        caller: &Caller,
-        request: Request,
-        end: Box<Observation>,
-        held: &mut Option<RuntimeOperationGuard>,
-    ) -> Result<OperationRecord> {
-        let credential = caller.credential.clone();
-        let expires = caller.expires_at.ok_or_else(Error::forbidden)?;
-        let store = self.media.store.clone();
-        let (guard, record) = tokio::task::spawn_blocking(move || {
-            let wait = AuthorityWait::new(Duration::from_secs(2));
-            let guard =
-                store.admit_runtime_end_reply(&credential, expires, &request, &end.scope, &wait)?;
-            if guard.session_end_record() != Some(end.record.record_id.as_str()) || !guard.current()
-            {
-                return Err(Error::forbidden());
-            }
-            Ok((guard, end.record))
-        })
-        .await
-        .map_err(|_| Error::storage())??;
-        *held = Some(guard);
-        Ok(record)
-    }
 }
 
 impl CanonicalHandler {
@@ -73,43 +44,14 @@ impl CanonicalHandler {
         request: Request,
         guard: &mut Option<RuntimeOperationGuard>,
     ) -> Result<Envelope> {
-        let runtime = self
-            .service
-            .canonical_runtime
-            .get()
-            .ok_or_else(Error::storage)?;
-        runtime.ensure_session_owner();
-        let owner = runtime.clone();
-        let key = caller.key(&request.operation_id)?;
-        let saved_key = key.clone();
-        let store = self.service.store.clone();
-        let credential = caller.credential.clone();
-        let command = request.clone();
-        let until = cutoff(caller)?;
-        let input = tokio::task::spawn_blocking(move || {
-            super::admit(&owner, &saved_key, &command.session_id, || {
-                store.session_end_projection(&credential, command.clone(), None)
-            })
-        })
-        .await
-        .map_err(|_| Error::storage())??;
-        let received = match input {
-            Input::Replay(end) => end,
-            Input::Fresh(grant) => {
-                let job = Dispatch {
-                    key,
-                    credential: caller.credential.clone(),
-                    request: request.clone(),
-                    peer: None,
-                    cutoff: until,
-                };
-                let end = job.submit(runtime, grant).await?;
-                self.service.notify_changed();
-                end
-            }
+        let issuer = super::local::Issuer {
+            credential: caller.credential.clone(),
+            key: caller.key(&request.operation_id)?,
+            expires: caller.expires_at.ok_or_else(Error::forbidden)?,
         };
-        let record = runtime
-            .validate_end_reply(caller, request, received, guard)
+        let record = self
+            .service
+            .execute_end_record(issuer, request, guard)
             .await?;
         end_reply(envelope, record)
     }
@@ -150,8 +92,9 @@ impl CanonicalHandler {
         })
         .await
         .map_err(|_| Error::storage())??;
+        let deadline = cutoff(caller.expires_at.ok_or_else(Error::forbidden)?)?;
         let (waiting, until) = authorized
-            .into_session_end_wait(cutoff(&caller)?)
+            .into_session_end_wait(deadline)
             .map_err(|_| Error::forbidden())?;
         let job = Dispatch {
             key,

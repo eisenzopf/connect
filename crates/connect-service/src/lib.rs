@@ -1171,9 +1171,30 @@ impl Service {
             Ok(())
         }
     }
+    /// A completed Session end returns its SessionControl result. An
+    /// unresolved end returns the original DurableOperation for observation.
+    pub async fn execute(&self, credential_id: String, operation: Operation) -> Result<Outcome> {
+        self.execute_with_expiry(credential_id, operation, None).await
+    }
+
     /// Register the wake hint before journal catch-up. Only a committed journal
     /// read proves delivery; wake hints may be coalesced or absent after restart.
-    pub async fn execute(&self, credential_id: String, operation: Operation) -> Result<Outcome> {
+    async fn execute_with_expiry(
+        &self,
+        credential_id: String,
+        operation: Operation,
+        expires: Option<i64>,
+    ) -> Result<Outcome> {
+        if let Operation::SessionControl { request } = &operation {
+            if matches!(
+                request.action,
+                connect_protocol::session_control::Action::End { .. }
+            ) {
+                return self
+                    .local_session_end(credential_id, request.clone(), expires)
+                    .await;
+            }
+        }
         if matches!(&operation, Operation::SessionControl { request } if matches!(request.action, connect_protocol::session_control::Action::Renegotiate { .. }))
         {
             if let Some(runtime) = self.canonical_runtime.get() {

@@ -10,6 +10,7 @@ mod entry;
 mod holds;
 pub(crate) use holds::EndHolds;
 mod journal;
+mod local;
 mod observation;
 mod physical;
 mod recovery;

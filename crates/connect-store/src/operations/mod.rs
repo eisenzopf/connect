@@ -211,13 +211,22 @@ fn execute_context(
     // A committed replay is still readable under current authority. A new
     // decision must not change topology during physical Session teardown.
     let session = match operation {
+        Operation::SessionControl { request }
+            if matches!(request.action, connect_protocol::session_control::Action::End { .. }) =>
+        {
+            store.require_standalone_end()?;
+            None
+        }
+        Operation::SessionEnd { .. } => {
+            store.require_standalone_end()?;
+            None
+        }
         Operation::SessionControl { request } => Some(&request.session_id),
         Operation::SessionDecision { request } => Some(&request.session_id),
         Operation::ConnectionPrepare { request } => Some(&request.intent.session_id),
         Operation::SessionAccept { session_id, .. }
         | Operation::SessionReject { session_id, .. }
-        | Operation::SessionCancel { session_id, .. }
-        | Operation::SessionEnd { session_id, .. } => Some(session_id),
+        | Operation::SessionCancel { session_id, .. } => Some(session_id),
         _ => None,
     };
     if let Some(sid) = session {
