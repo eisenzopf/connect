@@ -127,6 +127,41 @@ fn signed_and_http_replacement_operations_hold_the_exact_original_until_reply() 
 }
 
 #[test]
+fn held_operation_membership_proves_the_same_http_credential_without_sql() {
+    let (f, original) = setup();
+    let (foreign, _) = setup();
+    for cancel in [false, true] {
+        let guard = f
+            .store
+            .admit_runtime_operation(
+                &f.user,
+                crate::now() + 60,
+                &claim(&original, cancel),
+                &original,
+                &wait(),
+            )
+            .unwrap();
+        let _held = f.store.connection().unwrap();
+        let metadata = guard.held_credential(&f.store).unwrap().unwrap();
+        assert_eq!(metadata.actor.credential_id, f.user);
+        assert_eq!(metadata.actor.identity_id, original.owner);
+        assert_eq!(metadata.durable_keys, Some(original.durable_keys));
+        assert_eq!(
+            guard.held_credential(&foreign.store).err().unwrap().code,
+            "forbidden"
+        );
+        assert!(f
+            .store
+            .try_acquire_authority(&[AuthorityScope::identity(
+                &original.owner,
+                AuthorityMode::Write
+            )
+            .unwrap(),])
+            .is_err());
+    }
+}
+
+#[test]
 fn stale_epoch_wrong_resources_different_owner_and_absent_permissions_never_authorize() {
     let (f, mut original) = setup();
     let get = claim(&original, false);

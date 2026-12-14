@@ -186,6 +186,7 @@ impl RuntimeReplacement {
 /// HTTP holds the same operation resources across dispatch and reply as
 /// authenticated peer commands. This guard cannot be used to start media.
 pub struct RuntimeOperationGuard {
+    credential: CredentialMetadata,
     membership: Option<Generation>,
     owner: Arc<InstallationOwnership>,
     _resources: Arc<AuthorityGuardSet>,
@@ -194,6 +195,25 @@ pub struct RuntimeOperationGuard {
 }
 
 impl RuntimeOperationGuard {
+    /// Borrow only the precise credential verified while acquiring this
+    /// original's fences. Delegations and enrollments also depend on other
+    /// identities or enrollment state, so their reply uses a fresh check.
+    pub fn held_credential<'a>(&'a self, store: &Store) -> Result<Option<&'a CredentialMetadata>> {
+        use crate::installation_ownership::Binding;
+        let same_owner = match &store.runtime_ownership {
+            Binding::Owned(owner) => Arc::ptr_eq(&self.owner, owner),
+            Binding::Runtime(owner) => owner.as_ptr() == Arc::as_ptr(&self.owner),
+            Binding::Administration => false,
+        };
+        if !same_owner || !self.current() {
+            return Err(Error::forbidden());
+        }
+        Ok(
+            (self.credential.enrollment.is_none() && self.credential.user_authorization.is_none())
+                .then_some(&self.credential),
+        )
+    }
+
     pub fn replacement_record(&self) -> &str {
         &self.record
     }
@@ -249,13 +269,14 @@ impl Store {
         let resources =
             self.acquire_authority(&AuthorityScope::merged(&original.scopes(mutation)?)?, wait)?;
         let c = crate::transitions::OperationSql::snapshot(self, Some(wait))?;
-        let (until, membership) = crate::authority_facts::steady(&c, |tx| {
+        let (until, membership, credential) = crate::authority_facts::steady(&c, |tx| {
             let meta = crate::peer_credentials::credential_metadata(tx, credential)?;
             let generation = check(tx, &meta)?;
-            Ok((expires_at.min(meta.actor.expires_at), generation))
+            Ok((expires_at.min(meta.actor.expires_at), generation, meta))
         })?;
         wait.check()?;
         let guard = RuntimeOperationGuard {
+            credential,
             membership,
             owner,
             _resources: resources,

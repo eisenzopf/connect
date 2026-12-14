@@ -63,14 +63,34 @@ impl Service {
         // Recheck the current credential/floor before producing the HTTP reply.
         // A committed effect remains discoverable by its original logical ID if
         // authority changes before this response can be returned.
-        if let Err(error) = self
-            .authorize_local_principal(
-                binding.principal(),
-                Some(&binding),
-                Some(connect_protocol::REQUIRED_SCOPE),
-            )
-            .await
-        {
+        let held = operation_guard
+            .as_ref()
+            .map(|guard| guard.held_credential(&self.store))
+            .transpose();
+        let rechecked = match held {
+            Ok(Some(Some(meta))) => {
+                let principal = binding.principal();
+                if !principal.has_scope(connect_protocol::REQUIRED_SCOPE)
+                    || principal
+                        .subject
+                        .starts_with(connect_protocol::tasks::TASK_PRINCIPAL_PREFIX)
+                {
+                    Err(Error::forbidden())
+                } else {
+                    binding.check_http_metadata(meta, principal)
+                }
+            }
+            Err(error) => Err(error),
+            Ok(_) => {
+                self.authorize_local_principal(
+                    binding.principal(),
+                    Some(&binding),
+                    Some(connect_protocol::REQUIRED_SCOPE),
+                )
+                .await
+            }
+        };
+        if let Err(error) = rechecked {
             frames =
                 vec![super::canonical::problem(&request, error).map_err(|_| Error::storage())?];
         }
