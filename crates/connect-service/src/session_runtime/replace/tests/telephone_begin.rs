@@ -239,3 +239,41 @@ async fn a_dropped_call_cannot_strand_the_pending_begin_or_claim_cleanup() {
     );
     r.stop.cancel();
 }
+
+#[tokio::test]
+async fn loss_of_both_the_unstarted_queue_item_and_its_waiter_cannot_strand_cleanup() {
+    let (r, stamp, stop) = allocated().await;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    assert!(r.carriers.lane.set(tx).is_ok());
+    let request = dial(&r, &stamp);
+    let mut started = Box::pin(r.replacer.telephone_begin(&stamp, &request));
+    let job = tokio::select! {
+        _ = &mut started=>panic!("journal has not run"),
+        job=rx.recv()=>job.unwrap(),
+    };
+    drop(started);
+    r.replacer.cancel(stamp.slot, &stamp.original);
+    eventually("decision parked", || stop.is_cancelled()).await;
+    assert!(r.carriers.telephone_done(&stamp, Physical::Uncertain));
+    assert!(r
+        .replacer
+        .owner()
+        .settlement_pending(stamp.slot, &stamp.original));
+    assert_eq!(r.sink.writes().finishes, 0);
+    drop(job);
+    eventually("queue loss recovered", || finished(&r, "phone-1").is_some()).await;
+    assert_eq!(
+        finished(&r, "phone-1").unwrap().state,
+        DurableState::Unknown
+    );
+    assert_eq!(
+        r.sink.writes(),
+        Writes {
+            accepts: 1,
+            externals: 0,
+            finishes: 1,
+            journal_entries: 2
+        }
+    );
+    r.stop.cancel();
+}

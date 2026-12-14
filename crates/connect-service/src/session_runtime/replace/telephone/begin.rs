@@ -6,10 +6,28 @@ use connect_media::replace::{telephone::Durable, Begun};
 use connect_session_runtime::MovePhase;
 use tokio::sync::oneshot;
 
+type Reply = Box<dyn FnOnce(&Registration, &Begun, bool) + Send>;
+
 pub(crate) struct Request {
-    pub(super) stamp: Registration,
-    pub(super) begun: Begun,
-    pub(super) receipt: oneshot::Sender<bool>,
+    stamp: Registration,
+    begun: Begun,
+    reply: Option<Reply>,
+}
+
+impl Request {
+    fn complete(&mut self, recorded: bool) {
+        if let Some(reply) = self.reply.take() {
+            reply(&self.stamp, &self.begun, recorded);
+        }
+    }
+}
+
+impl Drop for Request {
+    fn drop(&mut self) {
+        // A lost queue item or failed blocking task still owns the reply.
+        // Never leave a stranded begin or allow dispatch on a lost claim.
+        self.complete(false);
+    }
 }
 
 #[derive(Default)]
@@ -90,20 +108,22 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                 Some(())
             })
             .ok()??;
+        let owner = self.carriers.me.clone();
         let job = Request {
             stamp: stamp.clone(),
             begun: begun.clone(),
-            receipt: tx,
+            reply: Some(Box::new(move |stamp, begun, written| {
+                let confirmed = owner
+                    .upgrade()
+                    .is_some_and(|owner| owner.begin_returned(stamp, begun, written));
+                let _ = tx.send(confirmed);
+            })),
         };
         self.carriers
             .enqueue(super::super::effects::Write::Telephone(Box::new(job)));
         // Even cancellation joins an outstanding write. Teardown cannot
         // overtake a pending begin on the independent terminal lane.
-        let acknowledged = match rx.await {
-            Ok(confirmed) => confirmed,
-            // A crashed blocking worker or dropped queue cannot authorize a send.
-            Err(_) => self.carriers.begin_returned(stamp, &begun, false),
-        };
+        let acknowledged = rx.await.unwrap_or(false);
         Some((begun, acknowledged))
     }
 }
@@ -154,12 +174,9 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
         dispatched
     }
 
-    pub(in crate::session_runtime::replace) fn record_telephone(&self, job: Request) {
-        let Request {
-            stamp,
-            begun,
-            receipt,
-        } = job;
+    pub(in crate::session_runtime::replace) fn record_telephone(&self, mut job: Request) {
+        let stamp = &job.stamp;
+        let begun = &job.begun;
         let written = (|| {
             let (credential, fresh) = {
                 let live = self.lock();
@@ -167,8 +184,8 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
                 let call = entry.telephone.as_ref()?;
                 if !stamp.matches(entry)
                     || entry.cancel_requested
-                    || call.attempts.pending.as_ref() != Some(&begun)
-                    || !call.can_record(&stamp, &begun)
+                    || call.attempts.pending.as_ref() != Some(begun)
+                    || !call.can_record(stamp, begun)
                 {
                     return None;
                 }
@@ -180,12 +197,11 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
             {
                 return None;
             }
-            let attempt = ExternalAttempt::telephone(&stamp.original, &begun);
+            let attempt = ExternalAttempt::telephone(&stamp.original, begun);
             self.sink.begin_external(&stamp.accepted, &attempt).ok()
         })()
         .is_some();
-        let confirmed = self.begin_returned(&stamp, &begun, written);
-        let _ = receipt.send(confirmed);
+        job.complete(written);
     }
 }
 
