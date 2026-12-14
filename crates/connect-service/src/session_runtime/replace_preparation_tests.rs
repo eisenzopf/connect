@@ -7,8 +7,9 @@ use crate::session_runtime::replace_participant_control::{
     core_available_on_release, OwnerEventPump,
 };
 use connect_media::replace::live::{
-    ConnectionProjection, NativeMedia, Preparation as LivePreparation, ReplaceContext, Scene,
-    SceneReads, SessionProjection, SourceMedia, TargetMedia,
+    ConnectionProjection, NativeMedia, OwnerConnection, OwnerScope, OwnerSnapshot,
+    Preparation as LivePreparation, ReplaceContext, Scene, SessionProjection, SourceMedia,
+    TargetEndpoint, TargetMedia,
 };
 use connect_media::replace::preparation::Capture;
 use connect_media::replace::{
@@ -95,32 +96,40 @@ fn native(runtime: &str) -> NativeMedia {
 }
 
 fn context() -> ReplaceContext {
-    ReplaceContext {
-        operation_record_id: "rec".into(),
-        conversation_id: "c".into(),
-        session_id: "s".into(),
-        participant_id: "p".into(),
-        identity_id: "i".into(),
-        membership_epoch: 9,
-        role: "agent".into(),
-        source_connection_id: "wire-source".into(),
-        source_runtime_connection_id: "source".into(),
-        source_generation: 2,
-        retained_connection_id: "wire-retained".into(),
-        retained_runtime_connection_id: "retained".into(),
-        retained_generation: 1,
-        candidate_connection_id: None,
-        target_endpoint_id: "e".into(),
-        target_endpoint_revision: 1,
-        target_device_id: "d".into(),
-        target_device_kind: "phone".into(),
-        target_device_platform: "ios".into(),
-        target_transport: EndpointTransport::Quic,
-        target_address: "addr".into(),
-        target_capabilities: vec![],
-        target_secret_ref: None,
-        target_route_owner_id: "owner".into(),
-    }
+    ReplaceContext::of(
+        &OwnerScope {
+            operation_record_id: "rec".into(),
+            conversation_id: "c".into(),
+            session_id: "s".into(),
+            participant_id: "p".into(),
+            identity_id: "i".into(),
+            membership_epoch: 9,
+            role: "agent".into(),
+            source: OwnerConnection {
+                connection_id: "wire-source".into(),
+                runtime_connection_id: "source".into(),
+                generation: 2,
+            },
+            retained: OwnerConnection {
+                connection_id: "wire-retained".into(),
+                runtime_connection_id: "retained".into(),
+                generation: 1,
+            },
+            candidate_connection_id: None,
+        },
+        &TargetEndpoint {
+            endpoint_id: "e".into(),
+            endpoint_revision: 1,
+            device_id: "d".into(),
+            device_kind: "phone".into(),
+            device_platform: "ios".into(),
+            transport: EndpointTransport::Quic,
+            address: "addr".into(),
+            capabilities: vec![],
+            secret_ref: None,
+            route_owner_id: "owner".into(),
+        },
+    )
 }
 
 fn scene() -> Arc<Scene> {
@@ -166,15 +175,13 @@ struct Owner {
 
 impl PreparationOwner for Owner {
     fn snapshot(&self, original: &str) -> ReplaceLive {
-        ReplaceLive {
+        let mut live = ReplaceLive::assemble(OwnerSnapshot {
             original: original.into(),
             leases: self.leases.lock().expect("leases").snapshot(),
-            scene: SceneReads {
-                plain: Some(scene()),
-                ..Default::default()
-            },
-            ..ReplaceLive::default()
-        }
+            ..OwnerSnapshot::default()
+        });
+        live.scene.plain = Some(scene());
+        live
     }
     fn now(&self) -> i64 {
         50

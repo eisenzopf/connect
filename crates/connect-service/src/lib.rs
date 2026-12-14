@@ -333,7 +333,7 @@ impl Service {
     pub fn canonical_session_metadata_for_test(
         &self,
         session_id: &str,
-    ) -> Result<Arc<std::sync::RwLock<rvoip_core::session::Session>>> {
+    ) -> Result<Arc<rvoip_core::staged_streams::metadata_release::ReleaseRwLock<rvoip_core::session::Session>>> {
         let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
         let session = runtime
             .core
