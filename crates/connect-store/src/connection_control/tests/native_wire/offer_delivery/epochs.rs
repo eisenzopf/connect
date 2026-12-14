@@ -63,19 +63,31 @@ async fn a_late_release_never_inherits_a_recipient_or_issuer_readmission() {
     let guard = f.store.runtime_journal_unit(4).unwrap();
     let result = db
         .write(move |tx| {
-            let row = tx.finish_kept(&handle, d::Outcome::Cancelled(None))?;
-            tx.settle_effect(effect, d::Settlement::Failed, None)?;
-            let entries = audience.connection_events(&ids, &row, None).unwrap();
-            assert_eq!(entries.len(), 4);
-            tx.append_transition_journal(&entries)
+            let (result, trace) = d::statement_probe::count_here(|| {
+                let row = tx.finish_kept(&handle, d::Outcome::Cancelled(None))?;
+                tx.settle_effect(effect, d::Settlement::Failed, None)?;
+                let entries = audience.connection_events(&ids, &row, None).unwrap();
+                assert_eq!(entries.len(), 4);
+                tx.append_transition_journal(&entries)
+            });
+            result.map(|_| trace)
         })
         .await
         .unwrap();
     drop(guard);
-    assert_eq!(result.cost.data_statements(), 3);
+    let trace = result.value;
+    assert_eq!(trace.statements, 3);
+    assert_eq!(trace.executed(), 3);
+    assert_eq!(trace.bodies, 0);
+    assert_eq!(trace.triggers, 4 * 3);
+    assert_eq!(
+        result.cost.data_statements(),
+        trace.executed() + trace.triggers
+    );
+    assert_eq!(result.cost.control_statements, 2);
     eprintln!(
-        "offer cancellation, device settlement and four deliveries: {} data statements",
-        result.cost.data_statements()
+        "offer cancellation, device settlement and four deliveries {trace:?} raw cost {:?}",
+        result.cost
     );
     let stored_epoch: u64 = f.store.connection().unwrap().query_row(
         "SELECT recipient_epoch FROM journal WHERE kind='connection_retired' AND recipient_participant_id=?1",

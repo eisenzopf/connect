@@ -1,5 +1,6 @@
 //! SQLite trace across the real worker and checkpoint connections. Start
 //! before opening a single isolated installation. Never retain expanded SQL.
+use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
@@ -28,6 +29,27 @@ static COUNTS: Mutex<Counts> = Mutex::new(Counts {
 });
 
 pub struct Probe(());
+
+thread_local! {
+    static LOCAL: Cell<Option<Counts>> = const { Cell::new(None) };
+}
+
+/// Count a synchronous region on one already-metered writer. No process-wide
+/// reset or collection, so unrelated installations and workers can run tests
+/// concurrently. The caller independently checks the job's raw trace cost.
+pub fn count_here<T>(body: impl FnOnce() -> T) -> (T, Counts) {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            LOCAL.set(None);
+        }
+    }
+    assert!(LOCAL.get().is_none(), "nested statement measurement");
+    LOCAL.set(Some(Counts::default()));
+    let _reset = Reset;
+    let value = body();
+    (value, LOCAL.get().expect("measurement still active"))
+}
 
 impl Probe {
     pub fn start() -> Self {
@@ -59,10 +81,18 @@ pub(crate) fn attach(connection: &mut rusqlite::Connection) {
 }
 
 pub(crate) fn record(sql: &str) {
+    if let Some(mut counts) = LOCAL.get() {
+        count(&mut counts, sql);
+        LOCAL.set(Some(counts));
+    }
     if !ACTIVE.load(Ordering::Acquire) {
         return;
     }
     let mut counts = COUNTS.lock().unwrap_or_else(|e| e.into_inner());
+    count(&mut counts, sql);
+}
+
+fn count(counts: &mut Counts, sql: &str) {
     if sql.starts_with("-- TRIGGER ") {
         counts.triggers += 1;
     } else if sql.starts_with("-- ") {
@@ -102,8 +132,12 @@ mod tests {
             if metered {
                 crate::meter::install(&mut db);
             }
-            db.execute_batch("BEGIN; INSERT INTO items VALUES(1),(-1); COMMIT;")
-                .unwrap();
+            let (result, local) =
+                count_here(|| db.execute_batch("BEGIN; INSERT INTO items VALUES(1),(-1); COMMIT;"));
+            result.unwrap();
+            assert_eq!(local.executed(), 4);
+            assert_eq!(local.triggers, 2);
+            assert_eq!(local.bodies, 1);
             assert_eq!(
                 probe.take(),
                 Counts {
