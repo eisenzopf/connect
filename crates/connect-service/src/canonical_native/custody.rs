@@ -91,6 +91,11 @@ impl Runtime {
             if !Arc::ptr_eq(&entry.physical_retirement, retirement) {
                 return;
             }
+            // The notification above was armed before checking the slot.
+            // An arriving End cannot be lost while observing this route.
+            if retirement.end.pending() {
+                return;
+            }
             let (offer_expiry, lifetime) = entry.observe_lifetime();
             let session = SessionId::from_string(entry.origin.session_id());
             let selection = self.core.staged_media_selection_clock(&session).ok();

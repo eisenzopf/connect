@@ -6,6 +6,150 @@ use connect_store::PeerOperationClaim;
 use durable::{Command, OperationAuthority};
 use serde_json::json;
 
+fn cancel(operation: &str) -> PeerOperationClaim {
+    PeerOperationClaim {
+        action: OperationAction::Cancel {
+            operation_id: format!("cancel-{operation}"),
+            target_operation_id: operation.into(),
+            reason: None,
+        },
+        conversation_id: None,
+        session_id: None,
+        connection_id: None,
+    }
+}
+
+#[test]
+fn cancellation_prevents_a_not_yet_dispatched_end_but_cannot_undo_a_confirmed_release() {
+    use crate::session_runtime::durable_sink::{DurableKeys, OperationKey};
+    use tokio_util::sync::CancellationToken;
+    let f = readiness::Fixture::new();
+    let registrations = Operations::default();
+    for early in [true, false] {
+        let mut input = request(&f);
+        input.operation = format!("end-{early}");
+        let key = OperationKey {
+            owner: f.world.owner.clone(),
+            tenant: "tenant".into(),
+            operation: input.operation.clone(),
+            keys: DurableKeys {
+                tenant: input.owner.tenant().get(),
+                principal: input.owner.get(),
+            },
+        };
+        let open = open(&f, &input);
+        let stop = CancellationToken::new();
+        let active = registrations
+            .register(key.clone(), &open, stop.clone())
+            .unwrap();
+        let prior = registrations.observe(&key).unwrap().unwrap();
+        f.rt.block_on(open.begin().wait()).unwrap();
+        if !early {
+            active.committing().unwrap();
+        }
+        let decision = prior.respond(&cancel(&input.operation)).unwrap();
+        assert_eq!(decision.result.unwrap()["disposition"], "cancel_requested");
+        assert_eq!(stop.is_cancelled(), early);
+        let journal = f.world.store.clone();
+        let mut pending = if early {
+            assert!(active.committing().is_err());
+            open.settle(journal, OfferOutcome::Cancelled).unwrap()
+        } else {
+            assert!(
+                open.attempt.activating(),
+                "confirmed control may still settle"
+            );
+            let body =
+                serde_json::to_vec(&json!({"connection_id":"connection-1","ended":true})).unwrap();
+            open.completion(journal, finish::Answer::Control(body.into()))
+        };
+        let row = f.rt.block_on(pending.wait()).unwrap().value;
+        active.publish(row).unwrap();
+        let completed = active
+            .status(&PeerOperationClaim {
+                action: OperationAction::Get {
+                    operation_id: input.operation.clone(),
+                },
+                conversation_id: None,
+                session_id: None,
+                connection_id: None,
+            })
+            .unwrap();
+        assert_eq!(
+            completed.state,
+            if early {
+                OperationState::Cancelled
+            } else {
+                OperationState::Completed
+            }
+        );
+        assert_eq!(
+            prior
+                .respond(&cancel(&input.operation))
+                .unwrap()
+                .result
+                .unwrap()["disposition"],
+            "already_terminal"
+        );
+    }
+}
+
+#[test]
+fn restart_does_not_redeliver_end_and_reholds_the_same_unconfirmed_stream_original() {
+    use connect_session_runtime::capacity::{Kind, StreamStage};
+    let f = readiness::Fixture::new();
+    let input = request(&f);
+    let start = f.world.cursor();
+    let open = open(&f, &input);
+    let original = input.original().unwrap();
+    let active = readiness::register(&open);
+    f.rt.block_on(open.begin().wait()).unwrap();
+    active.committing().unwrap();
+    drop(active);
+    let op = open.op();
+    drop(open);
+    Arc::try_unwrap(f.db).ok().unwrap().close();
+    let db = Arc::new(
+        durable::Durable::open(
+            &f.dir.path().join("offers.sqlite"),
+            durable_open::test_config(2),
+        )
+        .unwrap(),
+    );
+    let recover = || {
+        f.rt.block_on(recover_unfinished(
+            &db,
+            f.world.store.clone(),
+            chrono::Utc::now().timestamp_millis() as u64,
+        ))
+        .unwrap()
+    };
+    let first = recover();
+    assert_eq!(first.closed.len(), 1);
+    assert_eq!(first.closed[0].op, op);
+    assert_eq!(first.closed[0].status().unwrap(), durable::Status::Unknown);
+    assert_eq!(first.rehold.len(), 1);
+    assert_eq!(first.rehold[0].original, original);
+    assert!(matches!(
+        first.rehold[0].kind,
+        Kind::Stream {
+            stage: StreamStage::Later,
+            ..
+        }
+    ));
+    let again = recover();
+    assert!(again.closed.is_empty());
+    assert_eq!(again.rehold, first.rehold);
+    let saved =
+        f.rt.block_on(input.reserve(&db, f.world.store.clone()))
+            .unwrap()
+            .value;
+    assert!(matches!(saved,Reservation::Replay(row) if row==first.closed[0]));
+    let events = f.world.operation_events(&start);
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[1]["data"]["data"]["state"], "unknown");
+}
+
 fn request(f: &readiness::Fixture) -> Admission {
     let mut input = f.request.clone();
     input.operation = "end-1".into();

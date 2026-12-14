@@ -23,6 +23,7 @@ fn observe_selected_entry<T, R>(
 /// Store facts still decide whether the exact unsubmitted intent can be refused.
 #[derive(Default)]
 pub(crate) struct PhysicalRetirement {
+    pub(crate) end: crate::canonical_native_streams::end::Mailbox,
     projection: projection::Projection,
     /// Same physical endpoint, including a credential successor.
     pub(crate) changed: tokio::sync::Notify,
