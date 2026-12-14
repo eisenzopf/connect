@@ -35,6 +35,12 @@ impl Directions {
             .is_some_and(DirectedAudioWitness::current)
     }
 
+    pub(super) fn local_current(&self) -> bool {
+        self.to_remote
+            .as_ref()
+            .is_some_and(DirectedAudioWitness::current)
+    }
+
     pub(super) fn current(
         &self,
         s: &Session,

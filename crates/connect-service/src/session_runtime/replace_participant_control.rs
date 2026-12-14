@@ -84,6 +84,7 @@ impl OwnerEventPump {
 pub(crate) enum HeldPhase {
     Attach,
     Activate(AudioAudiencePlan),
+    Commit(rvoip_core::orchestrator::participant_control::ManagedAudioDeviceReplacementPlan),
     /// The private audio preroll, at the replacement controller's revision.
     AudioPreroll {
         expected_revision: u64,
