@@ -53,69 +53,110 @@ pub(crate) fn visible(
             .filter(|v| !v.is_empty())
             .ok_or_else(Error::storage)
     };
-    let record = text("record_id")?;
-    let session = text("session_id")?;
-    let revision = data["accepted_revision"]
+    let accepted_revision = data["accepted_revision"]
         .as_u64()
         .filter(|v| *v > 0)
         .ok_or_else(Error::storage)?;
-    let id = format!("rt-{record}-{revision}-0");
-    // The recipient, conversation, exact actor incarnation and logical
-    // command must all identify this very admission. Missing history is
-    // never interpreted as an empty (unrestricted) set of subjects.
-    let raw: Option<String> = c
-        .prepare_cached(
-            "SELECT data_json FROM journal
+    Acceptance {
+        conversation,
+        participant,
+        epoch,
+        accepted_revision,
+        operation: text("operation_id")?,
+        record: text("record_id")?,
+        session: text("session_id")?,
+        connection: text("connection_id")?,
+    }
+    .permits(c, actor)
+}
+
+/// Resolve the exact acceptance for both the historical event page and a
+/// cold operation request. The caller checks the requested action.
+pub(crate) struct Acceptance<'a> {
+    pub conversation: &'a str,
+    pub participant: &'a str,
+    pub epoch: u64,
+    pub accepted_revision: u64,
+    pub operation: &'a str,
+    pub record: &'a str,
+    pub session: &'a str,
+    pub connection: &'a str,
+}
+
+impl Acceptance<'_> {
+    pub(crate) fn permits(&self, c: &Connection, actor: &crate::Actor) -> Result<bool> {
+        if !actor.permits("connection.offer") {
+            return Ok(false);
+        }
+        let (record, conversation, participant, epoch, revision, session) = (
+            self.record,
+            self.conversation,
+            self.participant,
+            self.epoch,
+            self.accepted_revision,
+            self.session,
+        );
+        let id = format!("rt-{record}-{revision}-0");
+        // The recipient, conversation, exact actor incarnation and logical
+        // command must all identify this very admission. Missing history is
+        // never interpreted as an empty (unrestricted) set of subjects.
+        let raw: Option<String> = c
+            .prepare_cached(
+                "SELECT data_json FROM journal
          WHERE id=?1 AND recipient=?2 AND conversation_id=?3 AND kind='operation_accepted'
          AND recipient_participant_id=?4 AND recipient_epoch=?5 AND resource_revision=?6
          AND operation_record_id IS NULL",
-        )
-        .and_then(|mut q| {
-            q.query_row(
-                params![
-                    id,
-                    actor.identity_id,
-                    conversation,
-                    participant,
-                    epoch,
-                    revision
-                ],
-                |r| r.get(0),
             )
-            .optional()
-        })
-        .map_err(|_| Error::storage())?;
-    let Some(raw) = raw else { return Ok(false) };
-    let original: Value = serde_json::from_str(&raw).map_err(|_| Error::storage())?;
-    if original[MARKER] != true
-        || original["state"] != "accepted"
-        || original["accepted_revision"] != revision
-        || !matches_subjects(actor, &original)
-    {
-        return Ok(false);
-    }
-    for name in [
-        "command_type",
-        "record_id",
-        "operation_id",
-        "session_id",
-        "connection_id",
-    ] {
-        if original[name] != text(name)? {
+            .and_then(|mut q| {
+                q.query_row(
+                    params![
+                        id,
+                        actor.identity_id,
+                        conversation,
+                        participant,
+                        epoch,
+                        revision
+                    ],
+                    |r| r.get(0),
+                )
+                .optional()
+            })
+            .map_err(|_| Error::storage())?;
+        let Some(raw) = raw else { return Ok(false) };
+        let original: Value = serde_json::from_str(&raw).map_err(|_| Error::storage())?;
+        if original[MARKER] != true
+            || original["state"] != "accepted"
+            || original["accepted_revision"] != revision
+            || !matches_subjects(actor, &original)
+        {
             return Ok(false);
         }
-    }
-    let current = match crate::audience::member(c, &actor.identity_id, conversation, true) {
-        Ok(member) => member,
-        Err(error) if matches!(error.code.as_str(), "forbidden" | "gone") => return Ok(false),
-        Err(error) => return Err(error),
-    };
-    if current.participant_id != participant || current.membership_epoch != epoch {
-        return Ok(false);
-    }
-    match crate::audience::require_original(c, actor, conversation, ContentKind::Session, session) {
-        Ok(()) => Ok(true),
-        Err(error) if matches!(error.code.as_str(), "forbidden" | "gone") => Ok(false),
-        Err(error) => Err(error),
+        if original["command_type"] != "connection.offer"
+            || original["record_id"] != record
+            || original["operation_id"] != self.operation
+            || original["session_id"] != session
+            || original["connection_id"] != self.connection
+        {
+            return Ok(false);
+        }
+        let current = match crate::audience::member(c, &actor.identity_id, conversation, true) {
+            Ok(member) => member,
+            Err(error) if matches!(error.code.as_str(), "forbidden" | "gone") => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        if current.participant_id != participant || current.membership_epoch != epoch {
+            return Ok(false);
+        }
+        match crate::audience::require_original(
+            c,
+            actor,
+            conversation,
+            ContentKind::Session,
+            session,
+        ) {
+            Ok(()) => Ok(true),
+            Err(error) if matches!(error.code.as_str(), "forbidden" | "gone") => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 }

@@ -12,6 +12,9 @@ fn linked_offer_uses_original_actor_incarnation_and_complete_recipient_grant() {
     let f = Fixture::new();
     let actor = f.store.revalidate(&f.keys[0]).unwrap();
     let peer = f.store.revalidate(&f.keys[1]).unwrap();
+    f.store
+        .record_identity_durable_keys(&actor.identity_id, 3, 5)
+        .unwrap();
     let member = crate::audience::member(
         &f.store.connection().unwrap(),
         &actor.identity_id,
@@ -81,6 +84,7 @@ fn linked_offer_uses_original_actor_incarnation_and_complete_recipient_grant() {
     assert_eq!(events[1].revision, 2);
     let public = serde_json::to_string(&events).unwrap();
     assert!(!public.contains("offer_subjects") && !public.contains(&peer.identity_id));
+    verify_dispatch(&f, member.membership_epoch);
     let c = f.store.connection().unwrap();
     body[MARKER] = json!(true);
     let epoch = member.membership_epoch;
@@ -161,4 +165,78 @@ fn guest_offer_uses_the_signed_guests_own_preparation_keys_and_frozen_session_re
         .unwrap()
         .unwrap();
     assert_eq!(lease.acceptance().unwrap().0, expected);
+}
+
+fn verify_dispatch(f: &Fixture, epoch: u64) {
+    use connect_protocol::transitions::OperationAction;
+    let metadata = f.store.credential_metadata(&f.keys[0]).unwrap();
+    let actor = &metadata.actor;
+    let mut signed = f.native_request(600);
+    let mut offer = crate::RuntimeOffer {
+        tenant: metadata.tenant_id.clone(),
+        owner: actor.identity_id.clone(),
+        durable_keys: (3, 5),
+        operation: "signed-7".into(),
+        record: "record-7".into(),
+        conversation: f.cid.clone(),
+        session: "session".into(),
+        source: "connection-7".into(),
+        participant: f.pids[0].clone(),
+        epoch,
+        accepted_revision: 1,
+    };
+    let mut request = crate::PeerOperationClaim {
+        action: OperationAction::Get {
+            operation_id: offer.operation.clone(),
+        },
+        conversation_id: Some(f.cid.clone()),
+        session_id: Some(offer.session.clone()),
+        connection_id: Some(offer.source.clone()),
+    };
+    let wait = || crate::AuthorityWait::new(std::time::Duration::from_secs(1));
+    let http = |key: &str, req: &crate::PeerOperationClaim, original: &crate::RuntimeOffer| {
+        f.store
+            .admit_runtime_offer_operation(key, actor.expires_at, req, original, &wait())
+    };
+    let refused = |req: &crate::PeerOperationClaim, original: &crate::RuntimeOffer| {
+        assert!(http(&f.keys[0], req, original).is_err())
+    };
+    let granted = http(&f.keys[0], &request, &offer).unwrap();
+    assert!(granted.current());
+    assert_eq!(granted.offer_record(), Some("record-7"));
+    drop(granted);
+    signed.command = crate::PeerCommand::Operation(request.clone());
+    let held = f
+        .store
+        .admit_runtime_offer_peer(&signed, &wait(), &offer)
+        .unwrap();
+    assert_eq!(held.offer_record(), Some("record-7"));
+    assert_eq!(held.replacement_record(), None);
+    drop(held);
+    assert!(http(&f.keys[1], &request, &offer).is_err());
+    offer.accepted_revision += 1;
+    refused(&request, &offer);
+    assert!(f
+        .store
+        .admit_runtime_offer_peer(&signed, &wait(), &offer)
+        .is_err());
+    offer.accepted_revision -= 1;
+    offer.durable_keys = (3, 6);
+    refused(&request, &offer);
+    offer.durable_keys = (3, 5);
+    request.session_id = Some("foreign".into());
+    refused(&request, &offer);
+    request.session_id = None;
+    request.action = OperationAction::Cancel {
+        operation_id: "cancel-7".into(),
+        target_operation_id: offer.operation.clone(),
+        reason: None,
+    };
+    assert!(http(&f.keys[0], &request, &offer).unwrap().current());
+    request.action = OperationAction::Cancel {
+        operation_id: offer.operation.clone(),
+        target_operation_id: offer.operation.clone(),
+        reason: None,
+    };
+    refused(&request, &offer);
 }

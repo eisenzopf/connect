@@ -1,0 +1,159 @@
+//! Shared operation authorization for signed and HTTP connection.offer
+//! observations. An address from the durable worker is never itself a grant.
+use super::*;
+use crate::runtime_journal::offer::Acceptance;
+
+pub struct RuntimeOffer {
+    pub tenant: String,
+    pub owner: String,
+    pub durable_keys: (i64, i64),
+    pub operation: String,
+    pub record: String,
+    pub conversation: String,
+    pub session: String,
+    pub source: String,
+    pub participant: String,
+    pub epoch: u64,
+    pub accepted_revision: u64,
+}
+
+impl RuntimeOffer {
+    pub fn operation(&self, claim: &PeerOperationClaim) -> Result<&'static str> {
+        id(&self.operation)?;
+        if self.record.is_empty()
+            || self.epoch == 0
+            || self.accepted_revision == 0
+            || claim
+                .conversation_id
+                .as_ref()
+                .is_some_and(|id| id != &self.conversation)
+            || claim
+                .session_id
+                .as_ref()
+                .is_some_and(|id| id != &self.session)
+            || claim
+                .connection_id
+                .as_ref()
+                .is_some_and(|id| id != &self.source)
+        {
+            return Err(Error::forbidden());
+        }
+        match &claim.action {
+            OperationAction::Get { operation_id } if operation_id == &self.operation => {
+                Ok("operation.get")
+            }
+            OperationAction::Cancel {
+                operation_id,
+                target_operation_id,
+                reason,
+            } if target_operation_id == &self.operation
+                && operation_id != target_operation_id
+                && reason
+                    .as_ref()
+                    .is_none_or(|s| s.len() <= 512 && !s.chars().any(char::is_control)) =>
+            {
+                id(operation_id)?;
+                Ok("operation.cancel")
+            }
+            _ => Err(Error::forbidden()),
+        }
+    }
+
+    fn scopes(&self, claim: &PeerOperationClaim) -> Result<Vec<AuthorityScope>> {
+        let mode = if self.operation(claim)? == "operation.cancel" {
+            AuthorityMode::Write
+        } else {
+            AuthorityMode::Read
+        };
+        Ok(vec![
+            AuthorityScope::identity(&self.owner, mode)?,
+            AuthorityScope::conversation(&self.conversation, mode)?,
+            AuthorityScope::record(&self.record, mode)?,
+            AuthorityScope::connection(&self.source, AuthorityMode::Read)?,
+        ])
+    }
+
+    fn check(
+        &self,
+        c: &Connection,
+        meta: &CredentialMetadata,
+        claim: &PeerOperationClaim,
+    ) -> Result<Option<Generation>> {
+        let actor = &meta.actor;
+        actor.require(self.operation(claim)?)?;
+        if actor.identity_id != self.owner
+            || meta.tenant_id != self.tenant
+            || meta.durable_keys != Some(self.durable_keys)
+        {
+            return Err(Error::forbidden());
+        }
+        let reference = Acceptance {
+            conversation: &self.conversation,
+            session: &self.session,
+            connection: &self.source,
+            operation: &self.operation,
+            record: &self.record,
+            participant: &self.participant,
+            epoch: self.epoch,
+            accepted_revision: self.accepted_revision,
+        };
+        if !reference.permits(c, actor)? {
+            return Err(Error::forbidden());
+        }
+        Ok(None)
+    }
+
+    pub(super) fn peer(
+        &self,
+        _store: &Store,
+        c: &Connection,
+        meta: &CredentialMetadata,
+        request: &PeerAuthorityRequest,
+    ) -> Result<(Vec<AuthorityScope>, i64, Option<Generation>)> {
+        let PeerCommand::Operation(claim) = &request.command else {
+            return Err(Error::forbidden());
+        };
+        let generation = self.check(c, meta, claim)?;
+        Ok((self.scopes(claim)?, meta.actor.expires_at, generation))
+    }
+}
+
+impl Store {
+    pub fn admit_runtime_offer_operation(
+        &self,
+        credential: &str,
+        expires_at: i64,
+        claim: &PeerOperationClaim,
+        offer: &RuntimeOffer,
+        wait: &AuthorityWait,
+    ) -> Result<RuntimeOperationGuard> {
+        self.authorize_operation_scope(
+            credential,
+            expires_at,
+            wait,
+            GuardScope {
+                record: &offer.record,
+                offer: true,
+                resources: offer.scopes(claim)?,
+            },
+            |c, meta| offer.check(c, meta, claim),
+        )
+    }
+
+    pub fn admit_runtime_offer_peer(
+        &self,
+        request: &PeerAuthorityRequest,
+        wait: &AuthorityWait,
+        offer: &RuntimeOffer,
+    ) -> Result<PeerAuthorityGuard> {
+        let PeerCommand::Operation(_) = &request.command else {
+            return Err(Error::forbidden());
+        };
+        self.admit_peer_scoped(
+            request,
+            wait,
+            PeerAdmissionMode::Read,
+            Some(Subject::Offer(offer)),
+        )
+    }
+}

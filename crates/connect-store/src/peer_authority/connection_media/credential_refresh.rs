@@ -345,6 +345,7 @@ impl Store {
                 creation_id: None,
                 native_member: None,
                 replacement_record: None,
+                offer_record: None,
             },
             plan,
         ))
