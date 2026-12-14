@@ -78,7 +78,7 @@ pub use public_video::{
     NativeReplacementUnpublishedRead, PublicVideoOperationSnapshot,
 };
 mod presence;
-pub(crate) use presence::preserves_joined_presence;
+pub(crate) use presence::{joined_presence_until, preserves_joined_presence};
 mod telephone;
 pub use telephone::{
     TelephoneAudioResources, TelephoneConnectionRuntimeObservation, TelephoneConnectionSnapshot,

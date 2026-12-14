@@ -2,12 +2,14 @@
 //! drives the boundary; only current permitted native negotiations extend it.
 use crate::cached_sql::CachedSql as _;
 use crate::Store;
+mod wake;
 use connect_protocol::{
     connection_control::OfferIntent,
     session_control::{Action, Request},
     Error, Result,
 };
 use rusqlite::{params, Connection, OptionalExtension};
+pub use wake::Reconnect;
 
 // These rows are committed only from sealed adapter activation/connected
 // observations, rather than allocation or an offered/answered wire body. Once
@@ -28,7 +30,11 @@ pub(crate) fn observe_loss(c: &Connection, store: &Store, sid: &str, at: i64) ->
     Ok(())
 }
 fn permitted_negotiation(c: &Connection, store: &Store, sid: &str) -> Result<bool> {
-    let mut q=c.prepare("SELECT n.credential_id,o.intent_json,n.endpoint_id,n.device_id FROM native_offer_operations n JOIN operations o ON o.record_id=n.operation_record_id JOIN native_offer_runtime_admissions a ON a.operation_record_id=o.record_id JOIN connections conn ON conn.id=o.connection_id AND conn.generation=n.generation JOIN peer_signing_keys k ON k.key_id=n.key_id AND k.device_id=n.device_id JOIN credential_signing_keys b ON b.credential_id=n.credential_id AND b.key_id=k.key_id WHERE o.session_id=?1 AND a.runtime_epoch=?2 AND o.state IN ('accepted','preparing','ready','committing') AND o.cancel_requested=0 AND o.expires_at>?3 AND n.source_expires_at>?3 AND k.revoked=0 AND k.not_before<=?3 AND k.expires_at>?3 AND (n.effect_started=0 OR n.attempt_runtime=?2)").map_err(|_|Error::storage())?;
+    Ok(negotiation_until(c, store, sid)?.is_some())
+}
+
+fn negotiation_until(c: &Connection, store: &Store, sid: &str) -> Result<Option<i64>> {
+    let mut q=c.prepare_cached("SELECT n.credential_id,o.intent_json,n.endpoint_id,n.device_id,MIN(o.expires_at,n.source_expires_at,k.expires_at),n.resources_json FROM native_offer_operations n JOIN operations o ON o.record_id=n.operation_record_id JOIN native_offer_runtime_admissions a ON a.operation_record_id=o.record_id JOIN connections conn ON conn.id=o.connection_id AND conn.generation=n.generation JOIN peer_signing_keys k ON k.key_id=n.key_id AND k.device_id=n.device_id JOIN credential_signing_keys b ON b.credential_id=n.credential_id AND b.key_id=k.key_id WHERE o.session_id=?1 AND a.runtime_epoch=?2 AND o.state IN ('accepted','preparing','ready','committing') AND o.cancel_requested=0 AND o.expires_at>?3 AND n.source_expires_at>?3 AND k.revoked=0 AND k.not_before<=?3 AND k.expires_at>?3 AND (n.effect_started=0 OR n.attempt_runtime=?2)").map_err(|_|Error::storage())?;
     let rows = q
         .query_map(params![sid, store.runtime_epoch(), crate::now()], |r| {
             Ok((
@@ -36,12 +42,14 @@ fn permitted_negotiation(c: &Connection, store: &Store, sid: &str) -> Result<boo
                 r.get::<_, String>(1)?,
                 r.get::<_, String>(2)?,
                 r.get::<_, String>(3)?,
+                r.get::<_, i64>(4)?,
+                r.get::<_, String>(5)?,
             ))
         })
         .map_err(|_| Error::storage())?
         .collect::<std::result::Result<Vec<_>, _>>()
         .map_err(|_| Error::storage())?;
-    for (credential, raw, endpoint, device) in rows {
+    for (credential, raw, endpoint, device, until, resources) in rows {
         let actor = match crate::identity::actor_from_connection(c, &credential) {
             Ok(a) => a,
             Err(e) if matches!(e.code.as_str(), "forbidden" | "unauthorized") => continue,
@@ -73,18 +81,17 @@ fn permitted_negotiation(c: &Connection, store: &Store, sid: &str) -> Result<boo
                     Err(e) if e.code == "forbidden" => continue,
                     Err(e) => return Err(e),
                 }
-                let resources:String=c.query_row_cached("SELECT n.resources_json FROM native_offer_operations n JOIN operations o ON o.record_id=n.operation_record_id WHERE o.owner_id=?1 AND o.operation_id=?2", params![actor.identity_id,intent.operation_id],|r|r.get(0)).map_err(|_|Error::storage())?;
                 let resources: Vec<String> =
                     serde_json::from_str(&resources).map_err(|_| Error::storage())?;
                 if resources.iter().all(|id| actor.permits_recipient(id)) {
-                    return Ok(true);
+                    return Ok(Some(until.min(actor.expires_at).saturating_mul(1_000)));
                 }
             }
             Err(e) if e.code == "forbidden" => (),
             Err(e) => return Err(e),
         }
     }
-    Ok(false)
+    Ok(None)
 }
 pub(crate) fn permit_offer(c: &Connection, store: &Store, sid: &str) -> Result<()> {
     let deadline: Option<i64> = c

@@ -349,6 +349,15 @@ fn real_last_owner_pending_presence_expires_or_cancels_without_renewing_session_
                 !page_contains(&m.f.store, &m.f.cid, &sid),
                 "valid bounded appearance unnecessarily entered the actual sweep"
             );
+            let crate::Reconnect::At {
+                millis,
+                claim: true,
+            } = m.f.store.reconnect_turn(&sid).unwrap()
+            else {
+                panic!("an authorized replacement holds a bounded appearance");
+            };
+            assert!(millis > chrono::Utc::now().timestamp_millis());
+            assert!(millis <= cutoff * 1_000, "never sleep beyond this claim");
             if withdraw == "cancel" {
                 super::super::custody::cancel(&m.f, &m.key, &m.command)
             } else {
