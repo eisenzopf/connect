@@ -197,7 +197,7 @@ pub(crate) fn open(state: &Path, meter: bool) -> durable::Result<durable::Durabl
 /// transition (boundary entry 6): its insert check's functions are
 /// registered on the durable write connection once, at open.
 fn transition_journal() -> durable::TransitionJournal {
-    durable::TransitionJournal::new(
+    connect_store::register_session_end(durable::TransitionJournal::new(
         connect_store::register_runtime_journal_writer,
         |c, key| connect_store::conversation_id_in(c, key).map_err(|_| durable::Error::Storage),
         |c, entries| {
@@ -210,7 +210,7 @@ fn transition_journal() -> durable::TransitionJournal {
             })
         },
         connect_store::RuntimeJournalEntry::bound_bytes,
-    )
+    ))
 }
 
 /// A test configuration: fixed installation, the given owner epoch, metered.

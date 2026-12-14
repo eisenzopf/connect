@@ -1,0 +1,165 @@
+//! Real guarded Store projection plus the durable worker on the shared file.
+//! The test supplies a confirmed signal. No physical adapter is simulated.
+use super::*;
+use crate::RuntimeJournalEntry;
+use connect_durable as d;
+use std::sync::Arc;
+
+fn open(store: &Store) -> Arc<d::Durable> {
+    let journal = d::TransitionJournal::new(
+        crate::register_runtime_journal_writer,
+        |c, k| crate::conversation_id_in(c, k).map_err(|_| d::Error::Storage),
+        |c, rows| crate::append_runtime_journal_in(c, rows).map_err(|_| d::Error::Storage),
+        RuntimeJournalEntry::bound_bytes,
+    );
+    let writer = Arc::new(
+        d::Durable::open(
+            store.path(),
+            d::Config {
+                installation_id: [4; 16],
+                id_secret: [3; 32],
+                owner_epoch: 1,
+                transition_journal: Some(crate::register_session_end(journal)),
+                ..Default::default()
+            },
+        )
+        .unwrap(),
+    );
+    store.bind_session_writer(&writer).unwrap();
+    writer
+}
+
+async fn reserve(
+    writer: &Arc<d::Durable>,
+    input: &crate::RuntimeSessionEnd,
+) -> (Arc<d::Accepted>, d::EffectKey) {
+    let request = input.request().clone();
+    let source = d::OperationSource {
+        conversation_id: request.conversation_id.clone(),
+        session_id: request.session_id.clone(),
+        connection_id: None,
+        expected_revision: request.expected_revision,
+        authority: Some(d::OperationAuthority::SessionEnd(input.issuer())),
+    };
+    let owner = input.principal();
+    let journal = input.conversation_key();
+    let until = input.expires_at() * 1000;
+    let (handle, effect) = writer
+        .write(move |tx| {
+            let digest = d::session_end_digest(&serde_json::to_vec(&request).unwrap());
+            let intent = d::AcceptIntent {
+                owner,
+                operation_id: request.operation_id.as_bytes(),
+                command: d::Command::SessionEnd,
+                session: None,
+                terminal_reserve: None,
+                expires_at: Some(until),
+                journal: Some(journal),
+                digest: &digest,
+            };
+            let d::Accept::New(original) = tx.accept_with_source(intent, Some(&source))? else {
+                panic!("new end")
+            };
+            tx.begin_effect_kept(
+                &original,
+                d::EffectIntent {
+                    provider: d::Provider::DeviceSignal,
+                    provider_ref: None,
+                },
+            )
+        })
+        .await
+        .unwrap()
+        .value;
+    (Arc::new(handle), effect)
+}
+
+#[tokio::test]
+async fn failed_terminal_append_rolls_back_the_actual_store_and_same_signal_can_retry() {
+    let f = Fixture::new();
+    f.apply(0, f.invite());
+    f.accept(1, 0);
+    let request = f.request(
+        "end-original",
+        Some(1),
+        Action::End {
+            reason_code: 486,
+            reason: "busy".into(),
+        },
+    );
+    let store = Arc::new(f.store);
+    let writer = open(&store);
+    let actor = f.ids[1].clone();
+    let tenant = store.identity_durable_keys(&actor).unwrap().tenant_id;
+    let principal = writer
+        .write(move |tx| {
+            let tenant = tx.provision_tenant(&tenant)?;
+            tx.provision_principal(tenant, &actor)
+        })
+        .await
+        .unwrap()
+        .value;
+    store
+        .record_identity_durable_keys(&f.ids[1], principal.tenant().get(), principal.get())
+        .unwrap();
+    store.load_runtime_memberships().unwrap();
+    let grant = Arc::new(
+        store
+            .session_end_projection(&f.keys[1], request.clone(), None)
+            .unwrap(),
+    );
+    assert_eq!(grant.subjects().len(), 4);
+    let (handle, effect) = reserve(&writer, &grant).await;
+    let signal = writer.control_signal(&handle, effect).unwrap();
+    let observe = || {
+        let c = store.connection().unwrap();
+        c.query_row("SELECT state,topology_revision,(SELECT COUNT(*) FROM session_terminal_facts WHERE session_id=s.id),
+           (SELECT COUNT(*) FROM operations WHERE operation_id='end-original'),
+           (SELECT COUNT(*) FROM journal_context) FROM sessions s WHERE s.id='main-session'",[],|row|{
+            Ok((row.get::<_,String>(0)?,row.get::<_,u64>(1)?,row.get::<_,u64>(2)?,row.get::<_,u64>(3)?,row.get::<_,u64>(4)?))
+        }).unwrap()
+    };
+    let initial = observe();
+    assert_eq!(initial, ("accepted".into(), 1, 0, 0, 0));
+    let failed = writer
+        .finish_session_end(handle.clone(), &signal, grant.clone(), |_| {
+            Err::<RuntimeJournalEntry, _>(d::Error::Invalid("refused event"))
+        })
+        .await;
+    assert!(matches!(failed, Err(d::Error::Invalid("refused event"))));
+    assert_eq!(observe(), initial);
+    assert!(grant.current());
+    let issuer = grant.issuer();
+    let cid = f.cid;
+    let record = writer.ids().encode(handle.op());
+    let (row,mut proof)=writer.finish_session_end(handle,&signal,grant.clone(),move|row|{
+        Ok(RuntimeJournalEntry::operation(
+            format!("rt-{record}-{}-0",row.revision),issuer.initiator_identity,cid,"operation_updated".into(),
+            json!({"operation_id":"end-original","record_id":record,"session_id":"main-session","command_type":"session.end",
+                   "accepted_revision":1,"state":"completed"}).to_string(),
+            row.revision,Some((issuer.actor_participant_id,issuer.actor_epoch))))
+    }).await.unwrap();
+    proof.consume(&signal, &row).unwrap();
+    assert_eq!(observe(), ("ended".into(), 2, 1, 0, 0));
+    assert!(!grant.current());
+    let Outcome::SessionControl(control) =
+        serde_json::from_slice(row.outcome.as_ref().unwrap()).unwrap()
+    else {
+        panic!("control")
+    };
+    assert_eq!(control.session.topology_revision, 2);
+    assert_eq!(control.session.ended_reason.as_deref(), Some("busy"));
+    let c = store.connection().unwrap();
+    let fact: String = c
+        .query_row(
+            "SELECT fact_json FROM session_terminal_facts WHERE session_id='main-session'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let fact: serde_json::Value = serde_json::from_str(&fact).unwrap();
+    assert_eq!(fact["by_participant"], f.pids[1]);
+    assert_eq!(fact["by_membership_epoch"], 1);
+    assert_eq!(fact["reason_code"], 486);
+    assert_eq!(fact["reason"], "busy");
+}

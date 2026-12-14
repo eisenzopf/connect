@@ -22,6 +22,7 @@ fn member(
     let identity: Option<String> = crate::authority_facts::participant_identity(c, cid, pid)?;
     crate::audience::member(c, &identity.ok_or_else(Error::forbidden)?, cid, true)
 }
+pub(crate) mod ending;
 mod invite;
 pub(crate) use invite::Invitation;
 fn owner(c: &Connection, cid: &str, sid: &str) -> Result<String> {

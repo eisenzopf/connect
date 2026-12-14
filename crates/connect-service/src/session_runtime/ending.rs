@@ -56,7 +56,6 @@ impl Admission {
         conversation: i64,
         until: i64,
     ) -> durable::Result<Self> {
-        use sha2::{Digest, Sha256};
         request
             .normalize()
             .map_err(|_| durable::Error::Invalid("Session end input"))?;
@@ -76,16 +75,14 @@ impl Admission {
         {
             return Err(durable::Error::Invalid("invalid Session end or audience"));
         }
-        let mut digest = Sha256::new();
-        digest.update(b"connect:session.end:v1\0");
-        digest.update(
-            serde_json::to_vec(&request)
+        let digest = durable::session_end_digest(
+            &serde_json::to_vec(&request)
                 .map_err(|_| durable::Error::Invalid("Session end digest"))?,
         );
         Ok(Self {
             owner,
             operation: request.operation_id,
-            digest: digest.finalize().into(),
+            digest,
             scope: durable::OperationSource {
                 conversation_id: request.conversation_id,
                 session_id: request.session_id,

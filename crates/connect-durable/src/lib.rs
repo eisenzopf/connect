@@ -117,10 +117,12 @@ pub use successor_publication::SuccessorPublication;
 mod control_publication;
 pub use control_publication::{ControlPublication, ControlSignal};
 mod offer_dispatch;
-pub use offer_dispatch::{offer_audience_digest, DeviceAcceptance, OfferDispatch, OfferPublication};
+pub use offer_dispatch::{
+    offer_audience_digest, DeviceAcceptance, OfferDispatch, OfferPublication,
+};
 mod video_reservation;
 pub use operation_source::{
-    OfferAuthority, OperationAuthority, OperationSource, ReplacementAuthority,
+    session_end_digest, OfferAuthority, OperationAuthority, OperationSource, ReplacementAuthority,
 };
 pub use video_reservation::VideoReservation;
 pub mod operations;
@@ -132,7 +134,8 @@ pub use call_records::{AnsweredCall, CallAnswered, CallRecord};
 pub use check::MAX_KEY_BYTES;
 pub use codes::{
     Capacity, CapacityKind, Command, Direction, EffectState, EndReason, EventKind, FailureCode,
-    InvitationState, KeyKind, OperationState, Provider, ReplacementTransport, ResourceKind, Role, SourceKind, CAPACITY,
+    InvitationState, KeyKind, OperationState, Provider, ReplacementTransport, ResourceKind, Role,
+    SourceKind, CAPACITY,
 };
 pub use external_effects::{idempotency_key, EffectIntent, EffectRecord, Settlement};
 pub use ids::IdCodec;

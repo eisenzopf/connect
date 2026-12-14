@@ -7,6 +7,8 @@ use serde_json::json;
 
 #[path = "session_control_tests/end_journal.rs"]
 mod end_journal;
+#[path = "session_control_tests/end_projection.rs"]
+mod end_projection;
 #[path = "session_control_tests/end_scope.rs"]
 mod end_scope;
 #[path = "session_control_tests/invitation_delivery.rs"]
