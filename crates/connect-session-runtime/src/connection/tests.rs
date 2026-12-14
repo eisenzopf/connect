@@ -119,7 +119,7 @@ fn negotiating(book: &mut ConnectionBook, n: &str) -> AttemptId {
     assert!(!offered
         .iter()
         .any(|e| matches!(e, ConnectionEffect::Negotiate { .. })));
-    attempt_of(&book.reserved(&oid(&format!("op-{n}"))).unwrap())
+    attempt_of(&book.reserved(&oid(&format!("op-{n}")), 1).unwrap())
 }
 
 /// Prepare, offer, commit, answer and ready. Returns the attempt.
@@ -146,7 +146,7 @@ fn full_lifetime_writes_accepted_finished_retired_and_nothing_else() {
         durables(&offered)[..],
         [Durable::Accepted { deadline: 100, .. }]
     ));
-    let started = book.reserved(&oid("op-1")).unwrap();
+    let started = book.reserved(&oid("op-1"), 1).unwrap();
     assert!(durables(&started).is_empty());
     let a = attempt_of(&started);
     assert!(offered
@@ -233,10 +233,10 @@ fn negotiation_starts_only_after_the_acceptance_commits() {
     );
     assert_eq!(book.get(&cid("c-1")).unwrap().attempt, None);
 
-    let started = book.reserved(&oid("op-1")).unwrap();
+    let started = book.reserved(&oid("op-1"), 1).unwrap();
     attempt_of(&started);
     assert!(
-        book.reserved(&oid("op-1")).unwrap().is_empty(),
+        book.reserved(&oid("op-1"), 1).unwrap().is_empty(),
         "duplicate confirm"
     );
 }
@@ -356,7 +356,7 @@ fn cancel_while_acceptance_pends_finishes_only_once_committed() {
         OfferPhase::Aborting(OfferOutcome::Cancelled)
     );
     assert!(book.cancel(&oid("op-1")).unwrap().is_empty());
-    let effects = book.reserved(&oid("op-1")).unwrap();
+    let effects = book.reserved(&oid("op-1"), 1).unwrap();
     assert!(
         !effects
             .iter()
@@ -376,7 +376,10 @@ fn cancel_while_acceptance_pends_finishes_only_once_committed() {
         ref other => panic!("{other:?}"),
     }
     assert_eq!(book.cancel(&oid("op-1")), Err(ConnectionError::Finished));
-    assert!(book.reserved(&oid("op-1")).unwrap().is_empty(), "duplicate");
+    assert!(
+        book.reserved(&oid("op-1"), 1).unwrap().is_empty(),
+        "duplicate"
+    );
     assert_eq!(
         book.reservation_failed(&oid("op-1")),
         Err(ConnectionError::WrongState),
@@ -395,7 +398,7 @@ fn a_refused_acceptance_after_a_cancel_records_nothing() {
     assert_eq!(view.fact.state, ConnectionState::Preparing);
     assert_eq!(view.offer, None);
     assert!(
-        book.reserved(&oid("op-1")).is_err(),
+        book.reserved(&oid("op-1"), 1).is_err(),
         "nothing left to start"
     );
 }
@@ -406,7 +409,7 @@ fn a_deadline_while_acceptance_pends_waits_for_the_store() {
     book.prepare(spec("1")).unwrap();
     accepted(book.offer(request("1"), 0).unwrap());
     assert!(book.expire(&oid("op-1"), 100).is_empty());
-    let done = book.reserved(&oid("op-1")).unwrap();
+    let done = book.reserved(&oid("op-1"), 1).unwrap();
     assert!(matches!(
         durables(&done)[..],
         [Durable::Finished {
@@ -426,7 +429,7 @@ fn a_retire_while_acceptance_pends_ends_the_connection_either_way() {
         .retire(&cid("c-1"), RetireCause::Revoked)
         .unwrap()
         .is_empty());
-    let done = book.reserved(&oid("op-1")).unwrap();
+    let done = book.reserved(&oid("op-1"), 1).unwrap();
     assert!(matches!(
         durables(&done)[..],
         [Durable::Finished {
@@ -711,7 +714,7 @@ fn effects_are_routed_to_the_host_lanes() {
     let effects = accepted(book.offer(request("1"), 0).unwrap());
     let lanes: Vec<Lane> = effects.iter().map(ConnectionEffect::lane).collect();
     assert_eq!(lanes, vec![Lane::Store, Lane::Timer]);
-    let started = book.reserved(&oid("op-1")).unwrap();
+    let started = book.reserved(&oid("op-1"), 1).unwrap();
     let lanes: Vec<Lane> = started.iter().map(ConnectionEffect::lane).collect();
     assert_eq!(lanes, vec![Lane::Media]);
 }
@@ -721,7 +724,7 @@ fn work_and_effects_do_not_depend_on_resident_connections() {
     fn lifetime(book: &mut ConnectionBook) -> Vec<ConnectionEffect> {
         let mut all = book.prepare(spec("probe")).unwrap();
         all.extend(accepted(book.offer(request("probe"), 0).unwrap()));
-        let started = book.reserved(&oid("op-probe")).unwrap();
+        let started = book.reserved(&oid("op-probe"), 1).unwrap();
         let a = attempt_of(&started);
         all.extend(started);
         all.extend(applied(book.answered(&rid("core-probe"), a, answer(1))));
@@ -1032,12 +1035,116 @@ fn readiness_cannot_overtake_the_original_deadline() {
         let core = rid("core-1");
         applied(book.answered(&core, a, answer(1)));
         let effects = applied(book.ready(&core, a, READY, now));
-        assert!(matches!(effects.as_slice(), [ConnectionEffect::Abort {attempt,..}] if *attempt==a));
+        assert!(
+            matches!(effects.as_slice(), [ConnectionEffect::Abort {attempt,..}] if *attempt==a)
+        );
         assert!(book.expire(&oid("op-1"), now).is_empty());
         assert_eq!(book.ready(&core, a, READY, now), Observed::Stale);
-        let end = applied(book.released(&core,a));
-        assert!(matches!(durables(&end).as_slice(), [Durable::Finished {outcome:OfferOutcome::Expired,readiness:None,..}]));
-        assert_eq!(book.released(&core,a), Observed::Stale);
-        assert_eq!(book.stats().bound_attempts,0);
+        let end = applied(book.released(&core, a));
+        assert!(matches!(
+            durables(&end).as_slice(),
+            [Durable::Finished {
+                outcome: OfferOutcome::Expired,
+                readiness: None,
+                ..
+            }]
+        ));
+        assert_eq!(book.released(&core, a), Observed::Stale);
+        assert_eq!(book.stats().bound_attempts, 0);
     }
+}
+
+#[test]
+fn a_delayed_acceptance_cannot_dispatch_a_revoked_or_expired_transport() {
+    use std::cell::Cell;
+    for revoked in [false, true] {
+        let mut book = ConnectionBook::with_model(
+            crate::RuntimeModel::compiled(),
+            4,
+            |current: &Cell<bool>, _, revision| OfferAuthority {
+                binding: true,
+                current: current.get(),
+                capacity: true,
+                expected_revision: Some(revision),
+            },
+        );
+        book.prepare_bound(spec("1"), Cell::new(true)).unwrap();
+        accepted(book.offer(request("1"), 0).unwrap());
+        let original = oid("op-1");
+        if revoked {
+            book.binding(&cid("c-1")).unwrap().set(false);
+            assert!(book.offer(request("1"), 1).is_err());
+            assert!(book.cancel(&original).is_err());
+        }
+        let now = if revoked { 1 } else { 100 };
+        let end = book.reserved(&original, now).unwrap();
+        let expected = if revoked {
+            OfferOutcome::Ended
+        } else {
+            OfferOutcome::Expired
+        };
+        assert!(
+            matches!(end.as_slice(),[ConnectionEffect::Durable(Durable::Finished{outcome,readiness:None,..})] if *outcome==expected)
+        );
+        assert!(book.reserved(&original, now).unwrap().is_empty());
+        assert!(book.expire(&original, 101).is_empty());
+        assert_eq!(book.stats().bound_attempts, 0);
+        assert_eq!(book.stats().live, 0);
+    }
+}
+
+#[test]
+fn live_binding_revision_and_quota_are_required_before_any_reservation() {
+    use std::cell::Cell;
+    let mut book = ConnectionBook::with_model(
+        crate::RuntimeModel::compiled(),
+        4,
+        |facts: &Cell<OfferAuthority>, _, _| facts.get(),
+    );
+    let mut facts = OfferAuthority {
+        current: true,
+        binding: true,
+        capacity: true,
+        expected_revision: Some(0),
+    };
+    book.prepare_bound(spec("1"), Cell::new(facts)).unwrap();
+    let key = cid("c-1");
+    facts.expected_revision = Some(1);
+    for bad in [
+        OfferAuthority {
+            binding: false,
+            ..facts
+        },
+        OfferAuthority {
+            current: false,
+            ..facts
+        },
+        OfferAuthority {
+            expected_revision: Some(2),
+            ..facts
+        },
+        OfferAuthority {
+            capacity: false,
+            ..facts
+        },
+    ] {
+        book.binding(&key).unwrap().set(bad);
+        assert!(book.offer(request("1"), 0).is_err());
+        assert!(book.get(&key).unwrap().offer.is_none());
+    }
+    book.binding(&key).unwrap().set(facts);
+    accepted(book.offer(request("1"), 0).unwrap());
+    let a = attempt_of(&book.reserved(&oid("op-1"), 1).unwrap());
+    let core = rid("core-1");
+    applied(book.answered(&core, a, answer(1)));
+    book.binding(&key).unwrap().set(OfferAuthority {
+        current: false,
+        ..facts
+    });
+    assert_eq!(book.ready(&core, a, READY, 5), Observed::Invalid);
+    assert_ne!(book.get(&key).unwrap().fact.state, ConnectionState::Ready);
+    assert!(matches!(
+        book.retire(&key, RetireCause::Revoked).unwrap().as_slice(),
+        [ConnectionEffect::Abort { .. }]
+    ));
 }

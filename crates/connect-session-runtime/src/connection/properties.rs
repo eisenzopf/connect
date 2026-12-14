@@ -278,14 +278,14 @@ fn run(seed: u64, steps: usize, harsh: bool) -> Vec<String> {
                 if ledger.pending.contains_key(&original) {
                     ledger.store_answer(&original, commit);
                     let r = if commit {
-                        book.reserved(&original)
+                        book.reserved(&original, now)
                     } else {
                         book.reservation_failed(&original)
                     };
                     let e = r.unwrap_or_else(|err| panic!("{ctx}: store answer refused: {err}"));
                     (if commit { "committed" } else { "store-refused" }, e, false)
                 } else if commit {
-                    match book.reserved(&original) {
+                    match book.reserved(&original, now) {
                         Ok(e) => {
                             assert!(e.is_empty(), "{ctx}: stray commit did work");
                             ("stray-commit", e, true)
@@ -380,7 +380,7 @@ fn run(seed: u64, steps: usize, harsh: bool) -> Vec<String> {
         let commit = rng.below(2) == 0;
         ledger.store_answer(&original, commit);
         let e = if commit {
-            book.reserved(&original)
+            book.reserved(&original, now)
         } else {
             book.reservation_failed(&original)
         }
