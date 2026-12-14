@@ -1,0 +1,144 @@
+//! A dropped acknowledgment after SQLite commit, before the caller
+//! receives its updated handle. No live transport or remote endpoint.
+use super::*;
+use connect_media::replace::FinishProblem;
+
+thread_local! {
+    static LOSE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(in crate::session_runtime::durable_binding) fn lose_reply() -> bool {
+    LOSE.with(|lose| lose.replace(false))
+}
+
+fn pending(f: &Fixture) -> Vec<durable::EffectRecord> {
+    f._runtime
+        .block_on(f.durable.read(|r| r.unfinished_effects()))
+        .unwrap()
+        .value
+}
+
+fn dial() -> ExternalAttempt {
+    ExternalAttempt {
+        id: "local:dial:call@example.invalid".into(),
+        provider: "sip-invite",
+        idempotency_key: "call@example.invalid".into(),
+    }
+}
+
+fn lose_begin(second: bool) {
+    let f = fixture();
+    let accepted = accept(&f.sink, "op-dropped-begin");
+    let attempt = if second {
+        f.sink.begin_external(&accepted, &dial()).unwrap();
+        ExternalAttempt {
+            id: "local:cut:7:9:1".into(),
+            provider: "telephone-cut",
+            idempotency_key: "local:7:9:1".into(),
+        }
+    } else {
+        dial()
+    };
+    LOSE.with(|lose| lose.set(true));
+    assert_eq!(
+        f.sink.begin_external(&accepted, &attempt),
+        Err(DurableError::Unknown),
+        "a lost begin cannot authorize transmission"
+    );
+    let before = pending(&f);
+    let row = stored(&f, &accepted.key.operation);
+    assert_eq!(row.state, durable::OperationState::Committing);
+    assert_eq!(row.accepted_revision, accepted.accepted_revision);
+    assert_eq!(before.len(), if second { 2 } else { 1 });
+    assert_eq!(before[0].provider, durable::Provider::SipReplace);
+    assert_eq!(
+        before[0].provider_ref.as_deref(),
+        Some("call@example.invalid")
+    );
+    if second {
+        assert_eq!(before[1].provider, durable::Provider::DeviceSignal);
+        assert_ne!(before[0].effect, before[1].effect);
+    }
+    assert!(before
+        .iter()
+        .all(|e| e.op == row.op && e.state == durable::EffectState::Submitting));
+    assert!(f.entries().is_empty());
+
+    let notes = [note(&owner())];
+    let done = f.sink.finish(&accepted, &Finish::Unknown, &notes).unwrap();
+    assert_eq!(done.accepted, accepted);
+    assert_eq!(done.state, DurableState::Unknown);
+    let after = pending(&f);
+    assert_eq!(after.len(), before.len());
+    for (old, new) in before.iter().zip(&after) {
+        assert_eq!(new.op, old.op);
+        assert_eq!(new.effect, old.effect);
+        assert_eq!(new.idempotency_key, old.idempotency_key);
+        assert_eq!(new.provider_ref, old.provider_ref);
+        assert_eq!(new.state, durable::EffectState::Unknown);
+    }
+    assert_eq!(f.sink.finish(&accepted, &Finish::Unknown, &notes), Ok(done));
+    assert_eq!(
+        f.sink.finish(&accepted, &Finish::Cancelled, &notes),
+        Err(DurableError::NotOpen)
+    );
+    assert_eq!(
+        f.sink.begin_external(&accepted, &attempt),
+        Err(DurableError::NotOpen)
+    );
+    assert_eq!(f.entries().len(), 1);
+    assert_eq!(pending(&f), after);
+}
+
+#[test]
+fn a_lost_dial_reply_cannot_strand_the_acceptance_before_terminal_settlement() {
+    lose_begin(false);
+}
+
+#[test]
+fn a_lost_cut_reply_cannot_leave_a_submitting_effect_after_terminal_settlement() {
+    lose_begin(true);
+}
+
+#[test]
+fn a_dial_needs_teardown_to_distinguish_expiry_from_uncertainty() {
+    for (sent, requested, expected) in [
+        (
+            false,
+            Finish::Unknown,
+            Finish::Failed {
+                problem: FinishProblem::Uncertain,
+            },
+        ),
+        (true, Finish::expired(), Finish::Unknown),
+        (true, Finish::ExpiredAfterTeardown, Finish::expired()),
+    ] {
+        let f = fixture();
+        let accepted = accept(&f.sink, "op-expiry");
+        if sent {
+            f.sink.begin_external(&accepted, &dial()).unwrap();
+        }
+        let notes = [note(&owner())];
+        let record = f.sink.finish(&accepted, &requested, &notes).unwrap();
+        assert_eq!(record.accepted, accepted);
+        assert_eq!(
+            record.state,
+            if expected == Finish::Unknown {
+                DurableState::Unknown
+            } else {
+                DurableState::Failed
+            }
+        );
+        assert_eq!(record.outcome, Some(expected.clone()));
+        assert_eq!(f.sink.stored(&accepted.key).unwrap(), Some(record.clone()));
+        assert_eq!(f.sink.finish(&accepted, &requested, &notes), Ok(record));
+        assert_eq!(f.entries().len(), 1);
+        let effects = pending(&f);
+        if expected == Finish::Unknown {
+            assert_eq!(effects.len(), 1);
+            assert_eq!(effects[0].state, durable::EffectState::Unknown);
+        } else {
+            assert!(effects.is_empty());
+        }
+    }
+}
