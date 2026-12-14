@@ -65,6 +65,12 @@ pub(super) fn observing(host: &Runtime, grant: &Grant) -> Option<Arc<State>> {
 }
 
 impl State {
+    pub(super) fn missing(&self, id: &str) {
+        if self.physical.get().is_some_and(|expected| expected == id) {
+            self.observed.cancel();
+        }
+    }
+
     pub(super) fn entering(&self) {
         let mut entered = self.admission_attempted.lock().unwrap();
         if !self.release.is_cancelled() {

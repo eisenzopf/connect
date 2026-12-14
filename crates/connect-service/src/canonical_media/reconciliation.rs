@@ -1,4 +1,5 @@
 //! A server reoffer owns fresh original-source readers for its exact Core plan.
+mod preflight;
 mod routing;
 mod scene;
 use super::sources::StreamSource;

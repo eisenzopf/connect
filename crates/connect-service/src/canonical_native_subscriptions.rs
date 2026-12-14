@@ -184,6 +184,15 @@ impl Policy {
             let ticket = if source.session_owned() {
                 #[cfg(feature = "test-support")]
                 let probe = publisher_probe::observing(&runtime, &grant);
+                grant.preflight_reconciliation(
+                    &runtime.core,
+                    #[cfg(feature = "test-support")]
+                    |missing| {
+                        if let Some(probe) = &probe {
+                            probe.missing(missing.as_str());
+                        }
+                    },
+                )?;
                 #[cfg(feature = "test-support")]
                 if let Some(probe) = &probe {
                     probe.entering();
