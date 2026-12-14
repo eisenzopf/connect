@@ -97,3 +97,97 @@ fn incompatible_owed_journal_schema_is_explicitly_refused_without_mutation() {
     assert_eq!(count(&path, "durable_owed_journal"), 1);
     assert_eq!(count(&path, "durable_schema"), 1);
 }
+
+#[tokio::test]
+async fn a_restarted_status_and_replay_retain_the_source_and_actual_times() {
+    let path = db("persisted-address");
+    let durable = open(&path);
+    let fx = fixture(&durable).await;
+    let source = OperationSource {
+        conversation_id: "conv".into(),
+        session_id: "session".into(),
+        connection_id: Some("conn".into()),
+        expected_revision: Some(25),
+    };
+    let intended = source.clone();
+    let accept = durable
+        .write(move |tx| {
+            tx.accept_with_source(
+                AcceptIntent {
+                    journal: Some(52),
+                    expires_at: Some(1_915_379_200_999),
+                    ..intent(fx, b"op-source")
+                },
+                Some(&intended),
+            )
+            .map(accepted)
+        })
+        .await
+        .expect("accept once");
+    assert_eq!(accept.cost.data_statements(), 1);
+    let mut handle = accept.value;
+    let created = handle.accepted_at();
+    let done = durable
+        .write(move |tx| {
+            let effect = tx.begin_effect(
+                &mut handle,
+                EffectIntent {
+                    provider: Provider::DeviceSignal,
+                    provider_ref: None,
+                },
+            )?;
+            tx.settle_effect(effect, Settlement::Confirmed, None)?;
+            tx.finish(handle, Outcome::Succeeded(Some(b"ok")))
+        })
+        .await
+        .expect("finish")
+        .value;
+    assert_eq!(done.accepted_at, created);
+    assert_eq!(done.accepted_revision, 1);
+    assert_eq!(Some(done.updated_at), done.finished_at);
+    assert!(done.updated_at >= created);
+    assert_eq!(done.expires_at, Some(1_915_379_200_999));
+    assert_eq!(done.source.as_ref(), Some(&source));
+    durable.close();
+
+    let durable = open(&path);
+    let found = durable
+        .read(move |reads| reads.operation(fx.owner, b"op-source"))
+        .await
+        .expect("status after restart");
+    assert_eq!(found.cost.data_statements(), 1);
+    assert_eq!(found.value.as_ref(), Some(&done));
+    let changed = OperationSource {
+        expected_revision: Some(26),
+        ..source.clone()
+    };
+    let mismatch = durable
+        .write(move |tx| {
+            tx.accept_with_source(
+                AcceptIntent {
+                    journal: Some(52),
+                    ..intent(fx, b"op-source")
+                },
+                Some(&changed),
+            )
+        })
+        .await;
+    assert!(matches!(mismatch, Err(Error::Conflict(_))));
+    let replay = durable
+        .write(move |tx| {
+            tx.accept_with_source(
+                AcceptIntent {
+                    journal: Some(52),
+                    ..intent(fx, b"op-source")
+                },
+                Some(&source),
+            )
+        })
+        .await
+        .expect("replay")
+        .value;
+    let Accept::Replay(record) = replay else {
+        panic!("replay accepted twice")
+    };
+    assert_eq!(record, done);
+}

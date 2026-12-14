@@ -92,6 +92,7 @@ struct Open {
     // an immutable handle until a begin has committed.
     attempt: Arc<Mutex<Attempt>>,
     op: durable::OpKey,
+    accepted_revision: u64,
     conversation: String,
 }
 
@@ -267,7 +268,16 @@ fn record_of(
         accepted: AcceptedRef {
             key: key.clone(),
             record_id: record_id.to_owned(),
+            created_at: record.accepted_at / 1000,
+            accepted_revision: record.accepted_revision,
         },
+        conversation_id: record.source.as_ref().map(|s| s.conversation_id.clone()),
+        session_id: record.source.as_ref().map(|s| s.session_id.clone()),
+        connection_id: record.source.as_ref().and_then(|s| s.connection_id.clone()),
+        expected_revision: record.source.as_ref().and_then(|s| s.expected_revision),
+        created_at: record.accepted_at / 1000,
+        updated_at: record.updated_at / 1000,
+        expires_at: record.expires_at.map(|ms| ms / 1000),
         digest: hex::encode(record.digest),
         state,
         outcome,
@@ -445,17 +455,26 @@ impl DurableSink for DurableBinding {
         // the record: the accept INSERT stores it, no lookup and no
         // interning.
         let conversation = record.conversation_k;
+        let source = durable::OperationSource {
+            conversation_id: record.conversation.clone(),
+            session_id: record.session.clone(),
+            connection_id: record.connection.clone(),
+            expected_revision: record.expected_revision,
+        };
         let accepted = self.write(move |tx| {
-            tx.accept(durable::AcceptIntent {
-                owner,
-                operation_id: operation.as_bytes(),
-                command,
-                digest: &digest,
-                session: None,
-                terminal_reserve: Some(reserve),
-                expires_at,
-                journal: Some(conversation),
-            })
+            tx.accept_with_source(
+                durable::AcceptIntent {
+                    owner,
+                    operation_id: operation.as_bytes(),
+                    command,
+                    digest: &digest,
+                    session: None,
+                    terminal_reserve: Some(reserve),
+                    expires_at,
+                    journal: Some(conversation),
+                },
+                Some(&source),
+            )
         });
         match accepted {
             Ok(durable::Accept::New(handle)) => {
@@ -463,6 +482,8 @@ impl DurableSink for DurableBinding {
                 let accepted = AcceptedRef {
                     key: record.key.clone(),
                     record_id: self.record_id(op),
+                    created_at: handle.accepted_at() / 1000,
+                    accepted_revision: handle.revision(),
                 };
                 self.lock().insert(
                     record.key.clone(),
@@ -472,6 +493,7 @@ impl DurableSink for DurableBinding {
                             effects: Vec::new(),
                         })),
                         op,
+                        accepted_revision: accepted.accepted_revision,
                         conversation: record.conversation.clone(),
                     },
                 );
@@ -496,7 +518,10 @@ impl DurableSink for DurableBinding {
         let current = self
             .lock()
             .get(&accepted.key)
-            .filter(|o| self.record_id(o.op) == accepted.record_id)
+            .filter(|o| {
+                self.record_id(o.op) == accepted.record_id
+                    && o.accepted_revision == accepted.accepted_revision
+            })
             .map(|o| o.attempt.clone())
             .ok_or(DurableError::NotOpen)?;
         let mut open = current.lock().unwrap_or_else(|p| p.into_inner());
@@ -569,6 +594,7 @@ impl DurableSink for DurableBinding {
         let open = self
             .lock()
             .get(&accepted.key)
+            .filter(|o| o.accepted_revision == accepted.accepted_revision)
             .map(|o| (o.attempt.clone(), o.op, o.conversation.clone()));
         let Some((current, op, conversation)) = open else {
             // Already finished by this process: idempotent for the same

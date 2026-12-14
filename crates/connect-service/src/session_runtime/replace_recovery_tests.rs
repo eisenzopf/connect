@@ -77,6 +77,8 @@ fn accept_in(
         conversation: conversation.into(),
         conversation_k,
         session: "ses".into(),
+        connection: Some("conn-1".to_owned()),
+        expected_revision: Some(7),
         terminal_reserve: 3,
         expires_at,
     };
@@ -164,7 +166,8 @@ fn a_restart_closes_unfinished_replaces_and_reholds_their_capacity_first() {
         .map(|r| r.original.as_str())
         .collect();
     reheld.sort_unstable();
-    assert_eq!(reheld, ["op-sent"]);
+    let scoped = replacement_id(1, 1, "op-sent").unwrap();
+    assert_eq!(reheld, [scoped.as_str()]);
     let mut ledger: CapacityLedger<connect_session_runtime::OriginalId> = CapacityLedger::new();
     for entry in &recovered.rehold {
         ledger
@@ -189,7 +192,7 @@ fn a_restart_closes_unfinished_replaces_and_reholds_their_capacity_first() {
     assert!(again.closed.is_empty());
     assert_eq!(again.effects, 0);
     assert_eq!(again.rehold.len(), 1);
-    assert_eq!(again.rehold[0].original.as_str(), "op-sent");
+    assert_eq!(again.rehold[0].original, scoped);
 }
 
 #[test]
@@ -524,7 +527,7 @@ fn a_restart_with_a_begun_dial_closes_unknown_and_tears_down_by_call_id() {
     assert!(recovered
         .rehold
         .iter()
-        .any(|r| r.original.as_str() == "op-dialed"));
+        .any(|r| r.original == replacement_id(1, 1, "op-dialed").unwrap()));
     // A second restart before reconciliation hands the same call back again
     // (the teardown is idempotent); it is never a dial.
     Arc::try_unwrap(durable).ok().unwrap().close();

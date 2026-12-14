@@ -8,12 +8,12 @@
 //! finished failure and holds nothing). Nothing is resent.
 //! This is the only place durable records inform the replace path.
 use super::durable_binding::JournalWriter;
+use super::durable_sink::replacement_id;
 use connect_durable as durable;
 use connect_session_runtime::recovery::{
     self, EffectPhase, OperationClose, OperationPhase, Reach, RecoveryInput, RecoveryPlan, Rehold,
     Reservation, Reserved,
 };
-use connect_session_runtime::OriginalId;
 use std::{collections::HashMap, sync::Arc};
 
 /// What recovery did.
@@ -102,7 +102,7 @@ pub(crate) async fn recover_unfinished(
                 by_op.insert(record.op.get(), record);
                 let original = std::str::from_utf8(&record.operation_id)
                     .ok()
-                    .and_then(|id| OriginalId::new(id).ok());
+                    .and_then(|id| replacement_id(record.tenant().get(), record.owner.get(), id));
                 let (Some(phase), Some(original)) = (phase(record), original) else {
                     return Err(durable::Error::Invalid("invalid unfinished replacement"));
                 };
@@ -176,6 +176,15 @@ pub(crate) async fn recover_unfinished(
                 let conversation = journal
                     .conversation_in(tx, address)?
                     .ok_or(durable::Error::Invalid("unresolved journal conversation"))?;
+                if done
+                    .source
+                    .as_ref()
+                    .is_some_and(|source| source.conversation_id != conversation)
+                {
+                    return Err(durable::Error::Invalid(
+                        "journal conversation differs from accepted source",
+                    ));
+                }
                 let recipient = tx
                     .reads()
                     .principal_id(done.owner)?

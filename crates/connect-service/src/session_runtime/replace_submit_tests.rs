@@ -186,7 +186,16 @@ fn records_carry_the_state_and_a_cancel_reply_only_says_requested() {
             accepted: crate::session_runtime::durable_sink::AcceptedRef {
                 key: caller().key("op-1").unwrap(),
                 record_id: "rec-1".into(),
+                created_at: 100,
+                accepted_revision: 1,
             },
+            conversation_id: Some("cnv".into()),
+            session_id: Some("ses".into()),
+            connection_id: Some("conn-1".into()),
+            expected_revision: Some(7),
+            created_at: 100,
+            updated_at: 110,
+            expires_at: Some(120),
             digest: "d".into(),
             state: DurableState::Failed,
             outcome: Some(Finish::Failed {

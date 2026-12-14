@@ -558,6 +558,8 @@ async fn a_command_already_finished_durably_answers_from_its_record() {
         conversation: "cnv".into(),
         conversation_k: 7,
         session: "ses".into(),
+        connection: Some("conn-1".to_owned()),
+        expected_revision: Some(7),
         terminal_reserve: 1,
         expires_at: None,
     };
