@@ -19,6 +19,10 @@ pub struct RuntimeCredentialWitness {
 
 impl RuntimeCredentialWitness {
     /// Two admissions for the same credential still have distinct pins.
+    pub(super) fn dependencies(&self) -> impl Iterator<Item = &Key> {
+        self.pins.dependencies()
+    }
+
     pub(super) fn same_admission(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.pins, &other.pins)
     }

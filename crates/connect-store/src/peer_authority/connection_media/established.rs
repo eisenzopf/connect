@@ -5,6 +5,7 @@ mod private_consultation;
 mod private_replacement;
 mod private_return;
 mod replacement_cut;
+mod session;
 mod sip_peer;
 use crate::media_authorization::established::{Key, Route};
 use connect_protocol::provisioning::EndpointTransport;
@@ -47,7 +48,7 @@ impl<T> NativeEstablishedMedia<T> {
     /// A negotiated selection can stay installed for an Observer. Only the
     /// control plane uses its binding to wire listeners and track later changes.
     pub fn selected_binding(&self) -> Result<&T> {
-        if self.route.epoch.current() {
+        if self.seal.session_current() && self.route.epoch.current() {
             Ok(&self.payload)
         } else {
             Err(Error::forbidden())
@@ -63,11 +64,19 @@ impl<T> NativeEstablishedMedia<T> {
     }
     /// Distinguish definitive stop from an exact write awaiting reconciliation.
     pub fn is_terminal(&self) -> bool {
-        self.route.epoch.is_terminal()
+        !self.seal.session_current() || self.route.epoch.is_terminal()
     }
     pub fn packet_epoch(&self) -> NativeMediaSnapshotEpoch {
         NativeMediaSnapshotEpoch {
             route: self.route.epoch.clone(),
+            sessions: [
+                self.seal.target.session_lifetime(),
+                self.seal
+                    .source
+                    .as_ref()
+                    .map(NativeMediaOrigin::session_lifetime)
+                    .unwrap_or_default(),
+            ],
             source: None,
             source_may_publish: self.source_may_publish,
         }
@@ -271,6 +280,11 @@ fn attach_format_keys(
 }
 
 fn ordinary_origin(store: &Store, c: &Connection, origin: &NativeMediaOrigin) -> Result<()> {
+    if let Some(active) = origin.session_active() {
+        current_owner(store, origin)?;
+        let (view, _, _) = active.facts()?;
+        return Rights::capture(&view).map(|_| ());
+    }
     if origin.attempt.current(c, store)?.is_some()
         || handoff_lifetime::current(store, c, origin)?.is_some()
         || crate::connection_control::private_consultation::private_partner(
@@ -282,22 +296,22 @@ fn ordinary_origin(store: &Store, c: &Connection, origin: &NativeMediaOrigin) ->
         return Err(Error::forbidden());
     }
     let alive: bool = crate::authority_facts::one(
-            c,
-            "SELECT EXISTS(SELECT 1 FROM native_connection_lifetimes life
+        c,
+        "SELECT EXISTS(SELECT 1 FROM native_connection_lifetimes life
                         JOIN connections route ON route.id=life.connection_id
                         WHERE life.operation_record_id=?1 AND life.connection_id=?2
                           AND life.generation=?3 AND life.runtime_epoch=?4 AND life.retired=0
                           AND route.generation=life.generation
                           AND route.observed_runtime_id=life.runtime_epoch
                           AND route.state IN ('ready','active'))",
-            params![
-                origin.offer_record_id(),
-                origin.connection_id(),
-                origin.generation(),
-                store.runtime_epoch()
-            ],
-            |r| r.get(0),
-        )?;
+        params![
+            origin.offer_record_id(),
+            origin.connection_id(),
+            origin.generation(),
+            store.runtime_epoch()
+        ],
+        |r| r.get(0),
+    )?;
     if !alive {
         return Err(Error::forbidden());
     }
@@ -325,12 +339,11 @@ fn attach_recipient_key(
     }
 }
 
-pub(super) fn attach_origin_keys(
-    c: &Connection,
+fn anchor_keys(
     origin: &NativeMediaOrigin,
     view: &PeerConnectionProjection,
     keys: &mut BTreeSet<Key>,
-) -> Result<()> {
+) {
     for (relation, id) in [
         ("identity", view.session.actor.identity_id.as_str()),
         ("signing-key", origin.binding.key_id.as_str()),
@@ -354,6 +367,19 @@ pub(super) fn attach_origin_keys(
         origin.session_id(),
         Some(origin.participant_id()),
     ));
+}
+
+pub(super) fn attach_origin_keys(
+    c: &Connection,
+    origin: &NativeMediaOrigin,
+    view: &PeerConnectionProjection,
+    keys: &mut BTreeSet<Key>,
+) -> Result<()> {
+    anchor_keys(origin, view, keys);
+    if let Some(active) = origin.session_active() {
+        keys.extend(active.keys().cloned());
+        return Ok(());
+    }
     for id in &origin.binding.credentials {
         keys.insert(Key::new("credential", id, None));
         let delegation: Option<(String, String)> = crate::authority_facts::row(
@@ -457,16 +483,31 @@ impl Seal {
         source: Option<&NativeMediaOrigin>,
         read: &NativeMediaRead,
     ) -> Result<Arc<Self>> {
+        if Self::session_pair(target, source) {
+            return Self::session(store, target, source, read);
+        }
         let handoff = handoff_cut::HandoffSeal::settled(store, c, target, &read.owner)?;
+        let facts = match &handoff {
+            Some(handoff) => handoff.checked_route(store, c, target, source, &read.owner)?,
+            None => Capture::checked(store, c, target, source, &read.owner)?,
+        };
+        Self::from_facts(store, target, source, read, handoff, facts)
+    }
+
+    fn from_facts(
+        store: &Store,
+        target: &NativeMediaOrigin,
+        source: Option<&NativeMediaOrigin>,
+        read: &NativeMediaRead,
+        handoff: Option<Arc<handoff_cut::HandoffSeal>>,
+        facts: CheckedFacts,
+    ) -> Result<Arc<Self>> {
         let CheckedFacts {
             captured,
             scopes,
             keys,
             ..
-        } = match &handoff {
-            Some(handoff) => handoff.checked_route(store, c, target, source, &read.owner)?,
-            None => Capture::checked(store, c, target, source, &read.owner)?,
-        };
+        } = facts;
         let held_rights = |view: &PeerConnectionProjection| {
             if handoff.is_some() {
                 Rights::capture(&handoff_cut::HandoffSeal::public_projection(view))
@@ -560,6 +601,8 @@ impl Seal {
             handoff.checked_route(store, c, &self.target, self.source.as_ref(), owner)
         } else if let Some(private) = &self.private {
             private.checked_route(store, c, &self.target, self.source.as_ref(), owner)
+        } else if Self::session_pair(&self.target, self.source.as_ref()) {
+            Capture::session(&self.target, self.source.as_ref(), owner)
         } else {
             Capture::checked(store, c, &self.target, self.source.as_ref(), owner)
         }
@@ -789,9 +832,7 @@ impl Store {
         install: impl FnOnce(&NativeEstablishedMediaFacts<'_>) -> Result<T>,
     ) -> Result<NativeEstablishedMedia<T>> {
         let read = self.try_native_media_read(target, source)?;
-        let c = self.try_connection()?;
-        let seal = Seal::checked(self, &c, target, source, &read)?;
-        drop(c);
+        let seal = Seal::ordinary(self, target, source, &read)?;
         self.publish_native_established(&read, seal, install)
     }
 
@@ -803,9 +844,7 @@ impl Store {
         install: impl FnOnce(&NativeEstablishedMediaFacts<'_>) -> Result<T>,
     ) -> Result<NativeEstablishedMedia<T>> {
         let read = self.try_native_media_read(target, source)?;
-        let c = self.try_connection()?;
-        let seal = Seal::checked(self, &c, target, source, &read)?.selected(footprint)?;
-        drop(c);
+        let seal = Seal::ordinary(self, target, source, &read)?.selected(footprint)?;
         self.publish_native_established(&read, seal, install)
     }
 

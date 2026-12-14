@@ -89,7 +89,7 @@ impl Runtime {
         let Some(OfferCustody {
             lease,
             retirement: retirement_notice,
-            transport,
+            mut transport,
         }) = lease
         else {
             return Ok(());
@@ -156,7 +156,12 @@ impl Runtime {
                     generation: operation.lease.origin().generation(),
                 };
                 if absent.observe().is_ok() {
-                    operation.released(&self).await?;
+                    let fact = transport
+                        .take()
+                        .map(|offer| offer.released(&self))
+                        .transpose()?
+                        .flatten();
+                    operation.released(&self, fact.as_ref()).await?;
                     if let Some(notice) = &retirement_notice {
                         notice.committed();
                     }
@@ -241,9 +246,6 @@ impl Runtime {
             // Runtime shutdown still owes this original durable retirement.
             // Its tracked drain bounds and joins the custodian, or reports failure.
             tokio::time::sleep(Duration::from_millis(200)).await;
-        }
-        if let Some(offer) = transport {
-            offer.released(&self);
         }
         if let Some(ours) = retirement_notice {
             self.media.remove_physical(&id, &ours);

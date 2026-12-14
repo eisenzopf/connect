@@ -110,7 +110,7 @@ impl Policy {
         original: &NativeMediaOrigin,
         physical: Option<&ConnectionBinding>,
     ) -> connect_protocol::Result<bool> {
-        if let Some(live) = original.runtime_successor_current() {
+        if let Some(live) = original.session_offer_live().or_else(||original.runtime_successor_current()) {
             let entry = self
                 .entry(&ConnectionId::from_string(original.runtime_connection_id()))
                 .map_err(|_| connect_protocol::Error::forbidden())?;

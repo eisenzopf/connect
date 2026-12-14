@@ -40,12 +40,13 @@ pub struct NativeConnectionLifetimeSnapshot {
     handle: Handle<LifetimeFacts>,
 }
 struct LifetimeFacts {
+    session: SessionLifetime,
     owner: Arc<InstallationOwnership>,
     expires_at: i64,
 }
 impl SnapshotFacts for LifetimeFacts {
     fn current(&self) -> bool {
-        self.owner.current() && crate::now() < self.expires_at
+        self.session.current() && self.owner.current() && crate::now() < self.expires_at
     }
 }
 impl NativeConnectionLifetimeSnapshot {
@@ -68,7 +69,9 @@ impl NativeConnectionLifetimeSnapshot {
     ) -> Result<NativeConnectionLifetimeStamp> {
         let current = &self.origin;
         let owner = self.owner.upgrade().ok_or_else(Error::forbidden)?;
-        if !owner.current()
+        if !current.session_offer_current()
+            || !original.session_offer_current()
+            || !owner.current()
             || original
                 .owner
                 .upgrade()
@@ -119,17 +122,26 @@ impl Store {
                 let owner = current_owner(&store, &captured)?;
                 // Reuse the original Presence purpose and complete fenced
                 // lifetime resolver. A media permission is never substituted.
-                let (expires_at, held) = snapshot::cached(
-                    &store,
-                    &snapshot::metadata(&captured)?.lifetime,
-                    None,
-                    |c| {
-                        let (_, scopes, expiry) =
-                            facts_for(&store, c, &captured, ReadPurpose::Presence)?;
-                        Ok((expiry, scopes))
-                    },
-                    |_| Ok(()),
-                )?;
+                let (expires_at, held) = if let Some(active) = captured.session_active() {
+                    let (scopes, expires) = active.lifetime();
+                    let held = store.try_acquire_authority(scopes)?;
+                    if !active.current() {
+                        return Err(Error::forbidden());
+                    }
+                    (expires, held)
+                } else {
+                    snapshot::cached(
+                        &store,
+                        &snapshot::metadata(&captured)?.lifetime,
+                        None,
+                        |c| {
+                            let (_, scopes, expiry) =
+                                facts_for(&store, c, &captured, ReadPurpose::Presence)?;
+                            Ok((expiry, scopes))
+                        },
+                        |_| Ok(()),
+                    )?
+                };
                 let expires_at = expires_at.min(captured.expires_at);
                 let remaining = (chrono::DateTime::from_timestamp(expires_at, 0)
                     .ok_or_else(Error::forbidden)?
@@ -139,7 +151,15 @@ impl Store {
                 let until = std::time::Instant::now()
                     .checked_add(remaining)
                     .ok_or_else(Error::forbidden)?;
-                Prepared::new(Arc::new(LifetimeFacts { owner, expires_at }), held, until)
+                Prepared::new(
+                    Arc::new(LifetimeFacts {
+                        owner,
+                        expires_at,
+                        session: captured.session_lifetime(),
+                    }),
+                    held,
+                    until,
+                )
             })?;
         Ok(NativeConnectionLifetimeSnapshot {
             origin,

@@ -3,10 +3,12 @@
 use super::*;
 
 #[derive(Clone, Default)]
-pub struct SessionLifetime(pub(super) Option<Arc<Active>>);
+pub struct SessionLifetime(pub(super) Option<Weak<Active>>);
 impl SessionLifetime {
     pub(in crate::peer_authority::connection_media) fn current(&self) -> bool {
-        self.0.as_ref().is_none_or(|signal| signal.current())
+        self.0
+            .as_ref()
+            .is_none_or(|signal| signal.upgrade().is_some_and(|active| active.current()))
     }
 }
 
@@ -148,7 +150,7 @@ impl NativeMediaRead {
                 .session_lifetime
                 .0
                 .as_ref()
-                .is_some_and(|live| Arc::ptr_eq(original, live))
+                .is_some_and(|live| Weak::ptr_eq(&Arc::downgrade(original), live))
             && self.target.runtime_connection_id == origin.runtime_connection_id()
             && original.phase.load(Ordering::Acquire) == PENDING
             && native_offer_activation_scopes(&origin.intent)

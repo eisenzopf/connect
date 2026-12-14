@@ -218,14 +218,32 @@ impl Transport {
         }
     }
 
-    pub(super) fn released(self, runtime: &Runtime) {
-        if let Some(sessions) = runtime.session_owner.get() {
-            // Retirement can complete after Session close. An old slot then
-            // has no live state, and it cannot name a reopened Session.
-            let _ = sessions.turn(self.slot, |session| {
-                session.release_offer(&self.negotiation);
-                ((), Vec::new())
-            });
+    pub(super) fn released(self, runtime: &Runtime) -> Result<Option<model::ConnectionFact>> {
+        let sessions = runtime.session_owner.get().ok_or_else(Error::forbidden)?;
+        // The exact original ticket survives attachment removal. Never
+        // synthesize a retirement from the current owner of its public ID.
+        let observed = sessions
+            .turn(self.slot, |session| {
+                (session.release_offer(&self.negotiation), Vec::new())
+            })
+            .map_err(denied)?;
+        match observed {
+            model::Observed::Applied(effects) => {
+                let mut release = None;
+                for effect in effects {
+                    if let model::ConnectionEffect::Durable(model::Durable::Retired {
+                        fact, ..
+                    }) = effect
+                    {
+                        if release.replace(fact).is_some() {
+                            return Err(Error::forbidden());
+                        }
+                    }
+                }
+                Ok(release)
+            }
+            model::Observed::Stale | model::Observed::Duplicate => Ok(None),
+            model::Observed::Invalid => Err(Error::forbidden()),
         }
     }
 }

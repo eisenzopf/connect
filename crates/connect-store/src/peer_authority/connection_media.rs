@@ -215,6 +215,13 @@ impl NativeMediaRead {
     pub fn packet_epoch(&self) -> Option<NativeMediaSnapshotEpoch> {
         self._live.as_ref().map(|lease| NativeMediaSnapshotEpoch {
             route: lease.packet_epoch(),
+            sessions: [
+                self.target.session_lifetime.clone(),
+                self.source
+                    .as_ref()
+                    .map(|s| s.session_lifetime.clone())
+                    .unwrap_or_default(),
+            ],
             source_may_publish: connect_protocol::session_control::role_permits_rtp_source(
                 &self.source().unwrap_or(self.target()).presence_role,
             ),
@@ -338,6 +345,7 @@ pub struct NativeMediaSnapshot {
 }
 #[derive(Clone)]
 pub struct NativeMediaSnapshotEpoch {
+    sessions: [SessionLifetime; 2],
     route: crate::media_authorization::Epoch,
     source: Option<crate::media_authorization::Epoch>,
     source_may_publish: bool,
@@ -346,6 +354,7 @@ impl NativeMediaSnapshotEpoch {
     pub fn current(&self) -> bool {
         self.source_may_publish
             && self.route.current()
+            && self.sessions.iter().all(SessionLifetime::current)
             && self.source.as_ref().is_none_or(|epoch| epoch.current())
     }
     #[cfg(test)]
@@ -577,6 +586,12 @@ impl ReadPurpose {
     }
 }
 fn subscription_actor(c: &Connection, target: &NativeMediaOrigin) -> Result<crate::Actor> {
+    if let Some(active) = target.session_active() {
+        if !active.current() {
+            return Err(Error::forbidden());
+        }
+        return Ok(active.actor().clone());
+    }
     let credential = target
         .binding
         .credentials
