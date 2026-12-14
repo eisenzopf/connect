@@ -325,8 +325,7 @@ fn revocation_removes_and_fences_at_once_and_closes_the_epoch() {
     ));
 }
 
-#[test]
-fn revocation_during_a_cut_in_flight_fences_the_sender_now() {
+fn moving_call() -> (SessionMembership, Session, crate::CutPlan) {
     use crate::moves::{MoveRequest, MoveVariant};
     use crate::session::{AdmitOutcome, Direction, TrackKey};
     let (mut m, mut s) = call();
@@ -363,7 +362,43 @@ fn revocation_during_a_cut_in_flight_fences_the_sender_now() {
         })
         .unwrap();
     s.observe_ready(&orig("mv").id, &rx, generation);
-    s.begin_cut(&orig("mv").id, 10).unwrap();
+    let plan = s.begin_cut(&orig("mv").id, 10).unwrap();
+    (m, s, plan)
+}
+
+#[test]
+fn published_move_invalidates_an_earlier_roster_revision_and_preserves_the_next_fact() {
+    let (mut m, mut s, plan) = moving_call();
+    assert_eq!(m.revision(), 1);
+    s.complete_cut(&plan.attempt, crate::CutOutcome::Published, 11)
+        .unwrap();
+    assert_eq!(m.revision(), 2);
+    let request = orig("later");
+    assert_eq!(
+        m.invite(
+            &mut s,
+            &request,
+            &a("alice"),
+            Some(1),
+            vec![grant("new", 1)]
+        ),
+        Err(Refusal::StaleRevision)
+    );
+    let answer = applied(m.invite(
+        &mut s,
+        &request,
+        &a("alice"),
+        Some(2),
+        vec![grant("new", 1)],
+    ));
+    let intent = answer.intent.unwrap();
+    assert_eq!((intent.base_revision, intent.revision), (2, 3));
+    assert_eq!((m.revision(), s.topology_revision()), (3, 3));
+}
+
+#[test]
+fn revocation_during_a_cut_in_flight_fences_the_sender_now() {
+    let (mut m, mut s, _) = moving_call();
     let d = m.revoke(&mut s, &revocation("bob", 1)).unwrap();
     assert!(
         d.effects.iter().any(|e| matches!(
