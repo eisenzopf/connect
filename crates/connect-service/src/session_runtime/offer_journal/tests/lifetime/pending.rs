@@ -19,6 +19,7 @@ async fn an_unanswered_offer_loses_its_signer_even_across_first_poll() {
     let Reservation::New(open) = admission.reserve(&db, store.clone()).await.unwrap().value else {
         panic!("new offer")
     };
+    let _live = readiness::register_for(&open, prepared.session_tenant().unwrap());
     open.begin().wait().await.unwrap();
     let (handle, signal) = open.begun().unwrap();
     let lease = store
