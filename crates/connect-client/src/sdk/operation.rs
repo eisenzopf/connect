@@ -1,6 +1,8 @@
 //! Original-ID status, bounded observation and command-checked saved references.
+mod history;
 use super::*;
 use crate::canonical::{CommandScope, Payload};
+use history::History;
 use serde::{Deserialize, Serialize};
 use std::marker::PhantomData;
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -291,14 +293,14 @@ pub struct Completion<T> {
 pub struct Operation<T> {
     client: Client,
     reference: OperationReference<T>,
-    observed_record: Arc<std::sync::Mutex<Option<OperationRecordId>>>,
+    history: Arc<std::sync::Mutex<History>>,
 }
 impl<T> Clone for Operation<T> {
     fn clone(&self) -> Self {
         Self {
             client: self.client.clone(),
             reference: self.reference.clone(),
-            observed_record: self.observed_record.clone(),
+            history: self.history.clone(),
         }
     }
 }
@@ -318,7 +320,7 @@ impl<T> Operation<T> {
         Self {
             client,
             reference,
-            observed_record: Arc::new(std::sync::Mutex::new(record)),
+            history: Arc::new(std::sync::Mutex::new(History::Record(record))),
         }
     }
     pub(super) fn restore(client: Client, value: Value, kind: OperationKind<T>) -> Result<Self> {
@@ -329,8 +331,10 @@ impl<T> Operation<T> {
         if let Some(consultations::Continuation::Consultation { record_id, .. }) =
             &mut reference.continuation
         {
-            if let Ok(observed) = self.observed_record.lock() {
-                *record_id = observed.clone().or_else(|| record_id.clone());
+            if let Ok(observed) = self.history.lock() {
+                if let History::Record(Some(record)) = &*observed {
+                    *record_id = Some(record.clone());
+                }
             }
         }
         reference
@@ -403,28 +407,8 @@ impl<T> Operation<T> {
                     )?;
                 }
             }
-            let terminal = (key.command == "session.end" && state == OperationState::Completed)
-                .then(|| worker::session_end::Terminal::recovered(key, &batch))
-                .transpose()?;
-            let record_id = update
-                .record_id
-                .as_ref()
-                .map(|id| id.as_str().parse::<OperationRecordId>())
-                .transpose()
-                .map_err(|_| Error::request(ErrorKind::Protocol, None, false))?;
-            if let Some(record) = &record_id {
-                let mut known = self
-                    .observed_record
-                    .lock()
-                    .map_err(|_| Error::request(ErrorKind::Protocol, None, false))?;
-                if known.as_ref().is_some_and(|old| old != record) {
-                    return Err(Error::request(ErrorKind::Protocol, None, false));
-                }
-                *known = Some(record.clone());
-            }
-            if let Some(terminal) = terminal {
-                self.client.shared.retire_session(terminal)?;
-            }
+            let record_id =
+                self.remember_status(&batch, update.record_id.as_ref().map(|id| id.as_str()))?;
             if !retired.is_empty() {
                 self.client.shared.retire_transition(key, &retired)?;
             }

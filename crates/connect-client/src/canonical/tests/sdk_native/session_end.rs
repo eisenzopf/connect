@@ -1,10 +1,14 @@
 //! Exact signed Session terminal receipts over an established native SDK binding.
+mod observation;
 pub(super) mod pending;
 pub(super) mod same_name;
 use super::*;
 #[derive(Clone, Copy, Debug)]
 pub(in crate::canonical) enum Mode {
     Direct,
+    AbsentRecord,
+    PartialRecord,
+    Observed(observation::Step),
     Delayed,
     WrongState,
     WrongReason,
@@ -61,10 +65,20 @@ pub(super) async fn emit(
                 "ended_reason":"done"}
         }}
     });
-    if recovering {
+    if let Mode::Observed(step) = mode {
+        return observation::emit(step, writer, reader, signer, request, update).await;
+    }
+    if !matches!(mode, Mode::AbsentRecord) {
         update["record_id"] = json!("record-original");
         update["command_type"] = json!("session.end");
         update["expected_revision"] = json!(3);
+    }
+    if matches!(mode, Mode::PartialRecord) {
+        update
+            .as_object_mut()
+            .unwrap()
+            .remove("expected_revision")
+            .unwrap();
     }
     let result = &mut update["result"]["data"];
     match mode {
@@ -253,4 +267,11 @@ async fn dropped_end_waiter_keeps_media_until_ack_then_wakes_the_original_data_r
         .unwrap();
     assert!(matches!(observed,Err(error) if error.kind==sdk::ErrorKind::Unsupported));
     close(c, host).await;
+}
+
+#[tokio::test]
+async fn a_direct_runtime_success_requires_the_complete_durable_tuple() {
+    exercise(Mode::Direct).await;
+    exercise(Mode::AbsentRecord).await;
+    exercise(Mode::PartialRecord).await;
 }
