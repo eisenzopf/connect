@@ -18,6 +18,9 @@ struct State {
     lanes: BTreeMap<String, Lane>,
 }
 struct Lane {
+    /// One ordinary Session worker owns the public ID through physical
+    /// absence. Private preparations may have several legacy subcommands.
+    session: bool,
     cancellation: CancellationToken,
     active: BTreeSet<u64>,
     provisional: Option<pending::Provisional<Pending>>,
@@ -72,9 +75,39 @@ impl Workers {
         limit: usize,
         stop: &CancellationToken,
     ) -> Result<Option<Registration>> {
+        self.register_for(connection, limit, stop, false)
+    }
+
+    pub(crate) fn register_session(
+        &self,
+        connection: &str,
+        limit: usize,
+        stop: &CancellationToken,
+    ) -> Result<Option<Registration>> {
+        self.register_for(connection, limit, stop, true)
+    }
+
+    fn register_for(
+        &self,
+        connection: &str,
+        limit: usize,
+        stop: &CancellationToken,
+        session: bool,
+    ) -> Result<Option<Registration>> {
         let mut state = self.0.lock().map_err(|_| Error::storage())?;
-        if state.lanes.get(connection).is_some_and(|lane| lane.closed) {
-            return Ok(None);
+        if let Some(existing) = state.lanes.get(connection) {
+            if session {
+                return Ok(None);
+            }
+            if existing.session {
+                return Err(Error::new("conflict", "Connection name is already in use"));
+            }
+            if existing.closed {
+                return Ok(None);
+            }
+            if existing.active.len() >= limit {
+                return Err(Error::new("busy", "Connection worker limit reached"));
+            }
         }
         if !state.lanes.contains_key(connection) && state.lanes.len() >= limit {
             return Err(Error::new("busy", "Native offer custody is at capacity"));
@@ -85,6 +118,7 @@ impl Workers {
             .lanes
             .entry(connection.into())
             .or_insert_with(|| Lane {
+                session,
                 cancellation: stop.child_token(),
                 active: Default::default(),
                 provisional: None,
@@ -119,6 +153,7 @@ impl Workers {
                 .lanes
                 .entry(connection.into())
                 .or_insert_with(|| Lane {
+                    session: false,
                     cancellation: stop.child_token(),
                     active: Default::default(),
                     provisional: None,
@@ -329,5 +364,42 @@ mod tests {
             .unwrap()
             .unwrap()
             .complete();
+    }
+}
+
+#[cfg(test)]
+mod reservation_tests {
+    use super::*;
+    #[test]
+    fn no_second_dispatch_for_a_reserved_public_id_even_from_another_transport() {
+        let workers = Workers::default();
+        let stop = CancellationToken::new();
+        let session = workers
+            .register_session("first", 1, &stop)
+            .unwrap()
+            .unwrap();
+        assert!(workers
+            .register_session("first", 1, &stop)
+            .unwrap()
+            .is_none());
+        assert!(workers.register("first", 1, &stop).is_err());
+        assert!(workers.register_session("second", 1, &stop).is_err());
+        assert!(!session.cancellation().is_cancelled());
+        session.complete();
+        let private = workers.register("first", 1, &stop).unwrap().unwrap();
+        assert!(workers
+            .register_session("first", 1, &stop)
+            .unwrap()
+            .is_none());
+        private.complete();
+        let next = workers
+            .register_session("first", 1, &stop)
+            .unwrap()
+            .unwrap();
+        drop(next);
+        assert!(workers
+            .register_session("first", 1, &stop)
+            .unwrap()
+            .is_none());
     }
 }

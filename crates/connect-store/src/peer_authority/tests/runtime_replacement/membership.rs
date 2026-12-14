@@ -260,3 +260,27 @@ fn overflow_suppresses_active_duplicates_and_requires_a_positive_terminal_observ
         (crate::Reconnect::Idle, Some(original.conversation))
     );
 }
+
+#[test]
+fn a_role_change_wakes_only_the_frozen_membership_generation() {
+    use std::{
+        future::Future,
+        pin::pin,
+        task::{Context, Waker},
+    };
+    let (f, original) = setup();
+    let before = generation(&f, &original);
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut waiting = pin!(before.invalidated());
+    assert!(waiting.as_mut().poll(&mut cx).is_pending());
+    change(&f, &original, |c| {
+        assert_eq!(c.execute("UPDATE session_participants SET role='observer' WHERE session_id=?1 AND participant_id=?2",
+            params![original.session,original.participant]).unwrap(),1);
+        assert!(!before.current());
+        assert!(waiting.poll(&mut cx).is_ready());
+    });
+    let after = generation(&f, &original);
+    assert!(after.current() && !before.current());
+    assert!(pin!(after.invalidated()).poll(&mut cx).is_pending());
+    assert!(pin!(before.invalidated()).poll(&mut cx).is_ready());
+}

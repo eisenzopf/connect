@@ -344,3 +344,47 @@ fn controller_generation_cannot_revive_after_permission_loss_or_owner_retirement
 
 #[path = "controller_witness.rs"]
 mod controller_witness;
+
+#[test]
+fn device_withdrawal_wakes_only_its_bound_endpoint_including_late_waiters() {
+    use std::{
+        future::Future,
+        pin::pin,
+        task::{Context, Waker},
+    };
+    let (f, original, _, _) = target_setup();
+    let (other, other_original, _, _) = target_setup();
+    let prior = original
+        .target
+        .as_ref()
+        .unwrap()
+        .generation
+        .as_ref()
+        .unwrap();
+    let foreign = other_original
+        .target
+        .as_ref()
+        .unwrap()
+        .generation
+        .as_ref()
+        .unwrap();
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut waiting = pin!(prior.invalidated());
+    let mut different = pin!(foreign.invalidated());
+    assert!(waiting.as_mut().poll(&mut cx).is_pending());
+    assert!(different.as_mut().poll(&mut cx).is_pending());
+    f.store
+        .execute_provisioning(
+            &f.admin,
+            ProvisioningCommand::RevokeDevice {
+                operation_id: "retire-device".into(),
+                device_id: "device".into(),
+                expected_revision: 0,
+            },
+        )
+        .unwrap();
+    assert!(prior.withdrawn() && waiting.poll(&mut cx).is_ready());
+    assert!(pin!(prior.invalidated()).poll(&mut cx).is_ready());
+    assert!(!foreign.withdrawn() && different.poll(&mut cx).is_pending());
+    assert!(other.store.endpoint_directory().unwrap().current(foreign));
+}

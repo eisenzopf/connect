@@ -241,3 +241,7 @@ async fn cancelled_candidate_preserves_the_same_terminal_record_and_revision_aft
     let _ = call.remote.client.shutdown().await;
     host.finish().await;
 }
+
+#[cfg(feature = "test-support")]
+#[path = "replace_audio_probe.rs"]
+mod audio_probe;

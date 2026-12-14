@@ -261,7 +261,7 @@ impl Running {
             .await
             .map_err(rejected)?
             .value
-            .ok_or_else(Error::forbidden)?;
+            .ok_or_else(|| Error::new("conflict", "Connection name is in use"))?;
         prepared.check_session_admission(store, grant)?;
         if hex::encode(row.digest) != admission.scoped_digest() {
             return Err(Error::new("conflict", "Original offer conflicts"));

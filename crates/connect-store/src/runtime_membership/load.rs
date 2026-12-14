@@ -46,7 +46,7 @@ fn header(row: &Row<'_>) -> rusqlite::Result<Session> {
         reconnect_deadline: row.get(27)?,
         original: HashMap::new(),
         identities: HashSet::new(),
-        generation: Generation(Arc::new(AtomicBool::new(true))),
+        generation: Generation::default(),
     })
 }
 
