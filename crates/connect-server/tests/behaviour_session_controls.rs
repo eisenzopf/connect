@@ -52,13 +52,15 @@ fn quality_scope(cid: &str, operation: &str) -> CommandScope {
     }
 }
 
-#[path = "behaviour/session_control_probes.rs"]
-mod probes;
+#[path = "behaviour/session_start_barrier.rs"]
+mod activation;
+#[path = "behaviour/session_catalog.rs"]
+mod catalog;
 #[cfg(feature = "test-support")]
 #[path = "behaviour/session_muted_ingress.rs"]
 mod muted_ingress;
-#[path = "behaviour/session_catalog.rs"]
-mod catalog;
+#[path = "behaviour/session_control_probes.rs"]
+mod probes;
 use probes::{Audio, Probes};
 
 fn completed<'a>(receipt: &'a OperationUpdated, operation: &str, revision: u64) -> &'a str {

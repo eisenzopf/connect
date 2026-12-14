@@ -32,13 +32,17 @@ impl NativePeer {
         }
         panic!("missing control behind lifecycle hints");
     }
-    pub(crate) async fn barrier(&mut self) {
+    pub(crate) async fn send_keepalive(&mut self) -> String {
         let request = envelope(
             "auth.keepalive",
             json!({"session_token":self.session_token}),
         );
-        let id = request["id"].clone();
+        let id = request["id"].as_str().unwrap().to_owned();
         self.send(request, true).await;
+        id
+    }
+    pub(crate) async fn barrier(&mut self) {
+        let id = self.send_keepalive().await;
         let frame = self.control().await;
         assert_eq!(frame.kind(), "ack");
         assert_eq!(frame.original()["in_reply_to"], id);

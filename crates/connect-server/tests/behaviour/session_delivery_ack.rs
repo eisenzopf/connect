@@ -48,8 +48,7 @@ async fn request_after_replay(d: &mut Delivery, pcma: &Value) -> (String, Comman
     let failed = receipt(d, &id, "replay-must-not-restore").await;
     assert_eq!(failed.state, OperationState::Failed);
     assert_eq!(failed.problem.as_ref().unwrap()["code"], "refused");
-    d.media.check(&mut d.room, probes::Audio::Live, None).await;
-    d.recipient.barrier().await;
+    d.check_active_delivery().await;
 
     // Only the declaration changes here. Session authority and the installed
     // PCMU binding stay the same across both attempts.

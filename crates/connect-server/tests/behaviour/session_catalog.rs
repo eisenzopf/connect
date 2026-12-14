@@ -2,7 +2,10 @@
 //! the in-memory catalog layout and journal implementation.
 use super::*;
 
-async fn receive(host: &mut CanonicalClient, barrier: Option<&str>) -> Value {
+async fn receive(
+    host: &mut CanonicalClient,
+    mut barrier: Option<&mut activation::Barrier>,
+) -> Value {
     let until = tokio::time::Instant::now() + Duration::from_secs(6);
     for _ in 0..128 {
         let frame = tokio::time::timeout_at(until, host.receive())
@@ -20,9 +23,15 @@ async fn receive(host: &mut CanonicalClient, barrier: Option<&str>) -> Value {
                 assert!(wire.get("in_reply_to").is_none() && wire.get("operation_id").is_none());
                 return wire.clone();
             }
-            "ack" if barrier.is_some() => {
-                assert_eq!(wire["in_reply_to"].as_str(), barrier);
-                return Value::Null;
+            _ if barrier.is_some() => {
+                if barrier
+                    .as_deref_mut()
+                    .unwrap()
+                    .observe(wire)
+                    .expect("activation or ACK only")
+                {
+                    return Value::Null;
+                }
             }
             "connection.ready" | "stream.opened" | "stream.closed" | "connection.quality" => {}
             other => panic!("unexpected recipient event {other}"),
@@ -117,9 +126,12 @@ async fn signed_catalog_replay_preserves_the_replacement_without_rebroadcast_or_
         .unwrap();
     assert_eq!(current.record_id, records[1].record_id);
     assert_eq!(current.result, records[1].result);
+    let cursor = activation::position(&r).await;
     audio.check(&mut r, Audio::Live, None).await;
     let id = r.host.keepalive().await.unwrap();
-    receive(&mut r.host, Some(id.as_str())).await;
+    let mut barrier = activation::Barrier::new(&r.cid, "host-conn", id);
+    receive(&mut r.host, Some(&mut barrier)).await;
+    barrier.confirm(&r, cursor).await;
     r.host.close();
     r.guest.close();
     r.f.server.shutdown().await.unwrap();
