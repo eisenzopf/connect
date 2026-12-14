@@ -1,6 +1,8 @@
 //! A whole Session is never the guest's similarly named Connection.
 //! Success must be bound to a committed effect and one writer.
 mod common;
+#[path = "session_end/transition.rs"]
+mod transition;
 use common::*;
 use connect_durable::*;
 use std::sync::Arc;

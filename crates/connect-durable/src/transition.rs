@@ -17,6 +17,7 @@ pub struct TransitionJournal {
     pub(crate) register: fn(&Connection) -> bool,
     conversation: fn(&Connection, i64) -> Result<Option<String>>,
     append: Arc<dyn Any + Send + Sync>,
+    pub(crate) ending: Option<Arc<dyn Any + Send + Sync>>,
 }
 
 impl std::fmt::Debug for TransitionJournal {
@@ -36,6 +37,7 @@ impl TransitionJournal {
             register,
             conversation,
             append: Arc::new(Appender { write, bytes }),
+            ending: None,
         }
     }
 }

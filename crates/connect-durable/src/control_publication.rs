@@ -23,6 +23,21 @@ pub struct ControlSignal {
     effect: EffectKey,
 }
 
+impl ControlSignal {
+    pub(crate) fn end_effect(&self, handle: &Accepted) -> Result<EffectKey> {
+        if self.op != handle.op()
+            || !Arc::ptr_eq(&self.issued, &handle.issuance)
+            || handle.device_signal != Some(self.effect)
+            || handle
+                .control()
+                .is_none_or(|a| a.command != Command::SessionEnd || !a.dispatched())
+        {
+            return Err(Error::Conflict("unmatched Session end signal"));
+        }
+        Ok(self.effect)
+    }
+}
+
 impl Durable {
     /// Correlate with this writer's committed BEGIN. This is not an actor
     /// grant. The physical owner checks that separately before dispatch.

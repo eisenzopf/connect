@@ -41,6 +41,8 @@
 mod commit;
 #[path = "worker_counts.rs"]
 mod counts;
+#[path = "worker_ending.rs"]
+mod ending;
 #[path = "worker_open.rs"]
 mod open;
 #[path = "worker_receipt.rs"]
