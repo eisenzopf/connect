@@ -111,7 +111,10 @@ impl Index {
                         .map(|sid| (sid, Refresh::Enrollment))
                 };
                 if let Some((sid, refresh)) = changed {
-                    touched.entry(sid.to_owned()).or_insert(refresh).include(refresh);
+                    touched
+                        .entry(sid.to_owned())
+                        .or_insert(refresh)
+                        .include(refresh);
                 }
                 if let Some(ids) = entries.dependents.get(key) {
                     touched.extend(ids.iter().map(|id| (id.to_string(), Refresh::Membership)));
@@ -144,7 +147,10 @@ impl Index {
                     retired.invalidate(&current.generation);
                 }
             }
-            let ticket = Arc::new(Ticket { refresh, invitation: OnceLock::new() });
+            let ticket = Arc::new(Ticket {
+                refresh,
+                invitation: OnceLock::new(),
+            });
             entries.suspended.insert(sid.clone(), ticket.clone());
             pending.insert(sid, ticket);
         }
@@ -197,7 +203,11 @@ impl Index {
                 None => Ok(()),
             });
             if let Some(prior) = previous {
-                prior.transfer_controls(entries.sessions.get(id.as_str()), ticket.refresh, &mut retired);
+                prior.transfer_controls(
+                    entries.sessions.get(id.as_str()),
+                    ticket.refresh,
+                    &mut retired,
+                );
                 prior.transfer_invitations(
                     entries.sessions.get(id.as_str()),
                     &mut retired,

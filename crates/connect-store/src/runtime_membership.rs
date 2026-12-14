@@ -1,7 +1,7 @@
 //! One bounded original-audience index per installation. Its startup read and
 //! refreshes run on the owning writer. The hot path holds no SQLite handle.
-mod controls;
 mod controller;
+mod controls;
 mod ending;
 pub(crate) use ending::EndScope;
 pub use controller::RuntimeControllerMembership;
@@ -14,8 +14,8 @@ pub(crate) use offer::{ConnectionScope, NativeMember};
 mod presence;
 pub use presence::RuntimeTelephoneRole;
 mod writer;
-use writer::Refresh;
 pub(crate) use presence::Presence;
+use writer::Refresh;
 
 use crate::media_authorization::established::Key;
 use crate::{Actor, RuntimeReplacement, Store};

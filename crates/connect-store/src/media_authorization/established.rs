@@ -18,16 +18,16 @@ impl Key {
     pub(crate) fn membership_session(&self) -> Option<&str> {
         matches!(
             self.relation.as_str(),
-            "session"
-                | "session-participant"
-                | "session-audience"
-                | "session-view"
+            "session" | "session-participant" | "session-audience" | "session-view"
         )
         .then_some(&self.id)
     }
     pub(crate) fn observed_session(&self) -> Option<&str> {
-        matches!(self.relation.as_str(), "session-presence" | "session-observation")
-            .then_some(&self.id)
+        matches!(
+            self.relation.as_str(),
+            "session-presence" | "session-observation"
+        )
+        .then_some(&self.id)
     }
     pub(crate) fn enrollment_session(&self) -> Option<&str> {
         (self.relation == "owner-session").then_some(&self.id)

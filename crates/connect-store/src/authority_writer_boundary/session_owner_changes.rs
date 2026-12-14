@@ -322,8 +322,17 @@ mod tests {
         .unwrap();
         let observations = seen.lock().unwrap();
         assert_eq!(
-            observations.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(),
-            ["session-view", "session-observation", "session-observation", "session-view", "session-view"],
+            observations
+                .iter()
+                .map(|row| row.0.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "session-view",
+                "session-observation",
+                "session-observation",
+                "session-view",
+                "session-view"
+            ],
         );
     }
 }

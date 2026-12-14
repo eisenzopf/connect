@@ -94,7 +94,8 @@ impl Index {
         if scope.epochs.is_some() {
             self.control_access(scope.session, permits)
         } else {
-            self.resolve(scope.session, permits)?.ok_or_else(Error::forbidden)
+            self.resolve(scope.session, permits)?
+                .ok_or_else(Error::forbidden)
         }
     }
 }
