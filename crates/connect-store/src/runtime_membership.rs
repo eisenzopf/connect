@@ -1,5 +1,6 @@
 //! One bounded original-audience index per installation. Its startup read and
 //! refreshes run on the owning writer. The hot path holds no SQLite handle.
+mod controls;
 mod controller;
 mod ending;
 pub(crate) use ending::EndScope;
@@ -13,6 +14,7 @@ pub(crate) use offer::{ConnectionScope, NativeMember};
 mod presence;
 pub use presence::RuntimeTelephoneRole;
 mod writer;
+use writer::Refresh;
 pub(crate) use presence::Presence;
 
 use crate::media_authorization::established::Key;
@@ -50,6 +52,7 @@ struct Session {
     original: HashMap<String, Member>,
     identities: HashSet<String>,
     generation: Generation,
+    controls: OnceLock<Generation>,
     enrollment: OnceLock<Generation>,
 }
 
@@ -96,7 +99,7 @@ struct Installed {
 
 /// A pending ticket ceases to match if a later writer replaces it.
 pub(crate) struct Ticket {
-    membership: bool,
+    refresh: Refresh,
     invitation: OnceLock<Box<crate::session_invitations::publication::Publication>>,
 }
 pub(crate) type Suspended = HashMap<String, Arc<Ticket>>;
@@ -157,12 +160,25 @@ impl Index {
         session_id: &str,
         read: impl FnOnce(&Session) -> Result<T>,
     ) -> Result<Option<T>> {
+        self.inspect_for(session_id, false, read)
+    }
+
+    fn inspect_for<T>(
+        &self,
+        session_id: &str,
+        control: bool,
+        read: impl FnOnce(&Session) -> Result<T>,
+    ) -> Result<Option<T>> {
         let index = self
             .0
             .get()
             .ok_or_else(|| Error::new("authority-busy", "Session membership has not loaded"))?;
         let directory = index.directory.read().map_err(|_| Error::storage())?;
-        if directory.suspended.contains_key(session_id) {
+        // A live connection uses the exact authorized audience. A public
+        // appearance refresh changes only the reported Session snapshot.
+        let pending = directory.suspended.get(session_id);
+        let observing = control && pending.is_some_and(|t| t.refresh == Refresh::Observation);
+        if pending.is_some() && !observing {
             return Err(Error::new(
                 "authority-busy",
                 "Session membership is changing",
@@ -171,7 +187,7 @@ impl Index {
         let Some(session) = directory.sessions.get(session_id) else {
             return Ok(None);
         };
-        if !session.generation.current() {
+        if !observing && !session.generation.current() {
             return Err(Error::forbidden());
         }
         read(session).map(Some)

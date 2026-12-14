@@ -57,7 +57,7 @@ impl Index {
         actor: &Actor,
         scope: ConnectionScope<'_>,
     ) -> Result<Generation> {
-        self.resolve(scope.session, |session| {
+        let permits = |session: &Session| {
             session.view.session.conversation_id == scope.conversation
                 && session.tenant == scope.tenant
                 && scope.epochs.is_none_or(|epochs| {
@@ -90,8 +90,12 @@ impl Index {
                     .subjects
                     .iter()
                     .all(|id| session.identities.contains(id) && actor.permits_recipient(id))
-        })?
-        .ok_or_else(Error::forbidden)
+        };
+        if scope.epochs.is_some() {
+            self.control_access(scope.session, permits)
+        } else {
+            self.resolve(scope.session, permits)?.ok_or_else(Error::forbidden)
+        }
     }
 }
 

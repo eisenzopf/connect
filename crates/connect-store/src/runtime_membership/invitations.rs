@@ -106,7 +106,7 @@ impl Session {
 
 impl Ticket {
     pub(crate) fn bind_invitation(&self, receipt: Box<Publication>) {
-        if self.membership {
+        if self.refresh == Refresh::Membership {
             let _ = self.invitation.set(receipt);
         }
     }
