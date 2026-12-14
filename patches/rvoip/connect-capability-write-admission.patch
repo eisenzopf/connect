@@ -1,0 +1,119 @@
+diff --git a/crates/uctp/rvoip-uctp/src/v2/native_capability_delivery.rs b/crates/uctp/rvoip-uctp/src/v2/native_capability_delivery.rs
+--- a/crates/uctp/rvoip-uctp/src/v2/native_capability_delivery.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/native_capability_delivery.rs
+@@ -1,5 +1,6 @@
+ //! Original disclosure metadata and the sole native reliable writer.
+ //! Nothing queued here holds an old invocation or current policy reader.
++mod admission;
+ use super::{
+     auth_dispatch::{capabilities::CapabilitySourceOrigin, *},
+     native_lifecycle::NativeLifecycleScope,
+@@ -216,6 +217,14 @@
+ /// The returned predicate is passive domain state, with no Core/SQL reentry.
+ #[async_trait::async_trait]
+ pub trait NativeCapabilityWritePolicy: Send + Sync {
++    /// Passive metadata check immediately before trying to start a frame.
++    /// This must never reacquire domain or Core locks or perform IO.
++    fn latest_before_write(
++        &self,
++        declaration: &NativeCapabilityDeclaration,
++        listener: &NativeCapabilityRegistration,
++    ) -> bool;
++
+     async fn acquire(
+         &self,
+         _declaration: &NativeCapabilityDeclaration,
+@@ -298,11 +307,19 @@
+             };
+             tokio::pin!(sending);
+             let mut retry = Box::pin(tokio::time::sleep(Duration::from_millis(5)));
++            let mut admission = admission::Admission::default();
+             let guarded = std::future::poll_fn(|cx| {
+                 // Domain/physical checks precede all engine locks. The only
+                 // callback under Core fences polls this exact sink future.
+-                if !ready() || !custody.lease.current() { return Poll::Ready(Err(DispatchError::Authority)); }
+-                match engine.poll(&source.disclosure,&target.listener,&mut || sending.as_mut().poll(cx)) {
++                let Some(attempt) = admission.poll(
++                    ready() && custody.lease.current(),
++                    || pending.policy.latest_before_write(source, target),
++                    |io| engine.poll(&source.disclosure, &target.listener, io),
++                    || sending.as_mut().poll(cx),
++                ) else {
++                    return Poll::Ready(Err(DispatchError::Authority));
++                };
++                match attempt {
+                     Ok(result)=>result,
+                     Err(ParticipantControlError::Media(rvoip_core::staged_streams::StreamControlError::NotReady))=>{
+                         if retry.as_mut().poll(cx).is_ready() {
+diff --git a/crates/uctp/rvoip-uctp/src/v2/native_capability_delivery/admission.rs b/crates/uctp/rvoip-uctp/src/v2/native_capability_delivery/admission.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/uctp/rvoip-uctp/src/v2/native_capability_delivery/admission.rs
+@@ -0,0 +1,67 @@
++//! A declaration may be superseded until its first actual sink poll.
++//! Keep checking both peers and the original disclosure throughout the frame.
++#[derive(Default)]
++pub(super) struct Admission {
++    started: bool,
++}
++
++impl Admission {
++    pub(super) fn poll<T, R>(
++        &mut self,
++        authorized: bool,
++        latest: impl FnOnce() -> bool,
++        enter: impl FnOnce(&mut dyn FnMut() -> T) -> R,
++        mut sink: impl FnMut() -> T,
++    ) -> Option<R> {
++        if !authorized || (!self.started && !latest()) {
++            return None;
++        }
++        // Core can return NotReady without invoking this callback. In that
++        // case a later attempt must still compare the original declaration.
++        Some(enter(&mut || {
++            self.started = true;
++            sink()
++        }))
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::Admission;
++    use std::task::Poll;
++
++    #[test]
++    fn replacement_before_the_sink_including_a_busy_retry_suppresses_the_old_frame() {
++        for busy in [false, true] {
++            let mut admission = Admission::default();
++            if busy {
++                let first =
++                    admission.poll(true, || true, |_| Err::<(), _>("NotReady"), || panic!());
++                assert_eq!(first, Some(Err("NotReady")));
++            }
++            let stale = admission.poll(
++                true,
++                || false,
++                |_| panic!("entered Core with stale metadata"),
++                || panic!("touched the old sink"),
++            );
++            assert!(stale.is_none());
++        }
++    }
++
++    #[test]
++    fn partial_frame_keeps_its_descriptor_but_still_needs_current_joint_authority() {
++        for current in [false, true] {
++            let mut admission = Admission::default();
++            let prefix = admission.poll(true, || true, |io| io(), || Poll::<()>::Pending);
++            assert_eq!(prefix, Some(Poll::Pending));
++            let body = admission.poll(
++                current,
++                || panic!("metadata changed after prefix"),
++                |io| io(),
++                || Poll::Ready(()),
++            );
++            assert_eq!(body, current.then_some(Poll::Ready(())));
++        }
++    }
++}

@@ -3986,6 +3986,12 @@
       "path": "patches/rvoip/connect-sip-confirmed-dialog.patch",
       "sha256": "93c50bfaec7f282d6a1df453849469dad87e63e1441dd4e1916977ca5c8d58d8",
       "source": "COS-07A CO-R043 bind established SIP replacement requests to both original dialog tags and the exact admitted Session generation. No signalling or media format changes."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-capability-write-admission.patch",
+      "sha256": "e400cb5015bac3ce6711158924a0fcb3da45f48e504381e9cd84c0bb9d6ee9b2",
+      "source": "Check the latest native capability declaration until the first reliable sink poll. Keep current joint authorization and the original private audience through the entire signed frame."
     }
   ]
 }

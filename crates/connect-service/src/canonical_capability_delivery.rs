@@ -428,24 +428,37 @@ impl Policy {
             .to_std()
             .map_err(|_| DispatchError::Authority)?;
             let current = read.clone();
-            let original = self.source.clone();
             let physical = self.target.physical.clone();
             let stop = runtime.stop.clone();
             Ok(AuthorityLease::checking(
                 read,
                 Instant::now() + remaining.min(Duration::from_secs(1)),
-                move || {
-                    current.current() && !physical.is_cancelled() && !stop.is_cancelled()
-                        && original.entry.origin.session_advertisement_current(
-                            &original.record, original.declaration.payload(),
-                        ) != Some(false)
-                },
+                // Revocation and transport loss fence every write. A newer
+                // descriptor cannot invalidate the middle of a signed frame.
+                move || current.current() && !physical.is_cancelled() && !stop.is_cancelled(),
             ))
         })
     }
 }
 #[async_trait::async_trait]
 impl NativeCapabilityWritePolicy for Policy {
+    fn latest_before_write(
+        &self,
+        declaration: &NativeCapabilityDeclaration,
+        listener: &NativeCapabilityRegistration,
+    ) -> bool {
+        // Only Session origins may replace their descriptor during a held
+        // joint read. Ledger declarations are protected by their read interval.
+        std::ptr::eq(declaration, self.source.declaration.as_ref())
+            && std::ptr::eq(listener, self.target.registration.as_ref())
+            && self
+                .source
+                .entry
+                .origin
+                .session_advertisement_current(&self.source.record, declaration.payload())
+                != Some(false)
+    }
+
     async fn acquire(
         &self,
         declaration: &NativeCapabilityDeclaration,
