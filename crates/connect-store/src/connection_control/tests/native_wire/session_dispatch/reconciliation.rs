@@ -5,6 +5,7 @@ use crate::connection_control::tests::control_receipt::Attempt;
 use connect_protocol::native_streams::{Command, Intent, SelectionObservation};
 use std::time::Duration;
 
+mod cancellation;
 mod wrong_original;
 
 #[tokio::test]
@@ -12,7 +13,12 @@ async fn only_committed_explicit_selections_can_drive_later_materialization() {
     let mut f = Fixture::new();
     let actor = f.store.revalidate(&f.keys[0]).unwrap().identity_id;
     let mut scope = Scope::collaboration(vec!["*".into()]);
-    for name in ["stream.subscribe", "stream.unsubscribe"] {
+    for name in [
+        "stream.subscribe",
+        "stream.unsubscribe",
+        "operation.get",
+        "operation.cancel",
+    ] {
         if !scope.operations.iter().any(|op| op == name) {
             scope.operations.push(name.into());
         }
@@ -161,6 +167,7 @@ async fn only_committed_explicit_selections_can_drive_later_materialization() {
             attempt.dispatch(&mut held, &proposal).unwrap();
             assert!(held.publish(&proposal, &mut aborted, &rolled_back).is_err());
             let id = db.ids().encode(rolled_back.op);
+            cancellation::admit_under_held_selection(&f, &signed, &proposal, &id);
             let hint = |key: &str| f.store.try_native_reconciliation_hint_read(origin, key);
             assert!(hint(&id).is_err());
             let (saved, mut valid) = attempt.finish(&output, false).await;
