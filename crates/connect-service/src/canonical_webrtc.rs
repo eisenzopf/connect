@@ -27,6 +27,7 @@ mod gates;
 mod ice;
 pub(crate) use ice::ack_details as ice_ack_details;
 mod reserved_replacement;
+mod retirement;
 mod streams;
 mod witness;
 pub use reserved_replacement::ReservedReplacementVideo;
@@ -241,23 +242,6 @@ impl Owned {
         self.lease.as_deref().ok_or_else(Error::storage)
     }
 }
-// Retirement retains only the original attempt identity after physical close.
-// A quarantined resource plan is single-owner Send state and must not be shared
-// merely to record an already observed retirement.
-struct Retired {
-    lease: Arc<NativeOfferLease>,
-    id: Option<ConnectionId>,
-}
-struct Closed<'a>(&'a Retired);
-impl NativeOfferRuntimeObservation for Closed<'_> {
-    fn observe(&self) -> Result<NativeOfferObservation> {
-        let a = &self.0.lease;
-        Ok(NativeOfferObservation::Retired {
-            runtime_connection_id: a.runtime_connection_id().into(),
-            generation: a.generation(),
-        })
-    }
-}
 // Preserve the existing owned Box and lexical await/drop boundary, while
 // checking Send here instead of exposing this whole child coroutine to callers.
 type OriginalWorker<'a, T> =
@@ -322,144 +306,7 @@ impl Runtime {
                 }
             }
         }
-        // Release an unactivated plan's original inflight permit before the
-        // adapter drains its controller. Physical owners remain retained below.
-        drop(owned.quarantined.take());
-        if let Some(attempt) = &owned.attempt {
-            // The original owner confirms actual RTC close. A missing confirmation
-            // cannot produce a durable retirement fact or release its owned capacity.
-            if attempt.shutdown().await.is_err() {
-                return Err(Error::new(
-                    "shutdown-incomplete",
-                    "Original RTC retirement is not confirmed",
-                ));
-            }
-        }
-        if let Some(binding) = &owned.binding {
-            if binding.shutdown().await.is_err() {
-                return Err(Error::new(
-                    "shutdown-incomplete",
-                    "Original RTC retirement is not confirmed",
-                ));
-            }
-        }
-        if let Some(id) = &owned.id {
-            let Some(host) = self.webrtc.get() else {
-                return Err(Error::new(
-                    "shutdown-incomplete",
-                    "Original RTC retirement is not confirmed",
-                ));
-            };
-            if owned.reserved
-                && host
-                    .adapter()
-                    .end(id.clone(), EndReason::Normal)
-                    .await
-                    .is_err()
-            {
-                return Err(Error::new(
-                    "shutdown-incomplete",
-                    "Original RTC retirement is not confirmed",
-                ));
-            }
-            if owned.reserved && host.adapter().is_connection_live(id) {
-                return Err(Error::new(
-                    "shutdown-incomplete",
-                    "Original RTC retirement is not confirmed",
-                ));
-            }
-            if let Some(entry) = &owned.entry {
-                entry.physical_retirement.before_detach(&self.stop).await;
-                self.media.remove_physical(id, &entry.physical_retirement);
-            }
-        }
-        let Some(lease) = owned.lease.take() else {
-            return Ok(());
-        };
-        let retirement = owned.entry.as_ref().map(|e| e.physical_retirement.clone());
-        let retired = Retired {
-            lease,
-            id: owned.id.take(),
-        };
-        // Physical shutdown and absence were checked above. Drop any remaining
-        // unactivated plan before sharing immutable retirement custody.
-        drop(owned);
-        let owned = Arc::new(retired);
-        let mut cleanup_cutoff = None;
-        let cleanup_started = Instant::now();
-        let mut cleanup_retries = 0_u64;
-        let mut previous_code: Option<String> = None;
-        let mut retry_diagnostics = 0_u8;
-        loop {
-            if let Err(error) = self.check_custodian_stop_deadline(&mut cleanup_cutoff) {
-                tracing::debug!(
-                    target: "connect_service::runtime_retention",
-                    stage = "durable-retirement-stop-cutoff",
-                    connection = ?owned.id,
-                    code = %error.code,
-                    retries = cleanup_retries,
-                    previous_code = previous_code.as_deref().unwrap_or("none"),
-                    elapsed_ms = cleanup_started.elapsed().as_millis(),
-                    "RTC offer cleanup stage"
-                );
-                return Err(error);
-            }
-            let store = self.media.store.clone();
-            let owner = owned.clone();
-            let budget = Duration::from_millis(500);
-            let remaining = cleanup_cutoff
-                .map(|cutoff| cutoff.saturating_duration_since(Instant::now()))
-                .unwrap_or(budget);
-            // The same bounded wait covers blocking-pool queueing, SQL and
-            // authority admission. It never renews the original stop cutoff.
-            let wait = connect_store::AuthorityWait::new(remaining.min(budget));
-            let settled = crate::runtime_retention::spawn_blocking(
-                crate::runtime_retention::Kind::WebRtcRetirement,
-                move || {
-                    store.settle_native_offer_cleanup_with_wait(
-                        &owner.lease,
-                        &Closed(&owner),
-                        &wait,
-                    )
-                },
-            )
-            .await;
-            let code = match settled {
-                Ok(Ok(())) => {
-                    if let Some(token) = &retirement {
-                        token.committed();
-                    }
-                    tracing::debug!(
-                        target: "connect_service::runtime_retention",
-                        stage = "durable-retirement-recorded",
-                        connection = ?owned.id,
-                        retries = cleanup_retries,
-                        elapsed_ms = cleanup_started.elapsed().as_millis(),
-                        "RTC offer cleanup stage"
-                    );
-                    break;
-                }
-                Ok(Err(error)) => error.code,
-                Err(_) => "join-error".into(),
-            };
-            cleanup_retries = cleanup_retries.saturating_add(1);
-            // Diagnose the first refusal and code changes, at most eight rows
-            // per original owner. This cap bounds logging only, never custody.
-            if previous_code.as_ref() != Some(&code) && retry_diagnostics < 8 {
-                tracing::debug!(
-                    target: "connect_service::runtime_retention",
-                    stage = "durable-retirement-retry",
-                    connection = ?owned.id,
-                    code = %code,
-                    retries = cleanup_retries,
-                    "RTC offer cleanup stage"
-                );
-                retry_diagnostics += 1;
-            }
-            previous_code = Some(code);
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
-        Ok(())
+        self.retire_webrtc(owned).await
     }
     async fn webrtc_start(
         self: &Arc<Self>,
