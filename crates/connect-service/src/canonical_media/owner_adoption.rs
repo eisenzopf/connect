@@ -171,6 +171,14 @@ impl Successor {
     ) -> bool {
         let view = &self.entry.original_view;
         let target = &view.connection;
+        let Some(&stream_revision) = publication
+            .observed
+            .media
+            .receiver_revisions
+            .get(&root.candidate)
+        else {
+            return false;
+        };
         let Some(a) = s.attachment(&self.id) else {
             return false;
         };
@@ -201,6 +209,13 @@ impl Successor {
             root.conversation_k,
             &view.session.initiator_identity,
             target.membership_epoch,
+        ) && owner.project_publication(
+            root.slot,
+            s,
+            &root.source.original_view,
+            view,
+            self.entry.origin.clone(),
+            stream_revision,
         )
     }
 }
