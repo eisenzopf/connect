@@ -17,6 +17,7 @@ use connect_session_runtime::{
 use connect_store::{AuthorityWait, PeerAuthorityRequest, PeerCommand, PeerDeviceClaim, Scope};
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use serde_json::json;
+mod publication;
 
 fn planned(
     world: &TestStore,
@@ -24,6 +25,7 @@ fn planned(
     connect_store::PreparedOffer,
     connect_store::PeerAuthorityGuard,
     String,
+    PeerAuthorityRequest,
 ) {
     let initial = setup(world);
     let guest = initial
@@ -126,6 +128,7 @@ fn planned(
         store.plan_session_offer(&world.key, &proof).unwrap(),
         proof,
         start,
+        request,
     )
 }
 
@@ -138,7 +141,7 @@ async fn exercise(registered: bool, outcome: OfferOutcome) {
     crate::session_runtime::durable_keys::provision(&journal, &db, &world.owner)
         .await
         .unwrap();
-    let (prepared, proof, start) = planned(&world);
+    let (prepared, proof, start, _) = planned(&world);
     let events = || {
         journal
             .conversation_events(
