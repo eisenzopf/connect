@@ -410,10 +410,6 @@ impl Runtime {
                 && initiator.check(self, &armed.prepared).is_ok()
         };
         if !current() || armed.open.begin().wait().await.is_err() || !current() {
-            #[cfg(feature = "test-support")]
-            if armed.prepared.intent().command == Command::Advertise {
-                eprintln!("pcma-0ddfe5d1b original acceptance or recheck failed");
-            }
             let outcome = armed.refused();
             return armed.fail(self, outcome).await.map(Start::Reply);
         }

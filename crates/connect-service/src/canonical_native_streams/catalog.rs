@@ -30,12 +30,7 @@ impl Runtime {
             armed.check(self, &signed, &physical)?;
             Ok::<_, Error>(received)
         };
-        let prepared = prepare();
-        #[cfg(feature = "test-support")]
-        if let Err(error) = &prepared {
-            eprintln!("pcma-0ddfe5d1b preparation failed {}", error.code);
-        }
-        let Ok(received) = prepared else {
+        let Ok(received) = prepare() else {
             let refusal = armed.refused();
             return armed.fail(self, refusal).await;
         };
@@ -45,28 +40,13 @@ impl Runtime {
                 .committing(self, ControlEffect::RecordCapabilityCatalog)
                 .is_err()
         {
-            #[cfg(feature = "test-support")]
-            eprintln!("pcma-0ddfe5d1b pre-dispatch grant or transition failed");
             let refusal = armed.refused();
             return armed.fail(self, refusal).await;
         }
         let store = self.media.store.clone();
-        let submit = || native.prepare_native_capabilities(&self.core, &id, &signed, &received);
-        #[cfg(not(feature = "test-support"))]
-        let submitted = submit();
         #[cfg(feature = "test-support")]
-        let submitted = {
-            let occupied = armed.open.observe_catalog_call_for_test(self);
-            let (result, lock) =
-                rvoip_core::staged_streams::test_support::catalog_attempt(occupied, submit);
-            if let Err(error) = &result {
-                eprintln!(
-                    "pcma-0ddfe5d1b dispatch failed {error} occupied={occupied} lock={lock:?}"
-                );
-            }
-            result
-        };
-        let staged = match submitted {
+        armed.open.observe_catalog_call_for_test(self);
+        let staged = match native.prepare_native_capabilities(&self.core, &id, &signed, &received) {
             Ok(observed) => observed,
             // All synchronous refusals precede the local adapter change.
             Err(NativeOfferError::Conflict) => {
