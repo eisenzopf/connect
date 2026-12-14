@@ -29,8 +29,7 @@ impl Default for Operations {
 }
 
 pub(super) struct Active {
-    attempt: Arc<super::attempt::Attempt>,
-    committed: Arc<std::sync::OnceLock<super::durable::OperationRecord>>,
+    open: Open,
     released: std::sync::atomic::AtomicBool,
     scope: RuntimeOffer,
     state: Mutex<OperationRecord>,
@@ -60,7 +59,7 @@ impl Active {
         // Unknown is deliberately nonterminal to reconciliation. It is still
         // an immutable committed observation after this exact worker exits.
         let settled = current.state.terminal()
-            || (current.state == OperationState::Unknown && self.committed.get().is_some());
+            || (current.state == OperationState::Unknown && self.open.committed.get().is_some());
         if self.released.load(std::sync::atomic::Ordering::Acquire) && !settled {
             return Err(Error::forbidden());
         }
@@ -129,7 +128,7 @@ impl Registered {
     pub(crate) fn committing(&self) -> Result<()> {
         let mut state = self.inner.state.lock().map_err(|_| Error::storage())?;
         if state.cancel_requested
-            || !self.inner.attempt.acknowledged()
+            || !self.inner.open.attempt.acknowledged()
             || self.inner.stop.is_cancelled()
             || state.state != OperationState::Preparing
             || state
@@ -164,7 +163,12 @@ impl Registered {
             &mut connect_store::ControlSlot,
         )>,
     ) -> Result<()> {
-        let expected = self.inner.committed.get().ok_or_else(Error::forbidden)?;
+        let expected = self
+            .inner
+            .open
+            .committed
+            .get()
+            .ok_or_else(Error::forbidden)?;
         if expected != &committed {
             return Err(Error::forbidden());
         }
@@ -214,6 +218,7 @@ impl Registered {
             // An absent proof or wrong physical leaves the original pending.
             let mut proof = self
                 .inner
+                .open
                 .attempt
                 .control
                 .lock()
@@ -242,6 +247,35 @@ impl Operations {
             scope: active.scope.clone(),
             status: Status::Live(active),
         }))
+    }
+
+    /// The initial check may have missed a registration that arrived before
+    /// the cold read. A newly committed row must not overtake its worker's
+    /// physical publication. Never send a stale read to a fresh attempt.
+    pub(crate) fn after_read(
+        &self,
+        key: &OperationKey,
+        id: String,
+        row: super::durable::OperationRecord,
+    ) -> Result<Observation> {
+        let Some(live) = self.observe(key)? else {
+            return Observation::stored(key, id, row);
+        };
+        let Status::Live(active) = &live.status else {
+            return Err(Error::forbidden());
+        };
+        if live.scope.record != id
+            || !active.open.owns(&row)
+            || row.expires_at != Some(active.open.request.until)
+            || active
+                .open
+                .writer
+                .upgrade()
+                .is_none_or(|writer| writer.owner_epoch() != row.owner_epoch)
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(live)
     }
 
     pub(crate) fn register(
@@ -310,8 +344,7 @@ impl Operations {
             events_omitted: 0,
         };
         let active = Arc::new(Active {
-            attempt: open.attempt.clone(),
-            committed: open.committed.clone(),
+            open: open.clone(),
             released: false.into(),
             scope,
             state: Mutex::new(state),
