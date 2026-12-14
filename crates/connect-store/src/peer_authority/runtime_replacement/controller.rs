@@ -108,7 +108,7 @@ impl RuntimeController {
 pub(in crate::peer_authority) enum Subject<'a> {
     Original(&'a RuntimeReplacement),
     Offer(&'a RuntimeOffer),
-    Control(&'a crate::NativeMediaOrigin),
+    Control(&'a std::sync::Arc<crate::NativeMediaOrigin>),
     Controller(&'a RuntimeController),
 }
 

@@ -214,6 +214,16 @@ pub struct PeerAuthorityRequest {
     pub algorithm: String,
     pub command: PeerCommand,
 }
+/// A fresh command holds the exact registered physical origin. A receipt
+/// is only a status read or continuation of its own reserved selection.
+enum OfferAccess {
+    Fresh(Arc<crate::NativeMediaOrigin>),
+    Receipt {
+        record: String,
+        audience: Option<std::sync::Weak<OfferAudience>>,
+    },
+}
+
 pub struct PeerAuthorityGuard {
     offer_issuer: Option<Box<connection_projection::Issuer>>,
     successor: Option<Arc<connection_media::SignedSuccessor>>,
@@ -227,8 +237,7 @@ pub struct PeerAuthorityGuard {
     pub(crate) request: PeerAuthorityRequest,
     pub(crate) creation_id: Option<String>,
     replacement_record: Option<String>,
-    offer_record: Option<String>,
-    control_audience: Option<std::sync::Weak<OfferAudience>>,
+    offer_access: Option<OfferAccess>,
     native_member: Option<(String, u64)>,
 }
 impl PeerAuthorityGuard {
@@ -247,7 +256,10 @@ impl PeerAuthorityGuard {
         self.replacement_record.as_deref()
     }
     pub fn offer_record(&self) -> Option<&str> {
-        self.offer_record.as_deref()
+        match self.offer_access.as_ref()? {
+            OfferAccess::Fresh(origin) => Some(origin.offer_record_id()),
+            OfferAccess::Receipt { record, .. } => Some(record),
+        }
     }
     pub fn key_id(&self) -> &str {
         &self.request.key_id

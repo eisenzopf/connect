@@ -73,7 +73,7 @@ impl NativeMediaOrigin {
     }
 
     pub(super) fn direct_control(
-        &self,
+        self: &Arc<Self>,
         store: &Store,
         request: &PeerAuthorityRequest,
         wait: &AuthorityWait,
@@ -104,7 +104,7 @@ impl NativeMediaOrigin {
             || !owner
                 .session_offers
                 .lookup(self.session_id(), self.connection_id())?
-                .is_some_and(|origin| std::ptr::eq(self, origin.as_ref()))
+                .is_some_and(|origin| Arc::ptr_eq(self, &origin))
         {
             return Err(Error::forbidden());
         }
@@ -122,8 +122,7 @@ impl NativeMediaOrigin {
             credential_witness: None,
             membership,
             replacement_record: None,
-            offer_record: Some(self.offer_record_id().to_owned()),
-            control_audience: None,
+            offer_access: Some(crate::peer_authority::OfferAccess::Fresh(self.clone())),
             native_member: Some((self.participant_id().to_owned(), self.membership_epoch())),
             _owner: owner,
             _scopes: guard,

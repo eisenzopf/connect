@@ -1,6 +1,7 @@
 //! An ordinary Session control needs the exact published physical origin. An original
 //! receipt only authorizes observation under today's caller permissions.
 use super::*;
+use crate::peer_authority::OfferAccess;
 use crate::runtime_membership::{ConnectionScope, Generation};
 use connect_protocol::native_streams::{Command, Intent};
 
@@ -278,6 +279,11 @@ impl PreparedControl {
     }
 
     pub fn check(&self, store: &Store, proof: &PeerAuthorityGuard) -> Result<()> {
+        if !matches!(&proof.offer_access, Some(OfferAccess::Fresh(origin))
+            if Arc::ptr_eq(origin, &self.origin))
+        {
+            return Err(Error::forbidden());
+        }
         self.verify(store, proof, self.origin.offer_record_id())
     }
 
@@ -297,10 +303,9 @@ impl PreparedControl {
             || !self.audience.installed(&proof._owner, original)
             || original.durable_keys != self.keys
             || original.tenant != self.tenant
-            || proof
-                .control_audience
-                .as_ref()
-                .is_none_or(|held| !held.ptr_eq(&Arc::downgrade(&self.audience)))
+            || !matches!(&proof.offer_access,
+                Some(OfferAccess::Receipt { audience: Some(held), .. })
+                    if held.ptr_eq(&Arc::downgrade(&self.audience)))
             || self.origin.session_active().is_none_or(|active| {
                 !active.control_held.lock().is_ok_and(|slot| {
                     slot.as_ref()
