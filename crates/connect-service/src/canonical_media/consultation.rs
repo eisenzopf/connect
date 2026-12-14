@@ -384,7 +384,7 @@ impl Policy {
             .entries
             .snapshot()
             .map_err(denied)?
-            .values()
+            .session(session)
             .filter(|v| v.origin.session_id() == session)
             .map(|v| {
                 (

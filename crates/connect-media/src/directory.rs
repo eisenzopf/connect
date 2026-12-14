@@ -66,11 +66,21 @@ impl<K: Ord, V> Directory<K, V> {
 
     /// The same ascending-key order as a BTreeMap, including across splits.
     pub fn values(&self) -> impl Iterator<Item = &V> {
+        self.items().map(|(_, value)| value)
+    }
+
+    /// Key-only secondary indexes can share the page walk with readers of
+    /// the original data. Each key occurs once, including internal bounds.
+    pub fn keys(&self) -> impl Iterator<Item = &K> {
+        self.items().map(|(key, _)| key)
+    }
+
+    fn items(&self) -> impl Iterator<Item = (&K, &V)> {
         let mut pending = vec![self.root.as_ref()];
         let mut leaf = [].iter();
         std::iter::from_fn(move || loop {
-            if let Some((_, value)) = leaf.next() {
-                return Some(value);
+            if let Some(((_, key), value)) = leaf.next() {
+                return Some((key, value));
             }
             match pending.pop()? {
                 Page::Leaf(items) => leaf = items.iter(),

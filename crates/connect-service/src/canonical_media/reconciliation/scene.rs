@@ -100,7 +100,7 @@ impl Policy {
                 std::sync::TryLockError::WouldBlock => DispatchError::StorageUnavailable,
                 std::sync::TryLockError::Poisoned(_) => DispatchError::Authority,
             })?
-            .values()
+            .session(entry.origin.session_id())
             .filter(|e| {
                 e.origin.session_id() == entry.origin.session_id()
                     && e.origin.conversation_id() == entry.origin.conversation_id()

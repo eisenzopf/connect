@@ -5,6 +5,7 @@ pub(crate) mod credential_refresh;
 pub(crate) mod data;
 pub(crate) mod data_writes;
 mod directory;
+mod native_roster;
 mod telephone;
 mod telephone_directory;
 pub(crate) use telephone_directory::Registration as TelephoneRegistration;
@@ -138,7 +139,7 @@ pub(crate) struct Connection {
 }
 pub(crate) struct Policy {
     pub store: Arc<Store>,
-    entries: Published<directory::Entries<Arc<Connection>>>,
+    entries: Published<native_roster::Roster<Arc<Connection>>>,
     credential_rtp: Published<BTreeMap<ConnectionId, Arc<credential_refresh::RtpCredentialOwner>>>,
     private_rtp: established_native::private_rtp::Groups,
     staged_targets: owner_targets::Targets,
@@ -758,7 +759,7 @@ impl Policy {
             .entries
             .lock()
             .map_err(|_| connect_protocol::Error::storage())?
-            .values()
+            .public(connection_id)
             .find(|e| e.origin.connection_id() == connection_id)
             .cloned()
             .ok_or_else(connect_protocol::Error::forbidden)?;
@@ -779,7 +780,7 @@ impl Policy {
             .entries
             .lock()
             .map_err(|_| connect_protocol::Error::storage())?
-            .values()
+            .public(connection_id)
             .find(|e| e.origin.connection_id() == connection_id)
             .cloned()
             .ok_or_else(connect_protocol::Error::forbidden)?;
@@ -838,7 +839,7 @@ impl Policy {
     pub fn new(store: Arc<Store>, capacity: usize) -> Arc<Self> {
         Arc::new(Self {
             store,
-            entries: directory::new(),
+            entries: native_roster::new(),
             credential_rtp: Published::default(),
             private_rtp: established_native::private_rtp::Groups::new(capacity),
             staged_targets: Default::default(),
@@ -1084,7 +1085,7 @@ impl Policy {
     }
 
     fn remove_incarnation(&self, id: &ConnectionId, expected: &Arc<Connection>) {
-        self.remove_selected(id, |live| live.is_some_and(|e| Arc::ptr_eq(e, expected)));
+        self.remove_selected(id, |live| native_roster::same_incarnation(live, expected));
     }
 
     pub(crate) fn remove_physical(&self, id: &ConnectionId, token: &Arc<PhysicalRetirement>) {
@@ -1136,7 +1137,7 @@ impl Policy {
             .entries
             .snapshot()
             .map_err(|_| connect_protocol::Error::storage())?;
-        let mut candidates = entries.values().filter(|entry| {
+        let mut candidates = entries.public(public_id).filter(|entry| {
             entry.origin.connection_id() == public_id && entry.origin.generation() == generation
         });
         let source = candidates.next().cloned().ok_or_else(|| {
