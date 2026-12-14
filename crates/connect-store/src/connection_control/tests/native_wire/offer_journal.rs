@@ -144,7 +144,7 @@ fn guest_offer_uses_the_signed_guests_own_preparation_keys_and_frozen_session_re
     proof.metadata.durable_keys = Some((8, 9));
     let accepted = f.store.project_offer_with_peer(&f.keys[1], &proof).unwrap();
     assert_eq!(accepted.keys(), Some((2, 7)));
-    assert_eq!(accepted.intent(), intent);
+    assert!(accepted.intent() == intent);
     assert_eq!(accepted.recipients().len(), 4);
     assert!(accepted.recipients().windows(2).all(|p| p[0] < p[1]));
     assert!(accepted.recipients().contains(&guest));
