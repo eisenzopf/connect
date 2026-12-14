@@ -71,7 +71,7 @@ pub(crate) fn visible(
         session: text("session_id")?,
         connection: text("connection_id")?,
     }
-    .permits(c, actor)
+    .permits(c, actor, None, None)
 }
 
 /// Resolve the exact acceptance for both the historical event page and a
@@ -89,7 +89,13 @@ pub(crate) struct Acceptance<'a> {
 }
 
 impl Acceptance<'_> {
-    pub(crate) fn permits(&self, c: &Connection, actor: &crate::Actor) -> Result<bool> {
+    pub(crate) fn permits(
+        &self,
+        c: &Connection,
+        actor: &crate::Actor,
+        receipt: Option<&crate::RuntimeOffer>,
+        wire: Option<&connect_protocol::native_streams::Intent>,
+    ) -> Result<bool> {
         if !matches!(
             self.command,
             "connection.offer" | "connection.end" | "stream.subscribe" | "stream.unsubscribe"
@@ -148,6 +154,9 @@ impl Acceptance<'_> {
         {
             return Ok(false);
         }
+        if self.command != "connection.offer" && !self.control(&original, receipt, wire)? {
+            return Ok(false);
+        }
         if matches!(self.command, "stream.subscribe" | "stream.unsubscribe")
             && !publisher_epochs(c, conversation, session, &original, &raw)?
         {
@@ -174,6 +183,8 @@ impl Acceptance<'_> {
         }
     }
 }
+
+mod control;
 
 /// Cold status and event reads check the whole captured publisher ceiling
 /// in one bounded join. An identity rejoining with a new epoch does not count.

@@ -77,6 +77,7 @@ async fn only_current_other_publishers_and_receiver_survives_compatible_role_pro
             let prepared = f.store.prepare_session_control(&proof).unwrap();
             let slot = prepared.reserve(&f.store, &proof).unwrap();
             let saved = crate::RuntimeOffer {
+                observed_generation: None,
                 command: crate::RuntimeConnectionCommand::Subscribe(
                     prepared.audience().request_digest(),
                 ),

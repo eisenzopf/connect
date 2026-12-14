@@ -26,6 +26,8 @@ impl RuntimeConnectionCommand {
 
 #[derive(Clone)]
 pub struct RuntimeOffer {
+    /// A successful stored selection must come from the original generation.
+    pub observed_generation: Option<u64>,
     pub command: RuntimeConnectionCommand,
     pub tenant: String,
     pub owner: String,
@@ -109,7 +111,7 @@ impl RuntimeOffer {
         claim: &PeerOperationClaim,
     ) -> Result<Option<Generation>> {
         meta.actor.require(self.operation(claim)?)?;
-        self.current(store, c, meta)
+        self.current(store, c, meta, None)
     }
 
     fn current(
@@ -117,6 +119,7 @@ impl RuntimeOffer {
         store: &Store,
         c: &Connection,
         meta: &CredentialMetadata,
+        wire: Option<&connect_protocol::native_streams::Intent>,
     ) -> Result<Option<Generation>> {
         let actor = &meta.actor;
         if actor.identity_id != self.owner
@@ -134,6 +137,9 @@ impl RuntimeOffer {
             let generation = installation
                 .memberships
                 .offer(actor, self, audience.recipients())?;
+            if let Some(wire) = wire {
+                self.require_control(wire)?;
+            }
             return Ok(Some(generation));
         }
         let reference = Acceptance {
@@ -147,7 +153,7 @@ impl RuntimeOffer {
             epoch: self.epoch,
             accepted_revision: self.accepted_revision,
         };
-        if !reference.permits(c, actor)? {
+        if !reference.permits(c, actor, Some(self), wire)? {
             return Err(Error::forbidden());
         }
         Ok(None)
@@ -161,8 +167,10 @@ impl RuntimeOffer {
         request: &PeerAuthorityRequest,
     ) -> Result<(Vec<AuthorityScope>, i64, Option<Generation>)> {
         if let PeerCommand::NativeStream(intent) = &request.command {
-            let generation = self.current(store, c, meta)?;
-            self.require_control(intent)?;
+            if self.command == RuntimeConnectionCommand::Offer {
+                return Err(Error::forbidden());
+            }
+            let generation = self.current(store, c, meta, Some(intent))?;
             let mut scopes = self.scopes_in(AuthorityMode::Read)?;
             // A separate resource activation can only resume a live
             // selection. Retained metadata stays readable after release.
