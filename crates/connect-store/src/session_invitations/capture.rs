@@ -31,6 +31,7 @@ pub(crate) fn insert_presence(
     r: &Request,
     members: &[MemberView],
     state: &str,
+    existing_session: bool,
 ) -> Result<()> {
     for batch in members.chunks(BATCH) {
         let pairs = rows("(?,?)", batch.len());
@@ -59,6 +60,10 @@ pub(crate) fn insert_presence(
         )
         .map_err(|_| Error::storage())?;
 
+        // An entirely new Session cannot have prior capabilities (presence FK).
+        if !existing_session {
+            continue;
+        }
         let args = [&r.session_id as &dyn ToSql];
         c.execute(
             &format!(

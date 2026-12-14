@@ -36,7 +36,7 @@ fn three_invitees_share_one_target_batch_and_one_presence_batch_without_slot_wri
     assert_eq!(invitation_sources(&f, "invite").len(), 3);
     assert_eq!(WRITES.get(), [0; 6], "replay wrote invitation state");
     eprintln!("original invitation writes [source, targets, slots, presence, audience, capability cleanup] = {counts:?}");
-    assert_eq!(counts, [1, 1, 0, 2, 2, 2]);
+    assert_eq!(counts, [1, 1, 0, 2, 2, 0]);
 }
 
 #[test]
