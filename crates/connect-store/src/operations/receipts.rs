@@ -332,7 +332,12 @@ pub(super) fn save(
         Operation::ConnectionPrepare { .. } => "connection.prepare",
         _ => operation.required_scope(),
     };
-    c.execute_cached("INSERT INTO operations(record_id,tenant_id,owner_id,operation_id,digest,command_type,conversation_id,session_id,connection_id,expected_revision,intent_json,state,result_json,problem_json,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?15)", params![record,tenant,actor.identity_id,operation.request_id().ok_or_else(Error::storage)?,digest,command_type,cid,sid,connid,expected_revision,crate::provisioning::canonical_json(&intent)?,state,value,problem,crate::now()]).map_err(|_|Error::storage())?;
+    crate::operations::namespace::insert!(
+        c,
+        "digest,command_type,conversation_id,session_id,connection_id,expected_revision,intent_json,state,result_json,problem_json,created_at,updated_at",
+        "?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?15",
+        params![record,tenant,actor.identity_id,operation.request_id().ok_or_else(Error::storage)?,digest,command_type,cid,sid,connid,expected_revision,crate::provisioning::canonical_json(&intent)?,state,value,problem,crate::now()],
+    )?;
     c.execute_cached(
         "INSERT INTO operation_control_receipts VALUES(?1,?2,?3,?4,?5,?6,?7)",
         params![

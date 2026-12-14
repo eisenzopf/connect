@@ -790,7 +790,12 @@ impl Store {
         super::capacity(&tx, self, 1)?;
         let record = format!("opr_{}", uuid::Uuid::new_v4());
         let result = serde_json::json!({"target_operation_id":operation,"state_at_decision":"completed","disposition":"reconciled","evidence_id":evidence});
-        tx.execute_cached("INSERT INTO operations(record_id,tenant_id,owner_id,operation_id,digest,command_type,conversation_id,session_id,intent_json,state,result_json,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,'operation.reconcile',?6,?7,?8,'completed',?9,?10,?10)", params![record,tenant,actor.identity_id,decision,hash,row.record.conversation_id,row.record.session_id,intent,result.to_string(),crate::now()]).map_err(|_|Error::storage())?;
+        crate::operations::namespace::insert!(
+            tx,
+            "digest,command_type,conversation_id,session_id,intent_json,state,result_json,created_at,updated_at",
+            "?5,'operation.reconcile',?6,?7,?8,'completed',?9,?10,?10",
+            params![record,tenant,actor.identity_id,decision,hash,row.record.conversation_id,row.record.session_id,intent,result.to_string(),crate::now()],
+        )?;
         tx.execute_cached(
             "INSERT INTO operation_decisions VALUES(?1,?2,'reconcile')",
             params![record, row.record.record_id],

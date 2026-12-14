@@ -192,7 +192,12 @@ impl Store {
             }
             let record = format!("opr_{}", uuid::Uuid::new_v4());
             let expires = (crate::now() + i64::from(policy.timeout_seconds)).min(expiry);
-            tx.execute("INSERT INTO operations(record_id,tenant_id,owner_id,operation_id,digest,command_type,conversation_id,session_id,connection_id,intent_json,state,created_at,updated_at,expires_at,ledger_version) VALUES(?1,?2,?3,?4,?5,'connection.offer',?6,?7,?8,?9,'accepted',?10,?10,?11,1)",params![record,tenant,caller.identity_id,operation,hash,source.conversation_id,source.session_id,reservation.connection_id(),json,crate::now(),expires]).map_err(|_|Error::storage())?;
+            crate::operations::namespace::insert!(
+                tx,
+                "digest,command_type,conversation_id,session_id,connection_id,intent_json,state,created_at,updated_at,expires_at,ledger_version",
+                "?5,'connection.offer',?6,?7,?8,?9,'accepted',?10,?10,?11,1",
+                params![record,tenant,caller.identity_id,operation,hash,source.conversation_id,source.session_id,reservation.connection_id(),json,crate::now(),expires],
+            )?;
             tx.execute("INSERT INTO initial_telephone_operations(operation_record_id,parent_record_id,parent_kind,caller_credential_id,target_participant_id,endpoint_id,source_json,policy_json) VALUES(?1,?2,'consultation',?3,?4,?5,?6,?7)",params![record,parent.record_id(),caller.credential_id,source.target.participant_id,policy.endpoint_id,serde_json::to_string(&source).map_err(|_|Error::storage())?,serde_json::to_string(policy).map_err(|_|Error::storage())?]).map_err(|_|Error::storage())?;
             for member in &source.audience {
                 tx.execute(

@@ -1,6 +1,7 @@
 //! Shared operation engine. The outer transaction belongs to either the ordinary
 //! control request or its task ledger; no nested handler commits underneath it.
 mod mutations;
+pub(crate) mod namespace;
 mod reads;
 pub(crate) mod receipts;
 pub(crate) mod resources;

@@ -165,6 +165,8 @@ pub(crate) struct Keys {
     pub principal: i64,
     pub invitation: i64,
     pub op: i64,
+    /// Transitional files share logical operation IDs with the Store ledger.
+    pub shared_operations: bool,
     /// The purge ledger may name a key above the last physical row.
     pub operation_tail_removed: bool,
     /// Private handles may cross thread boundaries, never writer instances.
