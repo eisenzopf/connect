@@ -46,6 +46,7 @@ fn lifecycle(f: &Fixture, after: &str) -> Vec<JournalData> {
 }
 
 mod codecs;
+mod grants;
 
 async fn roster(
     f: &Fixture,
