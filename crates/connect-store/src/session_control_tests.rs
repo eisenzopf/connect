@@ -5,6 +5,8 @@ use connect_protocol::{
 };
 use serde_json::json;
 
+#[path = "session_control_tests/end_scope.rs"]
+mod end_scope;
 #[path = "session_control_tests/invitation_delivery.rs"]
 mod invitation_delivery;
 #[path = "session_control_tests/invitation_origins.rs"]

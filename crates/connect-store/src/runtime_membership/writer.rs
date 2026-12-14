@@ -11,6 +11,8 @@ impl Session {
                 observed.original.get(pid).is_some_and(|n| {
                     n.identity == m.identity && n.epoch == m.epoch && n.active == m.active
                         && n.pending_id() == m.pending_id()
+                        && n.affected_by_end == m.affected_by_end
+                        && n.present_role == m.present_role
                 })
             })
         {
