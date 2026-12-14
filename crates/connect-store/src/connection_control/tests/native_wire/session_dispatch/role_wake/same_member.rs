@@ -1,0 +1,83 @@
+//! Every active public attachment of the member participates, including
+//! an older adapter that has not migrated to the Session offer registry.
+use super::*;
+
+async fn prepared() -> (
+    Fixture,
+    Arc<durable::Durable>,
+    durable::PrincipalKey,
+    crate::SessionOfferLease,
+    crate::PeerAuthorityRequest,
+) {
+    let f = Fixture::new();
+    let writer = open(&f);
+    f.store.bind_session_writer(&writer).unwrap();
+    f.store.load_runtime_memberships().unwrap();
+    f.store.endpoint_directory().unwrap();
+    let guest = writer
+        .write(|tx| {
+            let tenant = tx.provision_tenant("tenant")?;
+            tx.provision_principal(tenant, "guest")
+        })
+        .await
+        .unwrap()
+        .value;
+    let identity = f.store.revalidate(&f.keys[1]).unwrap().identity_id;
+    f.store
+        .record_identity_durable_keys(&identity, guest.tenant().get(), guest.get())
+        .unwrap();
+    let mut request = f.native_request_for(1, 600, "primary");
+    let primary = activate_request(&f, &writer, guest, 1, &request).await;
+    request.command = crate::PeerCommand::NativeConnectionOffer(f.request(1, "other").intent);
+    (f, writer, guest, primary, request)
+}
+
+#[tokio::test]
+async fn a_second_live_origin_for_the_same_member_must_be_represented() {
+    let (f, writer, guest, primary, request) = prepared().await;
+    let second = activate_request(&f, &writer, guest, 1, &request).await;
+    let sources = [primary.origin().clone(), second.origin().clone()];
+    let read = |list: &[Arc<crate::NativeMediaOrigin>]| {
+        f.store.try_session_role_media_read(
+            list,
+            &[],
+            &f.cid,
+            "session",
+            primary.origin().participant_id(),
+            primary.origin().membership_epoch(),
+        )
+    };
+    let _held = f.store.connection().unwrap();
+    assert!(read(&sources[..1]).is_err());
+    assert!(read(&sources[1..]).is_err());
+    assert!(read(&sources).unwrap().current());
+    second.retire();
+    assert!(read(&sources).is_err());
+    assert!(read(&sources[..1]).unwrap().current());
+}
+
+#[tokio::test]
+async fn a_session_only_list_cannot_hide_a_new_legacy_activation() {
+    let (f, _writer, _guest, primary, request) = prepared().await;
+    let role = |list: &[Arc<crate::NativeMediaOrigin>]| {
+        f.store.try_session_role_media_read(
+            list,
+            &[],
+            &f.cid,
+            "session",
+            primary.origin().participant_id(),
+            primary.origin().membership_epoch(),
+        )
+    };
+    let only = std::slice::from_ref(primary.origin());
+    assert!(role(only).unwrap().current());
+    let other = crate::connection_control::tests::consultation_reads::ready_request(&f, 1, request);
+    {
+        let _held = f.store.connection().unwrap();
+        assert!(
+            role(only).is_err(),
+            "an active legacy connection was silently omitted"
+        );
+    }
+    assert!(role(&[primary.origin().clone(), other]).unwrap().current());
+}
