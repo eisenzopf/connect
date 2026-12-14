@@ -19,7 +19,7 @@ use std::{
     collections::BTreeMap,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Weak,
+        Arc,
     },
     time::Duration,
 };
@@ -76,10 +76,9 @@ impl Runtime {
         // waits. The sealed Core disclosure independently closes late audiences.
         let listeners = self
             .dtmf_listeners
-            .lock()
+            .candidates(source.session_id())
             .map_err(|_| Error::storage())?
-            .values()
-            .filter_map(Weak::upgrade)
+            .into_iter()
             .filter(|v| {
                 v.registration.current()
                     && !v.physical.is_cancelled()

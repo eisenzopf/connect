@@ -26,7 +26,7 @@ use std::{
     collections::BTreeMap,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex, Weak,
+        Arc, Mutex,
     },
     time::Duration,
 };
@@ -34,11 +34,21 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 pub(crate) struct Listener {
+    host: crate::back_reference::BackRef<Runtime>,
     pub(crate) registration: Arc<NativeDtmfRegistration>,
     pub(crate) entry: Arc<Connection>,
     pub(crate) id: String,
     pub(crate) physical: CancellationToken,
 }
+impl Drop for Listener {
+    fn drop(&mut self) {
+        if let Some(host) = self.host.upgrade() {
+            let origin = &self.entry.origin;
+            host.dtmf_listeners.remove(origin.session_id(), origin.runtime_connection_id(), self);
+        }
+    }
+}
+
 fn proof(a: &AuthorizedEnvelope) -> Result<&PeerAuthorityGuard> {
     a.authority::<StoreInvocationAuthority>()
         .and_then(|v| v.peer_guard())
@@ -211,7 +221,11 @@ impl Runtime {
         registration: Arc<NativeDtmfRegistration>,
         physical: &Physical,
     ) -> Result<()> {
+        if id.as_str() != entry.origin.runtime_connection_id() {
+            return Err(Error::forbidden());
+        }
         let listener = Arc::new(Listener {
+            host: Arc::downgrade(self).into(),
             registration: registration.clone(),
             entry,
             id: format!("dtmfreg_{}", uuid::Uuid::new_v4().simple()),
@@ -234,10 +248,9 @@ impl Runtime {
             .map_err(|_| Error::forbidden())?;
         local.insert(id.as_str().into(), listener.clone());
         drop(local);
-        let mut registry = self.dtmf_listeners.lock().map_err(|_| Error::storage())?;
-        registry.retain(|_, v| v.strong_count() > 0);
-        registry.insert(id.as_str().into(), Arc::downgrade(&listener));
-        Ok(())
+        self.dtmf_listeners
+            .install(listener.entry.origin.session_id(), id.as_str(), &listener)
+            .map_err(|_| Error::storage())
     }
     pub(crate) async fn native_dtmf(
         self: &Arc<Self>,
@@ -350,10 +363,9 @@ impl Runtime {
             let capture = async {
                 let listeners = self
                     .dtmf_listeners
-                    .lock()
+                    .candidates(source.origin.session_id())
                     .map_err(|_| Error::storage())?
-                    .values()
-                    .filter_map(Weak::upgrade)
+                    .into_iter()
                     .filter(|v| {
                         v.registration.current()
                             && !v.physical.is_cancelled()

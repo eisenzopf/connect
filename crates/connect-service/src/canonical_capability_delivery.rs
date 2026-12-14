@@ -16,18 +16,28 @@ use rvoip_uctp::v2::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 pub(crate) struct Listener {
+    host: crate::back_reference::BackRef<Runtime>,
     registration: Arc<NativeCapabilityRegistration>,
     entry: Arc<Connection>,
     physical: CancellationToken,
     queue: crate::back_reference::BackRef<Queue>,
 }
+impl Drop for Listener {
+    fn drop(&mut self) {
+        if let Some(host) = self.host.upgrade() {
+            let origin = &self.entry.origin;
+            host.capability_listeners.remove(origin.session_id(), origin.runtime_connection_id(), self);
+        }
+    }
+}
+
 struct Source {
     declaration: Arc<NativeCapabilityDeclaration>,
     entry: Arc<Connection>,
@@ -263,7 +273,11 @@ impl Runtime {
         registration: Arc<NativeCapabilityRegistration>,
         physical: &Physical,
     ) -> Result<()> {
+        if id.as_str() != entry.origin.runtime_connection_id() {
+            return Err(Error::forbidden());
+        }
         let listener = Arc::new(Listener {
+            host: Arc::downgrade(self).into(),
             registration,
             entry,
             physical: physical.lifetime.clone(),
@@ -282,13 +296,9 @@ impl Runtime {
         }
         state.listeners.insert(id.as_str().into(), listener.clone());
         drop(state);
-        let mut registry = self
-            .capability_listeners
-            .lock()
-            .map_err(|_| Error::storage())?;
-        registry.retain(|_, l| l.strong_count() > 0);
-        registry.insert(id.as_str().into(), Arc::downgrade(&listener));
-        Ok(())
+        self.capability_listeners
+            .install(listener.entry.origin.session_id(), id.as_str(), &listener)
+            .map_err(|_| Error::storage())
     }
     pub(crate) async fn publish_capability(
         self: &Arc<Self>,
@@ -302,13 +312,10 @@ impl Runtime {
             record,
         });
         let mut targets = {
-            let Ok(mut registry) = self.capability_listeners.lock() else {
+            let Ok(listeners) = self.capability_listeners.candidates(source.entry.origin.session_id()) else {
                 return;
             };
-            registry.retain(|_, l| l.strong_count() > 0);
-            registry
-                .values()
-                .filter_map(Weak::upgrade)
+            listeners.into_iter()
                 .filter(|l| {
                     let a = source.declaration.scope();
                     let b = l.registration.scope();
