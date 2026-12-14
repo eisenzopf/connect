@@ -434,3 +434,6 @@ impl CanonicalClient {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod coalescing;
