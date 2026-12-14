@@ -131,7 +131,14 @@ fn pending_facts(
     expiry = expiry.min(original_expiry).min(origin.expires_at);
     let member =
         crate::audience::member(c, &meta.actor.identity_id, origin.conversation_id(), true)?;
-    let session = crate::session_control::view(c, origin.conversation_id(), origin.session_id())?;
+    let crate::session_control::SessionProjection {
+        session,
+        conversation_k,
+        conversation_revision,
+        initiator_identity,
+        ..
+    } = crate::session_control::projection(c, origin.conversation_id(), origin.session_id())?
+        .open()?;
     if member.participant_id != origin.participant_id
         || member.membership_epoch != origin.membership_epoch
         || !matches!(session.state.as_str(), "accepted" | "ready" | "active")
@@ -173,8 +180,7 @@ fn pending_facts(
     if transport != origin.intent.endpoint_transport()?.as_str() {
         return Err(Error::forbidden());
     }
-    let (revision, conversation_k, initiator_identity) =
-        crate::peer_authority::session_projection::session_origin(c,origin.conversation_id(),origin.session_id())?;
+
     scopes.extend(crate::authority_admission::conversation_scopes(
         c,
         origin.conversation_id(),
@@ -186,7 +192,7 @@ fn pending_facts(
             initiator_identity,
             session,
             actor: member,
-            conversation_revision: revision,
+            conversation_revision,
             present: true,
         },
         connection: connect_protocol::connection_control::PreparedConnection {

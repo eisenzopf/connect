@@ -77,10 +77,19 @@ impl Store {
             )?;
             let member =
                 crate::audience::member(tx, &actor.identity_id, &request.conversation_id, true)?;
-            let session =
-                crate::session_control::view(tx, &request.conversation_id, &request.session_id)?;
-            let (conversation_revision, conversation_k, initiator_identity) =
-                session_origin(tx, &request.conversation_id, &request.session_id)?;
+            let crate::session_control::SessionProjection {
+                session,
+                conversation_k,
+                conversation_revision,
+                initiator_identity,
+                ..
+            } = crate::session_control::projection(
+                tx,
+                &request.conversation_id,
+                &request.session_id,
+            )?
+            .open()?;
+
             let present = crate::authority_facts::one(tx, "SELECT EXISTS(SELECT 1 FROM session_participants WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND state='present')", params![request.session_id,member.participant_id,member.membership_epoch], |r| r.get(0))?;
             crate::identity::actor_from_connection(tx, credential)?;
             Ok(PeerSessionProjection {
@@ -93,24 +102,4 @@ impl Store {
             })
         })
     }
-}
-
-pub(super) fn session_origin(
-    c: &Connection,
-    conversation: &str,
-    session: &str,
-) -> Result<(u64, i64, String)> {
-    use rusqlite::OptionalExtension;
-    c.prepare_cached(
-        "SELECT c.revision,c.conversation_k,s.initiator_id
-                      FROM conversations c JOIN sessions s ON s.conversation_id=c.id
-                      WHERE c.id=?1 AND s.id=?2 AND c.closed=0",
-    )
-    .map_err(|_| Error::storage())?
-    .query_row(params![conversation, session], |row| {
-        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-    })
-    .optional()
-    .map_err(|_| Error::storage())?
-    .ok_or_else(Error::forbidden)
 }
