@@ -31,6 +31,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
         include_str!("../migrations/009_replacement_transport.sql"),
     ),
     (10, include_str!("../migrations/010_offer_name.sql")),
+    (11, include_str!("../migrations/011_session_invitees.sql")),
 ];
 
 /// Every table this crate owns. Each has exactly one writer module.
@@ -42,6 +43,7 @@ pub const TABLES: &[&str] = &[
     "durable_tenants",
     "durable_principals",
     "durable_sessions",
+    "durable_session_invitees",
     "durable_conversations",
     "durable_members",
     "durable_invitations",
@@ -109,7 +111,7 @@ fn version(connection: &Connection) -> Result<i64> {
     if tables.is_empty() {
         return Ok(0);
     }
-    if !TABLES.iter().all(|table| tables.remove(*table)) {
+    if !tables.contains("durable_schema") {
         return Err(Error::Invalid("incomplete durable schema"));
     }
     let mut history = connection
@@ -134,6 +136,12 @@ fn version(connection: &Connection) -> Result<i64> {
         }
         current = version;
     }
+    for &table in TABLES {
+        let required = table != "durable_session_invitees" || current >= 11;
+        if tables.remove(table) != required {
+            return Err(Error::Invalid("incomplete durable schema"));
+        }
+    }
     // A retained period must still own both tables, even after newer
     // periods have opened. Dropped periods retain only their catalog row.
     let mut periods = connection
@@ -154,6 +162,18 @@ fn version(connection: &Connection) -> Result<i64> {
     }
     if current == 0 || !tables.is_empty() {
         return Err(Error::Invalid("incomplete durable schema"));
+    }
+    if current >= 11 {
+        // Reject a torn installation before accepting a writer or backup.
+        // Prepare only; startup must not scan existing Sessions.
+        connection
+            .prepare(
+                "SELECT s.invitation_revision,s.invitation_terminal_op_k,
+                    i.issue_op_k,i.principal_k,i.session_k,i.participant_id,i.epoch,
+                    i.issued_revision,i.invitation_id,i.resolved_op_k
+             FROM durable_sessions s JOIN durable_session_invitees i ON i.session_k=s.session_k",
+            )
+            .map_err(|_| Error::Invalid("incomplete durable Session invitation schema"))?;
     }
     // Check before migrating or certifying a backup. A current membership
     // cannot supply the epoch of an earlier replacement.

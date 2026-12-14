@@ -65,6 +65,16 @@ pub use types::{
     Status,
 };
 
+/// The source side of a Session invitation lookup. A reference to an
+/// interrupted or unrelated command cannot supply an original issuer.
+pub(crate) const SESSION_ISSUES: &str =
+    "(SELECT op_k,tenant_k,owner_k,operation_id,session_k,journal_conversation_k
+    FROM durable_operations WHERE command=5 AND state=3)";
+pub(crate) const SESSION_OFFERS: &str = "(SELECT op_k,outcome FROM durable_operation_outcomes)";
+pub(crate) const SESSION_DECISIONS: &str =
+    "(SELECT op_k,tenant_k,owner_k,operation_id,command,session_k,journal_conversation_k
+        FROM durable_operations WHERE command IN (7,8) AND state=3)";
+
 /// Preflight for the last schema without original membership epochs.
 /// Current files never scan historical operations for this check.
 pub(crate) fn has_replacements(connection: &Connection) -> Result<bool> {
@@ -581,9 +591,18 @@ pub(crate) fn purge_batch(
     high: i64,
     finished_before: i64,
 ) -> Result<i64> {
+    static DELETE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let delete = DELETE.get_or_init(|| {
+        format!(
+            "DELETE FROM durable_operations WHERE op_k BETWEEN ?1 AND ?2 AND state IN (3,4,5)
+         AND (code IS NULL OR code<>1) AND finished_at<=?3
+         AND (command<5 OR command>8 OR command=6 OR NOT ({})) RETURNING tenant_k",
+            crate::session_invitees::retained("durable_operations.op_k")
+        )
+    });
     let tenants: Vec<i64> = tx
         .sql
-        .prepare_cached("DELETE FROM durable_operations WHERE op_k BETWEEN ?1 AND ?2 AND state IN (3,4,5) AND (code IS NULL OR code<>1) AND finished_at<=?3 RETURNING tenant_k")
+        .prepare_cached(delete)
         .map_err(storage)?
         .query_map(params![low, high, finished_before], |r| r.get(0))
         .map_err(storage)?
@@ -658,7 +677,8 @@ impl crate::Durable {
     /// in ranges of `batch` keys. Only rows of closed journal periods are
     /// purged (see [`crate::Durable::close_period`]), so each closed
     /// period's per-tenant totals stay exact. Each batch is its own short
-    /// transaction on the worker, never grouped with intents.
+    /// transaction on the worker, never grouped with intents. Invitation
+    /// originals and their resolutions remain while any target references them.
     pub async fn purge_operations(
         &self,
         finished_before: i64,

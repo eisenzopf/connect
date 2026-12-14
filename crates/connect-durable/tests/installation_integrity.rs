@@ -9,6 +9,15 @@ fn the_backup_reader_and_writer_refuse_incomplete_or_foreign_schema_before_chang
     for (case, mutation) in [
         ("orphan", "DROP TABLE durable_schema"),
         ("missing-table", "DROP TABLE durable_operation_outcomes"),
+        ("missing-invitees", "DROP TABLE durable_session_invitees"),
+        (
+            "extra-invitees",
+            "DELETE FROM durable_schema WHERE version=11",
+        ),
+        (
+            "missing-session-revision",
+            "ALTER TABLE durable_sessions DROP COLUMN invitation_revision",
+        ),
         ("missing-period", "DROP TABLE durable_journal_deliveries_p1"),
         (
             "missing-catalog",
@@ -63,6 +72,36 @@ fn the_backup_reader_and_writer_refuse_incomplete_or_foreign_schema_before_chang
 }
 
 #[tokio::test]
+async fn invitation_installation_preserves_preexisting_sessions_operations_and_fingerprint() {
+    let path = db("pre-invitees");
+    let durable = open(&path);
+    let fx = fixture(&durable).await;
+    let _ = accept(&durable, fx, "original").await;
+    durable.close();
+    let expected = installation_fingerprint(&path).unwrap().unwrap();
+    let database = Connection::open(&path).unwrap();
+    fixture_before_invitations(&database);
+    database
+        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+        .unwrap();
+    drop(database);
+    assert_eq!(installation_fingerprint(&path).unwrap(), Some(expected));
+    open(&path).close();
+    assert_eq!(installation_fingerprint(&path).unwrap(), Some(expected));
+    assert_eq!(count(&path, "durable_operations"), 1);
+    assert_eq!(count(&path, "durable_session_invitees"), 0);
+    let db = Connection::open(&path).unwrap();
+    let recovered: (i64, i64, Option<i64>, Option<i64>) = db.query_row(
+        "SELECT session_k, conversation_k, invitation_revision, invitation_terminal_op_k FROM durable_sessions",
+        [], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))
+    ).unwrap();
+    assert_eq!(
+        recovered,
+        (fx.session.get(), fx.conversation.get(), None, None)
+    );
+}
+
+#[tokio::test]
 async fn a_v5_installation_with_replacements_is_refused_before_migration() {
     use connect_durable::Error;
     for replaced in [false, true] {
@@ -75,6 +114,7 @@ async fn a_v5_installation_with_replacements_is_refused_before_migration() {
         durable.close();
         let database = Connection::open(&path).expect("open fixture");
         // Reproduce the exact table and open index before migration 6.
+        fixture_before_invitations(&database);
         database.execute_batch(
             "DELETE FROM durable_schema WHERE version>=6;
              DROP INDEX durable_offer_name;
@@ -108,7 +148,7 @@ async fn a_v5_installation_with_replacements_is_refused_before_migration() {
                     .query_row("SELECT max(version) FROM durable_schema", [], |row| row
                         .get::<_, i64>(0))
                     .expect("version"),
-                10
+                11
             );
         }
     }

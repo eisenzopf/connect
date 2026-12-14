@@ -50,6 +50,18 @@ pub fn open(path: &std::path::Path) -> Durable {
     Durable::open(path, metered()).expect("open")
 }
 
+/// Reconstruct a pre-invitation test fixture before removing earlier schema
+/// versions. A v10 marker on a v11 layout must still be refused.
+pub fn fixture_before_invitations(db: &rusqlite::Connection) {
+    db.execute_batch(
+        "DELETE FROM durable_schema WHERE version=11;
+         DROP TABLE durable_session_invitees;
+         ALTER TABLE durable_sessions DROP COLUMN invitation_revision;
+         ALTER TABLE durable_sessions DROP COLUMN invitation_terminal_op_k;",
+    )
+    .expect("build v10 fixture");
+}
+
 /// Wait until the worker has drained the queue and is inside a lone
 /// transaction. Only then can a test enqueue a deterministic next group.
 /// A successful try_write by itself says nothing about which drain will
