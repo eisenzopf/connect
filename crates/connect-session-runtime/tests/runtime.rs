@@ -122,9 +122,19 @@ fn prepared(s: &mut Session, request: MoveRequest) -> u64 {
             _ => None,
         })
         .expect("preparation dispatched");
+    assert!(!request.durable);
     assert!(
-        matches!(effects[0], Effect::RecordIntent { .. }),
-        "durable intent precedes preparation"
+        matches!(
+            effects.as_slice(),
+            [
+                Effect::Prepare { .. },
+                Effect::Schedule {
+                    timer: TimerKind::Preparation,
+                    ..
+                }
+            ]
+        ),
+        "V3 ephemeral move must not write an intent: {effects:?}"
     );
     for (i, k) in request.required.iter().enumerate() {
         let (out, eff) = s.observe_ready(&request.original, k, generation);

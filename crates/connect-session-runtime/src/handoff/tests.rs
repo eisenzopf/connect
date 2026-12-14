@@ -424,7 +424,17 @@ use crate::session::Withdrawal;
 
 fn commit(s: &mut Session, h: &mut Handoffs, disposition: Disposition) -> Vec<HandoffEffect> {
     applied(s, h);
-    let fx = accepted(h.handoff(s, handoff_request("h1", disposition)));
+    let mut request = handoff_request("h1", disposition);
+    request.durable = true;
+    let fx = accepted(h.handoff(s, request));
+    assert_eq!(
+        s.move_transition(&o("h1")),
+        Some("ORCH-HANDOFF/begin-linked")
+    );
+    assert!(matches!(
+        s.reserved(&o("h1")).as_slice(),
+        [Effect::Prepare { .. }]
+    ));
     assert_eq!(
         fx[0],
         HandoffEffect::RecordIntent {
@@ -591,7 +601,13 @@ fn plain_warm_handoff_goes_straight_to_the_executor() {
     req.consultation = None;
     req.to_connection = c("x");
     req.to = p("supervisor");
+    req.durable = true;
     let fx = accepted(h.handoff(&mut s, req));
+    assert_eq!(s.move_transition(&o("h1")), Some("ORCH-HANDOFF/begin"));
+    assert!(matches!(
+        s.reserved(&o("h1")).as_slice(),
+        [Effect::Prepare { .. }]
+    ));
     assert!(matches!(
         fx[0],
         HandoffEffect::RecordIntent { linked: None, .. }

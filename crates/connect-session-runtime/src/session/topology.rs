@@ -1,0 +1,264 @@
+//! Admission, programmes and detachment of physical connections.
+use super::*;
+
+impl Session {
+    /// Admit a device attachment for a permitted participant. Its sending is
+    /// enabled only if the participant's permit allows sending.
+    pub fn attach(
+        &mut self,
+        connection: ConnectionId,
+        participant: ParticipantId,
+    ) -> Result<u64, MoveError> {
+        if self.attachments.contains_key(&connection) {
+            return Err(MoveError::Conflict);
+        }
+        if !self.connection_authorized(&connection) {
+            return Err(MoveError::NotPermitted);
+        }
+        let Some(permit) = self
+            .permits
+            .get(&participant)
+            .copied()
+            .filter(|p| p.may_send || p.may_receive)
+        else {
+            return Err(MoveError::NotPermitted);
+        };
+        let generation = self.generation();
+        self.epochs.entry(participant.clone()).or_insert(0);
+        self.attachments.insert(
+            connection,
+            Attachment {
+                participant,
+                generation,
+                sends: permit.may_send,
+                state: AttachmentState::Active,
+            },
+        );
+        Ok(generation)
+    }
+
+    /// Install a subscription between two live attachments that the
+    /// permission gate admits.
+    pub fn subscribe(&mut self, edge: Edge) -> Result<bool, MoveError> {
+        let live = |c: &ConnectionId| {
+            self.attachments
+                .get(c)
+                .is_some_and(|a| a.state != AttachmentState::Retired)
+        };
+        if edge.source == edge.receiver || !live(&edge.source) || !live(&edge.receiver) {
+            return Err(MoveError::UnknownAttachment);
+        }
+        if self.cut_in_flight(&edge.source) || self.cut_in_flight(&edge.receiver) {
+            return Err(MoveError::Busy);
+        }
+        if !self.floor_admits(&edge.source, &edge.receiver) {
+            return Err(MoveError::Busy);
+        }
+        if !self.route_permitted(&edge.source, &edge.receiver) {
+            return Err(MoveError::NotPermitted);
+        }
+        Ok(self.insert_edge(edge))
+    }
+
+    /// Replace one receiver's complete programme, as a media audience does:
+    /// `sources` is every (source, track) it may receive. Removed routes are
+    /// withdrawn in this turn; only affected participants get a hint.
+    ///
+    /// The programme is clipped to the permission gate: a pair the gate does
+    /// not admit is not installed (an existing one is removed), so a caller
+    /// restoring an old programme cannot bring back a revoked route, and
+    /// every permitted route of the same change still goes in. A private
+    /// floor is different: an added route it forbids refuses the whole call
+    /// with `Busy`, so the handoff family's multi-receiver rollback holds.
+    pub fn set_programme(
+        &mut self,
+        receiver: &ConnectionId,
+        sources: &[(ConnectionId, TrackId)],
+    ) -> Result<Vec<Effect>, MoveError> {
+        let live = |c: &ConnectionId| {
+            self.attachments
+                .get(c)
+                .is_some_and(|a| a.state != AttachmentState::Retired)
+        };
+        if !live(receiver) || sources.iter().any(|(s, _)| s == receiver || !live(s)) {
+            return Err(MoveError::UnknownAttachment);
+        }
+        if self.cut_in_flight(receiver) || sources.iter().any(|(s, _)| self.cut_in_flight(s)) {
+            return Err(MoveError::Busy);
+        }
+        let wanted: BTreeSet<Edge> = sources
+            .iter()
+            .filter(|(source, _)| self.route_permitted(source, receiver))
+            .map(|(source, track)| Edge {
+                source: source.clone(),
+                receiver: receiver.clone(),
+                track: track.clone(),
+            })
+            .collect();
+        let current: BTreeSet<Edge> = self
+            .edges_of(receiver)
+            .into_iter()
+            .filter(|e| &e.receiver == receiver)
+            .collect();
+        let removed: Vec<Edge> = current.difference(&wanted).cloned().collect();
+        let added: Vec<Edge> = wanted.difference(&current).cloned().collect();
+        if !added
+            .iter()
+            .all(|e| self.floor_admits(&e.source, &e.receiver))
+        {
+            return Err(MoveError::Busy);
+        }
+        // A route that a cut in flight may switch stays until its outcome.
+        if removed.iter().any(|e| self.cut_in_flight(&e.source)) {
+            return Err(MoveError::Busy);
+        }
+        if removed.is_empty() && added.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut touched = BTreeSet::from([receiver.clone()]);
+        for edge in &removed {
+            self.remove_edge(edge);
+            touched.insert(edge.source.clone());
+        }
+        for edge in added {
+            touched.insert(edge.source.clone());
+            self.insert_edge(edge);
+        }
+        self.route_generation += 1;
+        let route_generation = self.route_generation;
+        let mut effects = Vec::new();
+        if !removed.is_empty() {
+            effects.push(Effect::FenceRoutes {
+                route_generation,
+                removed,
+                senders: Vec::new(),
+            });
+        }
+        effects.push(Effect::Hint {
+            route_generation,
+            participants: self.participants_of(&touched),
+        });
+        Ok(effects)
+    }
+
+    /// The attachment's connection ended. Its routes and sending stop in this
+    /// turn and a move that has not cut is revoked. A cut in flight keeps its
+    /// exact plan: sending is fenced now and the attachment is detached in
+    /// the turn that learns the cut's outcome. A draining receiver retires.
+    pub fn detach(&mut self, connection: &ConnectionId) -> Vec<Effect> {
+        match self.attachments.get(connection) {
+            None => return Vec::new(),
+            Some(a) if a.state == AttachmentState::Retired => return Vec::new(),
+            Some(_) => {}
+        }
+        let mut effects = Vec::new();
+        if let Some(original) = self.busy.get(connection).cloned() {
+            match self.moves.get(&original).map(|m| m.flow.phase().clone()) {
+                Some(MovePhase::Reserving | MovePhase::Preparing) => {
+                    effects.extend(self.revoke_move(&original))
+                }
+                Some(MovePhase::Draining { .. })
+                    if self.moves[&original].request.variant.incumbent() == connection =>
+                {
+                    effects.extend(self.retire(&original, RetireReason::Ended));
+                }
+                _ => {}
+            }
+        }
+        if self.cut_in_flight(connection) {
+            self.pending_detach.insert(connection.clone());
+            let g = self.generation();
+            if let Some(a) = self.attachments.get_mut(connection) {
+                a.generation = g;
+                if a.sends {
+                    a.sends = false;
+                    effects.push(Effect::FenceSenders {
+                        senders: vec![connection.clone()],
+                    });
+                }
+            }
+            return effects;
+        }
+        let removed = self.edges_of(connection);
+        let mut touched = BTreeSet::from([connection.clone()]);
+        for edge in &removed {
+            self.remove_edge(edge);
+            touched.insert(edge.source.clone());
+            touched.insert(edge.receiver.clone());
+        }
+        let sends = self.attachments.get(connection).is_some_and(|a| a.sends);
+        let g = self.generation();
+        self.set_attachment(connection, g, false, AttachmentState::Retired);
+        if removed.is_empty() && !sends {
+            return effects;
+        }
+        self.route_generation += 1;
+        let route_generation = self.route_generation;
+        let participants = self.participants_of(&touched);
+        effects.push(Effect::FenceRoutes {
+            route_generation,
+            removed,
+            senders: if sends {
+                vec![connection.clone()]
+            } else {
+                Vec::new()
+            },
+        });
+        effects.push(Effect::Hint {
+            route_generation,
+            participants,
+        });
+        effects
+    }
+
+    pub(super) fn cut_in_flight(&self, connection: &ConnectionId) -> bool {
+        self.busy
+            .get(connection)
+            .and_then(|o| self.moves.get(o))
+            .is_some_and(|m| {
+                matches!(
+                    m.flow.phase(),
+                    MovePhase::CutInFlight { .. } | MovePhase::Uncertain { .. }
+                )
+            })
+    }
+
+    pub(super) fn insert_edge(&mut self, edge: Edge) -> bool {
+        if !self.edges.insert(edge.clone()) {
+            return false;
+        }
+        self.by_connection
+            .entry(edge.source.clone())
+            .or_default()
+            .insert(edge.clone());
+        self.by_connection
+            .entry(edge.receiver.clone())
+            .or_default()
+            .insert(edge);
+        self.work.edges_changed += 1;
+        true
+    }
+
+    pub(super) fn remove_edge(&mut self, edge: &Edge) -> bool {
+        if !self.edges.remove(edge) {
+            return false;
+        }
+        for end in [&edge.source, &edge.receiver] {
+            if let Some(set) = self.by_connection.get_mut(end) {
+                set.remove(edge);
+                if set.is_empty() {
+                    self.by_connection.remove(end);
+                }
+            }
+        }
+        self.work.edges_changed += 1;
+        true
+    }
+
+    pub(super) fn edges_of(&self, connection: &ConnectionId) -> Vec<Edge> {
+        self.by_connection
+            .get(connection)
+            .map(|s| s.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+}

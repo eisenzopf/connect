@@ -647,6 +647,22 @@ fn typed_group(
         .unwrap();
     }
     writeln!(rust, "}}").unwrap();
+    // A caller can provide a typed, fail-closed snapshot instead of
+    // implementing unrelated guard methods for every event in a group.
+    writeln!(rust, "/// Guard answers from one owner turn. Omitted observations refuse.\n#[derive(Default)]\npub struct GuardValues {{").unwrap();
+    for guard in &guards {
+        writeln!(rust, "pub {}: bool,", snake(guard)).unwrap();
+    }
+    writeln!(rust, "}}\nimpl Guards for GuardValues {{").unwrap();
+    for guard in &guards {
+        let field = snake(guard);
+        writeln!(
+            rust,
+            "fn {field}(&self, _: Event) -> bool {{ self.{field} }}"
+        )
+        .unwrap();
+    }
+    writeln!(rust, "}}").unwrap();
     writeln!(
         rust,
         "/// Same decision as `Model::decide_typed` for this group, with typed\n/// state and caller-supplied guard results. No allocation.\npub fn step(state: State, event: Event, guards: &impl Guards) -> Result<(State, Step), Refusal> {{\nmatch event {{"

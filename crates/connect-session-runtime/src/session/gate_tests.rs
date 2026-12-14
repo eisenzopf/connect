@@ -1,0 +1,413 @@
+//! The permission gate and the private-floor hook, exercised by callers
+//! that skip every other module's checks.
+use super::*;
+use crate::moves::{Disposition, MoveRequest, MoveVariant, RoleScope};
+
+fn c(x: &str) -> ConnectionId {
+    ConnectionId::new(x).unwrap()
+}
+fn p(x: &str) -> ParticipantId {
+    ParticipantId::new(x).unwrap()
+}
+fn o(x: &str) -> OriginalId {
+    OriginalId::new(x).unwrap()
+}
+fn e(s: &str, r: &str) -> Edge {
+    Edge {
+        source: c(s),
+        receiver: c(r),
+        track: TrackId::new("audio").unwrap(),
+    }
+}
+fn full(epoch: u64) -> Option<Permit> {
+    Some(Permit {
+        epoch,
+        may_send: true,
+        may_receive: true,
+    })
+}
+
+/// r (customer), a (agent), x (supervisor), b (consultant).
+fn session() -> Session {
+    let mut s = Session::new(16);
+    for (conn, who) in [
+        ("r", "customer"),
+        ("a", "agent"),
+        ("x", "supervisor"),
+        ("b", "consultant"),
+    ] {
+        s.permit(&p(who), full(1));
+        s.attach(c(conn), p(who)).unwrap();
+    }
+    s
+}
+
+#[test]
+fn nothing_attaches_or_routes_without_a_permit() {
+    let mut s = Session::new(4);
+    assert_eq!(s.attach(c("m"), p("mallory")), Err(MoveError::NotPermitted));
+    let mut s2 = session();
+    s2.permit(&p("customer"), None);
+    assert_eq!(s2.subscribe(e("a", "r")), Err(MoveError::NotPermitted));
+    assert_eq!(s2.subscribe(e("r", "a")), Err(MoveError::NotPermitted));
+    assert!(s.edges().next().is_none());
+}
+
+#[test]
+fn a_policy_withdrawal_stays_shut_until_a_new_epoch() {
+    let mut s = session();
+    s.subscribe(e("a", "r")).unwrap();
+    s.withdraw(&p("customer"), Withdrawal::Receive, 1);
+    assert!(s.edges().next().is_none());
+    // The permit still says may_receive; the withdrawal wins.
+    assert_eq!(s.subscribe(e("a", "r")), Err(MoveError::NotPermitted));
+    s.set_programme(&c("r"), &[(c("a"), TrackId::new("audio").unwrap())])
+        .unwrap();
+    assert!(s.edges().next().is_none(), "restoration clipped");
+    // The customer still speaks: only receive was withdrawn.
+    s.subscribe(e("r", "a")).unwrap();
+    // Membership publishes a new epoch: the gate opens again.
+    s.permit(&p("customer"), full(2));
+    s.subscribe(e("a", "r")).unwrap();
+}
+
+#[test]
+fn a_send_withdrawal_holds_at_the_gate_whatever_the_permit_says() {
+    let mut s = session();
+    s.subscribe(e("r", "a")).unwrap();
+    let next = s.epoch(&p("customer")) + 1;
+    s.withdraw(&p("customer"), Withdrawal::Send, next);
+    assert!(s.edges().next().is_none());
+    // Membership republishes the same epoch (a role refresh): the
+    // policy withdrawal still wins, no send gate reopens.
+    s.permit(&p("customer"), full(1));
+    assert!(!s.attachment(&c("r")).unwrap().sends);
+    assert_eq!(s.subscribe(e("r", "a")), Err(MoveError::NotPermitted));
+    // A new attachment of the customer starts muted and cannot route.
+    s.attach(c("r2"), p("customer")).unwrap();
+    // The gate itself refuses, even with the send gate forced open.
+    s.attachments.get_mut(&c("r2")).unwrap().sends = true;
+    assert_eq!(s.subscribe(e("r2", "a")), Err(MoveError::NotPermitted));
+    s.set_programme(&c("a"), &[(c("r2"), TrackId::new("audio").unwrap())])
+        .unwrap();
+    assert!(s.edges().next().is_none(), "programme clipped");
+    // The customer still hears: only send was withdrawn.
+    s.subscribe(e("a", "r")).unwrap();
+    // A new epoch opens it again.
+    s.permit(&p("customer"), full(2));
+    s.subscribe(e("r", "x")).unwrap();
+}
+
+#[test]
+fn floors_mute_and_seal_against_any_caller() {
+    let mut s = session();
+    let k = o("k1");
+    s.set_floor(&c("b"), Some(Floor::Muted(k.clone())));
+    s.set_floor(&c("r"), Some(Floor::Held(k.clone())));
+    assert_eq!(s.subscribe(e("a", "b")), Err(MoveError::Busy), "muted");
+    assert_eq!(s.subscribe(e("b", "x")), Err(MoveError::Busy), "muted");
+    s.subscribe(e("a", "r")).unwrap();
+    s.subscribe(e("r", "x")).unwrap();
+    // Apply: primary and candidate become Private.
+    s.set_floor(&c("a"), Some(Floor::Private(k.clone())));
+    s.set_floor(&c("b"), Some(Floor::Private(k.clone())));
+    s.subscribe(e("a", "b")).unwrap();
+    s.subscribe(e("b", "a")).unwrap();
+    assert_eq!(
+        s.subscribe(e("a", "x")),
+        Err(MoveError::Busy),
+        "no leak out"
+    );
+    assert_eq!(s.subscribe(e("x", "b")), Err(MoveError::Busy), "no leak in");
+    assert_eq!(
+        s.set_programme(&c("x"), &[(c("a"), TrackId::new("audio").unwrap())]),
+        Err(MoveError::Busy)
+    );
+    // Removal always passes: the outside receiver's programme can drop a.
+    s.set_programme(&c("r"), &[]).unwrap();
+    // Another consultation's private connection does not join this one.
+    s.set_floor(&c("x"), Some(Floor::Private(o("k2"))));
+    assert_eq!(s.subscribe(e("a", "x")), Err(MoveError::Busy));
+    s.set_floor(&c("a"), None);
+    s.set_floor(&c("x"), None);
+    s.subscribe(e("a", "x")).unwrap();
+}
+
+#[test]
+fn floors_refuse_moves_except_the_consultations_own_transfer() {
+    use crate::session::{Direction, TrackKey};
+    let mut s = session();
+    s.permit(&p("customer"), full(1));
+    s.attach(c("r2"), p("customer")).unwrap();
+    let k = o("k1");
+    s.set_floor(&c("r"), Some(Floor::Held(k.clone())));
+    let req = |variant, original: &str| MoveRequest {
+        original: o(original),
+        digest: "d".into(),
+        variant,
+        required: vec![TrackKey {
+            track: TrackId::new("audio").unwrap(),
+            direction: Direction::Receive,
+        }],
+        deadline: 10,
+        drain: None,
+        durable: false,
+        successor_may_receive: BTreeSet::new(),
+    };
+    assert_eq!(
+        s.admit(req(
+            MoveVariant::ReplaceAttachment {
+                participant: p("customer"),
+                old: c("r"),
+                new: c("r2"),
+            },
+            "m1"
+        )),
+        Err(MoveError::Busy),
+        "a held remote cannot replace its device mid-consultation"
+    );
+    s.set_floor(&c("a"), Some(Floor::Private(k.clone())));
+    s.set_floor(&c("b"), Some(Floor::Private(k.clone())));
+    let transfer = MoveVariant::TransferResponsibility {
+        from: p("agent"),
+        from_connection: c("a"),
+        to: p("consultant"),
+        to_connection: c("b"),
+        disposition: Disposition::Observe,
+        scope: RoleScope::Session,
+    };
+    assert!(s.admit(req(transfer, "h1")).is_ok());
+    assert!(s.in_move(&c("a")) && s.in_move(&c("b")));
+}
+
+#[test]
+fn a_move_cannot_make_an_unpermitted_participant_a_source() {
+    use crate::session::{Direction, TrackKey};
+    let mut s = session();
+    // The consultant is an Observer: attached muted, may not send.
+    s.permit(
+        &p("consultant"),
+        Some(Permit {
+            epoch: 1,
+            may_send: false,
+            may_receive: true,
+        }),
+    );
+    let transfer = MoveVariant::TransferResponsibility {
+        from: p("agent"),
+        from_connection: c("a"),
+        to: p("consultant"),
+        to_connection: c("b"),
+        disposition: Disposition::Observe,
+        scope: RoleScope::Session,
+    };
+    let request = MoveRequest {
+        original: o("h1"),
+        digest: "d".into(),
+        variant: transfer,
+        required: vec![TrackKey {
+            track: TrackId::new("audio").unwrap(),
+            direction: Direction::Receive,
+        }],
+        deadline: 10,
+        drain: None,
+        durable: false,
+        successor_may_receive: BTreeSet::from([c("r")]),
+    };
+    assert_eq!(s.admit(request.clone()), Err(MoveError::NotPermitted));
+    // A receive-only policy withdrawal blocks a move that adds receive routes.
+    s.permit(&p("consultant"), full(1));
+    let next = s.epoch(&p("consultant")) + 1;
+    s.withdraw(&p("consultant"), Withdrawal::Receive, next);
+    assert_eq!(s.admit(request), Err(MoveError::NotPermitted));
+}
+
+/// A transfer from the agent to the consultant is cut in flight; the
+/// adapter already holds the post-cut table.
+fn transfer_cut_in_flight() -> (Session, std::sync::Arc<crate::routes::RouteView>) {
+    transfer_cut_with(BTreeSet::from([c("r")]))
+}
+
+fn transfer_cut_with(
+    successor_may_receive: BTreeSet<ConnectionId>,
+) -> (Session, std::sync::Arc<crate::routes::RouteView>) {
+    use crate::session::{Direction, TrackKey};
+    let mut s = session();
+    let view = s.route_view();
+    for (src, rcv) in [("r", "a"), ("a", "r"), ("x", "b")] {
+        s.subscribe(e(src, rcv)).unwrap();
+    }
+    let request = MoveRequest {
+        original: o("h1"),
+        digest: "d".into(),
+        variant: MoveVariant::TransferResponsibility {
+            from: p("agent"),
+            from_connection: c("a"),
+            to: p("consultant"),
+            to_connection: c("b"),
+            disposition: Disposition::Leave,
+            scope: RoleScope::Session,
+        },
+        required: vec![TrackKey {
+            track: TrackId::new("audio").unwrap(),
+            direction: Direction::Receive,
+        }],
+        deadline: 100,
+        drain: None,
+        durable: false,
+        successor_may_receive: successor_may_receive.clone(),
+    };
+    let AdmitOutcome::Accepted(effects) = s.admit(request).unwrap() else {
+        panic!("accepted")
+    };
+    let generation = effects
+        .iter()
+        .find_map(|e| match e {
+            Effect::Prepare { generation, .. } => Some(*generation),
+            _ => None,
+        })
+        .unwrap();
+    let rx = TrackKey {
+        track: TrackId::new("audio").unwrap(),
+        direction: Direction::Receive,
+    };
+    s.observe_ready(&o("h1"), &rx, generation);
+    s.begin_cut(&o("h1"), 1).unwrap();
+    s.publish_routes();
+    let pending = view.pending(&o("h1")).expect("post-cut table");
+    assert_eq!(
+        pending.admits(&c("r"), &c("b"), &TrackId::new("audio").unwrap()),
+        !successor_may_receive.is_empty()
+    );
+    (s, view)
+}
+
+fn no_media_reaches(view: &crate::routes::RouteView, who: &str) {
+    let audio = TrackId::new("audio").unwrap();
+    let tables: Vec<_> = std::iter::once(view.current())
+        .chain(view.pending(&o("h1")))
+        .collect();
+    for t in tables {
+        assert!(t.fences_receive(who), "{who} still receives");
+        for src in ["r", "a", "x", "b"] {
+            assert!(!t.admits(&c(src), &c(who), &audio), "{src} reaches {who}");
+        }
+    }
+}
+
+#[test]
+fn a_successor_revoked_during_the_cut_stops_receiving_in_the_revoking_turn() {
+    // Membership revokes the consultant (permit gone) while the cut that
+    // makes it the agent's successor is in flight.
+    let (mut s, view) = transfer_cut_in_flight();
+    let effects = s.permit(&p("consultant"), None);
+    assert!(effects
+        .iter()
+        .any(|x| matches!(x, Effect::FenceRoutes { removed, .. }
+            if removed.contains(&e("x", "b")))));
+    s.publish_routes();
+    no_media_reaches(&view, "b");
+    // The adapter reports the publication: settled Revoked, no route for
+    // the successor, and the customer's old leg to the agent is cut.
+    let out = s.complete_cut(&o("h1"), CutOutcome::Published, 2).unwrap();
+    assert!(out.contains(&Effect::Settle {
+        original: o("h1"),
+        state: ReceiptState::Revoked,
+    }));
+    s.publish_routes();
+    no_media_reaches(&view, "b");
+    assert!(!s
+        .edges()
+        .any(|x| x.source == c("b") || x.receiver == c("b")));
+    assert!(!s
+        .edges()
+        .any(|x| x.source == c("a") || x.receiver == c("a")));
+    // An unguarded caller cannot put it back.
+    assert_eq!(s.subscribe(e("r", "b")), Err(MoveError::NotPermitted));
+    s.set_programme(&c("b"), &[(c("r"), TrackId::new("audio").unwrap())])
+        .unwrap();
+    assert!(!s.edges().any(|x| x.receiver == c("b")));
+}
+
+#[test]
+fn a_policy_receive_withdrawal_during_the_cut_fences_the_successor_now() {
+    let (mut s, view) = transfer_cut_in_flight();
+    let next = s.epoch(&p("consultant")) + 1;
+    s.withdraw(&p("consultant"), Withdrawal::Receive, next);
+    s.publish_routes();
+    no_media_reaches(&view, "b");
+    s.complete_cut(&o("h1"), CutOutcome::Published, 2).unwrap();
+    assert_eq!(s.receipt(&o("h1")).unwrap().state, ReceiptState::Revoked);
+    s.publish_routes();
+    no_media_reaches(&view, "b");
+}
+
+#[test]
+fn a_receive_only_loss_without_receive_routes_publishes_and_fences_by_direction() {
+    // The move gives the consultant no receive routes: losing receive
+    // during the cut does not undo the transfer. The consultant speaks
+    // to the customer and hears nothing.
+    let (mut s, view) = transfer_cut_with(BTreeSet::new());
+    let next = s.epoch(&p("consultant")) + 1;
+    s.withdraw(&p("consultant"), Withdrawal::Receive, next);
+    s.publish_routes();
+    no_media_reaches(&view, "b");
+    s.complete_cut(&o("h1"), CutOutcome::Published, 2).unwrap();
+    assert!(matches!(
+        s.receipt(&o("h1")).unwrap().state,
+        ReceiptState::Published { .. }
+    ));
+    s.publish_routes();
+    no_media_reaches(&view, "b");
+    let audio = TrackId::new("audio").unwrap();
+    assert!(view.current().admits(&c("b"), &c("r"), &audio));
+}
+
+#[test]
+fn a_binding_fence_during_the_cut_withdraws_the_routes_into_the_successor() {
+    let (mut s, view) = transfer_cut_in_flight();
+    let effects = s.fence_connection(&c("b"));
+    assert!(effects
+        .iter()
+        .any(|x| matches!(x, Effect::FenceRoutes { removed, .. }
+            if removed.contains(&e("x", "b")))));
+    s.publish_routes();
+    no_media_reaches(&view, "b");
+    s.complete_cut(&o("h1"), CutOutcome::Published, 2).unwrap();
+    assert_eq!(s.receipt(&o("h1")).unwrap().state, ReceiptState::Revoked);
+    s.publish_routes();
+    no_media_reaches(&view, "b");
+    assert_eq!(
+        s.attachment(&c("b")).map(|a| &a.state),
+        Some(&AttachmentState::Retired)
+    );
+}
+
+#[test]
+fn a_binding_fence_clears_the_connection_for_every_caller() {
+    let mut s = session();
+    s.subscribe(e("r", "a")).unwrap();
+    s.subscribe(e("a", "r")).unwrap();
+    let effects = s.fence_connection(&c("a"));
+    assert!(effects
+        .iter()
+        .any(|x| matches!(x, Effect::FenceRoutes { removed, senders, .. }
+        if removed.len() == 2 && senders == &vec![c("a")])));
+    assert!(s.is_fenced(&c("a")));
+    assert!(s.edges().next().is_none());
+    // The agent's permit is untouched, yet nothing reaches or leaves `a`.
+    assert!(s.permit_of(&p("agent")).is_some());
+    assert!(s.subscribe(e("r", "a")).is_err());
+    let _ = s.set_programme(&c("r"), &[(c("a"), TrackId::new("audio").unwrap())]);
+    assert!(!s.edges().any(|x| x.source == c("a")));
+    assert_eq!(s.attach(c("a"), p("agent")), Err(MoveError::Conflict));
+    // A fence that arrives before the attach refuses the attach.
+    s.fence_connection(&c("late"));
+    assert_eq!(
+        s.attach(c("late"), p("agent")),
+        Err(MoveError::NotPermitted)
+    );
+    // Another device of the same participant is unaffected.
+    s.attach(c("a2"), p("agent")).unwrap();
+    s.subscribe(e("a2", "r")).unwrap();
+}
