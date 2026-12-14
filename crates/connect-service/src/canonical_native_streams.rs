@@ -1,11 +1,9 @@
 //! Native controls retain exact wire intent and owned effect custody.
-mod codecs;
 pub(crate) mod control;
 pub(crate) mod end;
-mod gates;
-mod quality;
 mod selection;
 mod subscription_resources;
+mod update;
 use connect_protocol::{
     native_streams::{Command, Intent},
     Error, Result,
@@ -71,21 +69,7 @@ impl Runtime {
         if proof(&a).is_ok_and(|proof| proof.offer_record().is_some()) {
             let outcome = match a.envelope().kind() {
                 "connection.end" => self.session_end(a, physical, &credential).await,
-                "connection.update"
-                    if intent(a.envelope()).is_ok_and(|w| w.quality_interval_ms().is_some()) =>
-                {
-                    self.session_quality(a, physical, &credential).await
-                }
-                "connection.update"
-                    if connect_protocol::native_gates::is_gate(
-                        &a.envelope().original()["payload"],
-                    ) =>
-                {
-                    self.session_gates(a, physical, &credential).await
-                }
-                "connection.update" if intent(a.envelope()).is_ok_and(|w| w.codec_update()) => {
-                    self.session_codecs(a, physical, &credential).await
-                }
+                "connection.update" => self.session_update(a, physical, &credential).await,
                 "stream.subscribe" | "stream.unsubscribe" => {
                     self.session_selection(a, physical, &credential).await
                 }

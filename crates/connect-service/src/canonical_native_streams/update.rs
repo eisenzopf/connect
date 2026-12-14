@@ -1,0 +1,170 @@
+//! One signed connection.update attempt on the current physical peer.
+//! Only the adapter performs the effect. A retry sees the receipt.
+use super::*;
+use crate::{
+    canonical_media::streams::StreamInvocation,
+    canonical_native::Reply,
+    canonical_native_quality::{Invocation, Source},
+};
+use connect_protocol::{native_gates::GateObservation, native_streams::CodecObservation};
+use connect_session_runtime::connection::OfferOutcome;
+use control::{Armed, Start};
+use rvoip_uctp::v2::{native::CanonicalNativeAdapter, native_negotiation::NativeOfferError};
+
+enum Update {
+    Quality(Invocation),
+    Gates(Arc<StreamInvocation>),
+    Codecs(Arc<StreamInvocation>),
+}
+
+struct Target<'a> {
+    host: &'a Arc<Runtime>,
+    native: Arc<CanonicalNativeAdapter>,
+    physical: Arc<Physical>,
+    id: ConnectionId,
+    signed: Arc<AuthorizedEnvelope>,
+    deadline: Instant,
+}
+
+impl Target<'_> {
+    fn prepare(&self, armed: &mut Armed) -> Result<Update> {
+        let a = &self.signed;
+        let control = &armed.prepared;
+        armed.check(self.host, a, &self.physical)?;
+        let wire = control.intent();
+        let update = if wire.quality_interval_ms().is_some() {
+            Update::Quality(Invocation::prepare(
+                self.host,
+                a.clone(),
+                Source::Session(control),
+                &self.physical,
+                self.deadline,
+            )?)
+        } else if wire.codec_update() {
+            let plan = self
+                .native
+                .plan_native_codec_update(&self.id, a)
+                .map_err(|_| Error::forbidden())?;
+            let invocation = self.host.media.codec_invocation(
+                a.clone(),
+                plan.clone(),
+                control,
+                self.deadline,
+            )?;
+            crate::peer_authority::bind_native_stream_plan(
+                a,
+                &plan,
+                self.physical.binding.transport(),
+            )?;
+            invocation.selection_current()?;
+            Update::Codecs(invocation)
+        } else if connect_protocol::native_gates::is_gate(&wire.payload) {
+            let plan = self
+                .native
+                .plan_native_control(&self.id, a)
+                .map_err(|_| Error::forbidden())?;
+            Update::Gates(self.host.media.gate_invocation(
+                a.clone(),
+                plan,
+                control,
+                self.deadline,
+            )?)
+        } else {
+            return Err(Error::forbidden());
+        };
+        armed.check(self.host, a, &self.physical)?;
+        armed.committing()?;
+        Ok(update)
+    }
+}
+
+impl Runtime {
+    pub(super) async fn session_update(
+        self: &Arc<Self>,
+        a: Arc<AuthorizedEnvelope>,
+        physical: Arc<Physical>,
+        credential: &str,
+    ) -> Result<Reply> {
+        let native = self.native_adapter(physical.binding.transport())?;
+        let mut armed = match self.start_control(&a, &physical, credential).await? {
+            Start::Reply(reply) => return Ok(reply),
+            Start::Dispatch(armed) => armed,
+        };
+        let id = ConnectionId::from_string(armed.prepared.origin().runtime_connection_id());
+        let deadline = armed.deadline();
+        let target = Target {
+            host: self,
+            native,
+            physical,
+            id,
+            signed: a,
+            deadline,
+        };
+        let Ok(update) = target.prepare(&mut armed) else {
+            let refusal = armed.refused();
+            return armed.fail(self, refusal).await;
+        };
+        let Target {
+            native, id, signed, ..
+        } = target;
+        let store = self.media.store.clone();
+        let plan = &armed.prepared;
+        let origin = plan.origin();
+        let refresh = !matches!(&update, Update::Quality(_));
+        let pending = match update {
+            // All returned errors precede this synchronous setter's mutation.
+            Update::Quality(policy) => match native.configure_native_quality(&id, &signed, &policy)
+            {
+                Ok(interval) => armed.open.quality(store, plan, interval),
+                Err(NativeOfferError::Conflict) => armed.open.quality_conflict(store),
+                Err(_) => return armed.fail(self, OfferOutcome::Refused).await,
+            },
+            Update::Gates(invocation) => {
+                let result = tokio::select! {
+                    result = native.control_native_media(&id, signed, invocation, deadline) => result.ok(),
+                    _ = self.stop.cancelled() => None,
+                };
+                result.ok_or_else(Error::storage).and_then(|outcome| {
+                    let observed = GateObservation {
+                        connection_id: origin.connection_id().into(),
+                        connection_generation: origin.generation(),
+                        action: plan.intent().payload["action"]
+                            .as_str()
+                            .ok_or_else(Error::storage)?
+                            .into(),
+                        stream_revision: outcome.revision,
+                        resources_changed: false,
+                        gate_streams: gate_streams(&outcome.streams, origin.generation())?,
+                    };
+                    armed.open.gates(store, plan, &observed)
+                })
+            }
+            Update::Codecs(invocation) => {
+                let result = tokio::select! {
+                    result = native.renegotiate_native_codecs(&id, signed, invocation.clone(), deadline) => result.ok(),
+                    _ = self.stop.cancelled() => None,
+                };
+                result.ok_or_else(Error::storage).and_then(|outcome| {
+                    invocation.remember_confirmed_selection();
+                    let observed = CodecObservation {
+                        connection_id: origin.connection_id().into(),
+                        stream_revision: outcome.revision,
+                        resources_changed: true,
+                        codec_bindings: codec_bindings(&outcome.bindings)?,
+                    };
+                    armed.open.codecs(store, plan, &observed)
+                })
+            }
+        };
+        // After dispatch, an interruption or malformed adapter observation
+        // cannot serve as proof that the original action had no effect.
+        let Ok(receipt) = pending else {
+            return armed.fail(self, OfferOutcome::Unknown).await;
+        };
+        let reply = armed.finish(self, receipt).await?;
+        if refresh {
+            self.refresh_native_quic_routes(&id);
+        }
+        Ok(reply)
+    }
+}
