@@ -41,11 +41,13 @@ impl control::PreparedControl {
         NativeMediaRead,
         Vec<(Arc<NativeMediaOrigin>, NativeMediaRead)>,
     )> {
-        if !matches!(
+        // Codec renegotiation can preserve existing media sources. It has
+        // no second, resumed subscription dispatch or new selector rights.
+        let permitted = matches!(
             self.intent().command,
             Command::Subscribe | Command::Unsubscribe
-        ) || self.intent().expected_revision != Some(self.stream_revision())
-        {
+        ) || (self.intent().codec_update() && resumed.is_none());
+        if !permitted || self.intent().expected_revision != Some(self.stream_revision()) {
             return Err(Error::forbidden());
         }
         let check = || match resumed {

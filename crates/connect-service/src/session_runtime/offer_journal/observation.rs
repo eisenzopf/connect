@@ -93,9 +93,13 @@ impl Observation {
             S::Failed(_) | S::Expired | S::Interrupted => (P::Failed, None),
             S::Unknown => (P::Unknown, None),
         };
-        scope.observed_generation = result
-            .as_ref()
-            .and_then(|details| details["connection_generation"].as_u64());
+        scope.observed_generation = result.as_ref().and_then(|details| {
+            details["connection_generation"].as_u64().or_else(|| {
+                (record.command == durable::Command::ConnectionUpdate)
+                    .then(|| details["codec_bindings"][0]["connection_generation"].as_u64())
+                    .flatten()
+            })
+        });
         let projection = OperationRecord {
             operation_id: key.operation.clone(),
             record_id,

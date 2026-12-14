@@ -41,6 +41,16 @@ impl PreparedControl {
                 Ok(observed.stream_revision)
             }
             (Command::Update, durable::Command::ConnectionUpdate) => {
+                if wire.codec_update() {
+                    let observed: connect_protocol::native_streams::CodecObservation =
+                        serde_json::from_slice(bytes).map_err(|_| Error::forbidden())?;
+                    observed.validate(
+                        self.origin().connection_id(),
+                        Some(self.origin().generation()),
+                        self.stream_revision(),
+                    )?;
+                    return Ok(observed.stream_revision);
+                }
                 if wire.quality_interval_ms().is_none() {
                     let observed: connect_protocol::native_gates::GateObservation =
                         serde_json::from_slice(bytes).map_err(|_| Error::forbidden())?;

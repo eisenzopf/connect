@@ -48,7 +48,7 @@ impl Admission {
         };
         let authority = match wire.command {
             Wire::End => Authority::End(actor),
-            Wire::Update if wire.local_update() => Authority::Update(actor),
+            Wire::Update if wire.local_update() || wire.codec_update() => Authority::Update(actor),
             Wire::Subscribe => Authority::Subscribe(actor),
             Wire::Unsubscribe => Authority::Unsubscribe(actor),
             _ => return Err(Error::forbidden()),

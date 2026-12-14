@@ -70,6 +70,39 @@ impl Policy {
         deadline: tokio::time::Instant,
         resumed: Option<(Arc<ResourceActivationAuthority>, &RuntimeOffer)>,
     ) -> Result<Arc<StreamInvocation>> {
+        let invocation = self.prepared_invocation(
+            authorized,
+            Plan::Subscriptions(plan),
+            control,
+            deadline,
+            resumed,
+        )?;
+        let id = ConnectionId::from_string(control.origin().runtime_connection_id());
+        self.validate_session_selection(core, &id, &invocation)?;
+        Ok(invocation)
+    }
+
+    pub(crate) fn codec_invocation(
+        self: &Arc<Self>,
+        authorized: Arc<AuthorizedEnvelope>,
+        plan: NativeOfferPlan,
+        control: &PreparedControl,
+        deadline: tokio::time::Instant,
+    ) -> Result<Arc<StreamInvocation>> {
+        if !control.intent().codec_update() {
+            return Err(Error::forbidden());
+        }
+        self.prepared_invocation(authorized, Plan::Codecs(plan), control, deadline, None)
+    }
+
+    fn prepared_invocation(
+        self: &Arc<Self>,
+        authorized: Arc<AuthorizedEnvelope>,
+        plan: Plan,
+        control: &PreparedControl,
+        deadline: tokio::time::Instant,
+        resumed: Option<(Arc<ResourceActivationAuthority>, &RuntimeOffer)>,
+    ) -> Result<Arc<StreamInvocation>> {
         let authority = match resumed.as_ref() {
             None => authorized.authority::<StoreInvocationAuthority>(),
             Some((grant, _)) if grant.current() => grant.authority::<StoreInvocationAuthority>(),
@@ -78,26 +111,31 @@ impl Policy {
         let proof = authority
             .and_then(|grant| grant.peer_guard())
             .ok_or_else(Error::forbidden)?;
-        let kinds = plan
-            .default_media()
-            .iter()
-            .map(|m| {
-                use rvoip_core::stream_lifecycle::Medium;
-                match m {
-                    Medium::Audio => "audio",
-                    Medium::Video => "video",
-                    Medium::Screen => "screen",
-                    Medium::Data => "data",
-                }
-                .to_owned()
-            })
-            .collect::<Vec<_>>();
-        control.validate_selection_sources(
-            &self.store,
-            proof,
-            resumed.as_ref().map(|(_, receipt)| *receipt),
-            &kinds,
-        )?;
+        let observation = if let Plan::Subscriptions(plan) = &plan {
+            let kinds = plan
+                .default_media()
+                .iter()
+                .map(|m| {
+                    use rvoip_core::stream_lifecycle::Medium;
+                    match m {
+                        Medium::Audio => "audio",
+                        Medium::Video => "video",
+                        Medium::Screen => "screen",
+                        Medium::Data => "data",
+                    }
+                    .to_owned()
+                })
+                .collect::<Vec<_>>();
+            control.validate_selection_sources(
+                &self.store,
+                proof,
+                resumed.as_ref().map(|(_, receipt)| *receipt),
+                &kinds,
+            )?;
+            Some(Arc::new(std::sync::OnceLock::new()))
+        } else {
+            None
+        };
         let (target, reads) = control.selection_reads(
             &self.store,
             proof,
@@ -134,15 +172,14 @@ impl Policy {
             connection,
             authorized,
             resumed: resumed.map(|(grant, _)| grant),
-            plan: Plan::Subscriptions(plan),
+            plan,
             revision: control.stream_revision(),
-            subscription_observation: Some(Arc::new(std::sync::OnceLock::new())),
+            subscription_observation: observation,
             target: Arc::new(target),
             sources,
             deadline,
         });
         invocation.current().map_err(|_| Error::forbidden())?;
-        self.validate_session_selection(core, &id, &invocation)?;
         Ok(invocation)
     }
 }

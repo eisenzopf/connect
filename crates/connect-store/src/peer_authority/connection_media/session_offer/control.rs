@@ -12,6 +12,7 @@ fn intent(request: &PeerAuthorityRequest) -> Result<&Intent> {
         intent.command,
         Command::End | Command::Subscribe | Command::Unsubscribe
     ) && !intent.local_update()
+        && !intent.codec_update()
     {
         return Err(Error::forbidden());
     }
@@ -30,7 +31,9 @@ fn digest(wire: &Intent) -> Result<[u8; 32]> {
 impl RuntimeOffer {
     pub fn require_control(&self, wire: &Intent) -> Result<()> {
         let original = match (self.command, wire.command) {
-            (RuntimeConnectionCommand::Update(hash), Command::Update) if wire.local_update() => {
+            (RuntimeConnectionCommand::Update(hash), Command::Update)
+                if wire.local_update() || wire.codec_update() =>
+            {
                 hash
             }
             (RuntimeConnectionCommand::End(hash), Command::End)
@@ -183,7 +186,9 @@ impl Store {
         let digest = digest(wire)?;
         let command = match wire.command {
             Command::End => RuntimeConnectionCommand::End(digest),
-            Command::Update if wire.local_update() => RuntimeConnectionCommand::Update(digest),
+            Command::Update if wire.local_update() || wire.codec_update() => {
+                RuntimeConnectionCommand::Update(digest)
+            }
             Command::Subscribe => RuntimeConnectionCommand::Subscribe(digest),
             Command::Unsubscribe => RuntimeConnectionCommand::Unsubscribe(digest),
             _ => return Err(Error::forbidden()),

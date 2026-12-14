@@ -1,4 +1,5 @@
 //! Native controls retain exact wire intent and owned effect custody.
+mod codecs;
 pub(crate) mod control;
 pub(crate) mod end;
 mod gates;
@@ -81,6 +82,9 @@ impl Runtime {
                     ) =>
                 {
                     self.session_gates(a, physical, &credential).await
+                }
+                "connection.update" if intent(a.envelope()).is_ok_and(|w| w.codec_update()) => {
+                    self.session_codecs(a, physical, &credential).await
                 }
                 "stream.subscribe" | "stream.unsubscribe" => {
                     self.session_selection(a, physical, &credential).await
