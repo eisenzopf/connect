@@ -1,0 +1,110 @@
+//! Drop the acceptance acknowledgement after a real committed INSERT and
+//! before installing its handle. Only that job can confirm it in process.
+use super::*;
+
+#[test]
+fn one_lost_accept_ack_is_confirmed_without_a_second_insert_or_another_executor() {
+    let f = fixture();
+    let mut original = record("ack-lost", DIGEST);
+    original.expires_at = Some(1_999_999_999_000);
+    let ticket = Reservation::default();
+    let before = f.sink.spent();
+    assert!(f
+        .sink
+        .issue_reservation(&original, &ticket)
+        .unwrap()
+        .is_none());
+    let after_insert = f.sink.spent();
+    assert_eq!(after_insert.data_statements() - before.data_statements(), 1);
+    let row = f.sink.stored(&original.key).unwrap().unwrap();
+    assert_eq!(row.state, DurableState::Accepted);
+    assert!(f.sink.lock().is_empty());
+    assert_eq!(
+        f.sink.finish(&row.accepted, &Finish::Cancelled, &[]),
+        Err(DurableError::NotOpen)
+    );
+    assert_eq!(f.sink.accept(&original), Ok(Accept::Replay(row.clone())));
+    for change_digest in [true, false] {
+        let mut changed = original.clone();
+        if change_digest {
+            changed.digest = OTHER.into();
+        } else {
+            changed.authority.as_mut().unwrap().actor_epoch += 1;
+        }
+        assert_eq!(f.sink.reserve(&changed, &ticket), Ok(Accept::Conflict));
+        assert!(f.sink.lock().is_empty());
+    }
+    let before_confirmation = f.sink.spent();
+    let accepted = f.sink.reserve(&original, &ticket).unwrap();
+    assert_eq!(accepted, Accept::New(row.accepted.clone()));
+    let confirmed = f.sink.spent();
+    assert_eq!(
+        confirmed.data_statements() - before_confirmation.data_statements(),
+        1
+    );
+    assert_eq!(
+        confirmed.control_statements,
+        before_confirmation.control_statements
+    );
+    assert_eq!(
+        f.sink.reserve(&original, &ticket),
+        Ok(Accept::Replay(row.clone()))
+    );
+    let done = f
+        .sink
+        .finish(&row.accepted, &Finish::Cancelled, &[note(&owner())])
+        .unwrap();
+    assert_eq!(done.state, DurableState::Cancelled);
+    assert_eq!(done.accepted, row.accepted);
+    assert_eq!(f.sink.reserve(&original, &ticket), Ok(Accept::Replay(done)));
+    assert!(f.sink.lock().is_empty());
+    assert_eq!(f.entries().len(), 1);
+}
+
+#[test]
+fn restart_owns_a_lost_ack_without_reusing_the_previous_process_handle() {
+    use crate::session_runtime::{durable_open::test_config, replace_recovery::recover_unfinished};
+    let f = fixture();
+    let original = record("unanswered", DIGEST);
+    let stale = Reservation::default();
+    assert!(f
+        .sink
+        .issue_reservation(&original, &stale)
+        .unwrap()
+        .is_none());
+    let first = f.sink.stored(&original.key).unwrap().unwrap();
+    drop(f.sink);
+    Arc::try_unwrap(f.durable).ok().unwrap().close();
+
+    let db = Arc::new(
+        durable::Durable::open(&f.dir.path().join("state.sqlite"), test_config(2)).unwrap(),
+    );
+    let recovered = f
+        ._runtime
+        .block_on(recover_unfinished(
+            &db,
+            f.journal.clone(),
+            chrono::Utc::now().timestamp_millis() as u64,
+        ))
+        .unwrap();
+    assert_eq!(recovered.closed.len(), 1);
+    let sink = DurableBinding::new(db, f.journal, f._runtime.handle().clone());
+    assert_eq!(sink.reserve(&original, &stale), Err(DurableError::NotOpen));
+    let interrupted = sink.stored(&original.key).unwrap().unwrap();
+    assert_eq!(interrupted.accepted, first.accepted);
+    assert_eq!(interrupted.outcome, Some(Finish::Interrupted));
+    assert_eq!(f.world.operation_events(&f.start).len(), 1);
+    let Accept::New(retried) = sink.accept(&original).unwrap() else {
+        panic!("current re-admission")
+    };
+    assert_eq!(retried.record_id, first.accepted.record_id);
+    assert!(retried.accepted_revision > first.accepted.accepted_revision);
+    assert_eq!(sink.reserve(&original, &stale), Err(DurableError::NotOpen));
+    assert_eq!(
+        sink.finish(&first.accepted, &Finish::Cancelled, &[]),
+        Err(DurableError::NotOpen)
+    );
+    sink.finish(&retried, &Finish::Cancelled, &[note(&owner())])
+        .unwrap();
+    assert_eq!(f.world.operation_events(&f.start).len(), 2);
+}

@@ -86,6 +86,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                 live.insert(
                     original.clone(),
                     Live {
+                        reservation: Some(Reservation::default()),
                         record: AcceptRecord {
                             key: submit.key.clone(),
                             command_type: "connection.replace",

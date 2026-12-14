@@ -34,7 +34,7 @@ mod index;
 pub(crate) mod peer;
 use super::durable_sink::{
     Accept, AcceptRecord, AcceptedRef, DurableError, DurableKeys, DurableRecord, DurableSink,
-    DurableState, ExternalAttempt, Finish, JournalNote, OperationKey,
+    DurableState, ExternalAttempt, Finish, JournalNote, OperationKey, Reservation,
 };
 use super::{Carriers, DurableOutcome, SessionRuntime};
 use connect_session_runtime::capacity::{Budget, CapacityLedger, Scope, Units};
@@ -183,6 +183,7 @@ pub(crate) enum ReplaceStatus {
 
 struct Live {
     record: AcceptRecord,
+    reservation: Option<Reservation>,
     credential: String,
     fresh_at_switch: bool,
     recipients: Vec<String>,
@@ -246,6 +247,7 @@ struct Live {
 
 impl Live {
     fn settle_accept(&mut self, refused: Option<ReplaceRefusal>) {
+        self.reservation = None;
         self.accept_settled = true;
         self.accept_refused = refused;
         for waiter in self.accept_waiters.drain(..) {

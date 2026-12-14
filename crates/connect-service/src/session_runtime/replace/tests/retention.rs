@@ -131,3 +131,90 @@ async fn a_late_registry_disconnect_cannot_keep_a_retired_public_name_or_unlink_
     assert!(owner.attached("conn-old").is_some());
     r.stop.cancel();
 }
+
+#[tokio::test]
+async fn another_session_evicting_a_refusal_cannot_leave_the_retry_pending_forever() {
+    let r = rig_with_retention(budget(8), budget(1_000), 1);
+    let original = o("definite-refusal");
+    let request = submit("definite-refusal", 60_000);
+    let key = request.key.clone();
+    r.sink.memory.fail_next(DurableError::Refused);
+    r.replacer
+        .submit(r.slot, &grant(), request.clone())
+        .unwrap();
+    eventually("original refusal", || {
+        r.replacer.receipt_state_for_test(r.slot, &original)
+            == Some(ReceiptState::Refused("reservation"))
+            && r.carriers.lock().get(&original).is_some_and(|entry| {
+                entry.closed && entry.accept_refused == Some(ReplaceRefusal::Stopped)
+            })
+    })
+    .await;
+    assert!(r.replacer.stored(&key).unwrap().is_none());
+    let mut other = grant();
+    other.session.session = SessionId::new("second").unwrap();
+    let slot = r
+        .replacer
+        .owner()
+        .project_attach(
+            other.session.clone(),
+            c("second-laptop"),
+            p("alice"),
+            1,
+            "cnv",
+            1,
+        )
+        .unwrap();
+    assert_ne!(slot, r.slot);
+    let mut second = submit("evictor", 60_000);
+    second.old = c("second-laptop");
+    second.new = c("second-target");
+    second.session = "second".into();
+    r.sink.memory.fail_next(DurableError::Refused);
+    r.replacer.submit(slot, &other, second).unwrap();
+    eventually("other Session evicts service response", || {
+        r.replacer.find(&key).is_none()
+    })
+    .await;
+    assert_eq!(
+        r.replacer.receipt_state_for_test(r.slot, &original),
+        Some(ReceiptState::Refused("reservation"))
+    );
+    let tenant = capacity_tenant(KEYS.tenant).unwrap();
+    assert_eq!(r.carriers.held(&tenant), Units::default());
+    let retried = r.replacer.submit(r.slot, &grant(), request);
+    let stale = r
+        .carriers
+        .lock()
+        .get(&original)
+        .is_some_and(|entry| !entry.accept_settled);
+    assert!(
+        !stale,
+        "retry {retried:?} left an unsettled reservation with a terminal Session receipt and no writer effect"
+    );
+    assert!(matches!(retried, Err(ReplaceRefusal::Conflict)));
+    assert!(r.replacer.find(&key).is_none());
+    assert_eq!(r.carriers.held(&tenant), Units::default());
+    assert!(r.media.cuts.lock().unwrap().is_empty());
+    assert_eq!(r.sink.writes(), Writes::default());
+    let mut fresh = submit("unrelated", 60_000);
+    fresh.new = c("unrelated-phone");
+    r.replacer.submit(r.slot, &grant(), fresh).unwrap();
+    prepared(&r, "unrelated").await;
+    assert_eq!(r.sink.writes().accepts, 1);
+    r.replacer.cancel(r.slot, &o("unrelated"));
+    eventually("unrelated move settled", || {
+        finished(&r, "unrelated").is_some()
+    })
+    .await;
+    assert_eq!(
+        r.sink.writes(),
+        Writes {
+            accepts: 1,
+            externals: 0,
+            finishes: 1,
+            journal_entries: 2
+        }
+    );
+    r.stop.cancel();
+}

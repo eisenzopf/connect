@@ -16,6 +16,8 @@
 //! attachment); each turn returns a bounded number of effects. Lane depth is
 //! exposed in [`LaneDepths`] so an overloaded carrier is visible.
 mod deadlines;
+mod durable_lane;
+use durable_lane::store_worker;
 use connect_session_runtime::{
     route, AdmitOutcome, ConnectionId, CutAttempt, CutOutcome, CutPlan, CutRefusal, Dispatch,
     Effect, MoveError, MoveRequest, OriginalId, ParticipantId, Receipt, Runtime, RuntimeError,
@@ -487,10 +489,11 @@ impl SessionRuntime {
         };
         let _ = match outcome {
             DurableOutcome::Committed => self.turn(slot, |s| ((), s.reserved(original))),
-            // A reservation that cannot be recorded never prepares or cuts.
-            DurableOutcome::Refused | DurableOutcome::Unknown => {
-                self.turn(slot, |s| ((), s.cancel(original).unwrap_or_default()))
-            }
+            // ORCH-REPLACE/abort-reserve consumes the definite answer.
+            // Neither the owner nor the writer requested cancellation.
+            DurableOutcome::Refused => self.turn(slot, |s| ((), s.reserve_refused(original))),
+            // The worker still owns this exact reservation.
+            DurableOutcome::Unknown => return,
         };
     }
 }
@@ -551,50 +554,6 @@ async fn owner_worker(
         if let Some(plan) = owner.runnable(slot, &original) {
             carriers.cut(slot, plan);
         }
-    }
-}
-
-/// One ordered durable writer. Each write runs on a blocking thread after
-/// its turn returned; its completion is a later turn.
-async fn store_worker(
-    owner: std::sync::Weak<SessionRuntime>,
-    mut rx: UnboundedReceiver<StoreWork>,
-    carriers: Arc<dyn Carriers>,
-    depths: Arc<Depths>,
-    stop: CancellationToken,
-) {
-    loop {
-        let next =
-            tokio::select! { biased; _ = stop.cancelled() => None, next = rx.recv() => next };
-        let Some(StoreWork::Effect(slot, effect, _ticket)) = next else {
-            return;
-        };
-        depths.store.fetch_sub(1, Ordering::Relaxed);
-        let mut effect = effect;
-        let mut attempt = 0;
-        let outcome = loop {
-            let carrier = carriers.clone();
-            let written = tokio::task::spawn_blocking(move || {
-                let outcome = carrier.durable(slot, &effect);
-                (effect, outcome)
-            })
-            .await;
-            let Ok((written, outcome)) = written else {
-                return;
-            };
-            effect = written;
-            if outcome != DurableOutcome::Unknown || attempt >= DURABLE_UNKNOWN_RETRIES {
-                break outcome;
-            }
-            // Retry the same effect under the same original.
-            attempt += 1;
-            tokio::select! { biased;
-                _ = stop.cancelled() => return,
-                _ = tokio::time::sleep(DURABLE_RETRY_DELAY) => {}
-            }
-        };
-        let Some(owner) = owner.upgrade() else { return };
-        owner.durable_done(slot, &effect, outcome);
     }
 }
 
