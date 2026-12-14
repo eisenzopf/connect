@@ -11224,12 +11224,135 @@
             "local_evidence_sha256": {
               "root/core-1a0d4c0d.log": "99a473eb56be37ea99916af0fe7e70b0da4e8907f13c392b22746dc3cb05fbf3"
             }
+          },
+          {
+            "commit": "9d73244a8bb24d04bd2e43d4a2439f60421bfe9d",
+            "scope": "Idle and retention integration controls before the offer chart",
+            "observed": "2 server unit tests and 2 auxiliary integration tests passed. The combined conversation SDK/recovery/idle case failed at an unsupported pre-canonical SDK call before it reached idle closure. This remains an open historical selector.",
+            "local_evidence_sha256": {
+              "root/maint-9d73244a.log": "283d55e15c2117f36ff146ab99be586ac9112bd845b362dcbae6c58c9a773acc"
+            }
+          },
+          {
+            "commit": "f237e0de06cf1357141c02136b92cc7a1e244a98",
+            "scope": "Retention priority selection and blockers in the pending cohorts",
+            "observed": "52 focused Store tests passed, four measurement-only cases ignored. All 18 provisioning tests passed. The three partial indexes add write costs, recorded in the measurement output.",
+            "local_evidence_sha256": {
+              "journal/schedule/f237e0de.log": "5cb1de52ccb0f8e8a28f2b4e5527a8b9fd213b3a782fad10f95acb83915478ce",
+              "journal/schedule/f237e0de-provision.log": "4df6eb1aea535485efaecfa49a63fab3c5b115efcd0fd464fb306d5f061373bb"
+            }
+          },
+          {
+            "commit": "b844c10a82344fae5158bff0481aefabda31fb0e",
+            "scope": "First public verification of the pair lifetime wait",
+            "observed": "7 of 11 passed with the candidate case included. Controller withdrawal, permission denial and same-ID retry passed in this run. A completed-result expectation saw refused. The SDK incumbent heard five frames. Another call failed private decode, and the existing candidate stayed accepted. Two six-case repeats passed 5 each. Retry lacked private audio on the first and strict cancellation failed on the second. The signed SQL test failed with 122 Store and 14 durable statements through cleanup including four Store writes. It received seven incumbent frames. Counts are lower bounds. Separately 201 service tests passed, 300 filtered.",
+            "local_evidence_sha256": {
+              "root/signed-b844c10a.log": "d319b8ddf310fd3c5cf731ac94ed5298a30e754d1001ef325c3b231697bc5008",
+              "root/controls-b844c10a-1.log": "626b4d33c7a760cf92bedf47283f2eedde95b1b9692de35c37ca34f46eb98d84",
+              "root/controls-b844c10a-2.log": "c0c820f37860c46353bf5388836bc03ca83157d1b398627679858488d03b5d1a",
+              "root/service-proof-b844c10a.log": "d9158a10250ae82f9db5be7f1d50977019fabd4e678a38b6f7210e14b94c4eaa"
+            }
+          },
+          {
+            "commit": "bba73abcff26f1811d825fce525892e4e51c37a5",
+            "scope": "WebSocket-bound WebRTC original using real signed signaling",
+            "observed": "One isolated Mac loopback test passed with 141 filtered. Covers private SDP, ICE and release on cancellation with continued incumbent audio. Publication and video are still unqualified.",
+            "local_evidence_sha256": {
+              "owner/rtc-owner2.log": "9d8f75650b2fc54179819ce33eac9cc8c9b71a4894bf7cafc35eb8bc2aa02078"
+            }
+          },
+          {
+            "commit": "295797635e06a258e550fe316115bf54807cf937",
+            "scope": "Public connection.offer before binding the v3 Session transport",
+            "observed": "9 of 11 passed including signed idle closure of the due conversation with a second future deadline. Both normally ignored cases were run. F1 timed out on the same-ID retry before confirmation. F3 returned a plain failure on restart without an interrupted reason.",
+            "local_evidence_sha256": {
+              "root/offers-29579763.log": "36754a82dcbde3a71b3d9432f4bdd390c16ac9df807d820bca5339413ab2c86f"
+            }
+          },
+          {
+            "commit": "c3569328b23eaeb58d7a1fdeff712e89caf54a85",
+            "scope": "Readiness race before v3 dispatch",
+            "observed": "The new late-report control failed. An overdue activation completed before its timer was delivered. 223 passed and 1 failed.",
+            "local_evidence_sha256": {
+              "root/core-c3569328.log": "ca2fd8b4a652ebaf944700accc97166673a9de9a9b540874f7eb32c720f70650"
+            }
+          },
+          {
+            "commit": "6d7b6e63bf9cfbcac044df0bfba0715956903234",
+            "scope": "Offer chart conformance and adversarial callback review",
+            "observed": "225 passed and 1 failed. The old cancelled-refusal fixture expected a reusable preparing connection. ORCH-OPERATION/offer-reserve-refused-cancelling ends it. Independent review ran 36 passing and 5 failing checks including this discrepancy, late replies on both sides of eviction, stale binding replay and conflicting readiness.",
+            "local_evidence_sha256": {
+              "root/core-6d7b6e63.log": "27638fda5b8b79502db1d4a35afa10c995b8dba14661237f32221d683ee050d9",
+              "owner/r1b-6d7b6e63.log": "f5f47d876cd24093e8e26f49c66b41e1de51ff27f8109d2096bc977f0e9d7691",
+              "owner/r1b-proof-6d7b6e63.rs": "8fad03b1d7b816390cd22ab99a43f639de67a9294cd5e941f5b72c251f41df10"
+            }
+          },
+          {
+            "commit": "1fe305bf967d1524ac16b3fcb0ff7eaccbb6c167",
+            "scope": "Correlating offer acceptances and exact negotiated stream readiness",
+            "observed": "645 tests passed and five were ignored across 36 component suites. Independent review passed 46 focused checks with 190 filtered, including prior failures plus cross-book and changed track generation. The cancelled-refusal fixture now requires retirement, advanced generation, no durable or adapter effect and no reuse. The ordinary-refusal retry remains covered.",
+            "local_evidence_sha256": {
+              "root/core-1fe305bf.log": "8b21f0fd6eda096b87675f93df50e723623b5e889d10eaf53f4cd61a670384d9",
+              "owner/r1b-1fe305bf.log": "4b8f239177b83ab9714f8c0abd8703923c33fb04b2282873fb6615ef7e5e0b04",
+              "owner/r1b-proof-1fe305bf.rs": "6b54e9a54c532fc39fd027518a0cbfab345204dd8f642979ebad4bed2ee1628a"
+            }
+          },
+          {
+            "commit": "a6d6117b8648bcc7d2a52925e9605dd6a7cbf0f6",
+            "scope": "Isolated Session-issued SIP preparation receipt checks",
+            "observed": "60 replacement and terminal tests passed, 420 filtered. 10 recovery tests passed, 470 filtered. Live origination, teardown across process loss and publication remain separate.",
+            "local_evidence_sha256": {
+              "proof/sip-begin-a6d6117b.log": "7c529369e387169965b1f210e922abe487bb160569d7ee015d26097d115b7efe",
+              "proof/sip-recovery-a6d6117b.log": "cc3da810675739a90d4f2755f1a5059d779a329b9744faf62068a2fd5324b397"
+            }
+          },
+          {
+            "commit": "504a484584d393d47b42c3d225801fa40197eed7",
+            "scope": "Service controls with physical offer retirement and SIP receipts",
+            "observed": "216 tests passed, 298 filtered. No signed or cross-process qualification inferred.",
+            "local_evidence_sha256": {
+              "root/service-proof-504a4845.log": "60fac40dda113ed643e3eccebed5992c8f86479a06957a0dbbc370d8c947847e"
+            }
+          },
+          {
+            "commit": "bb686f1377b9a75c7c2f0e801b57e839fa321e3e",
+            "scope": "Store controls for ordinary signed offer authority and deadlines",
+            "observed": "164 unit tests passed, six ignored, 1980 filtered. 22 integration tests passed. The original Store handles acceptance and the terminal transaction while Session gates ordinary native negotiation and readiness.",
+            "local_evidence_sha256": {
+              "root/verify-bb686f13-unit.log": "2f6f915465a9e478db9172f67a4d58daf1f4cd6dd508fcb71dab6dc49adeac57",
+              "root/verify-bb686f13-store.log": "278aa956a60ae2c8f8b28c8f05e8187c9d9e56ac9a54573a3992af1f4b8204ac"
+            }
+          },
+          {
+            "commit": "48e106d71e1f1a64d52ee53ff2f761f4ae23b676",
+            "scope": "Missing native offer interruption reason on successor recovery",
+            "observed": "1 of 2 passed. The current runtime properly left the interruption reason unset. The successor also left it unset after confirming absence. The new assertion failed.",
+            "local_evidence_sha256": {
+              "root/verify-48e106d7-unit.log": "987e01609e0ef082daca312648dd7ebf7b89709b96dac62a340c83a3b8411144"
+            }
+          },
+          {
+            "commit": "5cbc27f1d8ddb7057583e79810246a8b74e1e2fa",
+            "scope": "Session attachment lifetime fixture",
+            "observed": "One failure and 230 passes in the runtime library. The fixture incorrectly attempted to replace a retired attachment in the same Session. The corrected check in 9fd6f554 requires the changed generation, retained retired state, rejection of immediate ID reuse and rejection of late activation.",
+            "local_evidence_sha256": {
+              "root/core-5cbc27f1.log": "fa51746a799015548ed8373066ea10defdf6d77e6bb97a91c3b9594cb6c4ac76"
+            }
+          },
+          {
+            "commit": "2a1e4067fdd48d72598cb131531c200ce10fbc2c",
+            "scope": "Prior-epoch failure classification, rollback and Session generation checks",
+            "observed": "73 targeted Store tests passed, 4 ignored, 2073 filtered. The confirmed prior transport closure records interrupted within the existing terminal update. Current cleanup, mismatched observations, injected journal rollback and duplicate cleanup are distinct controls. Runtime and orchestration passed 348 tests across 17 suites with one ignored. Public F3 verification is still pending.",
+            "local_evidence_sha256": {
+              "root/verify-2a1e4067-unit.log": "ebd34a8756e376812c0408e9deb0b45cf62ada396f3606077c380efe2827658d",
+              "root/core-2a1e4067.log": "a6f6e1d08bb3744b8ae2d7c55bf9b3d57f17f5e8b44da7c4f4da31e7d26e5569"
+            }
           }
         ],
         "open": [
-          "Repeat signed replacement after the admission wait. Resolve allocation, silent cancellation, SDK audio and SQL budget failures, including the original offer cleanup. Obtain independent continuity measurements on both receivers.",
-          "Verify the normal routes for WebRTC, video, SIP and existing candidates, including stale authority and uncertain outcomes. Repeat full Store verification after the parity fixture repair.",
-          "Migrate live connection offers and remaining commands. Remove each old implementation and its dependent schema with the verified switch. Measure scale and continuity before any qualification claim."
+          "Verify ordinary native offers and recovery through the normal signed SDK. Resolve the same-ID retry timeout and unsupported legacy maintenance selector while retaining historical mappings.",
+          "Trace the intermittent private decoder, incumbent audio, cancellation, refusal and candidate failures. Qualify actual publication for WebRTC, video, SIP and the ordinary native path independently.",
+          "Move the existing offer acceptance and terminal writer to the reduced journal. Prove real no-Store-DML operation and cleanup before any command removal. Continue remaining commands, event-driven wakeups, retention and scale controls."
         ]
       },
       "as_of_main": "7030e167f89308c1062aaf055b2a5a343edc95f9",

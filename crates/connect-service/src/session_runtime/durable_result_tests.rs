@@ -11,7 +11,7 @@ fn insert_opaque(f: &Fixture, intent: &AcceptRecord, outcome: durable::Outcome<'
                 session_id: request.session,
                 connection_id: request.connection,
                 expected_revision: request.expected_revision,
-                authority: request.authority,
+                authority: request.authority.map(durable::OperationAuthority::Replacement),
             };
             let intent = durable::AcceptIntent {
                 owner: owner_key(&request.key),

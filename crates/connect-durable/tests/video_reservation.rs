@@ -17,7 +17,7 @@ fn source(d: &Durable, fx: Fixture) -> OperationSource {
         session_id: "call".into(),
         connection_id: Some("old".into()),
         expected_revision: Some(25),
-        authority: Some(ReplacementAuthority {
+        authority: Some(OperationAuthority::Replacement(ReplacementAuthority {
             actor_participant_id: "participant".into(),
             actor_epoch: 1,
             initiator_identity: "original".into(),
@@ -34,18 +34,14 @@ fn source(d: &Durable, fx: Fixture) -> OperationSource {
                 public_stream_id: "public-B".into(),
                 precut_bridge: true,
             })),
-        }),
+        })),
     }
 }
 fn video(s: &mut OperationSource) -> &mut VideoReservation {
-    Arc::make_mut(
-        s.authority
-            .as_mut()
-            .expect("authority")
-            .video
-            .as_mut()
-            .expect("reservation"),
-    )
+    let Some(OperationAuthority::Replacement(authority)) = s.authority.as_mut() else {
+        panic!("authority")
+    };
+    Arc::make_mut(authority.video.as_mut().expect("reservation"))
 }
 
 #[tokio::test]
@@ -212,7 +208,10 @@ async fn migration_from_seven_preserves_the_original_without_inventing_a_reserva
     let d = open(&path);
     let fx = fixture(&d).await;
     let mut prior = source(&d, fx);
-    prior.authority.as_mut().expect("original").video = None;
+    let Some(OperationAuthority::Replacement(a)) = prior.authority.as_mut() else {
+        panic!("original")
+    };
+    a.video = None;
     let saved = prior.clone();
     d.write(move |tx| tx.accept_with_source(intent(fx, OP), Some(&saved)))
         .await

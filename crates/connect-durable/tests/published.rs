@@ -18,7 +18,7 @@ async fn publish(d: &Durable, fx: Fixture, key: i64, sid: &str, rev: u64, succes
                 session_id: sid,
                 connection_id: Some("old".into()),
                 expected_revision: Some(rev),
-                authority: Some(ReplacementAuthority {
+                authority: Some(OperationAuthority::Replacement(ReplacementAuthority {
                     actor_participant_id: "author".into(),
                     actor_epoch: 1,
                     initiator_identity: "owner".into(),
@@ -27,7 +27,7 @@ async fn publish(d: &Durable, fx: Fixture, key: i64, sid: &str, rev: u64, succes
                     retained_connection_id: "other".into(),
                     candidate_connection_id: Some("new".into()),
                     video: None,
-                }),
+                })),
             }),
         )?);
         tx.finish(

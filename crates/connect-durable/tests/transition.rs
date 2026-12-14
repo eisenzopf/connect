@@ -109,7 +109,7 @@ async fn a_restarted_status_and_replay_retain_the_source_and_actual_times() {
         session_id: "session".into(),
         connection_id: Some("conn".into()),
         expected_revision: Some(25),
-        authority: Some(ReplacementAuthority {
+        authority: Some(OperationAuthority::Replacement(ReplacementAuthority {
             actor_participant_id: "part-owner".into(),
             actor_epoch: 5,
             initiator_identity: "initiator".into(),
@@ -118,7 +118,7 @@ async fn a_restarted_status_and_replay_retain_the_source_and_actual_times() {
             retained_connection_id: "other".into(),
             candidate_connection_id: Some("candidate".into()),
             video: None,
-        }),
+        })),
     };
     let intended = source.clone();
     let accept = durable
@@ -311,7 +311,7 @@ async fn immutable_authority_is_bounded_and_corrupt_membership_is_never_a_missin
         session_id: "session".into(),
         connection_id: Some("source".into()),
         expected_revision: Some(7),
-        authority: Some(ReplacementAuthority {
+        authority: Some(OperationAuthority::Replacement(ReplacementAuthority {
             actor_participant_id: "participant".into(),
             actor_epoch: 4,
             initiator_identity: "initiator".into(),
@@ -320,11 +320,15 @@ async fn immutable_authority_is_bounded_and_corrupt_membership_is_never_a_missin
             retained_connection_id: "peer".into(),
             candidate_connection_id: None,
             video: None,
-        }),
+        })),
     };
     for variant in 0..5 {
         let mut invalid = source.clone();
-        let scope = invalid.authority.as_mut().expect("original scope");
+        let OperationAuthority::Replacement(scope) =
+            invalid.authority.as_mut().expect("original scope")
+        else {
+            panic!("wrong command")
+        };
         match variant {
             0 => scope.actor_epoch = 0,
             1 => scope.actor_participant_id.clear(),
@@ -348,11 +352,10 @@ async fn immutable_authority_is_bounded_and_corrupt_membership_is_never_a_missin
         .expect("accept with authority");
     assert_eq!(operation.cost.data_statements(), 1);
     let mut changed = source.clone();
-    changed
-        .authority
-        .as_mut()
-        .expect("stored authority")
-        .actor_epoch += 1;
+    let Some(OperationAuthority::Replacement(authority)) = changed.authority.as_mut() else {
+        panic!("stored authority")
+    };
+    authority.actor_epoch += 1;
     let replay = durable
         .write(move |tx| tx.accept_with_source(intent(fx, b"bound"), Some(&changed)))
         .await;

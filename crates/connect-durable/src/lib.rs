@@ -107,7 +107,9 @@ pub mod keys;
 pub mod membership;
 mod operation_source;
 mod video_reservation;
-pub use operation_source::{OperationSource, ReplacementAuthority};
+pub use operation_source::{
+    OfferAuthority, OperationAuthority, OperationSource, ReplacementAuthority,
+};
 pub use video_reservation::VideoReservation;
 pub mod operations;
 pub mod provisioning;

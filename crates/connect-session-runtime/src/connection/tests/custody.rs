@@ -303,7 +303,7 @@ fn session_turn_accepts_only_its_own_offer_before_the_deadline() {
 }
 
 #[test]
-fn a_membership_change_or_reused_attachment_refuses_the_late_activation() {
+fn a_membership_change_or_retired_attachment_refuses_the_late_activation() {
     for revoke in [true, false] {
         let (mut s, g) = bound_session();
         let accepted = s
@@ -314,8 +314,13 @@ fn a_membership_change_or_reused_attachment_refuses_the_late_activation() {
             s.permit(&pid("alice"), None);
         } else {
             s.detach(&cid("core-1"));
-            let next = s.attach(cid("core-1"), pid("alice")).unwrap();
-            assert_ne!(g, next);
+            let retired = s.attachment(&cid("core-1")).unwrap();
+            assert_ne!(g, retired.generation);
+            assert_eq!(retired.state, crate::AttachmentState::Retired);
+            assert_eq!(
+                s.attach(cid("core-1"), pid("alice")),
+                Err(crate::MoveError::Conflict)
+            );
         }
         assert!(s.ready_offer(&accepted, ready_report()).is_err());
         assert!(matches!(s.release_offer(&accepted), Observed::Applied(_)));

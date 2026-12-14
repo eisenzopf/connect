@@ -9,7 +9,22 @@ pub struct OperationSource {
     pub session_id: String,
     pub connection_id: Option<String>,
     pub expected_revision: Option<u64>,
-    pub authority: Option<ReplacementAuthority>,
+    pub authority: Option<OperationAuthority>,
+}
+
+/// The original command selects one interpretation of the normalized
+/// authority columns. An offer must not borrow another participant's scope.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OperationAuthority {
+    Offer(OfferAuthority),
+    Replacement(ReplacementAuthority),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OfferAuthority {
+    pub actor_participant_id: String,
+    pub actor_epoch: u64,
+    pub initiator_identity: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,7 +72,36 @@ impl ReplacementAuthority {
 }
 
 impl OperationSource {
-    pub(crate) fn bound_bytes(&self) -> Result<usize> {
+    pub fn replacement(&self) -> Option<&ReplacementAuthority> {
+        match self.authority.as_ref()? {
+            OperationAuthority::Replacement(a) => Some(a),
+            OperationAuthority::Offer(_) => None,
+        }
+    }
+
+    pub fn offer(&self) -> Option<&OfferAuthority> {
+        match self.authority.as_ref()? {
+            OperationAuthority::Offer(a) => Some(a),
+            OperationAuthority::Replacement(_) => None,
+        }
+    }
+
+    pub(crate) fn subjects(&self) -> Option<(&str, u64, &str)> {
+        Some(match self.authority.as_ref()? {
+            OperationAuthority::Replacement(a) => (
+                &a.actor_participant_id,
+                a.actor_epoch,
+                &a.initiator_identity,
+            ),
+            OperationAuthority::Offer(a) => (
+                &a.actor_participant_id,
+                a.actor_epoch,
+                &a.initiator_identity,
+            ),
+        })
+    }
+
+    pub(crate) fn bound_bytes(&self, command: Command) -> Result<usize> {
         check::id(&self.conversation_id, "conversation_id")?;
         check::id(&self.session_id, "session_id")?;
         check::optional_id(self.connection_id.as_deref(), "connection_id")?;
@@ -68,7 +112,23 @@ impl OperationSource {
             + self.conversation_id.len()
             + self.session_id.len()
             + self.connection_id.as_ref().map_or(0, String::len);
-        if let Some(a) = &self.authority {
+        if let Some(a) = self.offer() {
+            if command != Command::ConnectionOffer || self.connection_id.is_none() {
+                return Err(Error::Invalid("offer authority scope"));
+            }
+            check::id(&a.actor_participant_id, "actor_participant_id")?;
+            check::id(&a.initiator_identity, "initiator_identity")?;
+            if a.actor_epoch == 0 || a.actor_epoch > i64::MAX as u64 {
+                return Err(Error::Invalid("actor_epoch"));
+            }
+            bytes += 8 + a.actor_participant_id.len() + a.initiator_identity.len();
+        } else if command == Command::ConnectionOffer {
+            return Err(Error::Invalid("missing offer authority"));
+        }
+        if let Some(a) = self.replacement() {
+            if command != Command::ConnectionReplace {
+                return Err(Error::Invalid("replacement authority on another command"));
+            }
             a.validate(self.connection_id.as_deref())?;
             bytes += 8
                 + a.actor_participant_id.len()
@@ -93,19 +153,35 @@ impl OperationSource {
         };
         let connection_id = r.get::<_, Option<String>>(11)?;
         let authority = if let Some(actor_participant_id) = r.get::<_, Option<String>>(14)? {
-            if command != Command::ConnectionReplace {
-                return Err(rusqlite::Error::InvalidQuery);
+            match command {
+                Command::ConnectionOffer => {
+                    for col in 17..=20 {
+                        if r.get_ref(col)?.data_type() != rusqlite::types::Type::Null {
+                            return Err(rusqlite::Error::InvalidQuery);
+                        }
+                    }
+                    Some(OperationAuthority::Offer(OfferAuthority {
+                        actor_participant_id,
+                        actor_epoch: r.get(15)?,
+                        initiator_identity: r.get(16)?,
+                    }))
+                }
+                Command::ConnectionReplace => {
+                    Some(OperationAuthority::Replacement(ReplacementAuthority {
+                        actor_participant_id,
+                        actor_epoch: r.get(15)?,
+                        initiator_identity: r.get(16)?,
+                        retained_identity: r.get(17)?,
+                        source_connection_id: connection_id
+                            .clone()
+                            .ok_or(rusqlite::Error::InvalidQuery)?,
+                        retained_connection_id: r.get(18)?,
+                        candidate_connection_id: r.get(19)?,
+                        video: crate::VideoReservation::read(r, 20)?,
+                    }))
+                }
+                _ => return Err(rusqlite::Error::InvalidQuery),
             }
-            Some(ReplacementAuthority {
-                actor_participant_id,
-                actor_epoch: r.get(15)?,
-                initiator_identity: r.get(16)?,
-                retained_identity: r.get(17)?,
-                source_connection_id: connection_id.clone().ok_or(rusqlite::Error::InvalidQuery)?,
-                retained_connection_id: r.get(18)?,
-                candidate_connection_id: r.get(19)?,
-                video: crate::VideoReservation::read(r, 20)?,
-            })
         } else {
             for col in 15..=20 {
                 if r.get_ref(col)?.data_type() != rusqlite::types::Type::Null {
@@ -122,7 +198,7 @@ impl OperationSource {
             authority,
         };
         source
-            .bound_bytes()
+            .bound_bytes(command)
             .map_err(|_| rusqlite::Error::InvalidQuery)?;
         Ok(Some(source))
     }

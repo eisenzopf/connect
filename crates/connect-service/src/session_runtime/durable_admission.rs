@@ -17,7 +17,7 @@ fn source_of(record: &AcceptRecord) -> durable::OperationSource {
         session_id: record.session.clone(),
         connection_id: record.connection.clone(),
         expected_revision: record.expected_revision,
-        authority: record.authority.clone(),
+        authority: record.authority.clone().map(durable::OperationAuthority::Replacement),
     }
 }
 
