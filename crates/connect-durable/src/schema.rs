@@ -32,6 +32,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     ),
     (10, include_str!("../migrations/010_offer_name.sql")),
     (11, include_str!("../migrations/011_session_invitees.sql")),
+    (12, include_str!("../migrations/012_media_reservation.sql")),
 ];
 
 /// Every table this crate owns. Each has exactly one writer module.
@@ -162,6 +163,16 @@ fn version(connection: &Connection) -> Result<i64> {
     }
     if current == 0 || !tables.is_empty() {
         return Err(Error::Invalid("incomplete durable schema"));
+    }
+    if current >= 8 {
+        let shape = if current >= 12 {
+            "SELECT media_reservation FROM durable_operations"
+        } else {
+            "SELECT video_reservation FROM durable_operations"
+        };
+        connection
+            .prepare(shape)
+            .map_err(|_| Error::Invalid("incomplete durable media reservation schema"))?;
     }
     if current >= 11 {
         // Reject a torn installation before accepting a writer or backup.

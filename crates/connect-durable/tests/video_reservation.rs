@@ -62,7 +62,7 @@ async fn same_original_after_restart_or_interruption_retains_the_exact_reservati
     let raw = Connection::open(&path).expect("read");
     let bytes: i64 = raw
         .query_row(
-            "SELECT length(video_reservation) FROM durable_operations WHERE op_k=?1",
+            "SELECT length(media_reservation) FROM durable_operations WHERE op_k=?1",
             [op.get()],
             |r| r.get(0),
         )
@@ -188,7 +188,7 @@ async fn a_malformed_setup_cannot_be_written_or_silently_lost_on_recovery() {
         vec![],
     ] {
         raw.execute(
-            "UPDATE durable_operations SET video_reservation=?1",
+            "UPDATE durable_operations SET media_reservation=?1",
             [bytes],
         )
         .expect("alter payload");
@@ -217,6 +217,54 @@ fn setup_is_bound_to_installation_caller_and_digest() {
         assert_ne!(original.0, other.0);
         assert_ne!(original.1, other.1);
     }
+}
+
+#[tokio::test]
+async fn v11_video_bytes_survive_the_typed_slot_rename_without_reencoding() {
+    let path = db("v11-media");
+    let d = open(&path);
+    let fx = fixture(&d).await;
+    let original = source(&d, fx);
+    let saved = original.clone();
+    d.write(move |tx| tx.accept_with_source(intent(fx, OP), Some(&saved)))
+        .await
+        .unwrap();
+    d.close();
+    let raw = Connection::open(&path).unwrap();
+    fixture_before_media_reservation(&raw);
+    let before: Vec<u8> = raw
+        .query_row(
+            "SELECT video_reservation FROM durable_operations",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    drop(raw);
+    let fingerprint = installation_fingerprint(&path).unwrap();
+    let d = open(&path);
+    let row = d
+        .read(move |r| r.operation(fx.owner, OP))
+        .await
+        .unwrap()
+        .value
+        .unwrap();
+    assert_eq!(row.source.as_deref(), Some(&original));
+    d.close();
+    assert_eq!(installation_fingerprint(&path).unwrap(), fingerprint);
+    let raw = Connection::open(&path).unwrap();
+    let after: Vec<u8> = raw
+        .query_row(
+            "SELECT media_reservation FROM durable_operations",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(after, before);
+    raw.execute("UPDATE durable_operations SET media_reservation=1", [])
+        .unwrap();
+    drop(raw);
+    let d = open(&path);
+    assert!(d.read(move |r| r.operation(fx.owner, OP)).await.is_err());
 }
 
 #[tokio::test]

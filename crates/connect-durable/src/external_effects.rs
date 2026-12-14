@@ -143,6 +143,13 @@ impl Tx<'_> {
         if operation.committing && operation.control().is_some() {
             return Err(Error::Conflict("control already has a device attempt"));
         }
+        if operation
+            .control()
+            .is_some_and(crate::DeviceAcceptance::is_selection)
+            && effect.provider != Provider::DeviceSignal
+        {
+            return Err(Error::Invalid("selection requires a device signal"));
+        }
         let key = self.keys.effect + 1;
         // The first INSERT is fenced by mark_committing in this same
         // transaction. Further attempts use the current revision in the

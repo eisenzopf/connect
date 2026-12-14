@@ -225,7 +225,7 @@ macro_rules! append {
             "state,revision,owner_epoch,terminal_reserve,expires_at,accepted_at,journal_conversation_k,",
             "conversation_id,session_id,connection_id,expected_revision,actor_participant_id,actor_epoch,",
             "initiator_identity,retained_identity,retained_connection_id,candidate_connection_id,",
-            "video_reservation,replacement_transport",$column,") ",
+            "media_reservation,replacement_transport",$column,") ",
             "VALUES(?1,?2,?3,?4,?5,?6,1,1,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23",
             $value, ") ON CONFLICT(operation_id,owner_k) DO NOTHING ",
             "ON CONFLICT(connection_id) WHERE command<2 AND connection_id IS NOT NULL DO NOTHING"
@@ -263,11 +263,19 @@ impl Tx<'_> {
 
     /// Accept with the public resource names used for status and replay.
     /// The source is part of the accept row, immutable across retries.
+    /// Only a fresh internal stream reconciliation also reads the public
+    /// selection by key. Replaying a known result never needs its parent.
     pub fn accept_with_source(
         &mut self,
         intent: AcceptIntent<'_>,
         source: Option<&OperationSource>,
     ) -> Result<Accept> {
+        let reconcile = intent.command == Command::StreamReconcile;
+        if reconcile
+            && (source.is_none() || intent.expires_at.is_none() || intent.journal.is_none())
+        {
+            return Err(Error::Invalid("unscoped stream reconciliation"));
+        }
         let source_bytes = source
             .map(|s| s.bound_bytes(intent.command))
             .transpose()?
@@ -285,6 +293,14 @@ impl Tx<'_> {
             .map(crate::VideoReservation::encode)
             .transpose()?;
         let source_bytes = source_bytes + video.as_ref().map_or(0, Vec::len);
+        // SQLite's BLOB affinity preserves the native type. No video bytes
+        // are decoded as a numeric operation key, or vice versa.
+        let reservation = match (video, source.and_then(OperationSource::subscription)) {
+            (Some(bytes), None) => rusqlite::types::Value::Blob(bytes),
+            (None, Some(parent)) => rusqlite::types::Value::Integer(parent.get()),
+            (None, None) => rusqlite::types::Value::Null,
+            _ => return Err(Error::Invalid("ambiguous media reservation")),
+        };
         check::key_bytes(intent.operation_id, "operation_id")?;
         check::assigned(intent.owner.key, self.keys.principal, "owner key")?;
         check_reserve(intent.command, intent.terminal_reserve)?;
@@ -330,7 +346,7 @@ impl Tx<'_> {
             authority.map(|a| a.retained_identity.as_str()),
             authority.map(|a| a.retained_connection_id.as_str()),
             authority.and_then(|a| a.candidate_connection_id.as_deref()),
-            video.as_deref(),
+            reservation,
             transport,
             op,
         ];
@@ -348,6 +364,11 @@ impl Tx<'_> {
         if inserted == 1 {
             if self.sql.last_insert_rowid() != op {
                 return self.poison(Error::Storage);
+            }
+            if reconcile {
+                if let Err(e) = self.require_selection(intent, source, op) {
+                    return self.poison(e);
+                }
             }
             self.keys.operation_tail_removed = false;
             self.keys.op = op;
@@ -379,6 +400,7 @@ impl Tx<'_> {
             || existing.digest != *intent.digest
             || existing.command != intent.command
             || existing.journal != intent.journal
+            || (reconcile && existing.session != intent.session)
             || existing.source.as_deref() != source
         {
             return Err(Error::Conflict(
@@ -389,6 +411,9 @@ impl Tx<'_> {
             && existing.code == Some(FailureCode::Interrupted);
         if !retryable {
             return Ok(Accept::Replay(existing));
+        }
+        if reconcile {
+            self.require_selection(intent, source, existing.op.get())?;
         }
         let revision: u64 = self
             .sql
@@ -453,6 +478,13 @@ impl Tx<'_> {
         if accepted.epoch != self.epoch || accepted.writer != self.keys.writer {
             return Err(Error::Conflict("operation attempt is no longer open"));
         }
+        let publication = state == OperationState::Succeeded
+            && accepted
+                .control()
+                .is_some_and(crate::DeviceAcceptance::is_selection);
+        if publication && (accepted.device_signal.is_none() || payload.is_none()) {
+            return Err(Error::Conflict("missing selection device signal or result"));
+        }
         check::payload(payload, check::MAX_OUTCOME, "outcome")?;
         let finished_at = now_ms();
         let result = self
@@ -474,6 +506,9 @@ impl Tx<'_> {
         self.bytes += 24;
         self.store_outcome(accepted.op, payload)?;
         finished.outcome = payload.map(<[u8]>::to_vec);
+        if publication {
+            self.pending_selection_publications += 1;
+        }
         self.finished.push(finished.clone());
         Ok(finished)
     }
@@ -547,6 +582,11 @@ impl Tx<'_> {
             .map_err(storage)?
             .ok_or(Error::Conflict("operation changed since it was read"))?;
         self.bytes += 24;
+        if settled.command == Command::StreamReconcile && state == OperationState::Succeeded {
+            return self.poison(Error::Conflict(
+                "uncertain reconciliation has no control publication",
+            ));
+        }
         self.store_outcome(op.0, payload)?;
         settled.outcome = payload.map(<[u8]>::to_vec);
         self.finished.push(settled.clone());

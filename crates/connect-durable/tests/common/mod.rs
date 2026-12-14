@@ -53,6 +53,7 @@ pub fn open(path: &std::path::Path) -> Durable {
 /// Reconstruct a pre-invitation test fixture before removing earlier schema
 /// versions. A v10 marker on a v11 layout must still be refused.
 pub fn fixture_before_invitations(db: &rusqlite::Connection) {
+    fixture_before_media_reservation(db);
     db.execute_batch(
         "DELETE FROM durable_schema WHERE version=11;
          DROP TABLE durable_session_invitees;
@@ -60,6 +61,14 @@ pub fn fixture_before_invitations(db: &rusqlite::Connection) {
          ALTER TABLE durable_sessions DROP COLUMN invitation_terminal_op_k;",
     )
     .expect("build v10 fixture");
+}
+
+pub fn fixture_before_media_reservation(db: &rusqlite::Connection) {
+    db.execute_batch(
+        "DELETE FROM durable_schema WHERE version=12;
+         ALTER TABLE durable_operations RENAME COLUMN media_reservation TO video_reservation;",
+    )
+    .expect("build v11 fixture");
 }
 
 /// Wait until the worker has drained the queue and is inside a lone

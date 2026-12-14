@@ -69,6 +69,17 @@ impl Accepted {
 }
 
 impl DeviceAcceptance {
+    pub(crate) fn is_selection(&self) -> bool {
+        matches!(
+            self.command,
+            Command::StreamSubscribe | Command::StreamUnsubscribe | Command::StreamReconcile
+        )
+    }
+
+    pub(crate) fn dispatched(&self) -> bool {
+        self.claimed.load(Ordering::Acquire) && !self.closed.load(Ordering::Acquire)
+    }
+
     pub(crate) fn claim(&self) -> bool {
         !self.closed.load(Ordering::Acquire)
             && !self.claimed.swap(true, Ordering::AcqRel)
