@@ -133,7 +133,10 @@ pub(crate) fn install_session_owner_triggers(connection: &Connection) -> Result<
         sql.push_str(&format!(
             "CREATE TEMP TRIGGER IF NOT EXISTS connect_membership_owner_{event}_{row}
             AFTER {event} ON main.audience_resources WHEN {row}.kind='session'
-            BEGIN SELECT {change}('session-audience',{row}.id,NULL); END;"
+            BEGIN SELECT {change}('session-audience',{row}.id,NULL); END;
+            CREATE TEMP TRIGGER IF NOT EXISTS connect_membership_presence_{event}_{row}
+            AFTER {event} ON main.session_connected_presence
+            BEGIN SELECT {change}('session-presence',{row}.session_id,NULL); END;"
         ));
     }
     connection.execute_batch(&sql).map_err(|_| Error::storage())
@@ -152,6 +155,7 @@ mod tests {
             INSERT INTO endpoints VALUES('e',1);
             CREATE TABLE sessions(id TEXT PRIMARY KEY,topology_revision);
             CREATE TABLE audience_resources(kind,id);
+            CREATE TABLE session_connected_presence(session_id);
             CREATE TABLE session_participants(session_id,participant_id);
             CREATE TABLE native_connection_lifetimes(connection_id,retired,generation,runtime_epoch);
             CREATE TABLE native_consultation_legs(connection_id);

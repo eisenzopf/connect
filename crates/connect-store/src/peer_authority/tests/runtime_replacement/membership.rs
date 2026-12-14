@@ -3,7 +3,11 @@
 use super::*;
 use crate::runtime_membership::Generation;
 
-fn change(f: &Fixture, original: &RuntimeReplacement, action: impl FnOnce(&rusqlite::Connection)) {
+pub(super) fn change(
+    f: &Fixture,
+    original: &RuntimeReplacement,
+    action: impl FnOnce(&rusqlite::Connection),
+) {
     let scopes = f
         .store
         .stable_authority(&wait(), || {

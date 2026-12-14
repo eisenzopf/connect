@@ -2,8 +2,7 @@ use super::*;
 use connect_protocol::connection_control::OfferIntent;
 use serde_json::json;
 
-#[test]
-fn target_requires_the_signed_device_bound_endpoint_current_controller_and_original_record() {
+fn target_setup() -> (Fixture, RuntimeReplacement, PeerAuthorityRequest, String) {
     let (f, mut original) = setup();
     let endpoint: String = f
         .store
@@ -61,6 +60,15 @@ fn target_requires_the_signed_device_bound_endpoint_current_controller_and_origi
     let directory = f.store.endpoint_directory().unwrap();
     let target = original.target.as_mut().unwrap();
     target.generation = Some(directory.verified(&target.endpoint).unwrap());
+    (f, original, request, controller)
+}
+
+#[test]
+fn target_requires_the_signed_device_bound_endpoint_current_controller_and_original_record() {
+    let (f, mut original, request, controller) = target_setup();
+    let admit = |request: &PeerAuthorityRequest, original: &RuntimeReplacement| {
+        f.store.admit_runtime_peer(request, &wait(), original)
+    };
     let held = f.store.connection().unwrap();
     let guard = admit(&request, &original).unwrap();
     assert_eq!(guard.replacement_record(), Some("original"));
@@ -121,4 +129,95 @@ fn target_requires_the_signed_device_bound_endpoint_current_controller_and_origi
         .unwrap();
     assert!(admit(&request, &original).is_err());
     assert_no_legacy(&f);
+}
+
+fn witness(
+    f: &Fixture,
+    original: &RuntimeReplacement,
+    request: &PeerAuthorityRequest,
+) -> crate::RuntimeSessionWitness {
+    let guard = f
+        .store
+        .admit_runtime_peer(request, &wait(), original)
+        .unwrap();
+    let retained = guard.retained_custody_probe_for_test();
+    let witness = guard.runtime_session_witness().unwrap();
+    let copy = witness.clone();
+    drop(guard);
+    assert!(!retained(), "a witness retained reader custody");
+    assert!(copy.current() && witness.current());
+    copy
+}
+
+#[test]
+fn witness_expires_and_cannot_survive_installation_retirement() {
+    let (f, original, request, _) = target_setup();
+    let mut guard = f
+        .store
+        .admit_runtime_peer(&request, &wait(), &original)
+        .unwrap();
+    let until = crate::now() + 2;
+    guard.limit_expiry(until).unwrap();
+    let short = guard.runtime_session_witness().unwrap();
+    assert!(short.current());
+    let remaining = until * 1000 - chrono::Utc::now().timestamp_millis();
+    std::thread::sleep(Duration::from_millis(remaining.max(0) as u64 + 10));
+    assert!(!short.current());
+    assert!(guard.runtime_session_witness().is_none());
+    drop(guard);
+    let live = witness(&f, &original, &request);
+    f.store.require_runtime_owner().unwrap().retire();
+    assert!(!live.current());
+}
+
+#[test]
+fn released_witness_loses_each_exact_session_generation_before_writer_release() {
+    for (name,sql) in [
+        ("role","UPDATE session_participants SET role='observer' WHERE session_id=?1 AND participant_id=?2"),
+        ("departure","UPDATE session_participants SET state='left' WHERE session_id=?1 AND participant_id=?2"),
+        ("audience","DELETE FROM resource_audiences WHERE kind='session' AND id=?1 AND participant_id=?2"),
+        ("epoch","UPDATE participants SET membership_epoch=membership_epoch+1 WHERE participant_id=?2 AND ?1 IS NOT NULL"),
+        ("revocation","UPDATE participants SET active=0 WHERE participant_id=?2 AND ?1 IS NOT NULL")
+    ] {
+        let (f,original,request,_)=target_setup();
+        let live = witness(&f,&original,&request);
+        membership::change(&f,&original, |c|{
+            assert_eq!(c.execute(sql,params![original.session,original.participant]).unwrap(),1);
+            assert!(!live.current(),"{name}");
+        });
+        assert!(!live.current(),"{name}");
+        assert_eq!(f.store.admit_runtime_peer(&request,&wait(),&original).is_ok(),name=="role","{name}");
+    }
+}
+
+#[test]
+fn observed_public_appearance_fences_an_earlier_private_target() {
+    let (f, original, request, _) = target_setup();
+    membership::change(&f, &original, |c| {
+        c.execute(
+            "UPDATE sessions SET state='active' WHERE id=?1",
+            [&original.session],
+        )
+        .unwrap();
+        c.execute("INSERT INTO connections(id,session_id,participant_id,membership_epoch,identity_id,tenant_id,endpoint_id,generation,state,observed_runtime_id,observed_at,readiness_json) VALUES('flow',?1,?2,?3,?4,?5,?6,1,'active',?7,?8,'{}')",params![original.session,original.participant,original.epoch,original.owner,original.tenant,original.target.as_ref().unwrap().endpoint,f.store.runtime_epoch(),crate::now()]).unwrap();
+    });
+    let prior = witness(&f, &original, &request);
+    membership::change(&f, &original, |c| {
+        let tx = c.unchecked_transaction().unwrap();
+        crate::session_participant_lifecycle::observed_join(
+            &tx,
+            &f.store,
+            &original.conversation,
+            &original.session,
+            &original.participant,
+            original.epoch,
+            "flow",
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        assert!(!prior.current());
+    });
+    let next = witness(&f, &original, &request);
+    assert!(next.current() && !prior.current());
 }
