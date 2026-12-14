@@ -41,6 +41,21 @@ impl Runtime {
         let proof = proof(a)?;
         let transport = crate::canonical_runtime::endpoint_transport(physical.binding.transport())?;
         if ordinary(a) {
+            if self
+                .session_owner
+                .get()
+                .ok_or_else(Error::forbidden)?
+                .attached(
+                    a.envelope()
+                        .scope(Scope::Connection)
+                        .ok_or_else(Error::forbidden)?,
+                )
+                .is_some()
+            {
+                return Running::closed_replay(self, a, physical, credential)
+                    .await
+                    .map(Decision::Replay);
+            }
             let prepared = store.plan_session_offer(credential, proof)?;
             if physical.binding.media().is_none() || prepared.view().endpoint_transport != transport
             {

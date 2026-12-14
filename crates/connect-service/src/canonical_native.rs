@@ -280,15 +280,17 @@ impl Runtime {
                     .envelope()
                     .scope(Scope::Connection)
                     .ok_or_else(Error::forbidden)?;
-                let registration = self.native_workers.register(
-                    connection,
-                    self.media.store.limits().connections.saturating_mul(2),
-                    &self.stop,
-                )?;
-                if registration.is_none()
-                    && (!attempt::ordinary(&a)
-                        || physical.binding.transport() == rvoip_core::Transport::WebSocket)
-                {
+                let session = attempt::ordinary(&a)
+                    && physical.binding.transport() != rvoip_core::Transport::WebSocket;
+                let limit = self.media.store.limits().connections;
+                let registration = if session {
+                    self.native_workers
+                        .register_session(connection, limit, &self.stop)?
+                } else {
+                    self.native_workers
+                        .register(connection, limit, &self.stop)?
+                };
+                if registration.is_none() && !session {
                     // A closed candidate lane admits metadata replay, never a
                     // second preparation. Release the global work lock first.
                     drop(work);
