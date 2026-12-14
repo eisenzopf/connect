@@ -92,12 +92,23 @@ impl RuntimeOffer {
     }
 
     fn scopes(&self, claim: &PeerOperationClaim) -> Result<Vec<AuthorityScope>> {
-        let mode = if self.operation(claim)? == "operation.cancel" {
-            AuthorityMode::Write
-        } else {
-            AuthorityMode::Read
-        };
-        self.scopes_in(mode)
+        if self.operation(claim)? != "operation.cancel" {
+            return self.scopes_in(AuthorityMode::Read);
+        }
+        if self.audience.is_some() && matches!(self.command, RuntimeConnectionCommand::Reconcile(_))
+        {
+            // The pending signed request already protects the issuing identity,
+            // conversation and physical origin. Cancellation writes only its
+            // own child record. Requiring an exclusive conversation here
+            // would wait on the very exchange the caller wants to withdraw.
+            return Ok(vec![
+                AuthorityScope::identity(&self.owner, AuthorityMode::Read)?,
+                AuthorityScope::conversation(&self.conversation, AuthorityMode::Read)?,
+                AuthorityScope::connection(&self.source, AuthorityMode::Read)?,
+                AuthorityScope::record(&self.record, AuthorityMode::Write)?,
+            ]);
+        }
+        self.scopes_in(AuthorityMode::Write)
     }
 
     fn scopes_in(&self, mode: AuthorityMode) -> Result<Vec<AuthorityScope>> {

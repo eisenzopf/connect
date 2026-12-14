@@ -44,7 +44,7 @@ fn cancellation_keeps_the_original_audience_before_all_live_grants_are_released(
     );
     assert_eq!(
         invitations.by,
-        InvitationMember {
+        SessionMember {
             participant: p("alice"),
             identity: ident("alice"),
             epoch: 1
@@ -92,8 +92,8 @@ fn reinvitation_replaces_only_the_named_slots_even_after_original_replay_evictio
         ],
     ));
     applied(m.reject(&mut s, &orig("reject"), &a("device-owner"), Some(0), "busy"));
-    m.revoke(&mut s, &revocation("carol", 3));
-    m.revoke(&mut s, &revocation("dave", 4));
+    m.revoke(&mut s, &revocation("carol", 3)).unwrap();
+    m.revoke(&mut s, &revocation("dave", 4)).unwrap();
     let manager = Actor {
         manage_sessions: true,
         ..a("zoe")
@@ -234,7 +234,7 @@ fn withdrawn_or_unbound_originals_cannot_cancel_another_pending_invitation() {
     assert_eq!(m.live_participants(), 3);
     assert_eq!(m.revision(), 0);
     m.presence.get_mut(&p("bob")).unwrap().invitation = source;
-    m.revoke(&mut s, &revocation("bob", 1));
+    m.revoke(&mut s, &revocation("bob", 1)).unwrap();
     assert_eq!(
         m.cancel(
             &mut s,
@@ -245,7 +245,7 @@ fn withdrawn_or_unbound_originals_cannot_cancel_another_pending_invitation() {
         ),
         Err(Refusal::Forbidden)
     );
-    m.revoke(&mut s, &revocation("carol", 1));
+    m.revoke(&mut s, &revocation("carol", 1)).unwrap();
     assert_eq!(
         m.cancel(
             &mut s,

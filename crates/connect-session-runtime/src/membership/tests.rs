@@ -578,7 +578,15 @@ impl World {
             11 => m.accept(&mut l.routes, &o, &actor, expected),
             12 => m.reject(&mut l.routes, &o, &actor, expected, "busy"),
             13 => m.leave(&mut l.routes, &o, &actor, expected, &target),
-            14 if self.rng.chance(30) => m.end(&mut l.routes, &o, &actor, expected, "done"),
+            14 if self.rng.chance(30) => m
+                .begin_end(&mut l.routes, &o, &actor, expected, 0, "done")
+                .and_then(|dispatch| match dispatch {
+                    EndDispatch::Replay { revision } => Ok(Answer::Replay { revision }),
+                    EndDispatch::Join { ticket, effects } => {
+                        self.routes_fenced += fenced(&effects);
+                        m.end_joined(&mut l.routes, &ticket, true)
+                    }
+                }),
             15 => self
                 .conv
                 .participant_of(&actor.identity)
@@ -639,7 +647,7 @@ impl World {
             19 => {
                 if let Some((c, _)) = pair {
                     if self.rng.chance(30) {
-                        m.detach(&mut l.routes, &c);
+                        m.detach(&mut l.routes, &c).unwrap();
                     }
                 }
                 return;
@@ -730,7 +738,7 @@ impl World {
                     .find(|l| *l.membership.session() == s)
                 {
                     let before = l.membership.revision();
-                    let d = l.membership.revoke(&mut l.routes, &r);
+                    let d = l.membership.revoke(&mut l.routes, &r).unwrap();
                     self.revocations_delivered += 1;
                     self.routes_fenced += fenced(&d.effects);
                     if let Some(intent) = &d.intent {

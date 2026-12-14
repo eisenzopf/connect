@@ -9,6 +9,9 @@ use std::sync::{
 };
 use std::task::{Context, Wake, Waker};
 
+#[path = "invitation_activation.rs"]
+mod activation;
+
 #[derive(Default)]
 struct Wakes(AtomicUsize);
 impl Wake for Wakes {
@@ -32,9 +35,9 @@ fn session_invitations_park_without_a_reader_and_late_waiters_recover_the_exact_
     let calls = Arc::new(Wakes::default());
     let waker = Waker::from(calls.clone());
     let mut cx = Context::from_waker(&waker);
-    let mut early = pin!(source.cancellation_hint("main-session").unwrap());
-    let mut independent = pin!(other.cancellation_hint("parallel-session").unwrap());
-    let mut racing = pin!(sources[1].cancellation_hint("main-session").unwrap());
+    let mut early = pin!(source.watch("main-session").unwrap().invalidated());
+    let mut independent = pin!(other.watch("parallel-session").unwrap().invalidated());
+    let mut racing = pin!(sources[1].watch("main-session").unwrap().invalidated());
     {
         let _occupied = f.store.connection().unwrap();
         assert!(early.as_mut().poll(&mut cx).is_pending());
@@ -55,7 +58,7 @@ fn session_invitations_park_without_a_reader_and_late_waiters_recover_the_exact_
     assert!(early.as_mut().poll(&mut cx).is_ready());
     assert!(racing.as_mut().poll(&mut cx).is_ready());
     assert!(independent.as_mut().poll(&mut cx).is_pending());
-    assert!(source.cancellation_hint("main-session").is_none());
+    assert!(source.watch("main-session").is_none());
     assert!(f
         .store
         .session_invitation_cancellation_template(&other)

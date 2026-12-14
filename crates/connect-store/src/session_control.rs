@@ -23,6 +23,7 @@ fn member(
     crate::audience::member(c, &identity.ok_or_else(Error::forbidden)?, cid, true)
 }
 mod invite;
+pub(crate) use invite::Invitation;
 fn owner(c: &Connection, cid: &str, sid: &str) -> Result<String> {
     crate::audience::source_owner(c, cid, ContentKind::Session, sid)?.ok_or_else(Error::forbidden)
 }
@@ -68,6 +69,15 @@ pub(crate) fn resources(
     actor: &Actor,
     r: &Request,
 ) -> Result<Vec<String>> {
+    admit(c, store, actor, r).map(|(resources, _)| resources)
+}
+
+pub(crate) fn admit(
+    c: &Connection,
+    store: &Store,
+    actor: &Actor,
+    r: &Request,
+) -> Result<(Vec<String>, Option<Invitation>)> {
     let mut normalized = r.clone();
     normalized.normalize()?;
     actor.require(r.action.required_scope())?;
@@ -82,7 +92,7 @@ pub(crate) fn resources(
         if saved.conversation_id.as_deref() != Some(r.conversation_id.as_str()) {
             return Err(Error::forbidden());
         }
-        return Ok(saved.resources);
+        return Ok((saved.resources, None));
     }
     if conversation.closed {
         return Err(Error::forbidden());
@@ -96,6 +106,7 @@ pub(crate) fn resources(
         )
         .map_err(|_| Error::storage())?;
     let mut identities = BTreeSet::from([actor.identity_id.clone()]);
+    let mut issue = None;
     if exists {
         crate::sessions::get(c, &r.conversation_id, &r.session_id)?;
         crate::audience::require_original(
@@ -120,11 +131,19 @@ pub(crate) fn resources(
                     ));
                 }
             }
-            for target in invite::targets(c, store, &r.conversation_id, participants)? {
+            let (targets, ordinary) = invite::targets(c, store, &r.conversation_id, participants)?;
+            for target in &targets {
                 if target.participant_id == own.participant_id {
                     return Err(Error::forbidden());
                 }
-                identities.insert(target.identity_id);
+                identities.insert(target.identity_id.clone());
+            }
+            if ordinary {
+                issue = Some(Invitation {
+                    request: r.clone(),
+                    issuer: own,
+                    targets,
+                });
             }
         }
         // A current Session Participant with the named session.end permission
@@ -162,7 +181,7 @@ pub(crate) fn resources(
     if identities.iter().any(|id| !actor.permits_recipient(id)) {
         return Err(Error::forbidden());
     }
-    Ok(identities.into_iter().collect())
+    Ok((identities.into_iter().collect(), issue))
 }
 fn offered(session: &SessionView) -> Result<&Value> {
     session.capabilities_offer.as_ref().ok_or_else(unsupported)
@@ -232,6 +251,17 @@ pub(crate) fn terminal(c: &Connection, r: &Request, state: &str, reason: &str) -
 pub(crate) fn apply(c: &Connection, actor: &Actor, r: &Request, store: &Store) -> Result<Outcome> {
     resources(c, store, actor, r)?;
     let own = own(c, actor, r)?;
+    apply_checked(c, actor, r, store, own, None)
+}
+
+fn apply_checked(
+    c: &Connection,
+    actor: &Actor,
+    r: &Request,
+    store: &Store,
+    own: connect_protocol::membership::MemberView,
+    targets: Option<Vec<connect_protocol::membership::MemberView>>,
+) -> Result<Outcome> {
     let current = view(c, &r.conversation_id, &r.session_id);
     let new = matches!(&current,Err(error) if error.code=="forbidden")
         && matches!(r.action, Action::Invite { .. });
@@ -256,7 +286,7 @@ pub(crate) fn apply(c: &Connection, actor: &Actor, r: &Request, store: &Store) -
         return Err(conflict());
     }
     match &r.action {
-        Action::Invite { .. } => invite::apply(c, actor, r, store, &own, old.as_ref())?,
+        Action::Invite { .. } => invite::apply(c, actor, r, store, &own, old.as_ref(), targets)?,
         Action::Accept { capabilities } => {
             if appearance(c, r, &own.participant_id, own.membership_epoch)?.as_deref()
                 != Some("invited")

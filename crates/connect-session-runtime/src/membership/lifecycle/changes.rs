@@ -12,6 +12,7 @@ impl SessionMembership {
         expected: Option<u64>,
         target: &ParticipantId,
     ) -> Result<Answer, Refusal> {
+        self.require_routes(session)?;
         if let Some(revision) = self.begin(original, expected, false)? {
             return Ok(Answer::Replay { revision });
         }
@@ -45,39 +46,6 @@ impl SessionMembership {
         ))
     }
 
-    /// End the Session for everyone: a present participant or a manager.
-    /// Access stops in this turn; teardown confirmation is the adapters'.
-    pub fn end(
-        &mut self,
-        session: &mut Session,
-        original: &Original,
-        actor: &Actor,
-        expected: Option<u64>,
-        reason: &str,
-    ) -> Result<Answer, Refusal> {
-        if let Some(revision) = self.begin(original, expected, false)? {
-            return Ok(Answer::Replay { revision });
-        }
-        if !valid_reason(reason) {
-            return Err(Refusal::InvalidRequest);
-        }
-        let by = self
-            .actor(actor)
-            .filter(|p| self.state_of(p) == Some(PresenceState::Accepted))
-            .cloned();
-        if by.is_none() && !self.is_manager(actor) {
-            return Err(Refusal::Forbidden);
-        }
-        let (ending, effects, releases) = self.finish(session, EndKind::Ended, reason);
-        Ok(self.commit(
-            original,
-            None,
-            Fact::SessionEnded { by, ending },
-            effects,
-            releases,
-        ))
-    }
-
     /// A manager changes `target`'s Session role. Becoming an Observer
     /// fences the target's sending in this turn; becoming a sending role
     /// again re-opens the send gate of its active attachments in this turn.
@@ -90,6 +58,7 @@ impl SessionMembership {
         target: &ParticipantId,
         role: Role,
     ) -> Result<Answer, Refusal> {
+        self.require_routes(session)?;
         if let Some(revision) = self.begin(original, expected, false)? {
             return Ok(Answer::Replay { revision });
         }
@@ -127,10 +96,21 @@ impl SessionMembership {
     /// first, so a grant of it that arrives later is refused. Repeated or
     /// older revocations change nothing. Unrelated participants keep their
     /// routes. Losing the final participant starts rejoin grace.
-    pub fn revoke(&mut self, session: &mut Session, revocation: &Revocation) -> Decision {
+    pub fn revoke(
+        &mut self,
+        session: &mut Session,
+        revocation: &Revocation,
+    ) -> Result<Decision, Refusal> {
+        // Priority revocations can arrive before the opening grants.
+        if self.phase != Phase::Reserved {
+            self.require_routes(session)?;
+        }
+        Ok(self.revoke_current(session, revocation))
+    }
+
+    fn revoke_current(&mut self, session: &mut Session, revocation: &Revocation) -> Decision {
         let participant = &revocation.participant;
         if revocation.conversation != self.conversation
-            || matches!(self.phase, Phase::Ended(_))
             || revocation.epoch <= self.closed_epoch(participant)
         {
             return Decision {

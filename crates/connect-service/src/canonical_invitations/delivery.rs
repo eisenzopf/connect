@@ -179,21 +179,32 @@ impl Service {
         }
         while let Some(result) = tokio::select! {biased;_=stop.cancelled()=>return Err(Error::forbidden()), result=pending.join_next()=>result}
         {
-            if let Ok((route, Ok(observed))) = result {
-                let request_id = observed.request_id().as_str().to_owned();
-                if let Ok(outcome) = self
-                    .commit_session_invitation(source.clone(), observed)
-                    .await
-                {
-                    self.notify_changed();
-                    self.relay_session_decision(&source, &outcome).await?;
-                    return Ok(());
-                }
-                // A cancellation can win between response verification and
-                // decision commit. Its durable source still governs the hint.
-                let _ = self
-                    .send_invitation_cancellation(&route, &source, &request_id)
-                    .await;
+            if let Ok((route, Ok(reply))) = result {
+                let outcome = match reply {
+                    Reply::Saved(saved) => *saved,
+                    Reply::Physical((observed, watch)) => {
+                        let request_id = observed.request_id().as_str().to_owned();
+                        match self
+                            .commit_session_invitation(source.clone(), observed, watch)
+                            .await
+                        {
+                            Ok(committed) => {
+                                self.notify_changed();
+                                committed
+                            }
+                            // A cancellation or another decision can win after
+                            // response verification but before this commit.
+                            Err(_) => match self
+                                .resolved_invitation(&source, Some((&route, &request_id)))
+                                .await
+                            {
+                                Ok(saved) => *saved,
+                                Err(_) => continue,
+                            },
+                        }
+                    }
+                };
+                return self.relay_session_decision(&source, &outcome).await;
             }
         }
         Err(Error::new(

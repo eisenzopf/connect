@@ -13,12 +13,14 @@ use serde_json::Value;
 use std::sync::Arc;
 pub(crate) mod cancellations;
 mod capture;
-pub use cancellations::SessionInvitationCancellation;
+pub use cancellations::{SessionInvitationCancellation, SessionInvitationWatch};
 pub(crate) use capture::{freeze, insert_presence};
 pub(crate) mod decisions;
 mod delivery;
 pub use delivery::{SessionInvitationBatch, SessionInvitationOffer};
 pub(crate) mod relays;
+mod resolution;
+pub use resolution::SessionInvitationResolution;
 
 #[derive(Clone)]
 pub struct SessionInvitationSource {

@@ -6,12 +6,23 @@ use connect_orchestration::typed::{
     presence::{grace, Engagement, GraceChange},
 };
 
-#[derive(Debug, Clone, Eq, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct GraceTimer {
+    routes: std::sync::Weak<crate::RouteView>,
     session: SessionId,
     generation: u64,
     pub at: u64,
 }
+
+impl PartialEq for GraceTimer {
+    fn eq(&self, other: &Self) -> bool {
+        self.routes.ptr_eq(&other.routes)
+            && self.session == other.session
+            && self.generation == other.generation
+            && self.at == other.at
+    }
+}
+impl Eq for GraceTimer {}
 
 impl SessionMembership {
     pub(super) fn admits_new_device(&self, session: &Session) -> bool {
@@ -31,7 +42,7 @@ impl SessionMembership {
     }
 
     pub(super) fn lost_last(&mut self, session: &Session) {
-        if self.phase != Phase::Accepted || self.grace.is_some() {
+        if self.phase != Phase::Accepted || self.grace.is_some() || self.joining.is_some() {
             return;
         }
         let inputs = GuardValues {
@@ -43,6 +54,7 @@ impl SessionMembership {
         if let Ok(GraceChange::Arm) = grace(Engagement::Active, Event::SessionLastLoss, &inputs) {
             self.grace_generation += 1;
             self.grace = Some(GraceTimer {
+                routes: self.routes.clone(),
                 session: self.session.clone(),
                 generation: self.grace_generation,
                 at: session
@@ -61,6 +73,7 @@ impl SessionMembership {
         connection: &ConnectionId,
         generation: u64,
     ) -> Result<bool, Refusal> {
+        self.require_routes(session)?;
         let participant = self
             .owner_of(connection)
             .ok_or(Refusal::UnknownConnection)?;
@@ -102,6 +115,7 @@ impl SessionMembership {
         timer: &GraceTimer,
         authorized_pending: bool,
     ) -> Result<Vec<Effect>, Refusal> {
+        self.require_routes(session)?;
         let current = self.grace.as_ref().ok_or(Refusal::WrongState)?;
         if self.joining.is_some() {
             return Err(Refusal::WrongState);
@@ -119,7 +133,10 @@ impl SessionMembership {
         if grace(Engagement::Grace, Event::GraceExpiry, &inputs) != Ok(GraceChange::FenceAndJoin) {
             return Err(Refusal::WrongState);
         }
-        self.joining = self.grace.take();
+        self.joining = self
+            .grace
+            .take()
+            .map(|timer| Joining::Grace(timer, Arc::downgrade(&session.route_view())));
         Ok(session.end())
     }
 
@@ -131,19 +148,31 @@ impl SessionMembership {
         original: &OriginalId,
         joined: bool,
     ) -> Result<Decision, Refusal> {
+        self.require_routes(session)?;
         let inputs = GuardValues {
             event_custody_matches_fact_custody: timer.session == self.session
-                && self.joining.as_ref() == Some(timer),
-            event_applied_witness: joined,
+                && matches!(&self.joining, Some(Joining::Grace(held,owner))
+                    if held == timer && owner.ptr_eq(&Arc::downgrade(&session.route_view()))),
+            event_applied_witness: joined && session.can_release(),
             ..Default::default()
         };
         if grace(Engagement::Ending, Event::SessionJoined, &inputs) != Ok(GraceChange::RecordEnd) {
             return Err(Refusal::WrongState);
         }
+        let recipients = self.end_recipients();
         let (ending, effects, releases) =
             self.finish(session, EndKind::Ended, "reconnect-grace-expired");
         self.revision += 1;
-        let intent = self.intent(original, None, Fact::SessionEnded { by: None, ending });
+        let intent = self.intent(
+            original,
+            None,
+            Fact::SessionEnded {
+                by: None,
+                reason_code: 0,
+                recipients,
+                ending,
+            },
+        );
         Ok(Decision {
             revision: self.revision,
             intent: Some(intent),

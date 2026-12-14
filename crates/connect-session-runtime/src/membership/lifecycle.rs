@@ -5,6 +5,9 @@
 //! fences routes in the same synchronous turn that decides it.
 mod cancellation;
 mod changes;
+mod ending;
+use ending::Joining;
+pub use ending::{EndDispatch, EndFrom, EndJoin, EndTurn};
 mod invitations;
 mod media;
 mod reconnect;
@@ -16,9 +19,7 @@ use super::{
 };
 use crate::ids::{ConnectionId, OriginalId, ParticipantId, SessionId};
 use crate::session::{Edge, Effect, MoveError, Permit, Session};
-pub use cancellation::{
-    CancelInvitation, CancelledInvitations, InvitationMember, InvitationSource,
-};
+pub use cancellation::{CancelInvitation, CancelledInvitations, InvitationSource, SessionMember};
 pub use reconnect::GraceTimer;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -116,9 +117,11 @@ pub struct SessionMembership {
     session: SessionId,
     creator: Option<(ParticipantId, IdentityId)>,
     phase: Phase,
+    routes: std::sync::Weak<crate::RouteView>,
     grace: Option<GraceTimer>,
     grace_generation: u64,
-    joining: Option<GraceTimer>,
+    joining: Option<Joining>,
+    end_issuer: Option<Box<(OriginalId, IdentityId)>>,
     ending: Option<Ending>,
     /// Topology revision: advances on every accepted change.
     revision: u64,
@@ -142,9 +145,11 @@ impl SessionMembership {
             session,
             creator: None,
             phase: Phase::Reserved,
+            routes: std::sync::Weak::new(),
             grace: None,
             grace_generation: 0,
             joining: None,
+            end_issuer: None,
             ending: None,
             revision: 0,
             presence: HashMap::new(),
@@ -170,6 +175,7 @@ impl SessionMembership {
         invited: Vec<Grant>,
     ) -> Result<Answer, Refusal> {
         if let Some(revision) = self.originals.check(&original.id, &original.digest)? {
+            self.require_routes(session)?;
             return Ok(Answer::Replay { revision });
         }
         if self.phase != Phase::Reserved {
@@ -190,6 +196,10 @@ impl SessionMembership {
         } else {
             Phase::Invited
         };
+        if !session.claim_membership(self.conversation.as_str()) {
+            return Err(Refusal::WrongScope);
+        }
+        self.routes = Arc::downgrade(&session.route_view());
         self.phase = phase;
         self.creator = Some((creator.participant.clone(), creator.identity.clone()));
         let creator_id = creator.participant.clone();
@@ -219,6 +229,16 @@ impl SessionMembership {
             effects,
             ..Decision::default()
         }))
+    }
+
+    fn require_routes(&self, session: &Session) -> Result<(), Refusal> {
+        if session.has_membership(&self.routes) {
+            Ok(())
+        } else if self.phase == Phase::Reserved {
+            Err(Refusal::WrongState)
+        } else {
+            Err(Refusal::WrongScope)
+        }
     }
 
     // ---- reads ------------------------------------------------------------

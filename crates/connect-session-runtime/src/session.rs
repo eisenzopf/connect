@@ -258,6 +258,7 @@ pub struct Session {
     publishing: BTreeSet<OriginalId>,
     cut_waiters: HashMap<OriginalId, OriginalId>,
     ended: bool,
+    membership_claimed: bool,
     moves: HashMap<OriginalId, Move>,
     busy: HashMap<ConnectionId, OriginalId>,
     receipts: ReceiptIndex,
@@ -319,6 +320,7 @@ impl Session {
             publishing: BTreeSet::new(),
             cut_waiters: HashMap::new(),
             ended: false,
+            membership_claimed: false,
             moves: HashMap::new(),
             busy: HashMap::new(),
             receipts: ReceiptIndex::new(receipt_capacity),
@@ -340,6 +342,25 @@ impl Session {
     /// The release bound when the owner accepted its first Session.
     pub fn model(&self) -> crate::RuntimeModel {
         self.model
+    }
+
+    /// A roster can only be installed once for this incarnation. A reused
+    /// public name never reuses the physical publication identity.
+    pub(crate) fn claim_membership(&mut self, conversation: &str) -> bool {
+        if self.ended
+            || self.membership_claimed
+            || self
+                .conversation()
+                .is_some_and(|current| current != conversation)
+        {
+            return false;
+        }
+        self.membership_claimed = true;
+        true
+    }
+
+    pub(crate) fn has_membership(&self, owner: &std::sync::Weak<crate::RouteView>) -> bool {
+        self.membership_claimed && std::ptr::eq(owner.as_ptr(), std::sync::Arc::as_ptr(&self.view))
     }
 
     /// The Session's published routes. Media bindings keep this handle; it

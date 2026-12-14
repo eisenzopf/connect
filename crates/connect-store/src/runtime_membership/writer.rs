@@ -10,6 +10,7 @@ impl Session {
             || !self.original.iter().all(|(pid, m)| {
                 observed.original.get(pid).is_some_and(|n| {
                     n.identity == m.identity && n.epoch == m.epoch && n.active == m.active
+                        && n.pending_id() == m.pending_id()
                 })
             })
         {
@@ -167,6 +168,7 @@ impl Index {
                 None => Ok(()),
             });
             if let Some(prior) = previous {
+                prior.transfer_invitations(entries.sessions.get(id.as_str()), &mut retired);
                 prior.transfer_presence(entries.sessions.get(id.as_str()), &mut retired);
             }
             if installed.is_err() {

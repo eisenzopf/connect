@@ -1,0 +1,21 @@
+diff --git a/Cargo.lock b/Cargo.lock
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -7047,6 +7047,7 @@
+  "async-trait",
+  "bytes",
+  "chrono",
++ "dashmap",
+  "serde",
+  "serde_json",
+  "sha2 0.10.9",
+@@ -7169,8 +7170,8 @@
+ version = "0.3.12"
+ dependencies = [
+  "anyhow",
++ "apodize",
+  "arc-swap",
+- "apodize",
+  "async-trait",
+  "biquad",
+  "bytes",

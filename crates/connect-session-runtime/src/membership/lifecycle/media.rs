@@ -11,6 +11,10 @@ impl SessionMembership {
         actor: &Actor,
         connection: ConnectionId,
     ) -> Result<Vec<Effect>, Refusal> {
+        if self.phase == Phase::Reserved {
+            return Err(Refusal::Forbidden);
+        }
+        self.require_routes(session)?;
         if matches!(self.phase, Phase::Ended(_)) || !self.admits_new_device(session) {
             return Err(Refusal::Ended);
         }
@@ -34,6 +38,7 @@ impl SessionMembership {
     /// Install a subscription. Session's gate checks both ends against the
     /// permits this owner published.
     pub fn subscribe(&mut self, session: &mut Session, edge: Edge) -> Result<bool, Refusal> {
+        self.require_routes(session)?;
         if matches!(self.phase, Phase::Ended(_)) {
             return Err(Refusal::Ended);
         }
@@ -45,7 +50,12 @@ impl SessionMembership {
     }
 
     /// The connection ended. Its routes stop in this turn.
-    pub fn detach(&mut self, session: &mut Session, connection: &ConnectionId) -> Vec<Effect> {
+    pub fn detach(
+        &mut self,
+        session: &mut Session,
+        connection: &ConnectionId,
+    ) -> Result<Vec<Effect>, Refusal> {
+        self.require_routes(session)?;
         if let Some(p) = self.connections.remove(connection) {
             if let Some(presence) = self.presence.get_mut(&p) {
                 presence.connections.remove(connection);
@@ -56,6 +66,6 @@ impl SessionMembership {
         if before > 0 && session.public_participants() == 0 {
             self.lost_last(session);
         }
-        effects
+        Ok(effects)
     }
 }

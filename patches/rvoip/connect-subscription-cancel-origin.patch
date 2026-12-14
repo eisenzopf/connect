@@ -1,0 +1,67 @@
+diff --git a/crates/uctp/rvoip-uctp/src/v2/native_subscriptions.rs b/crates/uctp/rvoip-uctp/src/v2/native_subscriptions.rs
+--- a/crates/uctp/rvoip-uctp/src/v2/native_subscriptions.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/native_subscriptions.rs
+@@ -263,6 +263,9 @@
+         scope: &super::native_requests::NativeRequestScope,
+         plan: &NativeSubscriptionPlan,
+         pending_operation: Option<&str>,
++        // Unique child of this request origin. The owner may withdraw only
++        // this invocation while its signed parameters are still pending.
++        cancellation: tokio_util::sync::CancellationToken,
+     ) -> Result<NativeSubscriptionAuthority, super::auth_dispatch::DispatchError>;
+     /// Called only for the original request, after the signed answer and its
+     /// parameters have been verified and before the Core commit. A rejected
+@@ -324,6 +327,7 @@
+         operation: String,
+         authority: super::auth_dispatch::AuthorityLease,
+         policy: std::sync::Arc<dyn NativeSubscriptionPolicy>,
++        cancel: tokio_util::sync::CancellationToken,
+     ) -> std::sync::Arc<Self> {
+         let scope = origin.request_scope(plan.selection.expected_revision());
+         let deadline = authority
+@@ -331,7 +335,6 @@
+             .unwrap_or(origin.deadline())
+             .min(origin.deadline())
+             .min(tokio::time::Instant::now() + std::time::Duration::from_secs(30));
+-        let cancel = origin.cancellation().child_token();
+         std::sync::Arc::new(Self {
+             origin,
+             scope,
+diff --git a/crates/uctp/rvoip-uctp/src/v2/native_subscriptions/runtime.rs b/crates/uctp/rvoip-uctp/src/v2/native_subscriptions/runtime.rs
+--- a/crates/uctp/rvoip-uctp/src/v2/native_subscriptions/runtime.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/native_subscriptions/runtime.rs
+@@ -191,10 +191,14 @@
+                         let scope = runtime
+                             .origin
+                             .request_scope(plan.selection.expected_revision());
++                        // A pending host cancellation must also wake an
++                        // unanswered request. Retiring the origin still cancels
++                        // all of its children, and no child retires the origin.
++                        let cancel = runtime.origin.cancellation().child_token();
+                         let authority = tokio::select! {biased;
+                             _=runtime.cancel.cancelled()=>return,
+                             _=tokio::time::sleep_until(deadline)=>Err(DispatchError::Closed),
+-                            result=runtime.policy.reconcile(&scope,&plan,pending.as_deref())=>result,
++                            result=runtime.policy.reconcile(&scope,&plan,pending.as_deref(),cancel.clone())=>result,
+                         };
+                         if let Ok(authority) = authority {
+                             authorization_pending = false;
+@@ -216,6 +220,7 @@
+                                     operation.clone(),
+                                     authority.lease,
+                                     runtime.policy.clone(),
++                                    cancel,
+                                 );
+                                 let (outcome, no_effect) = match known.clone() {
+                                     Some(known) => known,
+diff --git a/crates/uctp/rvoip-uctp/tests/support/canonical_media/native_offers/future_subscriptions.rs b/crates/uctp/rvoip-uctp/tests/support/canonical_media/native_offers/future_subscriptions.rs
+--- a/crates/uctp/rvoip-uctp/tests/support/canonical_media/native_offers/future_subscriptions.rs
++++ b/crates/uctp/rvoip-uctp/tests/support/canonical_media/native_offers/future_subscriptions.rs
+@@ -293,6 +293,7 @@
+         scope: &NativeRequestScope,
+         plan: &NativeSubscriptionPlan,
+         pending: Option<&str>,
++        _cancellation: tokio_util::sync::CancellationToken,
+     ) -> Result<NativeSubscriptionAuthority, DispatchError> {
+         self.attempts.fetch_add(1, Ordering::AcqRel);
+         if let Some((operation, error)) = self.captured_error.lock().unwrap().clone() {

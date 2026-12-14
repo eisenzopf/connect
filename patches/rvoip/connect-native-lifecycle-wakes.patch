@@ -1,0 +1,1023 @@
+diff --git a/crates/uctp/rvoip-uctp/src/native_flow.rs b/crates/uctp/rvoip-uctp/src/native_flow.rs
+--- a/crates/uctp/rvoip-uctp/src/native_flow.rs
++++ b/crates/uctp/rvoip-uctp/src/native_flow.rs
+@@ -298,6 +298,15 @@
+                 .quality_generation
+                 == generation
+     }
++    pub(crate) async fn retired(&self) {
++        self.lifetime.cancelled().await;
++    }
++    pub(crate) fn quality_deadline(&self, revision: u64) -> Option<Instant> {
++        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
++        (state.confirmed_revision == Some(revision))
++            .then(|| state.quality_since.checked_add(state.quality_interval))
++            .flatten()
++    }
+     pub(crate) fn take_quality(
+         &self,
+         revision: u64,
+diff --git a/crates/uctp/rvoip-uctp/src/staged_media/ready_audio/metadata_busy_tests/lifecycle/waits.rs b/crates/uctp/rvoip-uctp/src/staged_media/ready_audio/metadata_busy_tests/lifecycle/waits.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/uctp/rvoip-uctp/src/staged_media/ready_audio/metadata_busy_tests/lifecycle/waits.rs
+@@ -0,0 +1,255 @@
++use super::*;
++
++#[tokio::test(start_paused = true)]
++async fn last_retained_guard_wakes_a_parked_offer_without_a_packet() {
++    let initial = AuthorityLease::holding(17_u32);
++    let retained = initial.retained();
++    let f = Fixture::start(&initial, false).await;
++    f.flowing();
++    let wake = Arc::new(ObservedWake::default());
++    let mut next = Box::pin(f.registration.next_delivery());
++    assert!(wake.poll(next.as_mut()).is_pending());
++    drop(initial);
++    assert_eq!(retained.authority::<u32>(), Some(&17));
++    assert!(retained.authority::<i32>().is_none());
++    assert_eq!(wake.take(), 0);
++    drop(retained);
++    assert_ne!(
++        wake.take(),
++        0,
++        "guard release must wake before time advances"
++    );
++    assert!(matches!(wake.poll(next.as_mut()), Poll::Ready(Ok(_))));
++    assert_eq!(f.observer.ready.load(Ordering::Relaxed), 1);
++}
++
++#[tokio::test(start_paused = true)]
++async fn no_periodic_initial_or_receiver_only_work_and_expiry_is_final() {
++    let initial = AuthorityLease::checking((), Instant::now() + Duration::from_secs(60), || true);
++    let f = Fixture::start(&initial, true).await;
++    let wake = Arc::new(ObservedWake::default());
++    let mut next = Box::pin(f.registration.next_delivery());
++    assert!(wake.poll(next.as_mut()).is_pending());
++    step(250).await;
++    assert_eq!(wake.take(), 0, "still held by the original writer");
++    drop(initial);
++    assert_ne!(wake.take(), 0);
++    assert!(wake.poll(next.as_mut()).is_pending());
++    step(20_000).await;
++    assert_eq!(
++        wake.take(),
++        0,
++        "receiver-only observers have no quality timer"
++    );
++    step(10_000).await;
++    assert_ne!(wake.take(), 0, "route must expire even when dormant");
++    assert!(matches!(
++        wake.poll(next.as_mut()),
++        Poll::Ready(Err(DispatchError::Closed))
++    ));
++}
++
++#[tokio::test(start_paused = true)]
++async fn changed_quality_uses_the_new_measured_deadline_and_vetoes_stale_timer() {
++    let f = Fixture::start(&AuthorityLease::holding(()), false).await;
++    let wake = Arc::new(ObservedWake::default());
++    let mut next = Box::pin(f.registration.next_delivery());
++    assert!(f.flow.configure_quality(1, Duration::from_millis(400)));
++    assert!(wake.poll(next.as_mut()).is_pending());
++    step(200).await;
++    assert_eq!(wake.take(), 0, "no early metadata polls");
++    assert!(f.flow.configure_quality(1, Duration::from_millis(800)));
++    assert_ne!(
++        wake.take(),
++        0,
++        "cadence change must re-arm the active observer"
++    );
++    assert!(wake.poll(next.as_mut()).is_pending());
++    step(799).await;
++    assert_eq!(wake.take(), 0, "old deadline must be cancelled");
++    step(2).await;
++    assert_ne!(wake.take(), 0);
++    assert!(matches!(wake.poll(next.as_mut()), Poll::Ready(Ok(_))));
++    assert_eq!(f.observer.quality.load(Ordering::Relaxed), 1);
++}
++
++#[tokio::test(start_paused = true)]
++async fn metadata_and_first_flow_wake_without_a_tick_before_or_after_registration() {
++    for before in [true, false] {
++        let f = Fixture::start(&AuthorityLease::holding(()), false).await;
++        let wake = Arc::new(ObservedWake::default());
++        let mut next = Box::pin(f.registration.next_delivery());
++        if !before {
++            assert!(wake.poll(next.as_mut()).is_pending());
++            f.flow.confirmed(1, "reconfirmed");
++            assert_ne!(wake.take(), 0);
++            assert!(wake.poll(next.as_mut()).is_pending());
++        }
++        f.flowing();
++        if !before {
++            assert_ne!(wake.take(), 0);
++        }
++        assert!(matches!(wake.poll(next.as_mut()), Poll::Ready(Ok(_))));
++        assert_eq!(f.observer.ready.load(Ordering::Relaxed), 1);
++    }
++}
++
++#[tokio::test(start_paused = true)]
++async fn dropped_delivery_wakes_the_pending_waiter_and_retries_only_after_failure() {
++    let f = Fixture::start(&AuthorityLease::holding(()), false).await;
++    f.flowing();
++    let first = f.registration.next_delivery().await.unwrap();
++    let wake = Arc::new(ObservedWake::default());
++    let mut next = Box::pin(f.registration.next_delivery());
++    assert!(wake.poll(next.as_mut()).is_pending());
++    step(150).await;
++    assert_eq!(wake.take(), 0, "no pending confirmation polls");
++    assert_eq!(f.observer.ready.load(Ordering::Relaxed), 1);
++    drop(first);
++    tokio::task::yield_now().await;
++    assert_ne!(wake.take(), 0);
++    assert!(matches!(wake.poll(next.as_mut()), Poll::Ready(Ok(_))));
++    assert_eq!(f.observer.ready.load(Ordering::Relaxed), 2);
++}
++
++#[tokio::test(start_paused = true)]
++async fn route_and_flow_retirement_wake_dormant_observers_even_behind_a_guard() {
++    for held in [true, false] {
++        for flow in [true, false] {
++            let initial = AuthorityLease::holding(());
++            let f = Fixture::start(&initial, true).await;
++            let retained = held.then(|| initial.retained());
++            drop(initial);
++            let wake = Arc::new(ObservedWake::default());
++            let mut next = Box::pin(f.registration.next_delivery());
++            assert!(wake.poll(next.as_mut()).is_pending());
++            if flow {
++                f.lifetime.cancel();
++            } else {
++                f.route.cancel();
++            }
++            assert_ne!(wake.take(), 0, "held={held} flow={flow}");
++            assert!(matches!(
++                wake.poll(next.as_mut()),
++                Poll::Ready(Err(DispatchError::Closed))
++            ));
++            drop(retained);
++        }
++    }
++}
++
++#[tokio::test(start_paused = true)]
++async fn completed_write_before_or_after_wait_advances_the_exact_announcement() {
++    for before in [true, false] {
++        let f = Fixture::start(&AuthorityLease::holding(()), false).await;
++        f.flowing();
++        let ready = f.registration.next_delivery().await.unwrap();
++        let wake = Arc::new(ObservedWake::default());
++        let mut next = Box::pin(f.registration.next_delivery());
++        if !before {
++            assert!(wake.poll(next.as_mut()).is_pending());
++        }
++        ready.confirm_ready_for_test();
++        tokio::task::yield_now().await;
++        if !before {
++            assert_ne!(wake.take(), 0);
++        }
++        assert!(matches!(wake.poll(next.as_mut()), Poll::Ready(Ok(_))));
++        assert_eq!(f.observer.ready.load(Ordering::Relaxed), 1);
++        assert_eq!(f.observer.opened.load(Ordering::Relaxed), 1);
++    }
++}
++
++#[tokio::test(start_paused = true)]
++async fn releasing_the_exact_busy_physical_port_wakes_first_capture_before_a_timer() {
++    let f = Fixture::start(&AuthorityLease::holding(()), false).await;
++    f.flowing();
++    let wake = Arc::new(ObservedWake::default());
++    let mut next = Box::pin(f.registration.next_delivery());
++    f.port.with_port_state_exclusion_for_test(|| {
++        assert!(wake.poll(next.as_mut()).is_pending());
++        assert_eq!(f.observer.ready.load(Ordering::Relaxed), 0);
++        assert_eq!(wake.take(), 0);
++    });
++    assert_ne!(
++        wake.take(),
++        0,
++        "the port guard was dropped without a packet"
++    );
++    assert!(matches!(wake.poll(next.as_mut()), Poll::Ready(Ok(_))));
++    assert_eq!(f.observer.ready.load(Ordering::Relaxed), 1);
++}
++
++#[tokio::test(start_paused = true)]
++async fn promotion_rechecks_existing_flow_even_if_there_are_no_new_packets() {
++    for before in [true, false] {
++        let f = Fixture::start(&AuthorityLease::holding(()), true).await;
++        f.flowing();
++        let wake = Arc::new(ObservedWake::default());
++        let mut next = Box::pin(f.registration.next_delivery());
++        if !before {
++            assert!(wake.poll(next.as_mut()).is_pending());
++            f.registration.policy_changed();
++            assert_ne!(wake.take(), 0);
++            assert!(wake.poll(next.as_mut()).is_pending());
++            assert_eq!(f.observer.ready.load(Ordering::Relaxed), 0);
++        }
++        *f.observer.selection.lock().unwrap() = LifecycleSelection::AllEpochs;
++        f.registration.policy_changed();
++        if !before {
++            assert_ne!(wake.take(), 0);
++            assert!(wake.poll(next.as_mut()).is_pending());
++            step(10_000).await;
++            assert_eq!(wake.take(), 0, "a movement decision must not poll");
++            assert_eq!(f.observer.quality.load(Ordering::Relaxed), 0);
++            assert_eq!(f.observer.ready.load(Ordering::Relaxed), 0);
++        }
++        *f.observer.selection.lock().unwrap() = LifecycleSelection::Ordinary;
++        f.registration.policy_changed();
++        if !before {
++            assert_ne!(wake.take(), 0);
++        }
++        assert!(matches!(wake.poll(next.as_mut()), Poll::Ready(Ok(_))));
++        assert_eq!(f.observer.ready.load(Ordering::Relaxed), 1);
++    }
++}
++
++#[tokio::test(start_paused = true)]
++async fn a_new_waiter_during_the_last_guard_destructor_still_waits_for_the_reader() {
++    use std::sync::mpsc::{channel, Receiver, Sender};
++    struct Held {
++        entered: Sender<()>,
++        leave: Mutex<Receiver<()>>,
++    }
++    impl Drop for Held {
++        fn drop(&mut self) {
++            self.entered.send(()).unwrap();
++            self.leave
++                .lock()
++                .unwrap()
++                .recv_timeout(Duration::from_secs(10))
++                .unwrap();
++        }
++    }
++    let (entered, started) = channel();
++    let (exit, leave) = channel();
++    let initial = AuthorityLease::holding(Held {
++        entered,
++        leave: Mutex::new(leave),
++    });
++    let f = Fixture::start(&initial, false).await;
++    f.flowing();
++    let release = std::thread::spawn(move || drop(initial));
++    started.recv_timeout(Duration::from_secs(10)).unwrap();
++    let wake = Arc::new(ObservedWake::default());
++    let mut next = Box::pin(f.registration.next_delivery());
++    let before = wake.poll(next.as_mut());
++    exit.send(()).unwrap();
++    release.join().unwrap();
++    assert!(
++        before.is_pending(),
++        "the last reader had not completed destruction"
++    );
++    assert_ne!(wake.take(), 0);
++    assert!(matches!(wake.poll(next.as_mut()), Poll::Ready(Ok(_))));
++}
+diff --git a/crates/uctp/rvoip-uctp/src/staged_media/ready_audio/metadata_busy_tests/lifecycle.rs b/crates/uctp/rvoip-uctp/src/staged_media/ready_audio/metadata_busy_tests/lifecycle.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/uctp/rvoip-uctp/src/staged_media/ready_audio/metadata_busy_tests/lifecycle.rs
+@@ -0,0 +1,204 @@
++//! No external peer. Exercise the actual controller, ready flow, route,
++//! observer, pending-answer completion and delivery selection with paused time.
++use super::*;
++use crate::v2::native_lifecycle::LifecycleSelection;
++use crate::{
++    native_flow::NativeFlow,
++    v2::{
++        auth_dispatch::{AuthorityLease, DataOrigin, DispatchError},
++        native_lifecycle::{
++            NativeLifecycleEvent, NativeLifecyclePolicy, NativeLifecycleRegistration,
++            NativeLifecycleScope,
++        },
++    },
++};
++use std::{
++    future::Future,
++    pin::Pin,
++    task::{Context, Poll, Wake, Waker},
++};
++use tokio::time::{advance, Instant};
++
++mod waits;
++
++#[derive(Default)]
++struct ObservedWake(AtomicUsize);
++impl Wake for ObservedWake {
++    fn wake(self: Arc<Self>) {
++        self.0.fetch_add(1, Ordering::Relaxed);
++    }
++}
++impl ObservedWake {
++    fn poll<F: Future>(self: &Arc<Self>, f: Pin<&mut F>) -> Poll<F::Output> {
++        f.poll(&mut Context::from_waker(&Waker::from(self.clone())))
++    }
++    fn take(&self) -> usize {
++        self.0.swap(0, Ordering::Relaxed)
++    }
++}
++
++struct Observer {
++    ready: AtomicUsize,
++    opened: AtomicUsize,
++    quality: AtomicUsize,
++    selection: Mutex<LifecycleSelection>,
++}
++
++#[async_trait]
++impl NativeLifecyclePolicy for Observer {
++    fn selection(&self) -> LifecycleSelection {
++        *self.selection.lock().unwrap()
++    }
++    async fn authorize(
++        &self,
++        _: &NativeLifecycleScope,
++        event: &NativeLifecycleEvent,
++    ) -> Result<AuthorityLease, DispatchError> {
++        match event {
++            NativeLifecycleEvent::ConnectionReady { .. } => &self.ready,
++            NativeLifecycleEvent::StreamOpened { .. } => &self.opened,
++            NativeLifecycleEvent::ConnectionQuality { .. } => &self.quality,
++            _ => panic!("unexpected lifecycle event"),
++        }
++        .fetch_add(1, Ordering::Relaxed);
++        Ok(AuthorityLease::holding(()))
++    }
++}
++
++struct Ports {
++    adapter: Adapter,
++    flow: Arc<NativeFlow>,
++}
++#[async_trait]
++impl StagedMediaAdapter for Ports {
++    async fn prepare(
++        &self,
++        ports: Vec<PortPreparation>,
++        deadline: Instant,
++        cancel: CancellationToken,
++    ) -> ControlResult<()> {
++        self.flow.preparing(&ports)?;
++        self.adapter.prepare(ports, deadline, cancel).await
++    }
++}
++
++struct Fixture {
++    observer: Arc<Observer>,
++    registration: Arc<NativeLifecycleRegistration>,
++    controller: Arc<StreamController>,
++    flow: Arc<NativeFlow>,
++    port: AdapterMediaPort,
++    lifetime: CancellationToken,
++    route: CancellationToken,
++}
++impl Fixture {
++    async fn start(initial: &AuthorityLease, epochs_only: bool) -> Self {
++        let lifetime = CancellationToken::new();
++        let flow = NativeFlow::new(lifetime.clone());
++        let adapter = Arc::new(Ports {
++            adapter: Adapter::default(),
++            flow: flow.clone(),
++        });
++        let alice = principal("alice");
++        let media = StagedRtpScope {
++            session: SessionId::from_string("session"),
++            connection: ConnectionId::from_string("alice"),
++            owner: alice.ownership_key(),
++            wire_conversation: Some("conversation".into()),
++            wire_session: "session".into(),
++            wire_connection: "alice".into(),
++        };
++        let scope = NativeLifecycleScope {
++            principal: alice.clone(),
++            media: media.clone(),
++            participant: ParticipantId::from_string("alice"),
++            identity: IdentityId::from_string("alice"),
++            device: DeviceId::from_string("alice"),
++            endpoint: EndpointId::from_string("alice"),
++            membership_epoch: 1,
++        };
++        let controller = StreamController::new(
++            ConversationId::from_string("conversation"),
++            media.session.clone(),
++            media.connection.clone(),
++            alice,
++            Arc::new(Policy {
++                owners: Arc::new(RwLock::new(BTreeMap::from([(
++                    "alice".to_owned(),
++                    owner("alice"),
++                )]))),
++                busy: AtomicUsize::new(0),
++                refused: AtomicUsize::new(0),
++                revoked: AtomicBool::new(false),
++            }),
++            adapter.clone(),
++            Arc::new(StreamHandleAllocator::default()),
++            8,
++        )
++        .unwrap();
++        controller
++            .change(
++                0,
++                &[desired()],
++                &BTreeSet::new(),
++                Instant::now() + Duration::from_secs(2),
++                CancellationToken::new(),
++            )
++            .await
++            .unwrap();
++        let port = adapter.adapter.0.lock().unwrap().as_ref().unwrap().clone();
++        flow.confirmed(controller.revision(), "original");
++        let observer = Arc::new(Observer {
++            ready: AtomicUsize::new(0),
++            opened: AtomicUsize::new(0),
++            quality: AtomicUsize::new(0),
++            selection: Mutex::new(if epochs_only {
++                LifecycleSelection::ReceiverEpochs
++            } else {
++                LifecycleSelection::Ordinary
++            }),
++        });
++        let route = CancellationToken::new();
++        let origin = DataOrigin::for_lifecycle_test(
++            &controller,
++            &scope,
++            initial,
++            route.clone(),
++            Instant::now() + Duration::from_secs(30),
++        );
++        let registration = NativeLifecycleRegistration::from_refresh(
++            origin,
++            &controller,
++            flow.clone(),
++            scope,
++            observer.clone(),
++            Default::default(),
++        )
++        .unwrap();
++        Self {
++            observer,
++            registration,
++            controller,
++            flow,
++            port,
++            lifetime,
++            route,
++        }
++    }
++    fn flowing(&self) {
++        self.flow.received(&self.port);
++        self.flow.sent(&self.port);
++    }
++}
++impl Drop for Fixture {
++    fn drop(&mut self) {
++        self.lifetime.cancel();
++        self.route.cancel();
++        self.controller.retire();
++    }
++}
++
++async fn step(ms: u64) {
++    advance(Duration::from_millis(ms)).await;
++    tokio::task::yield_now().await;
++}
+diff --git a/crates/uctp/rvoip-uctp/src/staged_media/ready_audio/metadata_busy_tests.rs b/crates/uctp/rvoip-uctp/src/staged_media/ready_audio/metadata_busy_tests.rs
+--- a/crates/uctp/rvoip-uctp/src/staged_media/ready_audio/metadata_busy_tests.rs
++++ b/crates/uctp/rvoip-uctp/src/staged_media/ready_audio/metadata_busy_tests.rs
+@@ -520,3 +520,5 @@
+ mod native_video_exposure;
+ 
+ mod port_capture;
++
++mod lifecycle;
+diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/capabilities.rs b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/capabilities.rs
+--- a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/capabilities.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/capabilities.rs
+@@ -12,7 +12,7 @@
+     route: CancellationToken,
+     controller: Weak<StreamController>,
+     principal: AuthenticatedPrincipal,
+-    initial: Weak<dyn std::any::Any + Send + Sync>,
++    initial: Weak<dyn super::release::Held>,
+ }
+ impl CapabilitySourceOrigin {
+     pub(in crate::v2) fn seal(
+diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/data.rs b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/data.rs
+--- a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/data.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/data.rs
+@@ -153,7 +153,7 @@
+     identity: IdentityId,
+     device: DeviceId,
+     epoch: u64,
+-    initial: Weak<dyn std::any::Any + Send + Sync>,
++    initial: CancellationToken,
+ }
+ impl fmt::Debug for DataOrigin {
+     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+@@ -208,7 +208,7 @@
+             identity: member.identity().clone(),
+             device: endpoint.device().clone(),
+             epoch: member.epoch(),
+-            initial: Arc::downgrade(&a._lease._guard),
++            initial: a._lease._guard.release(),
+         };
+         if !result.current() {
+             return Err(DispatchError::Closed);
+@@ -256,7 +256,7 @@
+             identity: member.identity().clone(),
+             device: endpoint.device().clone(),
+             epoch: member.epoch(),
+-            initial: Arc::downgrade(&held._guard),
++            initial: held._guard.release(),
+         };
+         if !result.current() {
+             return Err(DispatchError::Closed);
+@@ -293,8 +293,13 @@
+     pub(in crate::v2) fn deadline(&self) -> Instant {
+         self.origin.deadline
+     }
++    /// The owner captures this token while the original reader is held.
++    /// Strong-count zero alone can precede the end of its destructor.
++    pub(in crate::v2) async fn initial_released(&self) {
++        self.initial.cancelled().await;
++    }
+     pub fn is_ready(&self) -> bool {
+-        self.initial.strong_count() == 0
++        self.initial.is_cancelled()
+     }
+     pub(super) fn sealed_principal(&self) -> &AuthenticatedPrincipal { self.principal.as_ref() }
+     pub(super) fn sealed_credential_revision(&self) -> u64 { self.revision }
+@@ -513,3 +518,33 @@
+         ))
+     }
+ }
++
++#[cfg(test)]
++impl DataOrigin {
++    // Local lifecycle fixture. No dispatcher, socket or write permission.
++    pub(crate) fn for_lifecycle_test(
++        controller: &Arc<StreamController>,
++        scope: &crate::v2::native_lifecycle::NativeLifecycleScope,
++        lease: &AuthorityLease,
++        lifetime: CancellationToken,
++        deadline: Instant,
++    ) -> Self {
++        Self {
++            origin: RequestOrigin {
++                incarnation: uuid::Uuid::new_v4(),
++                lifetime,
++                deadline,
++            },
++            controller: Arc::downgrade(controller),
++            principal: Arc::new(scope.principal.clone()),
++            revision: controller.credential_revision(),
++            scope: scope.media.clone(),
++            conversation: ConversationId::from_string("conversation"),
++            participant: scope.participant.clone(),
++            identity: scope.identity.clone(),
++            device: scope.device.clone(),
++            epoch: scope.membership_epoch,
++            initial: lease._guard.release(),
++        }
++    }
++}
+diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/lifecycle.rs b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/lifecycle.rs
+--- a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/lifecycle.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/lifecycle.rs
+@@ -46,6 +46,12 @@
+             route: self.route.clone(),
+             fence,
+         }
++    }
++    pub(crate) async fn initial_released(&self) {
++        self.route.initial_released().await;
++    }
++    pub(crate) async fn retired(&self) {
++        self.route.retired().await;
+     }
+     pub(crate) fn ready(&self) -> bool {
+         self.route.is_ready()
+@@ -177,3 +183,25 @@
+         NativeLifecycleOrigin::poll_io(self, io)
+     }
+ }
++#[cfg(test)]
++impl HandlerDelivery {
++    // Local writer boundary. Use the actual one-shot permit and frame ID.
++    pub(crate) fn confirm_ready_for_test(mut self) {
++        let frame = &self.frames.as_ref().unwrap().0[0];
++        assert_eq!(frame.kind(), "connection.ready");
++        let native = self.native.take().unwrap();
++        assert!(native.origin.current());
++        let NativeWrite::Lifecycle(mut answer) = native.write else {
++            panic!("missing lifecycle delivery");
++        };
++        let authority = answer.permit.begin_write().unwrap();
++        assert!(authority.current());
++        assert!(answer.permit.begin_write().is_err());
++        answer
++            .completion
++            .take()
++            .unwrap()
++            .send(Ok(Identifier::try_from(frame.id().to_owned()).unwrap()))
++            .unwrap();
++    }
++}
+diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/release.rs b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/release.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/release.rs
+@@ -0,0 +1,49 @@
++//! The original guard can have several response owners. Signal observers
++//! precisely when its final owner leaves. Nothing waiting retains the guard.
++use std::{any::Any, sync::OnceLock};
++use tokio_util::sync::CancellationToken;
++
++pub(super) trait Held: Send + Sync {
++    fn value(&self) -> &dyn Any;
++    fn release(&self) -> CancellationToken;
++}
++
++impl dyn Held {
++    pub(super) fn downcast_ref<T: Any>(&self) -> Option<&T> {
++        self.value().downcast_ref()
++    }
++}
++
++// Fields drop in order. Release the actual backend reader before waking a
++// subscriber that can attempt a new, independently authorized read.
++pub(super) struct Guard<T> {
++    value: T,
++    signal: Signal,
++}
++
++impl<T> Guard<T> {
++    pub(super) fn new(value: T) -> Self {
++        Self {
++            value,
++            signal: Signal(OnceLock::new()),
++        }
++    }
++}
++
++impl<T: Send + Sync + 'static> Held for Guard<T> {
++    fn value(&self) -> &dyn Any {
++        &self.value
++    }
++    fn release(&self) -> CancellationToken {
++        self.signal.0.get_or_init(CancellationToken::new).clone()
++    }
++}
++
++struct Signal(OnceLock<CancellationToken>);
++impl Drop for Signal {
++    fn drop(&mut self) {
++        if let Some(signal) = self.0.get() {
++            signal.cancel();
++        }
++    }
++}
+diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/subscriptions.rs b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/subscriptions.rs
+--- a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/subscriptions.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/subscriptions.rs
+@@ -7,7 +7,7 @@
+     conversation: String,
+     request: String,
+     end: Instant,
+-    initial: std::sync::Weak<dyn std::any::Any + Send + Sync>,
++    initial: std::sync::Weak<dyn super::release::Held>,
+ }
+ impl SubscriptionOrigin {
+     /// The initial command guard has left the reliable writer. This weak fact
+diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch.rs b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch.rs
+--- a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch.rs
+@@ -99,7 +99,7 @@
+ /// and signing-key revocation, effective grant and current resource scope. Never wrap a stale
+ /// boolean authorization result. Construction is trusted backend composition.
+ pub struct AuthorityLease {
+-    _guard: Arc<dyn std::any::Any + Send + Sync>,
++    _guard: Arc<dyn release::Held>,
+     validity: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+     deadline: Option<Instant>,
+ }
+@@ -118,7 +118,7 @@
+     }
+     pub fn holding<T: Send + Sync + 'static>(guard: T) -> Self {
+         Self {
+-            _guard: Arc::new(guard),
++            _guard: Arc::new(release::Guard::new(guard)),
+             validity: None,
+             deadline: None,
+         }
+@@ -131,7 +131,7 @@
+         current: impl Fn() -> bool + Send + Sync + 'static,
+     ) -> Self {
+         Self {
+-            _guard: Arc::new(guard),
++            _guard: Arc::new(release::Guard::new(guard)),
+             validity: Some(Arc::new(current)),
+             deadline: Some(deadline),
+         }
+@@ -397,6 +397,7 @@
+ 
+ pub(in crate::v2) mod capabilities;
+ mod data;
++mod release;
+ mod offer_answer;
+ pub use offer_answer::OfferAnswerSubmission;
+ pub(in crate::v2) use offer_answer::{
+diff --git a/crates/uctp/rvoip-uctp/src/v2/native_lifecycle/wait.rs b/crates/uctp/rvoip-uctp/src/v2/native_lifecycle/wait.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/uctp/rvoip-uctp/src/v2/native_lifecycle/wait.rs
+@@ -0,0 +1,77 @@
++//! An observer parks on actual state transitions and the current quality
++//! deadline. An attempted ready snapshot may lose a try-lock; only such
++//! an attempt needs a retry when the busy metadata owner releases silently.
++use super::*;
++
++impl NativeLifecycleRegistration {
++    /// After changing event eligibility, wake this registration to select
++    /// again. The next event still requires fresh authorization.
++    pub fn policy_changed(&self) {
++        self.flow.changed.notify_waiters();
++    }
++
++    pub(super) async fn wait(
++        &self,
++        ready: impl std::future::Future<Output = ()>,
++    ) -> Result<(), DispatchError> {
++        tokio::select! {
++            biased;
++            _ = self.origin.retired() => Err(DispatchError::Closed),
++            _ = self.flow.retired() => Err(DispatchError::Closed),
++            _ = ready => Ok(()),
++        }
++    }
++}
++
++pub(super) struct Selection {
++    pub(super) events: LifecycleSelection,
++    pub(super) busy: bool,
++    pub(super) blocked: metadata_release::Refused,
++    sampled: Instant,
++}
++
++impl Selection {
++    pub(super) fn new(events: LifecycleSelection) -> Self {
++        Self {
++            events,
++            busy: false,
++            blocked: metadata_release::Refused::default(),
++            sampled: Instant::now(),
++        }
++    }
++
++    pub(super) fn deadline(
++        &self,
++        flow: &NativeFlow,
++        revision: u64,
++        active: &[ReadyMediaBinding],
++    ) -> Option<Instant> {
++        if self.events != LifecycleSelection::Ordinary {
++            return None;
++        }
++        let quality = if active
++            .iter()
++            .any(|b| b.negotiated.requested.medium != Medium::Data)
++        {
++            // take_quality already tried deadlines at or before sampled.
++            // An expired unusable port must not cause an immediate spin.
++            flow.quality_deadline(revision)
++                .filter(|due| *due > self.sampled)
++        } else {
++            None
++        };
++        if self.busy {
++            let retry = self.sampled + Duration::from_millis(20);
++            Some(quality.map_or(retry, |due| due.min(retry)))
++        } else {
++            quality
++        }
++    }
++}
++
++pub(super) async fn deadline(due: Option<Instant>) {
++    match due {
++        Some(instant) => tokio::time::sleep_until(instant).await,
++        None => std::future::pending().await,
++    }
++}
+diff --git a/crates/uctp/rvoip-uctp/src/v2/native_lifecycle.rs b/crates/uctp/rvoip-uctp/src/v2/native_lifecycle.rs
+--- a/crates/uctp/rvoip-uctp/src/v2/native_lifecycle.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/native_lifecycle.rs
+@@ -2,6 +2,7 @@
+ //! This is not Participant presence, durable Session projection or a receipt.
+ use super::auth_dispatch::lifecycle::{NativeLifecycleFence, NativeLifecycleOrigin};
+ use super::{auth_dispatch::*, Envelope};
++use rvoip_core::staged_streams::{metadata_release, StreamControlError};
+ pub use crate::native_flow::video_epochs::VideoEpochObservation;
+ use crate::{native_flow::NativeFlow, staged_media::StagedRtpScope};
+ use async_trait::async_trait;
+@@ -16,6 +17,7 @@
+ };
+ use tokio::time::Instant;
+ use tokio_util::sync::CancellationToken;
++mod wait;
+ #[derive(Clone)]
+ pub enum NativeLifecycleEvent {
+     StreamEpoch {
+@@ -92,11 +94,28 @@
+     pub endpoint: EndpointId,
+     pub identity: IdentityId,
+ }
++/// One snapshot of event eligibility, never permission to dispatch.
++#[derive(Clone, Copy, Eq, PartialEq)]
++pub enum LifecycleSelection {
++    ReceiverEpochs,
++    AllEpochs,
++    Ordinary,
++}
++
+ #[async_trait]
+ pub trait NativeLifecyclePolicy: Send + Sync {
+     /// Event selection only, never authority. A staged receiver needs genuine
+     /// epoch metadata before decoded readiness, without public lifecycle facts.
+     fn receiver_epochs_only(&self) -> bool { false }
++
++    /// A dynamic policy must call policy_changed after each transition.
++    fn selection(&self) -> LifecycleSelection {
++        if self.receiver_epochs_only() {
++            LifecycleSelection::ReceiverEpochs
++        } else {
++            LifecycleSelection::Ordinary
++        }
++    }
+ 
+     async fn authorize(
+         &self,
+@@ -114,7 +133,7 @@
+ }
+ struct Pending {
+     event: NativeLifecycleEvent,
+-    result: Arc<Mutex<Option<Result<(), DispatchError>>>>,
++    result: tokio::sync::watch::Receiver<Option<Result<(), DispatchError>>>,
+     task: tokio::task::JoinHandle<()>,
+     permit: Arc<AnswerPermit>,
+ }
+@@ -327,7 +346,7 @@
+             tokio::pin!(changed);
+             changed.as_mut().enable();
+             if !self.origin.ready() {
+-                tokio::select! {_=self.origin.cancellation().cancelled_owned()=>return Err(DispatchError::Closed),_=tokio::time::sleep(Duration::from_millis(5))=>{}}
++                self.wait(self.origin.initial_released()).await?;
+                 continue;
+             }
+             let Some(controller) = self.controller.upgrade() else {
+@@ -337,7 +356,10 @@
+             let active = controller.active_bindings();
+             let mut state = self.state.lock().await;
+             if let Some(pending) = state.pending.as_ref() {
+-                let result = *pending.result.lock().unwrap_or_else(|p| p.into_inner());
++                // Observe closure before reading the final value: a completion
++                // racing this check must still be applied on this or the next turn.
++                let closed = pending.result.has_changed().is_err();
++                let result = *pending.result.borrow();
+                 if let Some(result) = result {
+                     let pending = state.pending.take().expect("locked pending event");
+                     if result.is_ok() {
+@@ -345,12 +367,22 @@
+                     }
+                     // A failed/uncertain hint is reconstructed only from current
+                     // facts. It does not manufacture a committed business result.
++                } else if closed {
++                    // The writer task disappeared without a receipt. Never
++                    // advance the announcement in the absence of a result.
++                    state.pending.take();
+                 } else {
++                    let mut receipt = pending.result.clone();
+                     drop(state);
+-                    tokio::select! {_=self.origin.cancellation().cancelled_owned()=>return Err(DispatchError::Closed),_=&mut changed=>{},_=tokio::time::sleep(Duration::from_millis(10))=>{}}
++                    drop(controller);
++                    self.wait(async {
++                        let _ = receipt.changed().await;
++                    })
++                    .await?;
+                     continue;
+                 }
+             }
++            let mut selection = wait::Selection::new(self.policy.selection());
+             let event = choose(
+                 &mut state,
+                 &active,
+@@ -358,11 +390,21 @@
+                 &self.flow,
+                 &controller,
+                 &self.scope,
+-                self.policy.receiver_epochs_only(),
++                &mut selection,
+             );
+             let Some(event) = event else {
+                 drop(state);
+-                tokio::select! {_=self.origin.cancellation().cancelled_owned()=>return Err(DispatchError::Closed),_=&mut changed=>{},_=tokio::time::sleep(Duration::from_millis(20))=>{}}
++                let due = selection.deadline(&self.flow, revision, &active);
++                drop(controller);
++                drop(active);
++                self.wait(async {
++                    tokio::select! {
++                        _ = &mut changed => {},
++                        _ = selection.blocked.released() => {},
++                        _ = wait::deadline(due) => {},
++                    }
++                })
++                .await?;
+                 continue;
+             };
+             let fence = Arc::new(FrameFence {
+@@ -395,7 +437,7 @@
+             }
+             let permit = AnswerPermit::new(authority, origin.event_cancellation(), deadline);
+             let (written, receipt) = tokio::sync::oneshot::channel();
+-            let result = Arc::new(Mutex::new(None));
++            let (result, pending_result) = tokio::sync::watch::channel(None);
+             let frames = frames(&self.scope.media, &event, self.origin.incarnation())?;
+             let delivery = match HandlerDelivery::native_lifecycle(
+                 origin.clone(),
+@@ -425,9 +467,7 @@
+             };
+             *self.pending_write.lock().unwrap_or_else(|p| p.into_inner()) =
+                 Some(Arc::downgrade(&permit));
+-            let pending_result = result.clone();
+             let pending_permit = permit.clone();
+-            let changed_flow = self.flow.clone();
+             let task = tokio::spawn(async move {
+                 // Producer custody exists only for this bounded pending write.
+                 // The real guard leaves the slot only when actual IO claims it.
+@@ -436,8 +476,7 @@
+                 // Writer completion wins a simultaneous retirement. Dropping
+                 // its consumed PendingAnswer also cancels the spent permit.
+                 let outcome = tokio::select! {biased;r=receipt=>r.unwrap_or(Err(DispatchError::Closed)).map(|_|()),_=cancelled.cancelled()=>Err(DispatchError::Closed),_=permit.cancel.cancelled()=>Err(DispatchError::Closed),_=tokio::time::sleep_until(permit.deadline)=>Err(permit.uncertainty())};
+-                *result.lock().unwrap_or_else(|p| p.into_inner()) = Some(outcome);
+-                changed_flow.changed.notify_waiters();
++                let _ = result.send(Some(outcome));
+             });
+             state.pending = Some(Pending {
+                 event,
+@@ -456,8 +495,9 @@
+     flow: &NativeFlow,
+     controller: &StreamController,
+     scope: &NativeLifecycleScope,
+-    receiver_epochs_only: bool,
++    selection: &mut wait::Selection,
+ ) -> Option<NativeLifecycleEvent> {
++    let receiver_epochs_only = selection.events == LifecycleSelection::ReceiverEpochs;
+     // A receiver may need this history before its first decodable keyframe.
+     // It is independent of Connection readiness and never announces that state.
+     if flow.confirmed_at(revision) {
+@@ -468,22 +508,29 @@
+             return Some(NativeLifecycleEvent::StreamEpoch { observation });
+         }
+     }
+-    if receiver_epochs_only { return None; }
++    if selection.events != LifecycleSelection::Ordinary {
++        return None;
++    }
+     if !state.ready {
+         if !active.is_empty()
+             && flow.confirmed_at(revision)
+             && active.iter().all(|b| flow.flowing(b))
+         {
+-            if let Ok(observation) = flow.observe_ready(
+-                controller,
+-                &scope.principal,
+-                &scope.media.connection,
+-                revision,
+-            ) {
+-                return Some(NativeLifecycleEvent::ConnectionReady {
+-                    streams: observation.streams().to_vec(),
+-                    observation,
+-                });
++            let (ready, blocked) = metadata_release::recording(|| {
++                flow.observe_ready(controller, &scope.principal, &scope.media.connection, revision)
++            });
++            match ready {
++                Ok(observation) => {
++                    return Some(NativeLifecycleEvent::ConnectionReady {
++                        streams: observation.streams().to_vec(),
++                        observation,
++                    });
++                }
++                Err(StreamControlError::NotReady | StreamControlError::MetadataBusy) => {
++                    selection.busy = blocked.is_empty();
++                    selection.blocked = blocked;
++                }
++                Err(_) => {}
+             }
+         }
+         return flow

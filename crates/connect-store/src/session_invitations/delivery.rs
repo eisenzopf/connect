@@ -62,15 +62,15 @@ impl SessionInvitationBatch {
             let participant: String = row.get(0).map_err(|_| Error::storage())?;
             let epoch: u64 = row.get(1).map_err(|_| Error::storage())?;
             let raw: String = row.get(2).map_err(|_| Error::storage())?;
-            let decision: SessionInvitationDecisionOutcome =
-                serde_json::from_str(&raw).map_err(|_| Error::storage())?;
-            if decision.invitation_id != first.source
-                || decision.participant_id != participant
-                || decision.membership_epoch != epoch
-                || decision.session.id != self.offer.session_id
-                || decision.session.conversation_id != self.offer.conversation_id
-                || saved.insert(participant, decision).is_some()
-            {
+            let decision = resolution::parse_outcome(
+                &raw,
+                &first.source,
+                &participant,
+                epoch,
+                &self.offer.conversation_id,
+                &self.offer.session_id,
+            )?;
+            if saved.insert(participant, decision).is_some() {
                 return Err(Error::storage());
             }
         }

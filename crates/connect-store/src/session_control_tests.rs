@@ -12,6 +12,9 @@ mod invitation_origins;
 #[path = "session_control_tests/invitation_wake.rs"]
 mod invitation_wake;
 #[cfg(feature = "test-support")]
+#[path = "session_control_tests/invitation_plan.rs"]
+mod invitation_plan;
+#[cfg(feature = "test-support")]
 #[path = "session_control_tests/invitation_writes.rs"]
 mod invitation_writes;
 

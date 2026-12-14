@@ -61,12 +61,34 @@ pub(crate) fn operation_scopes(
     operation: &Operation,
     store: &Store,
 ) -> Result<Vec<AuthorityScope>> {
+    Ok(operation_admission(c, actor, operation, store)?.scopes)
+}
+
+pub(crate) struct Admission {
+    pub(crate) scopes: Vec<AuthorityScope>,
+    pub(crate) invitation: Option<(Vec<String>, crate::session_control::Invitation)>,
+}
+
+/// Only the operation writer consumes the resolved input. Scope discovery
+/// outside the transaction drops it and repeats after acquiring authority.
+pub(crate) fn operation_admission(
+    c: &Connection,
+    actor: &Actor,
+    operation: &Operation,
+    store: &Store,
+) -> Result<Admission> {
     if let Operation::Membership { request } = operation {
-        return crate::membership::control::scopes(c, actor, request);
+        return Ok(Admission {
+            scopes: crate::membership::control::scopes(c, actor, request)?,
+            invitation: None,
+        });
     }
     let preparation = matches!(operation, Operation::ConnectionPrepare { .. });
     if !operation_writes_authority(operation) && !preparation {
-        return Ok(vec![]);
+        return Ok(Admission {
+            scopes: vec![],
+            invitation: None,
+        });
     }
     let mode = if preparation {
         AuthorityMode::Read
@@ -74,7 +96,15 @@ pub(crate) fn operation_scopes(
         AuthorityMode::Write
     };
     actor.require(operation.required_scope())?;
-    let targets = crate::operations::resources::authorize(c, actor, operation, store)?;
+    let (targets, issue) = match operation {
+        Operation::SessionControl { request } => {
+            crate::session_control::admit(c, store, actor, request)?
+        }
+        _ => (
+            crate::operations::resources::authorize(c, actor, operation, store)?,
+            None,
+        ),
+    };
     if targets.iter().any(|id| !actor.permits_recipient(id)) {
         return Err(Error::forbidden());
     }
@@ -83,14 +113,19 @@ pub(crate) fn operation_scopes(
     } else {
         vec![]
     };
-    for target in targets {
-        let scope = AuthorityScope::identity(&target, mode)?;
+    for target in &targets {
+        let scope = AuthorityScope::identity(target, mode)?;
         if !scopes.contains(&scope) {
             scopes.push(scope);
         }
     }
-    if let Operation::SessionControl { request } = operation {
+    // Only an entirely member-addressed, fresh invitation carries a plan.
+    // Mixed or gateway invitations retain full route registration checks.
+    if let (None, Operation::SessionControl { request }) = (&issue, operation) {
         scopes.extend(crate::session_gateways::scopes(c, store, actor, request)?);
     }
-    Ok(scopes)
+    Ok(Admission {
+        scopes,
+        invitation: issue.map(|plan| (targets, plan)),
+    })
 }

@@ -2,6 +2,7 @@
 //! refreshes run on the owning writer. The hot path holds no SQLite handle.
 mod controller;
 pub use controller::RuntimeControllerMembership;
+mod invitations;
 mod load;
 mod offer;
 mod selection;
@@ -21,6 +22,7 @@ pub(crate) use generation::{Generation, Withdrawals};
 
 struct Member {
     presence: OnceLock<Arc<Presence>>,
+    pending: Option<Box<invitations::Pending>>,
     identity: String,
     epoch: u64,
     active: bool,
@@ -95,12 +97,6 @@ pub(crate) struct Ticket {
 pub(crate) type Suspended = HashMap<String, Arc<Ticket>>;
 
 impl Index {
-    /// A notification hint only. A Session cancellation retires the
-    /// projection before its journal entry becomes visible to readers.
-    pub(crate) fn invitation_generation(&self, session_id: &str) -> Option<Generation> {
-        self.inspect(session_id, |s| Ok(s.generation.clone())).ok().flatten()
-    }
-
     /// None means no active projection. Historical SQL must positively prove
     /// a terminal Session before authorizing any such original.
     pub(crate) fn permit(

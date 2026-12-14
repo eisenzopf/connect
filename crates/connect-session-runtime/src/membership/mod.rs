@@ -44,8 +44,9 @@ mod tests;
 pub use conversation::{Conversation, ConversationLimits, Invitation, Member};
 pub use lane::{Coalesce, Mailbox, Next, PriorityCommand};
 pub use lifecycle::{
-    CancelInvitation, CancelledInvitations, EndKind, GraceTimer, InvitationMember,
-    InvitationSource, Permission, Phase, Presence, PresenceState, SessionLimits, SessionMembership,
+    CancelInvitation, CancelledInvitations, EndDispatch, EndFrom, EndJoin, EndKind, EndTurn,
+    GraceTimer, InvitationSource, Permission, Phase, Presence, PresenceState, SessionLimits,
+    SessionMember, SessionMembership,
 };
 pub use load::{Loading, Snapshot};
 
@@ -377,7 +378,9 @@ pub enum Fact {
         role: Role,
     },
     SessionEnded {
-        by: Option<ParticipantId>,
+        by: Option<SessionMember>,
+        reason_code: u16,
+        recipients: Box<[SessionMember]>,
         ending: Ending,
     },
 }
