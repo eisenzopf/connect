@@ -306,6 +306,9 @@ codes! {
         DeviceSignal = 3,
         Assistant = 4,
         Transcription = 5,
+        /// The outbound INVITE of a telephone replace; `provider_ref` is its
+        /// SIP Call-ID, written before the INVITE is sent.
+        SipReplace = 6,
     }
 }
 

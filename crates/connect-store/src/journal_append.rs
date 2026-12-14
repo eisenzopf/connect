@@ -203,6 +203,11 @@ impl Drop for Appending {
     }
 }
 
+/// Whether this thread is running the append statement.
+pub(crate) fn appending() -> bool {
+    APPENDING.get()
+}
+
 /// Every writable Store connection answers whether the append is running.
 pub(crate) fn register(connection: &Connection) -> Result<()> {
     connection

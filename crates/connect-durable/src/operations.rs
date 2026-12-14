@@ -75,13 +75,11 @@ pub struct AcceptIntent<'a> {
     pub terminal_reserve: Option<u16>,
     /// Wall-clock deadline in Unix milliseconds, if the command has one.
     pub expires_at: Option<i64>,
-    /// Where its journal entries go ([`Tx::journal_conversation`]).
-    pub journal: Option<JournalKey>,
+    /// The integer key of the connect-store conversation its journal
+    /// entries go to, from the Session owner (transition, boundary entries 3
+    /// and 6). Stored by the accept INSERT; no lookup.
+    pub journal: Option<i64>,
 }
-
-/// An interned connect-store conversation a runtime operation journals to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct JournalKey(pub i64);
 
 /// Proof that this process accepted an operation and has not finished it.
 /// Only [`Tx::accept`] makes one and [`Tx::finish`] consumes it. It carries
@@ -93,6 +91,7 @@ pub struct Accepted {
     pub(crate) revision: u64,
     pub(crate) epoch: i64,
     pub(crate) operation_id: Vec<u8>,
+    pub(crate) committing: bool,
 }
 
 impl Accepted {
@@ -244,8 +243,9 @@ pub struct OperationRecord {
     pub expires_at: Option<i64>,
     pub accepted_at: i64,
     pub finished_at: Option<i64>,
-    /// The conversation its journal entries are addressed to.
-    pub journal: Option<JournalKey>,
+    /// The key of the connect-store conversation its journal entries are
+    /// addressed to.
+    pub journal: Option<i64>,
     /// The stored answer, when the outcome had one.
     pub outcome: Option<Vec<u8>>,
 }
@@ -279,8 +279,8 @@ pub struct PurgeReport {
     pub cost: crate::Cost,
 }
 
-const COLUMNS: &str = "o.op_k,o.owner_k,o.tenant_k,o.operation_id,o.command,o.digest,o.session_k,o.state,o.code,o.revision,o.owner_epoch,o.terminal_reserve,o.expires_at,o.accepted_at,o.finished_at,o.journal_k";
-const RETURNING: &str = "op_k,owner_k,tenant_k,operation_id,command,digest,session_k,state,code,revision,owner_epoch,terminal_reserve,expires_at,accepted_at,finished_at,journal_k";
+const COLUMNS: &str = "o.op_k,o.owner_k,o.tenant_k,o.operation_id,o.command,o.digest,o.session_k,o.state,o.code,o.revision,o.owner_epoch,o.terminal_reserve,o.expires_at,o.accepted_at,o.finished_at,o.journal_conversation_k";
+const RETURNING: &str = "op_k,owner_k,tenant_k,operation_id,command,digest,session_k,state,code,revision,owner_epoch,terminal_reserve,expires_at,accepted_at,finished_at,journal_conversation_k";
 
 fn record(r: &Row<'_>) -> rusqlite::Result<OperationRecord> {
     Ok(OperationRecord {
@@ -301,7 +301,7 @@ fn record(r: &Row<'_>) -> rusqlite::Result<OperationRecord> {
         expires_at: r.get(12)?,
         accepted_at: r.get(13)?,
         finished_at: r.get(14)?,
-        journal: r.get::<_, Option<i64>>(15)?.map(JournalKey),
+        journal: r.get(15)?,
         outcome: None,
     })
 }
@@ -405,11 +405,14 @@ impl Tx<'_> {
         if let Some(at) = intent.expires_at {
             check::time(at, "expires_at")?;
         }
+        if intent.journal.is_some_and(|key| key <= 0) {
+            return Err(Error::Invalid("journal conversation key"));
+        }
         let now = now_ms();
         let op = self.keys.op + 1;
         let inserted = self
             .sql
-            .prepare_cached("INSERT INTO durable_operations(op_k,tenant_k,owner_k,operation_id,command,digest,session_k,state,revision,owner_epoch,terminal_reserve,expires_at,accepted_at,journal_k) VALUES(?1,?2,?3,?4,?5,?6,?7,1,1,?8,?9,?10,?11,?12) ON CONFLICT(operation_id,owner_k) DO NOTHING")
+            .prepare_cached("INSERT INTO durable_operations(op_k,tenant_k,owner_k,operation_id,command,digest,session_k,state,revision,owner_epoch,terminal_reserve,expires_at,accepted_at,journal_conversation_k) VALUES(?1,?2,?3,?4,?5,?6,?7,1,1,?8,?9,?10,?11,?12) ON CONFLICT(operation_id,owner_k) DO NOTHING")
             .map_err(storage)?
             .execute(params![
                 op,
@@ -423,7 +426,7 @@ impl Tx<'_> {
                 intent.terminal_reserve,
                 intent.expires_at,
                 now,
-                intent.journal.map(|j| j.0)
+                intent.journal
             ])
             .map_err(storage)?;
         if inserted == 1 {
@@ -435,11 +438,16 @@ impl Tx<'_> {
                 revision: 1,
                 epoch: self.epoch,
                 operation_id: intent.operation_id.to_vec(),
+                committing: false,
             }));
         }
         let existing =
             read(self.sql, intent.owner.key, intent.operation_id)?.ok_or(Error::Storage)?;
-        if existing.digest != *intent.digest || existing.command != intent.command {
+        if existing.owner != intent.owner
+            || existing.digest != *intent.digest
+            || existing.command != intent.command
+            || existing.journal != intent.journal
+        {
             return Err(Error::Conflict(
                 "operation ID was used for a different command",
             ));
@@ -463,6 +471,7 @@ impl Tx<'_> {
             revision,
             epoch: self.epoch,
             operation_id: existing.operation_id,
+            committing: false,
         }))
     }
 
@@ -549,47 +558,6 @@ impl Tx<'_> {
         Ok(closed)
     }
 
-    /// The journal key of a connect-store conversation, interned once:
-    /// one statement (the existing row answers a repeat).
-    pub fn journal_conversation(
-        &mut self,
-        tenant: TenantKey,
-        conversation_id: &str,
-    ) -> Result<JournalKey> {
-        check::key_bytes(conversation_id.as_bytes(), "conversation_id")?;
-        let key: i64 = self
-            .sql
-            .prepare_cached("INSERT INTO durable_journal_conversations(tenant_k,conversation_id) VALUES(?1,?2) ON CONFLICT(tenant_k,conversation_id) DO UPDATE SET tenant_k=excluded.tenant_k RETURNING journal_k")
-            .map_err(storage)?
-            .query_row(params![tenant.get(), conversation_id], |r| r.get(0))
-            .map_err(storage)?;
-        self.bytes += 24 + conversation_id.len();
-        Ok(JournalKey(key))
-    }
-
-    /// Record the journal entries `op`'s finish or close-out owes, in the
-    /// same transaction as that write: one INSERT.
-    pub fn owe_journal(&mut self, op: OpKey, entries: &[u8]) -> Result<()> {
-        check::payload(Some(entries), check::MAX_OUTCOME, "owed journal")?;
-        self.sql
-            .prepare_cached("INSERT INTO durable_owed_journal(op_k,entries) VALUES(?1,?2) ON CONFLICT(op_k) DO UPDATE SET entries=excluded.entries")
-            .map_err(storage)?
-            .execute(params![op.0, entries])
-            .map_err(storage)?;
-        self.bytes += 16 + entries.len();
-        Ok(())
-    }
-
-    /// The owed entries were appended: one DELETE (none left is fine).
-    pub fn journal_paid(&mut self, op: OpKey) -> Result<()> {
-        self.sql
-            .prepare_cached("DELETE FROM durable_owed_journal WHERE op_k=?1")
-            .map_err(storage)?
-            .execute(params![op.0])
-            .map_err(storage)?;
-        Ok(())
-    }
-
     /// Rule O11: settle an Unknown operation once reconciliation knows the
     /// outcome, conditional on the revision read.
     pub fn reconcile_operation(
@@ -619,6 +587,10 @@ impl Tx<'_> {
     }
 }
 
+/// Predicate for the second external attempt's INSERT. A later attempt
+/// must still name this process's live Committing revision.
+pub(crate) const COMMITTING: &str = "EXISTS (SELECT 1 FROM durable_operations WHERE op_k=?2 AND state=2 AND owner_epoch=?4 AND revision=?7)";
+
 /// Called only by `begin_effect`: the operation is about to send an external
 /// attempt. Keeps this table's SQL in this module. The handle follows the
 /// revision it wrote.
@@ -636,6 +608,7 @@ pub(crate) fn mark_committing(tx: &mut Tx<'_>, accepted: &mut Accepted) -> Resul
         return Err(Error::Conflict("operation attempt is no longer open"));
     }
     accepted.revision += 1;
+    accepted.committing = true;
     tx.bytes += 16;
     Ok(())
 }
@@ -789,34 +762,11 @@ impl Reads<'_> {
         operation_id: &[u8],
     ) -> Result<Option<OperationRecord>> {
         check::key_bytes(operation_id, "operation_id")?;
-        read(self.sql, owner.key, operation_id)
+        Ok(read(self.sql, owner.key, operation_id)?.filter(|record| record.owner == owner))
     }
 
     pub fn operation_by_key(&self, op: OpKey) -> Result<Option<OperationRecord>> {
         read_by_key(self.sql, op.0)
-    }
-
-    /// Every finished operation whose journal entries are still owed.
-    pub fn owed_journal(&self) -> Result<Vec<(OpKey, Vec<u8>)>> {
-        self.sql
-            .prepare_cached("SELECT op_k,entries FROM durable_owed_journal ORDER BY op_k")
-            .map_err(storage)?
-            .query_map([], |r| Ok((OpKey(r.get(0)?), r.get(1)?)))
-            .map_err(storage)?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(storage)
-    }
-
-    /// The connect-store conversation a journal key names.
-    pub fn journal_conversation(&self, key: JournalKey) -> Result<Option<String>> {
-        self.sql
-            .prepare_cached(
-                "SELECT conversation_id FROM durable_journal_conversations WHERE journal_k=?1",
-            )
-            .map_err(storage)?
-            .query_row(params![key.0], |r| r.get(0))
-            .optional()
-            .map_err(storage)
     }
 
     /// Rows restart recovery judges: Accepted, Committing and Unknown, every

@@ -69,58 +69,50 @@ async fn cost<R: Send + 'static>(
     (done.value, done.cost)
 }
 
-/// M3, the runtime-owned replace whose journal is connect-store's: the
-/// first accept in a conversation interns its address (+1, once); accept is
-/// then 1 statement; the finish is the UPDATE plus the owed-entries INSERT
-/// (2, was 1); clearing the owed row after the append is 1 statement in its
-/// own transaction (was 0: owed only in memory). A close-out owing an entry
-/// is likewise UPDATE + INSERT.
+/// The runtime-owned replace whose journal is connect-store's (boundary
+/// entry 6): the accept INSERT carries the conversation the Session owner
+/// named (still 1 statement, no lookup, no interning), and the finish is the
+/// one UPDATE. Nothing is owed and nothing is cleared afterwards: the
+/// service appends the journal entries inside the finish's own transaction
+/// ([`Tx::append_transition_journal`]), so the only addition to the finish is that
+/// append (measured in connect-service, where connect-store's writer runs).
 #[tokio::test]
-async fn runtime_replace_owes_its_journal_in_the_finish() {
-    let durable = open(&db("budget-owed"));
+async fn runtime_replace_accept_carries_its_conversation_and_finish_owes_nothing() {
+    let durable = open(&db("budget-conversation"));
     let fx = fixture(&durable).await;
-    let (journal, first) = cost(&durable, move |tx| {
-        tx.journal_conversation(fx.tenant, "conv_budget")
-    })
-    .await;
-    exact("replace.journal_conversation (once)", first, 1, 120);
-    let mut measured = (Cost::default(), Cost::default(), Cost::default());
+    let mut measured = (Cost::default(), Cost::default());
     for round in 0..3 {
         let id = format!("op-{round}").into_bytes();
         let (handle, accept) = cost(&durable, move |tx| {
             let mut intent = intent(fx, &id);
-            intent.journal = Some(journal);
+            intent.journal = Some(41);
             tx.accept(intent).map(accepted)
         })
         .await;
-        let (op, finish) = cost(&durable, move |tx| {
-            let record = tx.finish_kept(&handle, Outcome::Cancelled(None))?;
-            tx.owe_journal(record.op, b"[{}]")?;
-            Ok(record.op)
+        let (record, finish) = cost(&durable, move |tx| {
+            tx.finish_kept(&handle, Outcome::Cancelled(None))
         })
         .await;
-        let (_, paid) = cost(&durable, move |tx| tx.journal_paid(op)).await;
-        measured = (accept, finish, paid);
+        assert_eq!(record.journal, Some(41));
+        measured = (accept, finish);
     }
     exact(
-        "replace.accept (journal known)",
+        "replace.accept (with conversation key)",
         measured.0,
         1,
         steps::REPLACE_ACCEPT,
     );
-    exact(
-        "replace.finish_owing_journal",
-        measured.1,
-        2,
-        steps::FINISH + 80,
-    );
-    exact("replace.journal_paid", measured.2, 1, 80);
-    let owed = durable
-        .read(|r| r.owed_journal())
-        .await
-        .expect("read")
-        .value;
-    assert!(owed.is_empty(), "every owed row was cleared");
+    exact("replace.finish (runtime)", measured.1, 1, steps::FINISH);
+    // Counter: a key that cannot be a rowid is refused before any
+    // statement.
+    let refused = durable
+        .write(move |tx| {
+            let mut intent = intent(fx, b"op-zero");
+            intent.journal = Some(0);
+            tx.accept(intent).map(|_| ())
+        })
+        .await;
+    assert!(matches!(refused, Err(Error::Invalid(_))), "{refused:?}");
 }
 
 /// A native connection.replace: accept (1 statement), then finish with its

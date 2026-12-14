@@ -107,7 +107,27 @@ pub(crate) fn open(state: &Path, meter: bool) -> durable::Result<durable::Durabl
             meter,
             installation_id,
             id_secret,
+            transition_journal: Some(transition_journal()),
             ..durable::Config::default()
+        },
+    )
+}
+
+/// connect-store's journal writer appends inside durable jobs during the
+/// transition (boundary entry 6): its insert check's functions are
+/// registered on the durable write connection once, at open.
+fn transition_journal() -> durable::TransitionJournal {
+    durable::TransitionJournal::new(
+        connect_store::register_runtime_journal_writer,
+        |c, key| connect_store::conversation_id_in(c, key).map_err(|_| durable::Error::Storage),
+        |c, entries| {
+            connect_store::append_runtime_journal_in(c, entries).map_err(|error| {
+                if error.code == "invalid-request" {
+                    durable::Error::Invalid("runtime journal entry")
+                } else {
+                    durable::Error::Storage
+                }
+            })
         },
     )
 }
@@ -121,6 +141,7 @@ pub(crate) fn test_config(owner_epoch: u64) -> durable::Config {
         installation_id: [7; 16],
         id_secret: [9; 32],
         busy_timeout: std::time::Duration::from_millis(50),
+        transition_journal: Some(transition_journal()),
         ..durable::Config::default()
     }
 }
@@ -175,6 +196,112 @@ pub(crate) fn test_stored(
         .unwrap()
         .value
         .unwrap()
+}
+
+/// A Store on the durable file with one conversation, its owner identity
+/// and an operator key (tests of the journal written inside durable jobs).
+/// Create it before opening connect-durable on the same path.
+#[cfg(test)]
+pub(crate) struct TestStore {
+    pub(crate) store: std::sync::Arc<connect_store::Store>,
+    pub(crate) owner: String,
+    pub(crate) key: String,
+    pub(crate) conversation: String,
+    pub(crate) conversation_k: i64,
+}
+
+#[cfg(test)]
+impl TestStore {
+    pub(crate) fn create(path: &Path) -> Self {
+        use connect_protocol::{Operation, Outcome};
+        let store = std::sync::Arc::new(
+            connect_store::Store::initialize(path, connect_protocol::Limits::default()).unwrap(),
+        );
+        let owner = store.create_identity("owner").unwrap().id;
+        let peer = store.create_identity("peer").unwrap().id;
+        let expiry = chrono::Utc::now().timestamp() + 3600;
+        let key = store
+            .issue(&owner, connect_store::Scope::operator(), expiry)
+            .unwrap()
+            .id;
+        let Outcome::Conversation(conversation) = store
+            .execute(
+                &key,
+                &Operation::Create {
+                    request_id: "create".into(),
+                    request: connect_protocol::conversations::CreateRequest::persistent(vec![peer]),
+                },
+            )
+            .unwrap()
+        else {
+            panic!("conversation")
+        };
+        let conversation_k = store.conversation_key(&conversation.id).unwrap().unwrap();
+        Self {
+            store,
+            owner,
+            key,
+            conversation: conversation.id,
+            conversation_k,
+        }
+    }
+
+    /// A position before anything appended next.
+    pub(crate) fn cursor(&self) -> String {
+        self.store
+            .conversation_snapshot(
+                &self.key,
+                &self.conversation,
+                connect_protocol::events::SnapshotQuery {
+                    page: None,
+                    limit: Some(100),
+                },
+            )
+            .unwrap()
+            .cursor
+    }
+
+    /// The owner's operation entries after `cursor`, as a client reads them.
+    pub(crate) fn operation_events(&self, cursor: &str) -> Vec<serde_json::Value> {
+        self.store
+            .conversation_events(
+                &self.key,
+                &self.conversation,
+                connect_protocol::events::EventQuery {
+                    after: Some(cursor.to_owned()),
+                    limit: Some(100),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .events
+            .iter()
+            .filter(|e| e.kind.starts_with("operation_"))
+            .map(|e| serde_json::to_value(e).unwrap())
+            .collect()
+    }
+}
+
+/// Provision the test tenant and `principal` (a Store identity, so a
+/// close-out's recipient can read its entry): the keys are [`TEST_KEYS`].
+#[cfg(test)]
+pub(crate) fn test_provision_as(
+    durable: &durable::Durable,
+    runtime: &tokio::runtime::Runtime,
+    principal: &str,
+) {
+    let principal = principal.to_owned();
+    let owner = runtime
+        .block_on(durable.write(move |tx| {
+            let tenant = tx.provision_tenant("tnt")?;
+            tx.provision_principal(tenant, &principal)
+        }))
+        .unwrap()
+        .value;
+    assert_eq!(
+        (owner.tenant().get(), owner.get()),
+        (TEST_KEYS.tenant, TEST_KEYS.principal)
+    );
 }
 
 #[cfg(test)]

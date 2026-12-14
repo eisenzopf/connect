@@ -193,7 +193,13 @@ fn rig_with(journal: Budget, receipts: Budget) -> Rig {
     let media = Arc::new(Media::default());
     let fresh = Arc::new(Fresh(AtomicBool::new(true)));
     let budgets = Arc::new(FixedBudgets { journal, receipts });
-    let carriers = ReplaceCarriers::new(sink.clone(), media.clone(), fresh.clone(), budgets);
+    let carriers = ReplaceCarriers::new(
+        sink.clone(),
+        media.clone(),
+        fresh.clone(),
+        budgets,
+        tokio::runtime::Handle::current(),
+    );
     let stop = CancellationToken::new();
     let owner = SessionRuntime::start(4, 64, carriers.clone(), stop.clone());
     let replacer = Replacer::new(owner, carriers.clone());
@@ -267,6 +273,7 @@ fn submit(operation: &str, within: u64) -> ReplaceSubmit {
         },
         digest: format!("digest-{operation}"),
         conversation: "cnv".into(),
+        conversation_k: 7,
         session: "ses".into(),
         participant: p("alice"),
         old: c("laptop"),
@@ -549,6 +556,7 @@ async fn a_command_already_finished_durably_answers_from_its_record() {
         command_type: "connection.replace",
         digest: "digest-op-old".into(),
         conversation: "cnv".into(),
+        conversation_k: 7,
         session: "ses".into(),
         terminal_reserve: 1,
         expires_at: None,
@@ -1061,6 +1069,51 @@ async fn durable_media_effects_never_block_the_media_call() {
     r.stop.cancel();
 }
 
+/// Validator 03 finding 4: a media or rvoip thread outside the tokio
+/// runtime that returns durable effects still hands them to the durable
+/// lane. The call returns at once with nothing written on that thread; the
+/// lane writes them, in order, on the service runtime.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn durable_effects_from_a_thread_outside_the_runtime_go_to_the_lane() {
+    let r = accepted_rig("op-thread").await;
+    r.sink.hold_begins.store(true, Ordering::Release);
+    r.sink.hold();
+    *r.media.emit.lock().unwrap() = vec![
+        MediaEffect::CutBegun {
+            original: "op-thread".into(),
+            revision: 1,
+        },
+        MediaEffect::Finished {
+            original: "op-thread".into(),
+            outcome: FinishOutcome::Cancelled,
+        },
+    ];
+    let (carriers, slot) = (r.carriers.clone(), r.slot);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let caller = std::thread::spawn(move || {
+        let outside = tokio::runtime::Handle::try_current().is_err();
+        Carriers::media(&*carriers, slot, prepare_effect("op-thread"));
+        let _ = tx.send(outside);
+    });
+    // An inline write would block this thread on the held writer.
+    let outside = rx
+        .recv_timeout(Duration::from_millis(500))
+        .expect("the call returned without waiting for the writer");
+    assert!(outside, "the caller was outside the runtime");
+    caller.join().unwrap();
+    let writes = r.sink.writes();
+    assert_eq!(
+        (writes.externals, writes.finishes),
+        (0, 0),
+        "nothing was written on the calling thread"
+    );
+    r.sink.release();
+    eventually("finish", || finished(&r, "op-thread").is_some()).await;
+    let writes = r.sink.writes();
+    assert_eq!((writes.externals, writes.finishes), (1, 1));
+    r.stop.cancel();
+}
+
 /// M2: a dial whose begin record fails is never sent (no INVITE).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_dial_begin_sends_no_invite() {
@@ -1175,8 +1228,8 @@ fn generation(r: &Rig, connection: &str) -> u64 {
 async fn the_snapshot_context_is_the_owners_and_the_bound_targets() {
     let r = rig();
     let owner = r.replacer.owner().clone();
-    owner.project_owner(c("laptop"), "conn-laptop", "idn-alice", r.slot);
-    owner.project_owner(c("bob"), "conn-bob", "idn-bob", r.slot);
+    owner.project_owner(c("laptop"), "conn-laptop", "idn-alice", r.slot, "cnv");
+    owner.project_owner(c("bob"), "conn-bob", "idn-bob", r.slot, "cnv");
     r.replacer
         .submit(r.slot, &grant(), scoped("op-context"))
         .unwrap();
@@ -1369,8 +1422,8 @@ fn telephone(device: &str) -> connect_media::replace::TargetEndpoint {
 async fn an_observer_moved_to_a_phone_cannot_send_audio() {
     let r = rig();
     let owner = r.replacer.owner().clone();
-    owner.project_owner(c("laptop"), "conn-laptop", "idn-alice", r.slot);
-    owner.project_owner(c("bob"), "conn-bob", "idn-bob", r.slot);
+    owner.project_owner(c("laptop"), "conn-laptop", "idn-alice", r.slot, "cnv");
+    owner.project_owner(c("bob"), "conn-bob", "idn-bob", r.slot, "cnv");
     owner.project_role(c("laptop"), "observer");
     r.replacer
         .submit(r.slot, &grant(), scoped("op-observer"))
@@ -1416,7 +1469,7 @@ async fn an_observer_moved_to_a_phone_cannot_send_audio() {
             ((), Vec::new())
         })
         .unwrap();
-    owner.project_owner(c("laptop"), "conn-laptop", "idn-alice", r.slot);
+    owner.project_owner(c("laptop"), "conn-laptop", "idn-alice", r.slot, "cnv");
     let unroled = r.carriers.snapshot(Some(&original));
     assert!(unroled.membership.is_none());
     assert!(unroled.context.is_none());
@@ -1463,8 +1516,8 @@ async fn the_snapshot_is_assembled_from_owner_memory_only() {
 async fn a_participant_demoted_to_observer_mid_replace_cannot_send_audio_from_the_phone() {
     let r = rig();
     let owner = r.replacer.owner().clone();
-    owner.project_owner(c("laptop"), "conn-laptop", "idn-alice", r.slot);
-    owner.project_owner(c("bob"), "conn-bob", "idn-bob", r.slot);
+    owner.project_owner(c("laptop"), "conn-laptop", "idn-alice", r.slot, "cnv");
+    owner.project_owner(c("bob"), "conn-bob", "idn-bob", r.slot, "cnv");
     r.replacer
         .submit(r.slot, &grant(), scoped("op-demote"))
         .unwrap();
@@ -1501,8 +1554,8 @@ async fn the_snapshot_carries_the_telephone_context_route_and_leases() {
     use connect_media::replace::LeaseKind;
     let r = rig();
     let owner = r.replacer.owner().clone();
-    owner.project_owner(c("laptop"), "conn-laptop", "idn-alice", r.slot);
-    owner.project_owner(c("bob"), "conn-bob", "idn-bob", r.slot);
+    owner.project_owner(c("laptop"), "conn-laptop", "idn-alice", r.slot, "cnv");
+    owner.project_owner(c("bob"), "conn-bob", "idn-bob", r.slot, "cnv");
     r.replacer
         .submit(r.slot, &grant(), scoped("op-phone"))
         .unwrap();
@@ -1562,6 +1615,7 @@ fn attach_phone(r: &Rig, phone: &str, participant: &str, role: Option<&str>) {
                     participant: p(participant),
                     membership_epoch: 1,
                     public: &public,
+                    conversation: "cnv",
                     identity: &identity,
                     role,
                 })
@@ -1571,7 +1625,7 @@ fn attach_phone(r: &Rig, phone: &str, participant: &str, role: Option<&str>) {
             let slot = owner
                 .project_attach(key, c(phone), p(participant), 1)
                 .unwrap();
-            owner.project_owner(c(phone), &public, &identity, slot);
+            owner.project_owner(c(phone), &public, &identity, slot, "cnv");
         }
     }
 }
@@ -1604,7 +1658,7 @@ fn phone_submit(phone: &str, participant: &str, operation: &str) -> (ReplaceGran
 async fn a_phone_source_replace_carries_the_phone_attach_role() {
     let r = rig();
     let owner = r.replacer.owner().clone();
-    owner.project_owner(c("bob"), "conn-bob", "idn-bob", r.slot);
+    owner.project_owner(c("bob"), "conn-bob", "idn-bob", r.slot, "cnv");
     for (phone, participant, role, audio) in [
         ("pstn-carol", "carol", Some("speaker"), Some(true)),
         ("pstn-dave", "dave", Some("observer"), Some(false)),

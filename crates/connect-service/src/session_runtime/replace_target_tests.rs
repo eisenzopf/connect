@@ -111,6 +111,7 @@ async fn rig() -> Rig {
             journal: budget,
             receipts: budget,
         }),
+        tokio::runtime::Handle::current(),
     );
     let stop = CancellationToken::new();
     let owner = SessionRuntime::start(4, 64, carriers.clone(), stop.clone());
@@ -138,8 +139,8 @@ async fn rig() -> Rig {
             ((), Vec::new())
         })
         .unwrap();
-    owner.project_owner(c("laptop"), "conn-laptop", "idn-alice", slot);
-    owner.project_owner(c("bob"), "conn-bob", "idn-bob", slot);
+    owner.project_owner(c("laptop"), "conn-laptop", "idn-alice", slot, "cnv");
+    owner.project_owner(c("bob"), "conn-bob", "idn-bob", slot, "cnv");
     owner.project_role(c("laptop"), "speaker");
     owner.project_role(c("bob"), "speaker");
     let operation = "op-target";
@@ -162,6 +163,7 @@ async fn rig() -> Rig {
         },
         digest: "digest".into(),
         conversation: "cnv".into(),
+        conversation_k: 7,
         session: "ses".into(),
         participant: p("alice"),
         old: c("laptop"),

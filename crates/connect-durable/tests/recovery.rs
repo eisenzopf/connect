@@ -250,16 +250,15 @@ fn a_prepared_or_in_process_attempt_cannot_be_written() {
         provider_ref: None,
     };
     let source = include_str!("../src/external_effects.rs");
-    let inserts: Vec<&str> = source
-        .match_indices("INSERT INTO durable_external_effects")
-        .map(|(at, _)| &source[at..at + source[at..].find("\")").unwrap_or(0)])
-        .collect();
-    assert_eq!(inserts.len(), 1, "one insert path");
-    assert!(
-        inserts[0].ends_with("VALUES(?1,?2,?3,1,?4,?5,?6)"),
-        "{}",
-        inserts[0]
+    assert_eq!(
+        source
+            .matches("INSERT INTO durable_external_effects")
+            .count(),
+        1,
+        "one insert path"
     );
+    // The single conditional INSERT still writes state 1 literally.
+    assert!(source.contains("INSERT INTO durable_external_effects(effect_k,op_k,provider,state,owner_epoch,provider_ref,created_at) SELECT ?1,?2,?3,1,?4,?5,?6 WHERE ?7 IS NULL OR {}"));
     for phase in ["Prepared", "prepared", "in-process", "in_process"] {
         let code: String = source
             .lines()

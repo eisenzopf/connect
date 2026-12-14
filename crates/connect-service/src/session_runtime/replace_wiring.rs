@@ -104,7 +104,7 @@ fn now_ms() -> u64 {
 /// private current-thread runtime in a scoped thread, so this works whether
 /// or not the caller is inside tokio.
 pub(crate) fn open_and_recover(
-    store: &Store,
+    store: &Arc<Store>,
 ) -> Result<(Arc<durable::Durable>, Recovered), durable::Error> {
     let durable = Arc::new(super::durable_open::open(store.path(), false)?);
     let recovered = std::thread::scope(|scope| {
@@ -114,26 +114,18 @@ pub(crate) fn open_and_recover(
                     .enable_all()
                     .build()
                     .map_err(|_| durable::Error::Storage)?
-                    .block_on(async {
-                        let recovered = recover_unfinished(&durable, now_ms()).await?;
-                        // Finished-but-unjournaled operations and close-outs.
-                        let paid = super::durable_binding::pay_owed(&durable, store).await?;
-                        if paid > 0 {
-                            tracing::info!(target: "connect_service::replace", paid, "Start-up replayed owed journal entries");
-                        }
-                        Ok::<_, durable::Error>(recovered)
-                    })
+                    .block_on(recover_unfinished(&durable, store.clone(), now_ms()))
             })
             .join()
             .map_err(|_| durable::Error::Storage)?
     })?;
-    if !recovered.closed.is_empty() || recovered.skipped > 0 {
+    if !recovered.closed.is_empty() {
         tracing::info!(
             target: "connect_service::replace",
             closed = recovered.closed.len(),
             effects = recovered.effects,
             reheld = recovered.rehold.len(),
-            skipped = recovered.skipped,
+            pending_teardowns = recovered.teardown.len(),
             "Start-up recovery closed unfinished operations"
         );
     }
@@ -154,17 +146,14 @@ pub(crate) fn start_owner(
         journal: limits.journal_events,
         receipts: limits.operation_receipts,
     });
-    let sink = Arc::new(DurableBinding::new(
-        durable,
-        store.clone(),
-        tokio::runtime::Handle::current(),
-    ));
+    let runtime = tokio::runtime::Handle::current();
+    let sink = Arc::new(DurableBinding::new(durable, store.clone(), runtime.clone()));
     // Late effects (MediaReports) come back to the carriers once C1–C4
     // hand the reporter to their paths.
     let reports = Arc::new(LateReports::default());
     let media = Arc::new(UnwiredMedia);
     let fresh = Arc::new(StoreFreshAuthority(store));
-    let replace = ReplaceCarriers::new(sink, media, fresh, budgets);
+    let replace = ReplaceCarriers::new(sink, media, fresh, budgets, runtime);
     let _ = reports.0.set(Arc::downgrade(&replace));
     if let Err(error) = replace.rehold(rehold) {
         // Capacity that cannot be held again stays owed to its deadline;

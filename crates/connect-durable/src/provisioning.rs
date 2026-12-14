@@ -109,9 +109,11 @@ impl Reads<'_> {
     /// A principal's text ID, for presenting a stored key.
     pub fn principal_id(&self, principal: PrincipalKey) -> Result<Option<String>> {
         self.sql
-            .prepare_cached("SELECT principal_id FROM durable_principals WHERE principal_k=?1")
+            .prepare_cached(
+                "SELECT principal_id FROM durable_principals WHERE principal_k=?1 AND tenant_k=?2",
+            )
             .map_err(storage)?
-            .query_row([principal.key], |r| r.get(0))
+            .query_row([principal.key, principal.tenant], |r| r.get(0))
             .optional()
             .map_err(storage)
     }

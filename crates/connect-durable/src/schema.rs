@@ -7,7 +7,10 @@ use rusqlite::{Connection, OptionalExtension};
 
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/001_durable.sql")),
-    (2, include_str!("../migrations/002_owed_journal.sql")),
+    (
+        3,
+        include_str!("../migrations/003_journal_conversation_key.sql"),
+    ),
 ];
 
 /// Every table this crate owns. Each has exactly one writer module.
@@ -24,8 +27,6 @@ pub const TABLES: &[&str] = &[
     "durable_invitations",
     "durable_operations",
     "durable_operation_outcomes",
-    "durable_owed_journal",
-    "durable_journal_conversations",
     "durable_operation_purges",
     "durable_tenant_purges",
     "durable_journal_periods",
@@ -62,6 +63,12 @@ pub(crate) fn migrate(connection: &mut Connection) -> Result<()> {
         0
     };
     let latest = MIGRATIONS.last().map_or(0, |m| m.0);
+    // Version 2 used an outbox in a different schema. Opening it as a
+    // fresh journal could strand outstanding client entries. No downgrade
+    // or implicit conversion of pre-alpha state.
+    if current == 2 {
+        return Err(Error::Invalid("incompatible durable journal schema"));
+    }
     if current > latest {
         return Err(Error::Invalid("durable schema is newer than this build"));
     }

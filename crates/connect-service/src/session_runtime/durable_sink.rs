@@ -43,6 +43,8 @@ pub(crate) struct AcceptRecord {
     pub(crate) command_type: &'static str,
     pub(crate) digest: String,
     pub(crate) conversation: String,
+    /// The conversation's integer key, from the Session owner.
+    pub(crate) conversation_k: i64,
     pub(crate) session: String,
     /// The terminal reserve admission took (connect-durable column).
     pub(crate) terminal_reserve: u16,
@@ -383,6 +385,7 @@ mod tests {
             command_type: "connection.replace",
             digest: digest.into(),
             conversation: "cnv".into(),
+            conversation_k: 7,
             session: "ses".into(),
             terminal_reserve: 1,
             expires_at: None,

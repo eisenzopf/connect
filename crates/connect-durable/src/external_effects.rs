@@ -105,26 +105,56 @@ pub(crate) fn seed(c: &Connection, keys: &mut Keys) -> Result<()> {
 }
 
 impl Tx<'_> {
-    /// Rules E1 to E3: write the attempt as Submitting and mark the
-    /// operation Committing (two statements). The handle follows the new
-    /// revision. Commit before sending, with [`idempotency_key`].
+    /// Issue a begin without changing a handle held outside this
+    /// transaction. Only publish the returned handle after the job commits.
+    pub fn begin_effect_kept(
+        &mut self,
+        operation: &Accepted,
+        effect: EffectIntent<'_>,
+    ) -> Result<(Accepted, EffectKey)> {
+        let mut next = Accepted {
+            op: operation.op,
+            revision: operation.revision,
+            epoch: operation.epoch,
+            operation_id: operation.operation_id.clone(),
+            committing: operation.committing,
+        };
+        let key = self.begin_effect(&mut next, effect)?;
+        Ok((next, key))
+    }
+
+    /// Rules E1 to E3. Only the first effect advances the operation to
+    /// Committing. A subsequent begin checks the revision inside its INSERT.
     pub fn begin_effect(
         &mut self,
         operation: &mut Accepted,
         effect: EffectIntent<'_>,
     ) -> Result<EffectKey> {
         check::optional_id(effect.provider_ref, "provider_ref")?;
-        let key = self.keys.effect + 1;
-        let inserted = self
-            .sql
-            .prepare_cached("INSERT INTO durable_external_effects(effect_k,op_k,provider,state,owner_epoch,provider_ref,created_at) VALUES(?1,?2,?3,1,?4,?5,?6)")
-            .map_err(storage)?
-            .execute(params![key, operation.op, effect.provider, self.epoch, effect.provider_ref, now_ms()]);
-        if !matches!(inserted, Ok(1)) {
-            return Err(Error::Storage);
+        if operation.epoch != self.epoch {
+            return Err(Error::Conflict("operation attempt is no longer open"));
         }
-        if let Err(error) = operations::mark_committing(self, operation) {
-            return self.poison(error);
+        let key = self.keys.effect + 1;
+        // The first INSERT is fenced by mark_committing in this same
+        // transaction. Further attempts use the current revision in the
+        // INSERT itself, without a second read or operation update.
+        let revision = operation
+            .committing
+            .then(|| check::to_i64(operation.revision, "revision"))
+            .transpose()?;
+        let inserted = self.sql.prepare_cached(&format!(
+            "INSERT INTO durable_external_effects(effect_k,op_k,provider,state,owner_epoch,provider_ref,created_at) SELECT ?1,?2,?3,1,?4,?5,?6 WHERE ?7 IS NULL OR {}",
+            operations::COMMITTING
+        )).map_err(storage)?.execute(params![
+            key, operation.op, effect.provider, self.epoch, effect.provider_ref, now_ms(), revision,
+        ]).map_err(storage)?;
+        if inserted != 1 {
+            return Err(Error::Conflict("operation attempt is no longer open"));
+        }
+        if !operation.committing {
+            if let Err(error) = operations::mark_committing(self, operation) {
+                return self.poison(error);
+            }
         }
         self.keys.effect = key;
         self.bytes += 48 + effect.provider_ref.map_or(0, str::len);
@@ -176,6 +206,16 @@ impl Tx<'_> {
         if from == self.epoch {
             return Err(Error::Invalid("an attempt of this process is not debris"));
         }
+        self.mark_effect_unknown(effect, from)
+    }
+
+    /// The live sender lost this attempt's result. It stays unresolved,
+    /// requiring reconciliation with the same idempotency key.
+    pub fn lose_effect_outcome(&mut self, effect: EffectKey) -> Result<EffectRecord> {
+        self.mark_effect_unknown(effect, self.epoch)
+    }
+
+    fn mark_effect_unknown(&mut self, effect: EffectKey, from: i64) -> Result<EffectRecord> {
         let closed = self
             .sql
             .prepare_cached(&format!("UPDATE durable_external_effects SET state=4 WHERE effect_k=?1 AND state=1 AND owner_epoch=?2 RETURNING {COLUMNS}"))

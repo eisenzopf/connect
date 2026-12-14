@@ -1,0 +1,99 @@
+//! Even a job that overlooks a transition error cannot commit an outcome
+//! without the matching entries. This exercises a real SQLite rollback and
+//! the typed callback registered once at open.
+mod common;
+use common::*;
+use connect_durable::*;
+use rusqlite::Connection;
+
+fn registered() -> Config {
+    Config {
+        transition_journal: Some(TransitionJournal::new(
+            |sql| {
+                sql.execute_batch("CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY)")
+                    .is_ok()
+            },
+            |_, _| Ok(None),
+            |sql, entries: &[i64]| {
+                let mut rows = 0;
+                for id in entries {
+                    rows += sql
+                        .execute("INSERT OR IGNORE INTO events(id) VALUES(?1)", [id])
+                        .map_err(|_| Error::Storage)?;
+                }
+                Ok(rows)
+            },
+        )),
+        ..metered()
+    }
+}
+
+#[tokio::test]
+async fn ignored_partial_journal_and_wrong_type_errors_poison_the_whole_job() {
+    let path = db("partial-append");
+    let durable = Durable::open(&path, registered()).expect("open");
+    let fx = fixture(&durable).await;
+    let handle = std::sync::Arc::new(accept(&durable, fx, "op-1").await);
+    let failed = handle.clone();
+    let partial = durable
+        .write(move |tx| {
+            tx.finish_kept(&failed, Outcome::Succeeded(None))?;
+            // First row inserted, second row refused as a duplicate.
+            let _ = tx.append_transition_journal(&[2_i64, 2]);
+            Ok(())
+        })
+        .await;
+    assert!(matches!(
+        partial,
+        Err(Error::Conflict("journal ID already in use"))
+    ));
+    assert_eq!(count(&path, "events"), 0);
+    let failed = handle.clone();
+    let wrong_type = durable
+        .write(move |tx| {
+            tx.finish_kept(&failed, Outcome::Succeeded(None))?;
+            let _ = tx.append_transition_journal(&[1_u64]);
+            Ok(())
+        })
+        .await;
+    assert!(matches!(wrong_type, Err(Error::Invalid(_))));
+    assert_eq!(count(&path, "events"), 0);
+    let original = durable
+        .read(move |r| r.operation(fx.owner, b"op-1"))
+        .await
+        .expect("read")
+        .value
+        .expect("record");
+    assert_eq!(original.state, OperationState::Accepted);
+    durable
+        .write(move |tx| {
+            tx.finish_kept(&handle, Outcome::Succeeded(None))?;
+            tx.append_transition_journal(&[2_i64, 3])
+        })
+        .await
+        .expect("retry with same operation");
+    assert_eq!(count(&path, "events"), 2);
+    assert_eq!(durable.counters().journal_events, 0);
+}
+
+#[test]
+fn incompatible_owed_journal_schema_is_explicitly_refused_without_mutation() {
+    let path = db("old-schema");
+    let db = Connection::open(&path).expect("open");
+    db.execute_batch(include_str!("../migrations/001_durable.sql"))
+        .expect("original schema");
+    db.execute_batch(
+        "INSERT INTO durable_schema(version,applied_at) VALUES(2,1);
+            CREATE TABLE durable_owed_journal(id INTEGER PRIMARY KEY);
+            INSERT INTO durable_owed_journal VALUES(17);",
+    )
+    .expect("old outstanding journal");
+    drop(db);
+    let result = Durable::open(&path, metered());
+    assert!(matches!(
+        result,
+        Err(Error::Invalid("incompatible durable journal schema"))
+    ));
+    assert_eq!(count(&path, "durable_owed_journal"), 1);
+    assert_eq!(count(&path, "durable_schema"), 1);
+}
