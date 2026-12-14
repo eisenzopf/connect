@@ -100,6 +100,9 @@ struct Live {
     clock: u64,
 }
 
+mod replay;
+use replay::SessionIssuer;
+
 struct World {
     rng: Rng,
     conv: Conversation,
@@ -109,7 +112,7 @@ struct World {
     invitations: Vec<InvitationId>,
     now: u64,
     serial: u64,
-    last: Option<(Original, u64, bool)>,
+    last: Option<(Original, u64, Option<SessionIssuer>)>,
     applied: u64,
     refused: u64,
     revocations_delivered: u64,
@@ -194,7 +197,7 @@ impl World {
                         self.queue.push(Msg::Revoke(s.clone(), r.clone()));
                     }
                 }
-                self.last = Some((o.clone(), d.revision, true));
+                self.last = Some((o.clone(), d.revision, None));
             }
             Ok(Answer::Replay { .. }) => panic!("fresh originals never replay"),
             Err(_) => {
@@ -209,6 +212,7 @@ impl World {
         i: usize,
         before: u64,
         o: &Original,
+        actor: &Actor,
         answer: Result<Answer, Refusal>,
         grants: Vec<Grant>,
     ) {
@@ -225,7 +229,8 @@ impl World {
                 for r in d.releases {
                     self.queue.push(Msg::Release(r));
                 }
-                self.last = Some((o.clone(), d.revision, false));
+                let issuer = SessionIssuer::capture(m, i, actor, intent.fact);
+                self.last = Some((o.clone(), d.revision, Some(issuer)));
             }
             Ok(Answer::Replay { .. }) => panic!("fresh originals never replay"),
             Err(_) => {
@@ -401,7 +406,7 @@ impl World {
                     Some(before),
                     vec![g.clone()],
                 );
-                self.session_answer(i, before, &o, r, vec![g]);
+                self.session_answer(i, before, &o, &actor, r, vec![g]);
             }
             10..=19 => {
                 let Some(i) = self.pick_session() else { return };
@@ -480,32 +485,7 @@ impl World {
         let before = self.sessions[i].membership.revision();
         let l = &mut self.sessions[i];
         let r = l.membership.open(&mut l.routes, &o, creator, invited);
-        self.session_answer(i, before, &o, r, grants);
-    }
-
-    fn replay_last(&mut self) {
-        let Some((o, revision, conversation)) = self.last.clone() else {
-            return;
-        };
-        // Same original and digest: the answer is the recorded revision,
-        // whatever the arguments, and nothing changes.
-        let actor = a(OWNER);
-        if conversation {
-            let before = self.conv.revision();
-            let r = self.conv.leave(&o, &actor, 0);
-            assert_eq!(r, Ok(Answer::Replay { revision }));
-            assert_eq!(self.conv.revision(), before);
-        } else {
-            for l in &mut self.sessions {
-                if let Ok(Some(rev)) = l.membership.replay(&o) {
-                    let before = l.membership.revision();
-                    let r = l.membership.accept(&mut l.routes, &o, &actor, None);
-                    assert_eq!(r, Ok(Answer::Replay { revision: rev }));
-                    assert_eq!(rev, revision);
-                    assert_eq!(l.membership.revision(), before);
-                }
-            }
-        }
+        self.session_answer(i, before, &o, &actor, r, grants);
     }
 
     fn session_command(&mut self, i: usize, choice: usize) {
@@ -580,7 +560,7 @@ impl World {
                 let answer =
                     live.membership
                         .invite(&mut live.routes, &o, &actor, expected, vec![g.clone()]);
-                self.session_answer(i, before, &o, answer, vec![g]);
+                self.session_answer(i, before, &o, &actor, answer, vec![g]);
                 return;
             }
             11 => m.accept(&mut l.routes, &o, &actor, expected),
@@ -733,7 +713,7 @@ impl World {
             }
             _ => return,
         };
-        self.session_answer(i, before, &o, answer, Vec::new());
+        self.session_answer(i, before, &o, &actor, answer, Vec::new());
     }
 
     fn deliver(&mut self, msg: Msg) {

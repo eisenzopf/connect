@@ -105,7 +105,7 @@ fn reinvitation_replaces_only_the_named_slots_even_after_original_replay_evictio
         Some(3),
         vec![grant("carol", 4), bob],
     ));
-    assert_eq!(m.replay(&orig("first")), Ok(None));
+    assert_eq!(m.replay(&orig("first"), &a("alice")), Ok(None));
     let answer = applied(m.cancel(
         &mut s,
         &orig("cancel"),
@@ -195,7 +195,7 @@ fn decision_requires_a_current_actor_fresh_epoch_and_valid_reason_before_any_rel
     assert_eq!(m.phase(), Phase::Invited);
     assert_eq!(m.live_participants(), 3);
     assert_eq!(m.presence(&bob), Some(&pending));
-    assert_eq!(m.replay(&request), Ok(None));
+    assert_eq!(m.replay(&request, &manager), Ok(None));
     let result = applied(m.cancel(&mut s, &request, &manager, None, cancel(&bob, "busy")));
     let Fact::Cancelled { invitations, .. } = result.intent.unwrap().fact else {
         panic!("expected cancellation")

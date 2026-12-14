@@ -11,7 +11,10 @@ pub use ending::{EndDispatch, EndFrom, EndJoin, EndTurn, TerminalFence};
 mod invitations;
 mod media;
 mod reconnect;
+mod replay;
 mod state;
+use replay::{Command, Issuer, Verb};
+mod replies;
 use super::originals::Originals;
 use super::{
     Actor, Answer, ConversationId, Decision, Ending, Fact, Grant, IdentityId, Intent, Original,
@@ -21,6 +24,7 @@ use crate::ids::{ConnectionId, OriginalId, ParticipantId, SessionId};
 use crate::session::{Edge, Effect, MoveError, Permit, Session};
 pub use cancellation::{CancelInvitation, CancelledInvitations, InvitationSource, SessionMember};
 pub use reconnect::GraceTimer;
+pub use replies::{InvitationReply, PendingInvitation};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
@@ -121,7 +125,6 @@ pub struct SessionMembership {
     grace: Option<GraceTimer>,
     grace_generation: u64,
     joining: Option<Joining>,
-    end_issuer: Option<Box<(OriginalId, IdentityId)>>,
     ending: Option<Ending>,
     /// Last roster decision, also available after releasing the route owner.
     revision: u64,
@@ -131,7 +134,7 @@ pub struct SessionMembership {
     /// Highest membership epoch the conversation has closed, per participant.
     closed: HashMap<ParticipantId, u64>,
     live: usize,
-    originals: Originals,
+    originals: Originals<Issuer>,
     limits: SessionLimits,
 }
 
@@ -149,7 +152,6 @@ impl SessionMembership {
             grace: None,
             grace_generation: 0,
             joining: None,
-            end_issuer: None,
             ending: None,
             revision: 0,
             presence: HashMap::new(),
@@ -174,8 +176,18 @@ impl SessionMembership {
         creator: Grant,
         invited: Vec<Grant>,
     ) -> Result<Answer, Refusal> {
-        if let Some(revision) = self.originals.check(&original.id, &original.digest)? {
+        let actor = Actor::member(creator.identity.clone());
+        let command = Command::new(original, &actor, Verb::Open);
+        if let Some(revision) = self.replay_command(command)? {
             self.require_routes(session)?;
+            if self.conversation != creator.conversation || self.session != creator.session {
+                return Err(Refusal::WrongScope);
+            }
+            if self.actor(&actor) != Some(&creator.participant)
+                || self.presence[&creator.participant].epoch != creator.epoch
+            {
+                return Err(Refusal::Forbidden);
+            }
             return Ok(Answer::Replay { revision });
         }
         if self.phase != Phase::Reserved {
@@ -208,20 +220,16 @@ impl SessionMembership {
             .iter()
             .map(|g| (g.participant.clone(), g.epoch))
             .collect();
-        self.insert_invited(invited, original, &creator.identity, self.revision);
         self.insert(creator, None);
-        self.originals
-            .record(&original.id, &original.digest, self.revision);
-        let intent = self.intent(
-            &original.id,
-            None,
-            Fact::SessionOpened {
-                creator: creator_id,
-                creator_epoch,
-                invited: invited_ids,
-                phase,
-            },
-        );
+        self.insert_invited(invited, original, &actor.identity, self.revision);
+        let fact = Fact::SessionOpened {
+            creator: creator_id,
+            creator_epoch,
+            invited: invited_ids,
+            phase,
+        };
+        self.record_command(command, &fact);
+        let intent = self.intent(&original.id, None, fact);
         let effects = self.publish_all(session);
         Ok(Answer::from(Decision {
             revision: self.revision,
@@ -288,11 +296,6 @@ impl SessionMembership {
         self.closed.get(participant).copied().unwrap_or(0)
     }
 
-    /// Replay lookup for an original applied to this Session.
-    pub fn replay(&self, original: &Original) -> Result<Option<u64>, Refusal> {
-        self.originals.check(&original.id, &original.digest)
-    }
-
     /// The permission check other runtime modules use before acting for a
     /// participant with accepted membership under an open epoch,
     /// and for sending, a role that may be a source.
@@ -315,6 +318,9 @@ impl SessionMembership {
     /// Session manager: the creator, or an actor with `session.manage` or
     /// `admin`.
     pub fn is_manager(&self, actor: &Actor) -> bool {
+        if self.by_identity.contains_key(&actor.identity) && self.actor(actor).is_none() {
+            return false;
+        }
         actor.admin
             || actor.manage_sessions
             || self

@@ -13,11 +13,13 @@ impl SessionMembership {
         target: &ParticipantId,
     ) -> Result<Answer, Refusal> {
         self.require_routes(session)?;
-        if let Some(revision) = self.begin(original, expected, false)? {
+        let mut command = Command::new(original, actor, Verb::Leave);
+        if let Some(revision) = self.begin(command, expected, false)? {
             return Ok(Answer::Replay { revision });
         }
         let by = self.actor(actor).cloned();
-        if by.as_ref() != Some(target) && !self.is_manager(actor) {
+        command.requires_manager = by.as_ref() != Some(target);
+        if command.requires_manager && !self.is_manager(actor) {
             return Err(Refusal::Forbidden);
         }
         if self.state_of(target) != Some(PresenceState::Accepted) {
@@ -34,7 +36,7 @@ impl SessionMembership {
         let epoch = self.presence[target].epoch;
         Ok(self.commit(
             session,
-            original,
+            command,
             Some(target),
             Fact::ParticipantLeft {
                 participant: target.clone(),
@@ -60,7 +62,8 @@ impl SessionMembership {
         role: Role,
     ) -> Result<Answer, Refusal> {
         self.require_routes(session)?;
-        if let Some(revision) = self.begin(original, expected, false)? {
+        let command = Command::new(original, actor, Verb::SetRole);
+        if let Some(revision) = self.begin(command, expected, false)? {
             return Ok(Answer::Replay { revision });
         }
         if !self.is_manager(actor) {
@@ -80,7 +83,7 @@ impl SessionMembership {
         let effects = self.publish(session, target);
         Ok(self.commit(
             session,
-            original,
+            command,
             None,
             Fact::SessionRoleChanged {
                 participant: target.clone(),

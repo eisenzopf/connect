@@ -44,9 +44,9 @@ mod tests;
 pub use conversation::{Conversation, ConversationLimits, Invitation, Member};
 pub use lane::{Coalesce, Mailbox, Next, PriorityCommand};
 pub use lifecycle::{
-    CancelInvitation, CancelledInvitations, EndDispatch, EndFrom, EndJoin, EndKind, EndTurn, TerminalFence,
-    GraceTimer, InvitationSource, Permission, Phase, Presence, PresenceState, SessionLimits,
-    SessionMember, SessionMembership,
+    CancelInvitation, CancelledInvitations, EndDispatch, EndFrom, EndJoin, EndKind, EndTurn,
+    GraceTimer, InvitationReply, InvitationSource, PendingInvitation, Permission, Phase, Presence,
+    PresenceState, SessionLimits, SessionMember, SessionMembership, TerminalFence,
 };
 pub use load::{Loading, Snapshot};
 
@@ -343,12 +343,14 @@ pub enum Fact {
         invited: Vec<(ParticipantId, u64)>,
     },
     InvitationAccepted {
+        source: std::sync::Arc<InvitationSource>,
         participant: ParticipantId,
         epoch: u64,
         /// The Session left `Invited` with this acceptance.
         session_accepted: bool,
     },
     InvitationRejected {
+        source: std::sync::Arc<InvitationSource>,
         participant: ParticipantId,
         epoch: u64,
         ending: Option<Ending>,
