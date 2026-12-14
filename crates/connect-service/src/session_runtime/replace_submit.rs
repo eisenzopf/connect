@@ -195,10 +195,28 @@ pub(crate) fn admission(
             if attached.slot != old.slot
                 || attached.conversation != old.conversation
                 || attached.identity != old.identity
+                || attached.membership_epoch != old.membership_epoch
+                || attached.initiator != old.initiator
+                || owner
+                    .read(old.slot, |s| {
+                        s.attachment(&attached.runtime).is_some_and(|a| {
+                            a.participant == participant
+                                && a.state == connect_session_runtime::AttachmentState::Active
+                        })
+                    })
+                    .ok()
+                    != Some(true)
             {
                 return Err(Error::forbidden());
             }
-            (attached.runtime, attached.identity.to_string())
+            // The original provisional route must be retired under its own
+            // attempt. Reserve a distinct private Core incarnation while
+            // preserving the public candidate in the accepted intent.
+            let fresh = target_id(&key)?;
+            if fresh == attached.runtime {
+                return Err(Error::forbidden());
+            }
+            (fresh, attached.identity.to_string())
         }
         // The endpoint's owner is proven when the target device allocates
         // with its own credential for this identity.

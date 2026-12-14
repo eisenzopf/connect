@@ -370,10 +370,21 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
     /// The endpoint the replace's own request named.
     fn requested_endpoint(&self, original: &OriginalId) -> Option<String> {
         let live = self.lock();
-        let request = live.get(original)?.scope.request.as_ref()?;
-        match &request.intent {
-            connect_protocol::transitions::TransitionIntent::Replace { endpoint_id, .. } => {
-                endpoint_id.clone()
+        let scope = &live.get(original)?.scope;
+        match &scope.request.as_ref()?.intent {
+            connect_protocol::transitions::TransitionIntent::Replace {
+                endpoint_id: Some(id),
+                candidate_connid: None,
+                ..
+            } => Some(id.clone()),
+            connect_protocol::transitions::TransitionIntent::Replace {
+                endpoint_id: None,
+                candidate_connid: Some(id),
+                ..
+            } => {
+                let exact = scope.native.as_ref()?.provisional.as_ref()?;
+                (exact.offer.origin().connection_id() == id)
+                    .then(|| exact.offer.endpoint().id.clone())
             }
             _ => None,
         }

@@ -115,7 +115,11 @@ impl ServiceMedia {
             return Self::refuse(&owner, slot, &original);
         };
         let runtime = owner.carriers.runtime.clone();
-        runtime.spawn_blocking(move || {
+        let pending = plan
+            .provisional
+            .as_ref()
+            .map(|_| (plan.clone(), record.clone()));
+        let reserve = move |joined: bool| {
             let viable = || {
                 owner.owner.read(slot, |s| {
                     matches!(
@@ -126,7 +130,7 @@ impl ServiceMedia {
                         .is_some_and(|a| a.generation == generation)
                 }) == Ok(true)
             };
-            if viable() && plan.reserve(&record.record_id, &role).is_ok() && viable() {
+            if joined && viable() && plan.reserve(&record.record_id, &role).is_ok() && viable() {
                 let mut index = owner.carriers.lock();
                 if let Some(entry) = index.get_mut(&original).filter(|entry| {
                     entry.slot == slot
@@ -149,7 +153,15 @@ impl ServiceMedia {
             }
             plan.discard();
             Self::refuse(&owner, slot, &original);
-        });
+        };
+        if let Some((plan, record)) = pending {
+            runtime.spawn(async move {
+                let joined = plan.retire_candidate(&record).await.is_ok();
+                tokio::task::spawn_blocking(move || reserve(joined));
+            });
+        } else {
+            runtime.spawn_blocking(move || reserve(true));
+        }
     }
 }
 

@@ -1,9 +1,11 @@
 //! Native device replacement under the Session owner. Preparation is local
 //! to Core. Only the executor can promote a still-current preparation.
+#[path = "owner_candidate.rs"]
+mod candidate;
 use super::*;
 use crate::canonical_runtime::Runtime;
 use crate::session_runtime::replace_submit::Admission;
-use connect_protocol::{transitions::TransitionIntent, Error, Result};
+use connect_protocol::{Error, Result};
 use connect_session_runtime::{OriginalId, SlotRef};
 use connect_store::VerifiedEndpoint;
 use rvoip_core::ids::ParticipantId;
@@ -27,6 +29,7 @@ pub(crate) struct NativeMove {
     pub(crate) source: Arc<Connection>,
     pub(crate) retained: Arc<Connection>,
     pub(crate) endpoint: Arc<VerifiedEndpoint>,
+    pub(crate) provisional: Option<Arc<crate::canonical_native::workers::Pending>>,
     pub(crate) credential: crate::StoreCredentialBinding,
     pub(super) controller: connect_store::RuntimeCredentialWitness,
     pub(super) edges: super::owner_routes::Directions,
@@ -63,17 +66,10 @@ impl NativeMove {
         use connect_protocol::provisioning::EndpointTransport;
         let submit = &mut admission.submit;
         let request = submit.scope.request.as_ref().ok_or_else(Error::forbidden)?;
-        let TransitionIntent::Replace {
-            endpoint_id: Some(id),
-            ..
-        } = &request.intent
-        else {
-            return Ok(());
-        };
-        let endpoint = runtime
-            .endpoints
-            .verified(id)
-            .ok_or_else(Error::forbidden)?;
+        let candidate::Destination {
+            endpoint,
+            provisional,
+        } = runtime.replacement_destination(&request.intent)?;
         let authority = submit.authority.as_ref().ok_or_else(Error::forbidden)?;
         let actor = &credential.actor;
         if endpoint.tenant != credential.tenant_id
@@ -110,7 +106,7 @@ impl NativeMove {
             || source.origin.participant_id() != authority.actor_participant_id
             || source.origin.connection_id() != authority.source_connection_id
             || retained.origin.connection_id() != authority.retained_connection_id
-            || source.original_view.connection.endpoint_id == *id
+            || source.original_view.connection.endpoint_id == endpoint.id
         {
             return Err(Error::forbidden());
         }
@@ -133,6 +129,7 @@ impl NativeMove {
             source,
             retained,
             endpoint,
+            provisional,
             credential: credential.clone(),
             controller,
             edges: super::owner_routes::Directions::capture(

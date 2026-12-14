@@ -545,3 +545,48 @@ async fn bearer_namespaces_session_by_installation_and_operation_by_tenant() {
     }
     stop.cancel();
 }
+
+#[tokio::test]
+async fn an_explicit_target_keeps_its_public_name_but_reserves_a_different_core_connection() {
+    let (owner, slot, stop) = owner();
+    let command = command("conn-laptop", "conn-bob", Some("conn-candidate"));
+    assert!(admission(&owner, &caller(), &command).is_err());
+    let provisional = c("ordinary-core");
+    let participant = ParticipantId::new("alice").unwrap();
+    owner
+        .project_attach(key(), provisional.clone(), participant, 1, "cnv", 4)
+        .unwrap();
+    owner.project_owner(
+        provisional.clone(),
+        "conn-candidate",
+        "idn-alice",
+        slot,
+        "cnv",
+    );
+    assert!(
+        admission(&owner, &caller(), &command).is_err(),
+        "No epoch projection"
+    );
+    assert!(owner.project_origin(&provisional, slot, "cnv", 7, "idn-initiator", 1));
+    let expected = admission(&owner, &caller(), &command).unwrap().submit;
+    assert_ne!(expected.new, provisional);
+    assert_ne!(expected.new, expected.old);
+    assert_eq!(expected.scope.candidate.as_deref(), Some("conn-candidate"));
+    assert_eq!(
+        expected
+            .authority
+            .unwrap()
+            .candidate_connection_id
+            .as_deref(),
+        Some("conn-candidate")
+    );
+    assert_eq!(
+        admission(&owner, &caller(), &command).unwrap().submit.new,
+        expected.new
+    );
+    assert_eq!(
+        owner.attached("conn-candidate").unwrap().runtime,
+        provisional
+    );
+    stop.cancel();
+}

@@ -8,6 +8,7 @@ pub struct RuntimeController {
     pub source: Arc<NativeMediaOrigin>,
     pub retained: Arc<NativeMediaOrigin>,
     pub target: Arc<VerifiedEndpoint>,
+    pub candidate: Option<Arc<RuntimeCandidate>>,
     pub tenant: String,
     pub durable_keys: (i64, i64),
     pub initiator: String,
@@ -32,9 +33,9 @@ impl RuntimeController {
     ) -> Result<Generation> {
         actor.require("connection.replace")?;
         let TransitionIntent::Replace {
-            endpoint_id: Some(endpoint),
+            endpoint_id,
             retained_connid,
-            candidate_connid: None,
+            candidate_connid,
             ..
         } = &command.intent
         else {
@@ -44,6 +45,11 @@ impl RuntimeController {
         let source = &self.source;
         let retained = &self.retained;
         let target = &self.target;
+        match (endpoint_id, candidate_connid, &self.candidate) {
+            (Some(id), None, None) if id == &target.id => {}
+            (None, Some(public), Some(offer)) if offer.matches(store, self, public) => {}
+            _ => return Err(Error::forbidden()),
+        }
         for origin in [source, retained] {
             origin.require_runtime(store)?;
             if origin.session_id() != command.session_id
@@ -57,8 +63,7 @@ impl RuntimeController {
             || source.connection_id() == retained.connection_id()
             || source.runtime_connection_id() == retained.runtime_connection_id()
             || source.participant_id() == retained.participant_id()
-            || source.bound_endpoint() == endpoint
-            || target.id != *endpoint
+            || source.bound_endpoint() == target.id
             || target.tenant != self.tenant
             || target.identity != actor.identity_id
             || !actor.permits_recipient(&self.initiator)
@@ -88,7 +93,7 @@ impl RuntimeController {
         }
         let generation = self.check(store, &meta.actor, command)?;
         let mode = AuthorityMode::Read;
-        let scopes = vec![
+        let mut scopes = vec![
             AuthorityScope::conversation(self.source.conversation_id(), mode)?,
             AuthorityScope::identity(&self.initiator, mode)?,
             AuthorityScope::identity(&self.retained_owner, mode)?,
@@ -96,6 +101,12 @@ impl RuntimeController {
             AuthorityScope::connection(self.source.connection_id(), mode)?,
             AuthorityScope::connection(self.retained.connection_id(), mode)?,
         ];
+        if let Some(candidate) = &self.candidate {
+            scopes.push(AuthorityScope::connection(
+                candidate.origin().connection_id(),
+                mode,
+            )?);
+        }
         Ok((scopes, meta.actor.expires_at, Some(generation)))
     }
 }

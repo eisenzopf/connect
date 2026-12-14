@@ -287,9 +287,8 @@ impl Runtime {
                 None
             };
             work.spawn(async move {
-                let cancellation = registration.as_ref().map(|guard| guard.cancellation());
                 let original: OriginalWorker<'_, ()> =
-                    Box::pin(runtime.clone().native_worker(a, physical, credential, tx, cancellation));
+                    Box::pin(runtime.clone().native_worker(a, physical, credential, tx, registration.as_ref()));
                 let retired = original.await;
                 if let Err(error) = retired {
                     runtime.retirement_failed.store(true, std::sync::atomic::Ordering::Release);
@@ -307,8 +306,9 @@ impl Runtime {
         physical: Arc<Physical>,
         credential: String,
         tx: tokio::sync::oneshot::Sender<Result<Reply>>,
-        cancellation: Option<tokio_util::sync::CancellationToken>,
+        registration: Option<&workers::Registration>,
     ) -> Result<()> {
+        let cancellation = registration.map(workers::Registration::cancellation);
         if a.envelope().original()["payload"]["replacement_preparation"]["profile"]
             == "connect-replacement-preparation-v1"
         {
@@ -396,6 +396,7 @@ impl Runtime {
                 &credential,
                 &mut lease,
                 &mut stage,
+                registration,
             ));
             if let Some(cancel) = &cancellation {
                 tokio::select! {
@@ -632,6 +633,7 @@ impl Runtime {
         credential: &str,
         lease_slot: &mut Option<Arc<NativeOfferLease>>,
         stage: &mut &'static str,
+        registration: Option<&workers::Registration>,
     ) -> Result<Reply> {
         if a.envelope().original()["payload"]
             .get("replacement_preparation")
@@ -837,6 +839,23 @@ impl Runtime {
             .iter()
             .map(|s| s.requested.logical_id.as_str().to_owned())
             .collect();
+        // A normal offer can proceed even if its endpoint or private profile
+        // does not permit a controller to select it for replacement.
+        let provisional = if let Some(registration) = registration {
+            match self
+                .media
+                .store
+                .runtime_candidate(&entry.origin, lease, proof(&a)?)
+            {
+                Ok(offer) => Some(registration.publish(offer, &physical)?),
+                Err(error) => {
+                    tracing::debug!(code=%error.code, "Ordinary offer is ineligible for candidate selection");
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let a = Arc::new(
             Arc::try_unwrap(a)
                 .map_err(|_| Error::new("conflict", "Original resource invocation still retained"))?
@@ -848,6 +867,9 @@ impl Runtime {
             .prepare_quarantined_native_offer(&id, a.clone(), quarantined, None)
             .await
             .map_err(denied)?;
+        if let Some(provisional) = provisional {
+            provisional.activate()?;
+        }
         // No signed/Store reader survived the network exchange. This fresh Write
         // proof spans the one current activation and its original durable commit.
         *stage = "authorize-activation";

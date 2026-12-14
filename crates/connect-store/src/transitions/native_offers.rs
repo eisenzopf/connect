@@ -30,7 +30,7 @@ pub struct NativeOfferLease {
 }
 /// Immutable custody metadata only. Each engine read must check the ledger
 /// again; retaining this value holds neither a command grant nor worker rights.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct NativeOfferMediaBinding {
     record: String,
     attempt: String,

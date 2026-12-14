@@ -72,6 +72,8 @@ pub use returns::{NativeReturnRead, NativeReturnSelection};
 mod capabilities;
 mod flow_facts;
 pub use flow_facts::{NativeConnectionFlowFact, NativeConnectionFlowObservation};
+mod candidate;
+pub use candidate::RuntimeCandidate;
 mod data_reads;
 mod data_writes;
 mod reconciliation;
