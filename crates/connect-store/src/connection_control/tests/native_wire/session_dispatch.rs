@@ -119,6 +119,20 @@ async fn exercise(changed: bool, activate: bool) {
     let request = f.native_request_for(1, 600, "signed");
     let proof = f.admit(&request);
     let plan = f.store.plan_session_offer(&f.keys[1], &proof).unwrap();
+    let altered = |rename: bool| {
+        let mut other = request.clone();
+        let crate::PeerCommand::NativeConnectionOffer(intent) = &mut other.command else {
+            panic!()
+        };
+        if rename {
+            intent.connection_id = "other-connection".into();
+        } else {
+            intent.offer["streams_offered"][0]["id"] = "changed-stream".into();
+        }
+        f.admit(&other)
+    };
+    let changed_stream = altered(false);
+    let changed_name = altered(true);
     let (handle, effect) = issue(&writer, owner, &plan, changed).await;
     let dispatch = writer.claim_offer(&handle, effect).unwrap();
     let _held = f.store.connection().unwrap();
@@ -134,6 +148,33 @@ async fn exercise(changed: bool, activate: bool) {
         origin.runtime_connection_id(),
         plan.view().runtime_connection_id
     );
+    lease.check_replay(&f.store, &f.keys[1], &proof).unwrap();
+    assert_eq!(
+        lease
+            .check_replay(&f.store, &f.keys[1], &changed_stream)
+            .unwrap_err()
+            .code,
+        "conflict"
+    );
+    assert_eq!(
+        lease
+            .check_replay(&f.store, &f.keys[1], &changed_name)
+            .unwrap_err()
+            .code,
+        "forbidden"
+    );
+    assert_eq!(
+        lease
+            .check_replay(&f.store, &f.keys[0], &changed_stream)
+            .unwrap_err()
+            .code,
+        "forbidden"
+    );
+    assert!(f
+        .store
+        .native_media_read_with_peer(origin, None, &changed_stream)
+        .is_err());
+    drop((changed_stream, changed_name));
     let candidate = lease.candidate().unwrap();
     let read = f
         .store
