@@ -60,7 +60,7 @@ pub(super) fn append(
                 &ids.encode(done.op),
                 recipient,
                 conversation,
-            ));
+            )?);
         }
         journal.append_in(tx, &entries)?;
     }

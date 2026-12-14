@@ -111,6 +111,7 @@ async fn recover_with_cost(
                 .iter()
                 .filter(|op| op.command == durable::Command::ConnectionReplace)
             {
+                super::durable_binding::replacement_source(record)?;
                 by_op.insert(record.op.get(), record);
                 let original = std::str::from_utf8(&record.operation_id)
                     .ok()

@@ -179,9 +179,10 @@ impl DurableBinding {
             _ => return Err(DurableError::NotOpen),
         };
         let stored = record_of(&row, &accepted.key, &self.record_id(row.op)).map_err(error)?;
+        let normalized = mapping::terminal_override(outcome, begun);
         if stored.accepted != *accepted
             || !stored.state.is_final()
-            || stored.outcome.as_ref() != Some(mapping::terminal(outcome, begun))
+            || stored.outcome.as_ref() != Some(normalized.as_ref().unwrap_or(outcome))
         {
             return Err(DurableError::NotOpen);
         }
@@ -209,10 +210,14 @@ impl DurableBinding {
     }
 }
 
+#[path = "durable_journal.rs"]
+mod journal;
 #[path = "durable_mapping.rs"]
 mod mapping;
-pub(crate) use mapping::{closeout_entry, digest_bytes};
-use mapping::{command_of, entries_of, error, finish_in, owner_key, provider_of, record_of};
+pub(crate) use journal::closeout_entry;
+use journal::entries_of;
+use mapping::{command_of, error, finish_in, owner_key, provider_of, record_of};
+pub(crate) use mapping::{digest_bytes, replacement_source};
 
 impl DurableSink for DurableBinding {
     fn stored(&self, key: &OperationKey) -> Result<Option<DurableRecord>, DurableError> {
@@ -224,6 +229,10 @@ impl DurableSink for DurableBinding {
 
     fn accept(&self, record: &AcceptRecord) -> Result<Accept, DurableError> {
         let command = command_of(record.command_type).ok_or(DurableError::Refused)?;
+        // No later membership lookup can reconstruct an earlier epoch.
+        if record.authority.is_none() {
+            return Err(DurableError::Refused);
+        }
         let owner = owner_key(&record.key);
         let operation = record.key.operation.clone();
         let digest = digest_bytes(&record.digest);
@@ -394,7 +403,7 @@ impl DurableSink for DurableBinding {
         let effects: Vec<_> = open.effects.iter().filter_map(|(_, key)| *key).collect();
         let mut unit = self.journal.unit(0)?;
         let written = self.write(move |tx| {
-            let finished = finish_in(tx, &handle, !effects.is_empty(), &written)?;
+            let finished = finish_in(tx, &handle, !effects.is_empty(), written)?;
             for effect in effects {
                 match finished.state {
                     durable::OperationState::Succeeded => {
