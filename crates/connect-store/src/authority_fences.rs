@@ -804,6 +804,8 @@ impl Manager {
                     _admission: admission,
                 });
             } else {
+                #[cfg(test)]
+                self.observe_file_identity(&name, reader_probe::Phase::Admission as u8);
                 diagnostic.stage = "read-resource";
                 let resource = self
                     .read_resource(&name, wait, || {
@@ -811,6 +813,8 @@ impl Manager {
                     })
                     .inspect_err(|error| diagnostic.busy(ImmediateBusy::ReaderRegistry, error))?;
                 drop(admission);
+                #[cfg(test)]
+                self.observe_file_identity(&name, reader_probe::Phase::Resource as u8);
                 held.push(Held::Read {
                     _resource: resource,
                 });
@@ -1350,6 +1354,9 @@ fn private(meta: &fs::Metadata, owner: u32) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+pub(crate) mod reader_probe;
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests;
