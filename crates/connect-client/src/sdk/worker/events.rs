@@ -1,20 +1,28 @@
 //! Live event sources share the one signed reader and explicit control capacity.
+mod wake;
 use super::super::events as api;
 use super::*;
 use crate::canonical::{exchange::Exchange, Envelope, Scope};
 use std::collections::VecDeque;
 use tokio::time::Instant;
+pub(super) use wake::PendingSlot;
 const LEASE_SECONDS: u64 = 10;
 const SOURCE_LIMIT: usize = 8;
 const RETIRED_LIMIT: usize = 64;
 struct Source {
     inbox: Arc<api::Inbox>,
+    detached: std::pin::Pin<Box<tokio_util::sync::WaitForCancellationFutureOwned>>,
     exchange: Exchange,
     cursor: Cursor,
     deadline: Instant,
     renew: Instant,
     startup: Option<oneshot::Sender<Result<ReplyBatch>>>,
     slot: Option<OwnedSemaphorePermit>,
+}
+impl Source {
+    fn renew_at(&self) -> Option<Instant> {
+        (self.slot.is_none() && self.exchange.is_empty()).then_some(self.renew)
+    }
 }
 #[derive(Default)]
 pub(super) struct Driver {
@@ -151,6 +159,7 @@ impl Driver {
         let cursor = inbox.cursor().expect("validated subscription cursor");
         let deadline = exchange.deadline;
         self.sources.push(Source {
+            detached: Box::pin(inbox.detached()),
             inbox,
             exchange,
             cursor,
@@ -159,9 +168,6 @@ impl Driver {
             startup: Some(startup),
             slot: Some(slot),
         });
-    }
-    pub(super) fn wakeup(&self) -> Option<Instant> {
-        (!self.sources.is_empty()).then(|| Instant::now() + Duration::from_millis(100))
     }
     pub(super) async fn tick(
         &mut self,
@@ -183,14 +189,12 @@ impl Driver {
         let ready = self
             .sources
             .iter()
-            .position(|s| s.slot.is_none() && s.renew <= Instant::now() && s.exchange.is_empty());
+            .position(|s| s.renew_at().is_some_and(|when| when <= Instant::now()));
         if let Some(index) = ready {
-            if slots.available_permits() <= 1
-                || self.retired.len() + self.sources.len() >= RETIRED_LIMIT
-            {
+            if self.at_capacity() {
                 return Ok(());
             }
-            let Ok(slot) = slots.clone().try_acquire_owned() else {
+            let Some(slot) = wake::renewal_slot(slots) else {
                 return Ok(());
             };
             let mut source = self.sources.remove(index);

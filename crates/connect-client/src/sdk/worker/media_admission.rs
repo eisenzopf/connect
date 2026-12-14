@@ -253,6 +253,7 @@ mod tests {
                 stop: CancellationToken::new(),
                 closed: Default::default(),
                 slots: Arc::new(Semaphore::new(1)),
+                abandoned: Default::default(),
                 native: Arc::new(cache),
                 media: inbox.clone(),
                 media_requests,

@@ -118,8 +118,12 @@ pub(in crate::sdk) struct Inbox {
     pub(in crate::sdk) cid: ConversationId,
     pub(in crate::sdk) signal: CancellationToken,
     stop: CancellationToken,
+    // A failure must wake the owner without changing the startup error to Cancelled.
+    detached: CancellationToken,
     state: std::sync::Mutex<State>,
     changed: Notify,
+    #[cfg(test)]
+    active_checks: std::sync::atomic::AtomicUsize,
 }
 pub(in crate::sdk) struct Parsed {
     pub event: JournalEvent,
@@ -272,6 +276,7 @@ impl Inbox {
     fn new(cid: ConversationId, after: Option<Cursor>, signal: CancellationToken) -> Self {
         Self {
             cid,
+            detached: signal.child_token(),
             signal,
             stop: CancellationToken::new(),
             state: std::sync::Mutex::new(State {
@@ -279,6 +284,8 @@ impl Inbox {
                 ..State::default()
             }),
             changed: Notify::new(),
+            #[cfg(test)]
+            active_checks: Default::default(),
         }
     }
     pub(in crate::sdk) fn check(&self) -> Result<()> {
@@ -291,8 +298,15 @@ impl Inbox {
         }
         Ok(())
     }
+    pub(in crate::sdk) fn detached(&self) -> tokio_util::sync::WaitForCancellationFutureOwned {
+        self.detached.clone().cancelled_owned()
+    }
     pub(in crate::sdk) fn active(&self) -> bool {
+        #[cfg(test)]
+        self.active_checks
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         !self.signal.is_cancelled()
+            && !self.detached.is_cancelled()
             && !self.stop.is_cancelled()
             && self
                 .state
@@ -315,6 +329,7 @@ impl Inbox {
                 s.failure = Some(error);
             }
         }
+        self.detached.cancel();
         self.changed.notify_waiters();
     }
     fn close(&self) {
@@ -325,6 +340,7 @@ impl Inbox {
             s.pending.take();
             s.bytes = 0;
         }
+        self.detached.cancel();
         self.changed.notify_waiters();
     }
     pub(in crate::sdk) fn accept(&self, events: Vec<Parsed>) -> Result<()> {
@@ -512,6 +528,18 @@ impl Client {
     }
 }
 impl EventStream {
+    #[cfg(test)]
+    pub(crate) fn source_probe(&self) -> impl Fn() -> (usize, usize) {
+        let inbox = Arc::downgrade(&self.inbox);
+        move || {
+            let owners = inbox.strong_count();
+            let checks = inbox.upgrade().map_or(0, |i| {
+                i.active_checks.load(std::sync::atomic::Ordering::Relaxed)
+            });
+            (owners, checks)
+        }
+    }
+
     /// Last returned fact or explicit snapshot/resume boundary. Persist each
     /// event cursor only after your application has actually processed it.
     pub fn cursor(&self) -> Option<Cursor> {
@@ -714,6 +742,30 @@ mod helper_delivery_tests {
         drop(state);
         inbox
     }
+    #[tokio::test(start_paused = true)]
+    async fn failure_detaches_even_before_the_first_poll_without_masking_the_error() {
+        for arm_first in [false, true] {
+            let inbox = inbox();
+            let mut detached = Box::pin(inbox.detached());
+            if arm_first {
+                use std::future::Future;
+                use std::task::{Context, Waker};
+                assert!(detached
+                    .as_mut()
+                    .poll(&mut Context::from_waker(Waker::noop()))
+                    .is_pending());
+            }
+            inbox.fail(Error::request(ErrorKind::ResyncRequired, None, false));
+            assert!(!inbox.active());
+            assert!(!inbox.signal.is_cancelled() && !inbox.stop.is_cancelled());
+            assert_eq!(inbox.check().unwrap_err().kind, ErrorKind::ResyncRequired);
+            assert_eq!(inbox.cursor().unwrap().as_str(), "baseline");
+            tokio::time::timeout(Duration::ZERO, detached)
+                .await
+                .unwrap();
+        }
+    }
+
     #[test]
     fn wrong_event_or_cursor_cannot_release_charge_or_advance_returned_boundary() {
         let inbox = inbox();

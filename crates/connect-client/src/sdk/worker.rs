@@ -51,6 +51,7 @@ pub(super) struct Shared {
     stop: CancellationToken,
     pub(super) closed: Arc<AtomicBool>,
     slots: Arc<Semaphore>,
+    abandoned: Arc<tokio::sync::Notify>,
     native: Arc<std::sync::Mutex<NativeCache>>,
     offers: Arc<session_offers::Offers>,
     media: Arc<media::Inbox>,
@@ -192,6 +193,8 @@ impl Shared {
         let stopping = stop.clone();
         let slots = Arc::new(Semaphore::new(REQUEST_CAPACITY));
         let owned_slots = slots.clone();
+        let abandoned = Arc::new(tokio::sync::Notify::new());
+        let owned_abandoned = abandoned.clone();
         let closed = Arc::new(AtomicBool::new(false));
         let owned_closed = closed.clone();
         let native = Arc::new(std::sync::Mutex::new(NativeCache::new()));
@@ -225,7 +228,6 @@ impl Shared {
                 if let Err(error) = tick {
                     break error.kind;
                 }
-                let event_wakeup = events.wakeup();
                 let reconciliation_wakeup = reconciliations.wakeup();
                 let now = tokio::time::Instant::now();
                 if stopping.is_cancelled() {
@@ -245,7 +247,7 @@ impl Shared {
                     },
                     _=tokio::time::sleep_until(next_deadline.unwrap_or_else(||now+Duration::from_secs(60))), if next_deadline.is_some()=>continue,
                     _=tokio::time::sleep_until(reconciliation_wakeup.unwrap_or_else(||tokio::time::Instant::now()+Duration::from_secs(60))), if reconciliation_wakeup.is_some()=>{},
-                    _=tokio::time::sleep_until(event_wakeup.unwrap_or_else(||tokio::time::Instant::now()+Duration::from_secs(60))),if event_wakeup.is_some()=>{},
+                    _=events.wait(&owned_slots,&owned_abandoned)=>{},
                     frame=peer.receive_owned_frame()=> {
                         let frame = match frame { Ok(frame)=>frame, Err(error)=>break Error::transport(error,None).kind };
                         if matches!(frame.kind(), "auth.bye" | "identity.assurance-changed") {
@@ -465,6 +467,7 @@ impl Shared {
             stop,
             closed,
             slots,
+            abandoned,
             native,
             offers,
             media,
@@ -745,6 +748,7 @@ impl Shared {
         crate::canonical::Envelope::from_value(envelope)
             .map_err(|_| Error::request(ErrorKind::Validation, key, false))?;
         let expires = tokio::time::Instant::now() + options.timeout;
+        let pending = events::PendingSlot::new(&self.abandoned);
         let slot = tokio::select! {biased;
             _=options.signal.cancelled()=>return Err(Error::request(ErrorKind::Cancelled,key,false)),
             result=tokio::time::timeout_at(expires,self.slots.clone().acquire_owned())=>result.map_err(|_|Error::request(ErrorKind::Deadline,key,false))?.map_err(|_|Error::request(ErrorKind::Cancelled,key,false))?
@@ -769,6 +773,7 @@ impl Shared {
             signal: options.signal.clone(),
             reply,
         });
+        pending.published();
         // Acceptance is conservatively uncertain once ownership entered the queue.
         tokio::select! { biased;
             _=options.signal.cancelled()=>Err(Error::request(ErrorKind::Cancelled,key,true)),
