@@ -178,6 +178,8 @@ pub use provider_message_endpoints::ProviderMessageEndpoint;
 mod provisioning;
 mod endpoint_directory;
 pub use endpoint_directory::{EndpointDirectory, VerifiedEndpoint};
+#[cfg(feature = "test-support")]
+pub mod provisioning_fixture;
 pub use peer_credentials::{CredentialMetadata, PeerSigningKey};
 mod recipient_receipts;
 mod sms_eligibility;

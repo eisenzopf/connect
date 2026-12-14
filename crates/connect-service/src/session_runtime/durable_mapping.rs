@@ -200,6 +200,13 @@ fn client_state(record: &DurableRecord) -> &'static str {
     }
 }
 
+/// Immutable authority subjects for the journal reader. They remain in
+/// the stored body and are never part of the public operation payload.
+fn subjects(record: &durable::OperationRecord) -> Option<[&str; 2]> {
+    let scope = record.source.as_ref()?.authority.as_ref()?;
+    Some([&scope.initiator_identity, &scope.retained_identity])
+}
+
 /// The entry a restart close-out owes the operation's owner, from the row
 /// alone: same shape and ID scheme as a live finish's entry.
 pub(crate) fn closeout_entry(
@@ -225,6 +232,7 @@ pub(crate) fn closeout_entry(
             "session_id": record.source.as_ref().map(|s| &s.session_id),
             "connection_id": record.source.as_ref().and_then(|s| s.connection_id.as_deref()),
             "command_type": "connection.replace",
+            "replacement_subjects": subjects(record),
             "state": state,
             "code": code,
             "outcome": serde_json::Value::Null,
@@ -268,15 +276,16 @@ pub(super) fn entries_of(
                 conversation_id: conversation.to_owned(),
                 kind: note.kind.to_owned(),
                 data_json: serde_json::json!({
-                    "operation_id": view.accepted.key.operation,
-                    "record_id": view.accepted.record_id,
-                    "session_id": view.session_id,
-                    "connection_id": view.connection_id,
-                    "command_type": "connection.replace",
-                    "state": client_state(view),
-                    "code": code,
-                    "outcome": outcome,
-                })
+                        "operation_id": view.accepted.key.operation,
+                        "record_id": view.accepted.record_id,
+                        "session_id": view.session_id,
+                        "connection_id": view.connection_id,
+                        "command_type": "connection.replace",
+                "replacement_subjects": subjects(record),
+                        "state": client_state(view),
+                        "code": code,
+                        "outcome": outcome,
+                    })
                 .to_string(),
                 resource_revision: record.revision,
                 membership: captured.or_else(|| note.membership.clone()),

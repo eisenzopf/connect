@@ -314,7 +314,7 @@ fn project(
             // with the owner's membership epoch of that time; a reader whose
             // membership changed since (removed, re-added) does not see it.
             None => {
-                if data[crate::runtime_journal::MARKER] != serde_json::Value::Bool(true) {
+                if !crate::runtime_journal::visible(actor, &data) {
                     return Ok(None);
                 }
                 if row.epoch != epoch {

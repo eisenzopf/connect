@@ -260,7 +260,7 @@ fn a_lost_finish_acknowledgment_cannot_duplicate_a_committed_entry() {
         .sink
         .finish(&accepted, &outcome, &[note(&owner())])
         .unwrap();
-    let before = f.entries();
+    let mut before = f.entries();
     assert_eq!(before.len(), 1);
     f.sink.lock().insert(accepted.key.clone(), stale);
     assert_eq!(
@@ -274,7 +274,18 @@ fn a_lost_finish_acknowledgment_cannot_duplicate_a_committed_entry() {
             .unwrap(),
         written
     );
-    assert_eq!(f.entries(), before);
+    let mut after = f.entries();
+    assert_eq!(after.len(), 1);
+    // Cursors use a fresh seal for each page. Check that both positions
+    // actually resume after this entry, then compare every fact field.
+    for events in [&mut before, &mut after] {
+        let cursor = events[0].as_object_mut().unwrap().remove("cursor").unwrap();
+        assert!(f
+            .world
+            .operation_events(cursor.as_str().unwrap())
+            .is_empty());
+    }
+    assert_eq!(after, before);
     assert!(!f.sink.lock().contains_key(&accepted.key));
 }
 
@@ -299,4 +310,53 @@ fn an_invalid_journal_payload_rolls_back_the_terminal_fact() {
         .finish(&accepted, &Finish::Cancelled, &[note(&owner())])
         .unwrap();
     assert_eq!(f.entries().len(), 1);
+}
+
+#[test]
+fn a_finish_cannot_replace_the_membership_from_the_original_authority() {
+    let f = fixture();
+    let mut intent = record("op-epoch", DIGEST);
+    let authority = f.world.replacement_authority("conn-1");
+    intent.authority = Some(authority.clone());
+    let before = f.sink.spent();
+    let Accept::New(accepted) = f.sink.accept(&intent).unwrap() else {
+        panic!("new acceptance")
+    };
+    assert_eq!(
+        f.sink.spent().data_statements() - before.data_statements(),
+        1
+    );
+    let mut changed = intent.clone();
+    changed.authority.as_mut().unwrap().actor_epoch += 1;
+    assert_eq!(f.sink.accept(&changed).unwrap(), Accept::Conflict);
+    assert_eq!(
+        f.sink
+            .stored(&intent.key)
+            .unwrap()
+            .unwrap()
+            .authority
+            .as_ref(),
+        Some(&authority)
+    );
+    let mut wrong = note(&owner());
+    wrong.membership = Some((
+        authority.actor_participant_id.clone(),
+        authority.actor_epoch + 1,
+    ));
+    assert_eq!(
+        f.sink.finish(&accepted, &Finish::Cancelled, &[wrong]),
+        Err(DurableError::Refused)
+    );
+    assert!(f.entries().is_empty());
+    let finished = f
+        .sink
+        .finish(&accepted, &Finish::Cancelled, &[note(&owner())])
+        .unwrap();
+    assert_eq!(finished.authority.as_ref(), Some(&authority));
+    let entries = f.entries();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(
+        entries[0]["audience"],
+        serde_json::json!([{"participant_id":authority.actor_participant_id,"membership_epoch":authority.actor_epoch}])
+    );
 }

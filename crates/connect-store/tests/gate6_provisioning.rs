@@ -1,7 +1,7 @@
 //! Trusted backend provisioning is durable, scoped and independent of sessions.
 #![allow(clippy::unwrap_used)]
 use connect_protocol::{provisioning::*, Limits};
-use connect_store::{Scope, Store};
+use connect_store::{provisioning_fixture::ProvisioningStep::*, Scope, Store};
 use rusqlite::{params, Connection};
 use std::sync::Arc;
 
@@ -270,6 +270,53 @@ fn duplicate_claims_and_foreign_device_ownership_roll_back_atomically() {
 }
 
 #[test]
+fn a_case_folded_address_conflict_keeps_the_owner_and_creates_no_device_or_receipt() {
+    let f = Fixture::new();
+    let alice = f.identity("alice", "alice");
+    let bob = f.identity("bob", "bob");
+    let first = endpoint_command(
+        "original",
+        &alice,
+        "device_one",
+        EndpointTransport::VapiChat,
+        "Fixture_Bot",
+    );
+    let created = f
+        .store
+        .execute_provisioning(&f.admin, first.clone())
+        .unwrap();
+    let collision = endpoint_command(
+        "collision",
+        &bob,
+        "other_device",
+        EndpointTransport::VapiChat,
+        "fixture_bot",
+    );
+    assert_eq!(
+        f.store
+            .execute_provisioning(&f.admin, collision)
+            .unwrap_err()
+            .code,
+        "conflict"
+    );
+    assert_eq!(
+        f.store.execute_provisioning(&f.admin, first).unwrap(),
+        created
+    );
+    let counts: (u32, u32, u32) = f
+        .connection()
+        .query_row(
+            "SELECT (SELECT COUNT(*) FROM endpoints),
+                (SELECT COUNT(*) FROM devices WHERE id='other_device'),
+                (SELECT COUNT(*) FROM operations WHERE operation_id='collision')",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(counts, (1, 0, 0));
+}
+
+#[test]
 fn endpoint_revocation_is_terminal_and_stale_verification_cannot_restore_it() {
     let f = Fixture::new();
     let alice = f.identity("alice", "alice");
@@ -323,18 +370,17 @@ fn endpoint_revocation_is_terminal_and_stale_verification_cannot_restore_it() {
             .unwrap(),
         None
     );
-    assert!(c
-        .execute(
-            "UPDATE endpoints SET verification_state='verified' WHERE id=?1",
-            [&id]
-        )
-        .is_err());
-    assert!(c
-        .execute(
-            "UPDATE endpoints SET address='+12025550103' WHERE id=?1",
-            [&id]
-        )
-        .is_err());
+    for step in [RestoreRevokedEndpoint(&id), RebindRevokedEndpoint(&id)] {
+        let denied = f
+            .store
+            .apply_provisioning_fixture_for_test(&alice, step)
+            .unwrap_err();
+        assert_eq!(
+            denied.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::ConstraintViolation),
+            "{denied}"
+        );
+    }
 }
 
 #[test]
@@ -439,8 +485,9 @@ fn provisioning_rechecks_administrator_tenant_and_recipient_authority_on_replay(
             .code,
         "forbidden"
     );
-    let c = f.connection();
-    c.execute_batch("INSERT INTO tenants(id) VALUES('tenant_other');INSERT INTO identities(id,alias,capabilities,tenant_id) VALUES('id_other','other','[]','tenant_other');").unwrap();
+    f.store
+        .apply_provisioning_fixture_for_test(&f.owner, OtherTenant)
+        .unwrap();
     assert_eq!(
         f.store
             .execute_provisioning(
@@ -461,11 +508,9 @@ fn provisioning_rechecks_administrator_tenant_and_recipient_authority_on_replay(
     f.store
         .execute_provisioning(&f.admin, create.clone())
         .unwrap();
-    c.execute(
-        "UPDATE credentials SET operations='[\"health\"]' WHERE id=?1",
-        [&f.admin],
-    )
-    .unwrap();
+    f.store
+        .apply_provisioning_fixture_for_test(&f.owner, HealthOnly(&f.admin))
+        .unwrap();
     assert_eq!(
         f.store
             .execute_provisioning(&f.admin, create)
@@ -494,7 +539,15 @@ fn endpoint_provisioning_is_reusable_across_conversations_without_history_access
             .unwrap(),
     );
     let c = f.connection();
-    c.execute_batch("INSERT INTO conversations(id) VALUES('conv_one'),('conv_two');")
+    let raw = c
+        .execute("INSERT INTO conversations(id) VALUES('conv_one')", [])
+        .unwrap_err();
+    assert!(
+        raw.to_string().contains("connect_store_writer_guard_v1"),
+        "{raw}"
+    );
+    f.store
+        .apply_provisioning_fixture_for_test(&f.owner, EmptyConversations)
         .unwrap();
     let mut participants = Vec::new();
     for (index, conversation) in ["conv_one", "conv_two"].into_iter().enumerate() {
@@ -617,7 +670,9 @@ fn expired_receipts_retain_digest_tombstones_and_cannot_execute_again() {
     f.store
         .execute_provisioning(&f.admin, command.clone())
         .unwrap();
-    f.connection().execute("UPDATE operations SET tombstoned=1,intent_json=NULL,result_json=NULL WHERE operation_id='tombstone'",[]).unwrap();
+    f.store
+        .apply_provisioning_fixture_for_test(&f.owner, ExpireIdentityReceipt)
+        .unwrap();
     assert_eq!(
         f.store
             .execute_provisioning(&f.admin, command)
@@ -738,7 +793,9 @@ fn credential_revocation_replays_one_receipt_and_conflicting_intent_has_no_effec
             .unwrap(),
         1
     );
-    f.connection().execute("UPDATE operations SET tombstoned=1,intent_json=NULL,result_json=NULL WHERE operation_id='credential-revoke'",[]).unwrap();
+    f.store
+        .apply_provisioning_fixture_for_test(&f.owner, ExpireCredentialReceipt)
+        .unwrap();
     assert_eq!(
         f.store
             .execute_provisioning(&f.admin, command)
@@ -776,11 +833,19 @@ fn credential_revocation_requires_current_tenant_recipient_admin_and_owner_on_re
         .execute_provisioning(&scoped.id, command.clone())
         .unwrap();
     let c = f.connection();
-    c.execute(
-        "UPDATE credentials SET recipients='[]' WHERE id=?1",
-        [&scoped.id],
-    )
-    .unwrap();
+    let raw = c
+        .execute(
+            "UPDATE credentials SET recipients='[]' WHERE id=?1",
+            [&scoped.id],
+        )
+        .unwrap_err();
+    assert!(
+        raw.to_string().contains("connect_store_writer_guard_v1"),
+        "{raw}"
+    );
+    f.store
+        .apply_provisioning_fixture_for_test(&f.owner, DropRecipients(&scoped.id))
+        .unwrap();
     assert_eq!(
         f.store
             .execute_provisioning(&scoped.id, command.clone())
@@ -800,11 +865,9 @@ fn credential_revocation_requires_current_tenant_recipient_admin_and_owner_on_re
             .code,
         "forbidden"
     );
-    c.execute(
-        "UPDATE credentials SET operations='[\"health\"]',recipients='[\"*\"]' WHERE id=?1",
-        [&scoped.id],
-    )
-    .unwrap();
+    f.store
+        .apply_provisioning_fixture_for_test(&f.owner, DropAdmin(&scoped.id))
+        .unwrap();
     assert_eq!(
         f.store
             .execute_provisioning(&scoped.id, command.clone())
@@ -812,7 +875,9 @@ fn credential_revocation_requires_current_tenant_recipient_admin_and_owner_on_re
             .code,
         "forbidden"
     );
-    c.execute_batch("INSERT INTO tenants(id) VALUES('credential_foreign'); INSERT INTO identities(id,alias,capabilities,tenant_id) VALUES('id_credential_foreign','credential-foreign','[]','credential_foreign');").unwrap();
+    f.store
+        .apply_provisioning_fixture_for_test(&f.owner, ForeignCredentialTenant)
+        .unwrap();
     let foreign = f
         .store
         .issue(
@@ -849,7 +914,8 @@ fn credential_revocation_requires_current_tenant_recipient_admin_and_owner_on_re
         "forbidden"
     );
     f.store.authenticate(&foreign.token).unwrap();
-    c.execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&f.admin])
+    f.store
+        .apply_provisioning_fixture_for_test(&f.owner, Revoke(&f.admin))
         .unwrap();
     assert_eq!(
         f.store
@@ -972,20 +1038,36 @@ fn queued_credential_revocation_rechecks_expired_actor_before_any_effect() {
             chrono::Utc::now().timestamp() + 3600,
         )
         .unwrap();
+    let writer = Store::open(f.store.path(), Limits::default()).unwrap();
     let lock = f.connection();
-    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
-    // Fault fixture makes the current expiry change visible when the SQL wait ends.
-    lock.execute(
-        "UPDATE credentials SET expires_at=?2 WHERE id=?1",
-        params![f.admin, chrono::Utc::now().timestamp() - 1],
-    )
-    .unwrap();
-    let store = f.store.clone();
-    let admin = f.admin.clone();
-    let command = credential_revoke("expired-queued-revocation", &target.id);
-    let worker = std::thread::spawn(move || store.execute_provisioning(&admin, command));
-    std::thread::sleep(std::time::Duration::from_millis(80));
-    lock.execute_batch("COMMIT").unwrap();
+    let target_scope =
+        connect_store::AuthorityScope::identity(&alice, connect_store::AuthorityMode::Read)
+            .unwrap();
+    let worker = writer
+        .with_credential_expiry_for_test(&f.owner, &f.admin, || {
+            let unheld = || {
+                f.store
+                    .try_raw_exclusive_authority_probe_for_test(&target_scope)
+                    .unwrap()
+            };
+            assert!(unheld(), "expiry must leave the target writer free");
+            let store = f.store.clone();
+            let admin = f.admin.clone();
+            let command = credential_revoke("expired-queued-revocation", &target.id);
+            let worker = std::thread::spawn(move || store.execute_provisioning(&admin, command));
+            // Only this worker can hold the target. Observe its actual file
+            // lock before committing the actor expiry behind its admission.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+            while unheld() {
+                assert!(
+                    std::time::Instant::now() < deadline && !worker.is_finished(),
+                    "no pending target writer"
+                );
+                std::thread::yield_now();
+            }
+            worker
+        })
+        .unwrap();
     assert_eq!(worker.join().unwrap().unwrap_err().code, "unauthorized");
     f.store.authenticate(&target.token).unwrap();
     assert_eq!(

@@ -331,6 +331,48 @@ impl TestStore {
         }
     }
 
+    /// Actual participants for this test conversation, including the
+    /// actor's original epoch. No manufactured reader grant.
+    pub(crate) fn replacement_authority(&self, source: &str) -> durable::ReplacementAuthority {
+        use connect_protocol::events::{SnapshotItem, SnapshotQuery};
+        let page = self
+            .store
+            .conversation_snapshot(
+                &self.key,
+                &self.conversation,
+                SnapshotQuery {
+                    page: None,
+                    limit: Some(100),
+                },
+            )
+            .unwrap();
+        let members: Vec<_> = page
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                SnapshotItem::Participant(member) => Some(member),
+                _ => None,
+            })
+            .collect();
+        let actor = members
+            .iter()
+            .find(|p| p.identity_id == self.owner)
+            .unwrap();
+        let retained = members
+            .iter()
+            .find(|p| p.identity_id != self.owner)
+            .unwrap();
+        durable::ReplacementAuthority {
+            actor_participant_id: actor.participant_id.clone(),
+            actor_epoch: actor.membership_epoch,
+            initiator_identity: self.owner.clone(),
+            retained_identity: retained.identity_id.clone(),
+            source_connection_id: source.to_owned(),
+            retained_connection_id: "conn-retained".to_owned(),
+            candidate_connection_id: Some("conn-target".to_owned()),
+        }
+    }
+
     /// A position before anything appended next.
     pub(crate) fn cursor(&self) -> String {
         self.store

@@ -62,6 +62,7 @@ fn two_callers_reusing_a_public_id_keep_distinct_runtime_reholds_and_journal_ent
             .unwrap()
             .tenant_id;
         let cursor = world.cursor();
+        let authority = world.replacement_authority("source");
         let record = AcceptRecord {
             key: OperationKey {
                 tenant,
@@ -74,9 +75,9 @@ fn two_callers_reusing_a_public_id_keep_distinct_runtime_reholds_and_journal_ent
             conversation: world.conversation.clone(),
             conversation_k: world.conversation_k,
             session: "ses".into(),
-            connection: None,
+            connection: Some(authority.source_connection_id.clone()),
             expected_revision: Some(7),
-            authority: None,
+            authority: Some(authority.clone()),
             terminal_reserve: 2,
             expires_at: None,
         };
@@ -93,7 +94,14 @@ fn two_callers_reusing_a_public_id_keep_distinct_runtime_reholds_and_journal_ent
             },
         )
         .unwrap();
-        deliveries.push((world, cursor, original, handle.record_id));
+        deliveries.push((
+            world,
+            cursor,
+            original,
+            handle.record_id,
+            record.key,
+            authority,
+        ));
     }
     assert_ne!(deliveries[0].2, deliveries[1].2);
     assert_ne!(deliveries[0].3, deliveries[1].3);
@@ -106,7 +114,14 @@ fn two_callers_reusing_a_public_id_keep_distinct_runtime_reholds_and_journal_ent
         .unwrap();
     assert_eq!(recovered.rehold.len(), 2);
     assert_eq!(recovered.effects, 2);
-    for (world, cursor, original, record_id) in deliveries {
+    let sink = DurableBinding::new(
+        durable.clone(),
+        first.store.clone(),
+        runtime.handle().clone(),
+    );
+    for (world, cursor, original, record_id, key, authority) in deliveries {
+        let record = sink.stored(&key).unwrap().unwrap();
+        assert_eq!(record.authority.as_ref(), Some(&authority));
         assert_eq!(
             recovered
                 .rehold
@@ -118,6 +133,10 @@ fn two_callers_reusing_a_public_id_keep_distinct_runtime_reholds_and_journal_ent
         let entries = world.operation_events(&cursor);
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0]["conversation_id"], world.conversation);
+        assert_eq!(
+            entries[0]["audience"],
+            serde_json::json!([{"participant_id":authority.actor_participant_id, "membership_epoch":authority.actor_epoch}])
+        );
         assert_eq!(entries[0]["operation_id"], "same-public");
         assert_eq!(entries[0]["data"]["data"]["record_id"], record_id);
         assert_eq!(entries[0]["data"]["data"]["state"], "unknown");
