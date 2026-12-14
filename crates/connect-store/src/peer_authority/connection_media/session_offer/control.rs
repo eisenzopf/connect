@@ -57,14 +57,6 @@ impl RuntimeOffer {
     }
 }
 
-impl Active {
-    /// Current control receipts name a generation-one offer worker. An
-    /// installed successor owns its own generation and retirement resource.
-    fn control_audience(&self) -> Result<&crate::OfferAudience> {
-        self.audience.offer().ok_or_else(Error::forbidden)
-    }
-}
-
 impl NativeMediaOrigin {
     fn control_source(
         &self,
@@ -118,12 +110,12 @@ impl NativeMediaOrigin {
                 session: self.session_id(),
                 participant: self.participant_id(),
                 epoch: self.membership_epoch(),
-                subjects: active.control_audience()?.recipients(),
+                subjects: active.control_audience()?.recipients,
                 epochs: if matches!(
                     intent(request)?.command,
                     Command::Subscribe | Command::Unsubscribe
                 ) {
-                    Some(active.control_audience()?.original_memberships()?)
+                    Some(active.control_audience()?.epochs)
                 } else {
                     None
                 },
@@ -197,9 +189,13 @@ impl Store {
             tenant: proof.metadata.tenant_id.clone(),
             owner: active.actor.identity_id.clone(),
             keys: proof.metadata.durable_keys.ok_or_else(Error::forbidden)?,
-            audience: active
-                .control_audience()?
-                .control(&wire.operation_id, digest, command, &origin),
+            audience: active.control_audience()?.control(
+                &owner,
+                &wire.operation_id,
+                digest,
+                command,
+                &origin,
+            ),
             wire: wire.clone(),
             until: proof
                 .expires_at()

@@ -106,7 +106,8 @@ impl SignedRole {
             // A replacement's public snapshot is decoded by its own history.
             audience: Audience::Successor {
                 conversation: intent.conversation_id.clone(),
-                subjects: member.subjects.into_boxed_slice(),
+                keys: self.original.owner,
+                subjects: member.subjects.into(),
                 epochs: member.memberships,
             },
             topology_floor: Default::default(),

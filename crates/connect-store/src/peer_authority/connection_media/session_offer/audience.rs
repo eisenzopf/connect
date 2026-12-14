@@ -2,13 +2,15 @@
 //! epoch-exact visibility. A replacement is never a new offer event and has
 //! no generation-one offer worker that a control may implicitly borrow.
 use super::*;
+use crate::peer_authority::connection_projection::ControlAudience;
 use connect_protocol::membership::MemberView;
 
 pub(super) enum Audience {
     Offer(Arc<crate::OfferAudience>),
     Successor {
         conversation: String,
-        subjects: Box<[String]>,
+        keys: (i64, i64),
+        subjects: Arc<[String]>,
         epochs: Arc<[(String, u64)]>,
     },
 }
@@ -27,6 +29,7 @@ impl Audience {
                 conversation,
                 subjects,
                 epochs,
+                ..
             } => {
                 member.active
                     && member.conversation_id == *conversation
@@ -38,6 +41,25 @@ impl Audience {
                             id == &member.participant_id && *epoch == member.membership_epoch
                         })
             }
+        }
+    }
+}
+
+impl Active {
+    pub(super) fn control_audience(&self) -> Result<ControlAudience<'_>> {
+        match &self.audience {
+            Audience::Offer(offer) => offer.control_audience(),
+            Audience::Successor {
+                keys,
+                subjects,
+                epochs,
+                ..
+            } => Ok(ControlAudience {
+                owner: &self.actor.identity_id,
+                keys: *keys,
+                recipients: subjects,
+                epochs,
+            }),
         }
     }
 }
