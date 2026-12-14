@@ -299,6 +299,11 @@ impl Runtime {
                 "Canonical media capacity exceeds the supported engine profile",
             ));
         }
+        // Reject unsupported runtime journals before native recovery mutates
+        // installation state or background workers begin accepting events.
+        let (durable, recovered) = crate::session_runtime::replace_wiring::open_and_recover(&store)
+            .inspect_err(|error| tracing::error!(?error, "Durable startup refused"))
+            .map_err(|_| Error::storage())?;
         let guarded_media = guarded_media::GuardedMediaExecutor::start()?;
         let core = Orchestrator::new_with_guarded_media_executor(
             rvoip_core::Config {
@@ -369,9 +374,6 @@ impl Runtime {
         });
         store.register_runtime_retirement(&retirement)?;
         let media_authorization_watcher = store.start_media_authorization_watcher()?;
-        // Start-up recovery of runtime-owned operations, before any owner.
-        let (durable, recovered) = crate::session_runtime::replace_wiring::open_and_recover(&store)
-            .map_err(|_| Error::storage())?;
         store.load_runtime_memberships()?;
         Ok(Arc::new(Self {
             model,
