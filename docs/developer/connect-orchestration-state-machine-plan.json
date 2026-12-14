@@ -13106,10 +13106,82 @@
             "local_evidence_sha256": {
               "root/prepare-554f3ac4b.log": "e3b7767a2615b8e148ad1edc26cd905e19964a4f2c04b4274cd590c4e9f5bb72"
             }
+          },
+          {
+            "commit": "8df6d82eb39b7ba316759840677f68b5a43cd373",
+            "scope": "Signed server build before the quality fixture repair",
+            "observed": "E0425 in the misplaced mute diagnostic stopped compilation. No runtime results.",
+            "local_evidence_sha256": {
+              "root/moves-8df6d82eb.log": "c35a157765daa625b197ff6dc805c2d8c554e52b5b57a00b8979c0cf5369273c"
+            }
+          },
+          {
+            "commit": "e9b2eba45b789a42df948d6620b93e3981a72235",
+            "scope": "Signed checks on 8df6d82eb with three verified fixture sources from e9b2eba45",
+            "observed": "37 passed and 11 failed across 9 binaries. Offers passed 13 of 13, replacement 13 of 14, routes 3 of 3, controls 3 of 4, delivery 2 of 6, future selection 2 of 5, successor 0 of 1 and the offer and replacement counts 1 of 2. Both failed audio windows heard 9, below the required 10. The cost run measured 65 statements and a maximum gap of 22.607833 ms. One catalog check and four delivery checks encountered a Session join before the expected ACK. The future cases failed on held-camera preparation, the refusal after revocation and the selection change. Successor control got a failed operation. The signed offer cost probe recorded 115 statements through retirement. No performance qualification.",
+            "local_evidence_sha256": {
+              "root/moves-8df6d82eb-plus-e9b2eba45-check.log": "90f89e7d6a3a48f5c0fb15006ced29111f44f5ec220cb015b5a3ba56ce04b308",
+              "root/moves-8df6d82eb-plus-e9b2eba45-check.manifest": "7e64d46050d7442ace352f2f854bec7002754f9630b278f27a15b4453e659f37",
+              "root/moves-8df6d82eb-plus-e9b2eba45-check.patch": "84af83a483db7d2bf43246e2303066beb5d3cb97a8e941ea4954f3da50bc911c"
+            }
+          },
+          {
+            "commit": "47e0496bc7c43d3d72e43d2c893c19c7b38bc8d9",
+            "scope": "Service run before correcting the sealed cursor comparison",
+            "observed": "347 passed, one failed, 271 filtered. The restart case compared opaque cursor bytes. The later change at 2507981f9 compares the underlying records and reads forward from each cursor. That correction was absent in this build.",
+            "local_evidence_sha256": {
+              "root/service-proof-47e0496bc.log": "f907a7cf29b4d249a697cc4bbcf36af55557aaf81312ac3272293114f55beff3"
+            }
+          },
+          {
+            "commit": "554f3ac4bdb5292d15810949e14aa3bd59b17393",
+            "scope": "Signed Session end guard release and exact reply restoration",
+            "observed": "Rebuilt pinned rvoip-uctp under the 10f7ec28 dependency lock. 43 auth_dispatch tests passed and 211 were filtered. The focused test released both original guards and refused a mismatched restored reply. Server integration remains separate.",
+            "local_evidence_sha256": {
+              "root/uctp-10f7ec28.log": "b23eda5763e4ee4c19deffd7b12d8355d6139cf82df26068a7ba91932f000288",
+              "root/uctp-10f7ec28-binary.sha256": "849f34f16993eb07d309811946df30db85d34e56b904bcdc48ad45eff1cda222"
+            }
+          },
+          {
+            "commit": "4b5cf9e41f8a62cd60359d4233f8df249a98d022",
+            "scope": "Shared journal reservation, authority and namespace checks",
+            "observed": "Targeted Store run passed 220 with 2051 filtered. The durable suite passed 168 with 4 ignored release measurements across 28 test summaries. No scale result inferred.",
+            "local_evidence_sha256": {
+              "root/verify-4b5cf9e41-unit.log": "ed18c998f99e821c84eb42fc9f0f1dc578e7b630a078895cf7ef6df9828acf39",
+              "root/core-4b5cf9e41.log": "f2c5497092ca4ba6847ef85c5d85225f3e5d874f9df8a6854178e175b7a5c070"
+            }
+          },
+          {
+            "commit": "d4afe1d85b267518573fc68647940c2a63fbd703",
+            "scope": "Pre-mutation fence alongside retained receipt replay",
+            "observed": "221 Store tests passed with 2051 filtered. The injected fence blocked a fresh acceptance without consuming the operation ID. Replay of the original invitation and an acceptance with the same proposed ID in a sibling Session remained available. A real held worker, two competing end IDs and the signed replay still require independent confirmation.",
+            "local_evidence_sha256": {
+              "root/verify-d4afe1d85-unit.log": "7b82f028c4f00abac1e62d0cea921945ea997f594846a99ed636c94dc6bbb611"
+            }
+          },
+          {
+            "commit": "3f344e4d577e4487f0a1cf2d43d77016465df4c2",
+            "scope": "SDK Session end receipt and observation checks on the agent branch",
+            "observed": "The 19 focused cases first passed 11, then 16. Final broad SDK run passed 210 with 162 filtered, including these 19. This author run used a different upstream build. Independent checks on the integration branch with the current pinned dependencies remain pending.",
+            "local_evidence_sha256": {
+              "proof/session-end-2af790955/sdk-observe-base.log": "45632059f5d2842fac2ec976776282f7e88ea71ce0fed0591a98be38ba0090f1",
+              "proof/session-end-2af790955/sdk-observe-continuity-red.log": "eab412db788a0f57c874b1dd53b0c12504925807e6f2ece0b26e3a935b0861e4",
+              "proof/session-end-2af790955/sdk-observe-regression.log": "805df87c95048f8a2fc582fb9200ece70ffeb4f6b2fea18819b2afe63b787a4b",
+              "proof/session-end-2af790955/sdk-observe-regression-commit.sha": "a03f5c9a7a2d40e49b9fb13342a08e5f0f9cd2b72264cf7a9b052f5430c12f3a",
+              "proof/session-end-2af790955/sdk-observe-regression-binary.sha": "e3ddda5284c6692bb01061ecd62141ccb19ecf995b6361de19eb017bba7c7dd6"
+            }
+          },
+          {
+            "commit": "fbae7c012b150fa4c9e9b40a9d2c4bd15516025e",
+            "scope": "Integrated Session end and signed lifecycle candidates awaiting qualification",
+            "observed": "HTTP and signed requests now recheck the exact original when a competing admission loses the live writer. Recovery retains unresolved end IDs across later restarts. The signed fixtures require both live joins, Session start and the original ACK with matching journal facts. Activation counters also refuse duplicate and unrelated observations. Execution of the new integrated tests is pending.",
+            "local_evidence_sha256": {
+              "root/moves-fbae7c012-prep.log": "35bf885bb89c61c45c96cd4b4288b1dbab64130ce7953cc8858d76e1c881bc46"
+            }
           }
         ],
         "open": [
-          "Verify b809f8c1c in signed server tests before accepting any command switch. Confirm original-operation replay, late or withheld authorization, interrupted writes, current receipt permissions, physical teardown ordering and no journal capacity overrun.",
+          "Verify the integrated Session end dispatch under competing commands, authority change, repeated restart, capacity limits and physical teardown. Require the same original on status and on retries.",
           "Legacy library SessionEnd is separate. Complete its service binding and remove replaced Store writers with their tests once the affected behavior is verified.",
           "Resolve signed audio, quality, ACK ordering, codec and stale selection failures. Keep existing decoder thresholds, exact test IDs and the runtime drop panic visible.",
           "Complete invitation owner publication and cold replay. Remove ordinary live decision queries and remaining event timers, then retire the original writers and tables as the callers switch.",
