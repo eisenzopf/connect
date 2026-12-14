@@ -12610,12 +12610,99 @@
             "local_evidence_sha256": {
               "root/verify-e73adfa02-unit.log": "47fa63068fab7820df35f4337cdb10d56dc93aa6271a964b1c112555ff7d2002"
             }
+          },
+          {
+            "commit": "303b7da6ffccbe58c5eef406a0319ec578aeadaf",
+            "scope": "Eight signed Mac server targets through staged capability publication",
+            "observed": "29 passed and 9 failed, with two continuous probes filtered. All 13 offers passed. Replacement passed 8 of 12. Retained audio counts were 9 and 6, and two candidate retirements timed out. The catalog conflict assertion, both fresh quality report waits, and the fresh codec offer after lost acknowledgment failed. The move cost check counted 39 Store statements, 0 Store DML, and 17 durable statements. Five frames were heard with a 31.0 ms maximum gap, below the original count minimum. The offer cost case passed with 75 Store statements and 0 DML through retirement. These observations predate lifecycle writes.",
+            "local_evidence_sha256": {
+              "root/moves-303b7da6f.log": "41620762abbac3ab10a2d503ff9f9b287df174ade4c04472e2ceb8744784be76"
+            }
+          },
+          {
+            "commit": "303b7da6ffccbe58c5eef406a0319ec578aeadaf",
+            "scope": "Same signed binary with decoded continuity diagnostics",
+            "observed": "Endpoint move passed with 10 initial frames, 5 before readiness, 53 after terminal and a 35.043 ms old-to-new gap. Candidate retirement timed out. One passed, one failed, 12 filtered. Neither changes the retained-frame failures.",
+            "local_evidence_sha256": {
+              "root/span-303b7da6f.log": "5a9bcfe18fd7357af08e97ba5c74d8be21ca040052d5e663a3afd382d70f0bf4"
+            }
+          },
+          {
+            "commit": "f845df8ead6d1be84af43731bb8ce809cf3728d7",
+            "scope": "Original registration and custody service tests",
+            "observed": "320 passed, 278 filtered on the archived service build. Includes pending-operation retirement, exact client binding, dispatch, cancellation and recovery checks. No live WebRTC cutover or matrix claim.",
+            "local_evidence_sha256": {
+              "root/service-proof-f845df8ea.log": "b3820c29f5cef1147ece272c22b0afdba0e5a2f65f209e1df8e31692e6b2e624"
+            }
+          },
+          {
+            "commit": "6b251ed49fcec46f6c2a0cb6112bc6d42ce475d5",
+            "scope": "Session-scoped publisher membership",
+            "observed": "92 Store checks passed, 2,145 filtered. An unrelated receiver cannot reuse this selection. Retiring a publisher invalidates its read. The service route descriptor requires separate verification.",
+            "local_evidence_sha256": {
+              "root/verify-6b251ed49-unit.log": "a6c06d0f25f1953ed0c29adbbeba4343993edce66379bac3469ae00478fbcc3c"
+            }
+          },
+          {
+            "commit": "323eb8d9d3ed3a6600028b2ced66fc034e1faede",
+            "scope": "Durable schema 12 and shared-file recovery",
+            "observed": "160 durable tests passed, 4 ignored across 27 targets. 10 Store shared-file, schema and recovery checks passed. The original subscription key shares the typed media reservation field. New materialization reads the actual successful parent and requires a confirmed device signal. No extra table. The public dispatcher is not tested by these checks.",
+            "local_evidence_sha256": {
+              "root/core-323eb8d9d.log": "f71b67d28cac7cc7d25dcebd60188de6a41ff655f5d648e4ca3e01ffab3be5db",
+              "root/verify-323eb8d9d-unit.log": "897a87c3cdb9af64e644061b092bb62214b7d5a1b5f6af434c94e6425676cbf7"
+            }
+          },
+          {
+            "commit": "bf3c5ae74e6b740fcc4ee5c0c3a9f65aae216057",
+            "scope": "Route-only publication and first participant facts",
+            "observed": "95 Store tests passed, 2,145 filtered. The selector survives rollback. A route hint requires exact published evidence, cannot authorize a new reoffer and expires on a same-revision exclusion. Includes first-flow join and startup rollback and restart after lost physical release.",
+            "local_evidence_sha256": {
+              "root/verify-bf3c5ae74-unit.log": "2f161fdf3ca30808d360403ad8ac050a6a8217e1cd13dae9a8862e5640d4bbde"
+            }
+          },
+          {
+            "commit": "2d0ceb6a6a4fc5f1e554a2a1a5398a6b6ea6d3f0",
+            "scope": "Disjoint rejoin before the retirement wake",
+            "observed": "96 Store tests passed, 2,144 filtered. Overlapping signed devices shared one appearance. The last device leaving and a rapid rejoin produced separate immutable departure and appearance events.",
+            "local_evidence_sha256": {
+              "root/verify-2d0ceb6a6-unit.log": "ad033c11996f9edf31a58b2763f6d29762a0f68e0bd96066003daa4595a63d05"
+            }
+          },
+          {
+            "commit": "96fc3f91db2bebe4cc6c4eabfeac7837cfe74341",
+            "scope": "Independent same-revision parent substitution",
+            "observed": "The independent control failed when only the device parent comparison was removed. The earlier positive still passed in that build. With the comparison restored all 29 selected Store checks passed, 2,212 filtered. The archived integration rerun is recorded separately.",
+            "local_evidence_sha256": {
+              "journal/store-reconcile-96fc3f91d-counter.log": "e3748844d257900702706284b01886fe5066fdb87ec70e7efca87d6d3cb92595",
+              "journal/store-reconcile-96fc3f91d-green.log": "402057f9493b5036b6567109a8d12d63dac041a1ee91ad18ab53400795c05745",
+              "journal/selector-negative-96fc3f91d.patch": "8e05ea18908f0da3099c57d0f4e7ea7e3af091c29f8b5b211e0e911af9687687"
+            }
+          },
+          {
+            "commit": "bcef532d3011ea7abd5fe5cd5f37e3bc83c4c178",
+            "scope": "Independent integration of the earlier-parent counter-test",
+            "observed": "97 Store tests passed, 2,144 filtered. The original check and the independently authored substitution control both ran on the integrated tree with the pinned subscription adapter patches. This is Store evidence only.",
+            "local_evidence_sha256": {
+              "root/verify-bcef532d3-unit.log": "9f2d49d5be2423da95934299ec3350c5a02ae07db5594f93db0ea1ace209f153"
+            }
+          },
+          {
+            "commit": "1b29305aa76646d7cb1b0bf901d88a0253010f54",
+            "scope": "Static review after the signed subscription answer and observer patches",
+            "observed": "The source lock was prepared and verified again on unchanged files. 85 static registration samples, 13 checker tests, 145 reference-model rows and 63 documentation mappings passed. These checks do not execute signed reoffers, caller registration or delivery. Earlier db239c1c3 moved to Committing too early for SDK confirmation. The revised worker requires a confirmed answer before the resource-changing turn can commit.",
+            "local_evidence_sha256": {
+              "root/prepare-8ec3238f.log": "37f305fdc72f3b89b5d91195ee541caa12fb24d58d5519730dad974f30731627",
+              "root/entries-1b29305aa.log": "fb9193dc7ecdcc7843de128fbdcc6cc61b379e2d60a800e92c1d3bff39802ceb",
+              "root/entry-tests-1b29305aa.log": "333f6160055fc5d4174795216b2bb3de4553c8732fd16f7ebc2bc619e0f5a61f",
+              "root/model-1b29305aa.log": "27a541542f573bc817eeb89da040d1a631325ab1e5bf67d598dd2b2d971b47e9",
+              "root/verification-1b29305aa.log": "3109556be218533bb8a26a5a0970ea0911519d2f4cb9346ff7b9e9df80a0a4d8"
+            }
           }
         ],
         "open": [
           "Verify the candidate retirement reply, retained media counts, signed quality reports and delivery failure cases on current builds. Keep the original test limits and measured windows.",
-          "Bind the original explicit selector to one durable background reconciliation, its exact Core routing plan, physical result and current-authorized SDK receipt. Exercise later sources and stale selectors over the signed adapter.",
-          "Verify the ordinary invitation switch through the normal SDK, including issuance, declined targets, re-invitation, cancellation and restore. Preserve exact original IDs and gateway mappings.",
+          "Confirm the automatic selection path on signed SDKs, including status during preparation, withheld answer, replay, current audience and loss of the original device. Keep grant-specific codec controls separate from the original failure.",
+          "Move invitation writes and restart activation to one Rust owner. Check the batched delivery on normal clients and preserve caller registration ordering.",
           "Finish the remaining startup model, server and library paths. Remove obsolete SQL, tables and polling as their callers switch. The full G6-058 matrix remains on hold."
         ]
       },
