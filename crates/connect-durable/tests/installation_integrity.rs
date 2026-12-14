@@ -61,3 +61,52 @@ fn the_backup_reader_and_writer_refuse_incomplete_or_foreign_schema_before_chang
         );
     }
 }
+
+#[tokio::test]
+async fn a_v5_installation_with_replacements_is_refused_before_migration() {
+    use connect_durable::Error;
+    for replaced in [false, true] {
+        let path = db("pre-authority");
+        let durable = open(&path);
+        if replaced {
+            let fx = fixture(&durable).await;
+            let _ = accept(&durable, fx, "unscoped").await;
+        }
+        durable.close();
+        let database = Connection::open(&path).expect("open fixture");
+        // Reproduce the exact table and open index before migration 6.
+        database.execute_batch(
+            "DELETE FROM durable_schema WHERE version=6;
+             ALTER TABLE durable_operations DROP COLUMN actor_participant_id;
+             ALTER TABLE durable_operations DROP COLUMN actor_epoch;
+             ALTER TABLE durable_operations DROP COLUMN initiator_identity;
+             ALTER TABLE durable_operations DROP COLUMN retained_identity;
+             ALTER TABLE durable_operations DROP COLUMN retained_connection_id;
+             ALTER TABLE durable_operations DROP COLUMN candidate_connection_id;
+             DROP INDEX durable_operations_open;
+             CREATE INDEX durable_operations_open ON durable_operations(state) WHERE state IN (1,2,6);
+             PRAGMA wal_checkpoint(TRUNCATE)"
+        ).expect("build v5 fixture");
+        drop(database);
+        let before = std::fs::read(&path).expect("snapshot v5");
+        let fingerprint = installation_fingerprint(&path);
+        let opened = Durable::open(&path, metered());
+        if replaced {
+            let reason = Error::Invalid("missing original replacement authority");
+            assert_eq!(fingerprint, Err(reason.clone()));
+            assert_eq!(opened.err(), Some(reason));
+            assert_eq!(std::fs::read(&path).expect("refused installation"), before);
+        } else {
+            opened.expect("no historical replacements").close();
+            assert_eq!(installation_fingerprint(&path), fingerprint);
+            let database = Connection::open(&path).expect("inspect migration");
+            assert_eq!(
+                database
+                    .query_row("SELECT max(version) FROM durable_schema", [], |row| row
+                        .get::<_, i64>(0))
+                    .expect("version"),
+                6
+            );
+        }
+    }
+}
