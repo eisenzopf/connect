@@ -1,5 +1,7 @@
 //! Durable activation snapshots, bounded hints, and independent recipient IO.
+mod drain;
 mod reconnect;
+use drain::Next;
 use crate::canonical_runtime::Runtime;
 use connect_protocol::{
     events::{JournalData, RecordAvailability, SessionEnded, SessionStarted},
@@ -184,16 +186,13 @@ impl Runtime {
                     }
                 }
             });
-            // Read once at the start, then only when a fact was committed. A
-            // read or delivery that failed is tried again on a short timer.
-            let mut again = true;
+            let mut next = Next::Commit;
             loop {
                 tokio::select! {biased;
                     _=stop.cancelled()=>return,
-                    _=facts.notified()=>{},
-                    _=tokio::time::sleep(Duration::from_millis(100)), if again=>{},
+                    _=next.wait(&facts)=>{},
                 }
-                again = true;
+                next = Next::Retry;
                 let saved = store.clone();
                 let loaded = crate::runtime_retention::spawn_blocking(
                     crate::runtime_retention::Kind::LifecycleScan,
@@ -203,8 +202,7 @@ impl Runtime {
                 let Ok(Ok(page)) = loaded else {
                     continue;
                 };
-                // A page that had facts may have more behind it.
-                again = !page.is_empty();
+                next = Next::after(page.len());
                 for (sequence, cid, data, targets) in page {
                     if stop.is_cancelled() {
                         return;
@@ -216,6 +214,7 @@ impl Runtime {
                         _ => participant_hint(&data, None),
                     };
                     let Ok(template) = frame else {
+                        next = Next::Retry;
                         break;
                     };
                     let mut pending = tokio::task::JoinSet::new();
