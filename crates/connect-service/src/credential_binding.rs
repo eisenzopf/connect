@@ -32,7 +32,7 @@ impl StoreCredentialBinding {
         let meta = store.credential_metadata(id)?;
         Self::from_metadata(&meta, credential)
     }
-    pub(crate) fn from_peer_read(
+    pub(crate) fn from_peer(
         proof: &PeerAuthorityGuard,
         credential: &ValidatedBearer,
     ) -> Result<Self> {
@@ -56,22 +56,10 @@ impl StoreCredentialBinding {
         let issued = std::time::UNIX_EPOCH
             .checked_add(std::time::Duration::from_secs(meta.issued_at as u64))
             .ok_or_else(Error::forbidden)?;
-        let expected =
-            crate::authentication::canonical_principal(meta).map_err(|_| Error::forbidden())?;
-        let maximum = expected.scopes;
-        if p.subject != meta.actor.identity_id
-            || p.issuer.as_deref() != Some("connect-local")
-            || p.tenant.as_deref() != Some(meta.installation_id.as_str())
-            || p.method != AuthenticationMethod::Bearer
-            || p.expires_at.is_none_or(|time| {
-                time <= chrono::Utc::now() || time.timestamp() > meta.actor.expires_at
-            })
-            || !crate::authentication::same_assurance(&p.assurance, &expected.assurance)
-            || credential.issued_at != Some(issued)
-            || p.scopes.iter().any(|scope| !maximum.contains(scope))
-        {
+        if credential.issued_at != Some(issued) {
             return Err(Error::forbidden());
         }
+        Self::check_principal(meta, p)?;
         Ok(Self {
             credential_id: id.into(),
             issued_at: meta.issued_at,
@@ -86,6 +74,49 @@ impl StoreCredentialBinding {
             principal: p.clone(),
         })
     }
+    fn check_principal(meta: &CredentialMetadata, p: &AuthenticatedPrincipal) -> Result<()> {
+        let expected =
+            crate::authentication::canonical_principal(meta).map_err(|_| Error::forbidden())?;
+        let maximum = expected.scopes;
+        if p.subject != meta.actor.identity_id
+            || p.issuer.as_deref() != Some("connect-local")
+            || p.tenant.as_deref() != Some(meta.installation_id.as_str())
+            || p.method != AuthenticationMethod::Bearer
+            || p.expires_at.is_none_or(|time| {
+                time <= chrono::Utc::now() || time.timestamp() > meta.actor.expires_at
+            })
+            || !crate::authentication::same_assurance(&p.assurance, &expected.assurance)
+            || p.scopes.iter().any(|scope| !maximum.contains(scope))
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(())
+    }
+
+    /// Metadata must be borrowed from the current peer guard. The canonical
+    /// floor and the validated bearer's narrower permissions still apply.
+    pub(crate) fn authorize_held(
+        &self,
+        proof: &PeerAuthorityGuard,
+        principal: &AuthenticatedPrincipal,
+    ) -> Result<String> {
+        let meta = &proof.metadata;
+        if !proof.current()
+            || !self.matches(principal)
+            || principal
+                .subject
+                .starts_with(connect_protocol::tasks::TASK_PRINCIPAL_PREFIX)
+            || !principal.has_scope(connect_protocol::REQUIRED_SCOPE)
+            || self.credential_id != meta.actor.credential_id
+            || self.issued_at != meta.issued_at
+            || self.tenant_id != meta.tenant_id
+        {
+            return Err(Error::forbidden());
+        }
+        Self::check_principal(meta, principal)?;
+        Ok(self.credential_id.clone())
+    }
+
     pub fn credential_id(&self) -> &str {
         &self.credential_id
     }
@@ -188,3 +219,6 @@ mod replace_grant_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

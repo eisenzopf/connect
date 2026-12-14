@@ -1260,3 +1260,5 @@ fn enrollment_cannot_create_a_delegating_issuer_and_revokes_only_its_original_cr
         "no valid enrolled issuer can create this descendant"
     );
 }
+
+mod held_peer;

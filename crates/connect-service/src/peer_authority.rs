@@ -537,12 +537,12 @@ impl StorePeerAuthority {
                     })?;
             let mut bindings = credentials
                 .iter()
-                .map(|c| {
-                    let binding = if credentials.len() == 1
-                        && (proof.replacement_record().is_some()
-                            || matches!(command, "operation.get" | "auth.keepalive"))
-                    {
-                        StoreCredentialBinding::from_peer_read(&proof, c)
+                .enumerate()
+                .map(|(index, c)| {
+                    // A rotation also validates the old credential. Only the
+                    // final credential is carried in the admitted proof.
+                    let binding = if index + 1 == credentials.len() {
+                        StoreCredentialBinding::from_peer(&proof, c)
                     } else {
                         StoreCredentialBinding::from_validated(&store, c)
                     };
