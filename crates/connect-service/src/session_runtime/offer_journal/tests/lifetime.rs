@@ -17,6 +17,7 @@ use connect_session_runtime::{
 use connect_store::{AuthorityWait, PeerAuthorityRequest, PeerCommand, PeerDeviceClaim, Scope};
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use serde_json::json;
+mod pending;
 mod publication;
 mod registration;
 
