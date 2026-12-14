@@ -3,6 +3,7 @@
 //! adapter observation is supplied here. No transport or SDK is exercised.
 use super::*;
 use crate::native_handoff_pilot_for_test::{exclusive_unit_test, thread_snapshot, PilotRun};
+mod displacement;
 
 #[test]
 fn ordinary_offer_reads_during_admission_and_not_during_media_or_publication() {
