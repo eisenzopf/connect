@@ -22,7 +22,7 @@ CREATE VIEW session_lifecycle_hints(sequence,kind,fact_id,conversation_id,sessio
 CREATE TRIGGER freeze_session_terminal_fact AFTER INSERT ON journal
  WHEN (NEW.kind='session_ended' OR (NEW.kind='session_control' AND json_extract(NEW.data_json,'$.session.state')='ended'))
  BEGIN
- INSERT OR IGNORE INTO session_terminal_facts(fact_k,session_id,conversation_id,journal_kind,resource_revision,fact_json)
+ INSERT INTO session_terminal_facts(fact_k,session_id,conversation_id,journal_kind,resource_revision,fact_json)
  SELECT (SELECT next_k FROM next_lifecycle_key),v.session_id,v.conversation_id,NEW.kind,v.resource_revision,
  json_object('session',json(CASE WHEN NEW.kind='session_control' THEN json_extract(NEW.data_json,'$.session') ELSE v.session_json END),
  'by_participant',v.by_participant,'by_membership_epoch',v.by_membership_epoch,'reason_code',v.reason_code,'reason',v.reason,'ended_at',v.ended_at)

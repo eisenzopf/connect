@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
 use connect_protocol::Limits;
+mod lifecycle;
 struct Fixture {
     _dir: tempfile::TempDir,
     store: Store,
