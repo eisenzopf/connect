@@ -92,8 +92,8 @@ pub(super) fn admit(
                 let guard = store.admit_runtime_controller_peer(request, wait, &pair)?;
                 return Ok((guard, Some(Box::new(CommandSource::Controller(pair)))));
             }
-            // Existing-candidate and non-native controls retain their own
-            // resource checks. A failed native grant never falls back here.
+            // Transports without a managed pair retain their own checks.
+            // A refused controller proof cannot fall back to Store admission.
             None
         }
         (PeerCommand::NativeConnectionOffer(intent), replacer)

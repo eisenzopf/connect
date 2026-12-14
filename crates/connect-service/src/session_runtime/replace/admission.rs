@@ -128,8 +128,8 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                         tenant: submit.key.tenant.clone(),
                         may_replace: grant.may_replace,
                         credential_expires_at: grant.credential_expires_at,
-                        target: submit.scope.native.as_ref().map(|plan| plan.target()),
-                        route: None,
+                        target: submit.scope.source_pair().map(|plan| plan.target()),
+                        route: submit.scope.telephone.as_ref().map(|leg| leg.route.clone()),
                         created_at: wall_ms().map_or(0, |ms| i64::try_from(ms / 1000).unwrap_or(0)),
                         accept_settled: false,
                         accept_refused: None,
@@ -153,7 +153,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
             deadline: self
                 .owner
                 .now()
-                .saturating_add(submit.scope.native.as_ref().map_or(submit.within, |plan| {
+                .saturating_add(submit.scope.source_pair().map_or(submit.within, |plan| {
                     let remaining = plan
                         .deadline
                         .saturating_duration_since(tokio::time::Instant::now());
