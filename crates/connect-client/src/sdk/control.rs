@@ -32,6 +32,23 @@ impl Client {
             )
             .await?;
         let fail = || Error::request(ErrorKind::Protocol, Some(&key), true);
+        if key.command == "session.end" {
+            let (receipt, _) = worker::session_end::check(
+                &key,
+                &batch,
+                Some((&body, expected_revision.ok_or_else(fail)?)),
+            )?;
+            let operation = Operation::new(
+                self.clone(),
+                OperationReference {
+                    key,
+                    kind,
+                    continuation: None,
+                },
+            );
+            operation.remember_end(receipt)?;
+            return Ok(operation);
+        }
         let Some(Payload::OperationUpdated(update)) = batch.frames.first().map(|f| f.payload())
         else {
             return Err(fail());
