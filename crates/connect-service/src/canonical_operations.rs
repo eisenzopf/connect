@@ -294,7 +294,11 @@ impl Service {
         credential_id: &str,
         action: OperationAction,
     ) -> Result<Option<OperationRecord>> {
-        let meta = self.store.credential_metadata(credential_id)?;
+        let store = self.store.clone();
+        let lookup = credential_id.to_owned();
+        let meta = tokio::task::spawn_blocking(move || store.credential_metadata(&lookup))
+            .await
+            .map_err(|_| Error::storage())??;
         let caller = crate::session_runtime::replace_submit::Caller {
             credential: credential_id.to_owned(),
             binding: None,
@@ -319,9 +323,8 @@ impl Service {
             } => target_operation_id,
             OperationAction::Reconcile { .. } => return Ok(None),
         };
-        let Some(original) = replacer.operation_resources(&caller.key(target)?)? else {
-            return Ok(None);
-        };
+        let key = caller.key(target)?;
+        let replacer = replacer.clone();
         let claim = connect_store::PeerOperationClaim {
             action,
             conversation_id: None,
@@ -329,13 +332,26 @@ impl Service {
             connection_id: None,
         };
         let wait = connect_store::AuthorityWait::new(std::time::Duration::from_secs(2));
-        let guard = self.store.admit_runtime_operation(
-            credential_id,
-            meta.actor.expires_at,
-            &claim,
-            &original,
-            &wait,
-        )?;
+        let store = self.store.clone();
+        let admission = claim.clone();
+        let _cancel = wait.cancel_on_drop();
+        let guard = tokio::task::spawn_blocking(move || {
+            let Some(original) = replacer.operation_resources(&key)? else {
+                return Ok(None);
+            };
+            store
+                .admit_runtime_operation(
+                    &meta.actor.credential_id,
+                    meta.actor.expires_at,
+                    &admission,
+                    &original,
+                    &wait,
+                )
+                .map(Some)
+        })
+        .await
+        .map_err(|_| Error::storage())??;
+        let Some(guard) = guard else { return Ok(None) };
         let record = self
             .replace_operation(&caller, &claim, guard.replacement_record())
             .await?;
