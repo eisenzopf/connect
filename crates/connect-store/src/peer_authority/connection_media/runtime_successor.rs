@@ -10,6 +10,7 @@ use connect_protocol::connection_control::PreparedConnection;
 pub(in crate::peer_authority) struct SignedSuccessor {
     record: String,
     source: String,
+    claimed_candidate: bool,
     participant: String,
     epoch: u64,
     runtime_connection: String,
@@ -67,6 +68,7 @@ impl SignedSuccessor {
         Ok(Some(Arc::new(Self {
             record: original.record.clone(),
             source: original.source.clone(),
+            claimed_candidate: original.candidate.as_ref() == Some(&intent.connection_id),
             participant: original.participant.clone(),
             epoch: original.epoch,
             runtime_connection: target.runtime_connection_id.clone(),
@@ -115,6 +117,7 @@ impl SignedSuccessor {
 /// this origin does not keep the source call or the offer's guards alive.
 pub(super) struct ActiveSuccessor {
     pub(super) record: String,
+    claimed_candidate: bool,
     session: crate::runtime_membership::Generation,
     credentials: RuntimeCredentialWitness,
     endpoint: Arc<crate::VerifiedEndpoint>,
@@ -143,6 +146,12 @@ impl NativeMediaOrigin {
                 && active.session.current()
                 && active.credentials.current(),
         )
+    }
+
+    /// True only when the accepted move explicitly named this exact public
+    /// target. A generated target must never shadow an ordinary connection.
+    pub fn runtime_claimed_candidate(&self) -> bool {
+        matches!(&self.attempt, NativeMediaAdmission::Runtime(active) if active.claimed_candidate)
     }
 }
 
@@ -184,6 +193,7 @@ impl Store {
         let origin = Arc::new(NativeMediaOrigin {
             attempt: NativeMediaAdmission::Runtime(Arc::new(ActiveSuccessor {
                 record: target.record.clone(),
+                claimed_candidate: target.claimed_candidate,
                 session: session.generation.clone(),
                 credentials: target.installed.clone(),
                 endpoint: target.endpoint.clone(),
