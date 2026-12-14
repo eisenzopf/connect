@@ -42,15 +42,38 @@ pub(crate) fn target(
     let principal = StoreValidator::canonical(runtime.media.store.clone())
         .principal(actor)
         .map_err(|_| Error::forbidden())?;
+    bind_target(
+        principal,
+        &ctx.identity_id,
+        &ctx.target_endpoint_id,
+        &ctx.target_device_id,
+        destination,
+        original,
+    )
+}
+
+/// Preserve the verified logical membership while independently binding the
+/// physical telephone route to the current configured account principal.
+pub(crate) fn bind_target(
+    principal: AuthenticatedPrincipal,
+    identity_id: &str,
+    endpoint_id: &str,
+    device_id: &str,
+    destination: &str,
+    original: &Membership,
+) -> Result<Target> {
+    if !original.is_active()
+        || original.identity().as_str() != identity_id
+        || principal.tenant.as_deref() != Some(original.tenant().as_str())
+    {
+        return Err(Error::forbidden());
+    }
     let identity = IdentityBinding::from_authenticated(
         &principal,
-        IdentityId::from_string(ctx.identity_id.clone()),
+        IdentityId::from_string(identity_id),
         chrono::Utc::now(),
     )
     .map_err(|_| Error::forbidden())?;
-    // This is an explicit trusted resolver mapping, not credential renewal.
-    // Preserve the verified logical membership while independently binding its
-    // physical telephone route to the current configured account principal.
     let member = Membership::from_current(
         identity.clone(),
         original.conversation().clone(),
@@ -64,8 +87,8 @@ pub(crate) fn target(
     .map_err(|_| Error::forbidden())?;
     let mut endpoint = EndpointBinding::provision(
         identity.clone(),
-        EndpointId::from_string(ctx.target_endpoint_id.clone()),
-        DeviceId::from_string(ctx.target_device_id.clone()),
+        EndpointId::from_string(endpoint_id),
+        DeviceId::from_string(device_id),
         Transport::Sip,
         destination.to_owned(),
     )

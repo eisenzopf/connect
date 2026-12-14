@@ -6,6 +6,7 @@ use rvoip_core::{
     identity::{CredentialKind, IdentityAssurance},
 };
 use serde_json::json;
+mod telephone;
 #[cfg(feature = "test-support")]
 mod mixer_writer;
 #[test]
