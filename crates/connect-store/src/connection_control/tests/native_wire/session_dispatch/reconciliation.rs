@@ -5,6 +5,8 @@ use crate::connection_control::tests::control_receipt::Attempt;
 use connect_protocol::native_streams::{Command, Intent, SelectionObservation};
 use std::time::Duration;
 
+mod wrong_original;
+
 #[tokio::test]
 async fn only_committed_explicit_selections_can_drive_later_materialization() {
     let mut f = Fixture::new();
