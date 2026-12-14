@@ -18,6 +18,7 @@ use connect_store::{AuthorityWait, PeerAuthorityRequest, PeerCommand, PeerDevice
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use serde_json::json;
 mod publication;
+mod registration;
 
 fn planned(
     world: &TestStore,
