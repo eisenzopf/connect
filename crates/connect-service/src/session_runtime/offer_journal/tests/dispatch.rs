@@ -141,7 +141,13 @@ async fn both_dispatchers_read_the_original_offer_after_restart_without_a_replac
         answer
     );
     let (_, canceller) = issue(&world, cancel_only()).await;
+    let wake = service.changed.notified();
+    tokio::pin!(wake);
+    assert!(!wake.as_mut().enable());
     let result = http(&service, &canceller, cancel(&world), true).await;
+    assert!(!wake.as_mut().enable(), "terminal cancel woke every reader");
+    service.notify_changed();
+    assert!(wake.as_mut().enable(), "waiter must observe a real wake");
     assert_eq!(result["record_id"], record);
     assert_eq!(result["operation_id"], "decision");
     assert_eq!(result["result"]["disposition"], "already_terminal");
@@ -153,7 +159,9 @@ async fn both_dispatchers_read_the_original_offer_after_restart_without_a_replac
     unsupported["type"] = json!("operation.reconcile");
     unsupported["payload"]["outcome"] = json!("completed");
     unsupported["payload"]["evidence_id"] = json!("unsupported");
-    http(&service, &reader, unsupported, false).await;
+    let (_, operator) = issue(&world, Scope::operator()).await;
+    let denied = http(&service, &operator, unsupported, false).await;
+    assert_eq!(denied["code"], 403, "{denied}");
     let (_, narrow) = issue(&world, Scope::collaboration(vec![world.owner.clone()])).await;
     http(&service, &narrow, request.clone(), false).await;
     let mut replace = Scope::collaboration(vec!["*".into()]);

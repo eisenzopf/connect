@@ -1,6 +1,5 @@
 //! Bind the original classified by the owner to this invocation only.
 use super::*;
-use crate::canonical_transitions::CommandSource;
 use crate::session_runtime::{
     offer_journal, replace::observation::RuntimeObservation, replace_submit::Caller,
 };
@@ -61,9 +60,8 @@ impl Service {
                 }
             }
         }
-        let observation = match grant.and_then(|g| g.replacement.as_deref()) {
-            Some(CommandSource::Status(observation)) => Some(observation),
-            Some(_) => return Err(Error::forbidden()),
+        let observation = match grant {
+            Some(grant) => grant.runtime_status(&caller.credential, claim)?,
             None => http_observation.as_ref(),
         };
         let current =
@@ -95,7 +93,9 @@ impl Service {
         if !current() {
             return Err(Error::forbidden());
         }
-        if !get {
+        // Offer cancellation wakes the exact worker. Replays and decisions
+        // about already-terminal offers do not advance the journal.
+        if !get && matches!(permitted, Some(Permission::Replacement(_))) {
             self.notify_changed();
         }
         Ok(Some(response))
@@ -109,10 +109,10 @@ fn offer_response(
     observation: &offer_journal::Observation,
 ) -> Result<OperationObservation> {
     let scope = &observation.scope;
-    let allowed = match scope.operation(claim)? {
-        "operation.get" => caller.may_read_operation,
-        "operation.cancel" => caller.may_cancel_operation,
-        _ => false,
+    let allowed = match claim.action {
+        OperationAction::Get { .. } => caller.may_read_operation,
+        OperationAction::Cancel { .. } => caller.may_cancel_operation,
+        OperationAction::Reconcile { .. } => false,
     };
     if !allowed
         || scope.record != permitted

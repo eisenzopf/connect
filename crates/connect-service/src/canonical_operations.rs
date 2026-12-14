@@ -104,13 +104,12 @@ impl Service {
         claim: connect_store::PeerOperationClaim,
         authority: Option<StoreInvocationAuthority>,
     ) -> Result<OperationObservation> {
-        if let Some(caller) = &caller {
-            if let Some(response) = self
-                .runtime_operation(caller, &claim, http_guard, authority.as_ref())
-                .await?
-            {
-                return Ok(response);
-            }
+        let caller = caller.as_ref().ok_or_else(Error::forbidden)?;
+        if let Some(response) = self
+            .runtime_operation(caller, &claim, http_guard, authority.as_ref())
+            .await?
+        {
+            return Ok(response);
         }
         let store = self.store.clone();
         let result = tokio::task::spawn_blocking(move || {
