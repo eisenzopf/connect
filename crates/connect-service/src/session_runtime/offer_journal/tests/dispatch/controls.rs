@@ -33,6 +33,57 @@ fn control_scope(action: &str) -> Scope {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn current_http_scope_captured_before_release_retains_the_exact_committed_unknown() {
+    use connect_protocol::transitions::{OperationAction, OperationState};
+    let directory = tempfile::tempdir().unwrap();
+    let world = TestStore::create(&directory.path().join("unknown-handoff.sqlite"));
+    let mut request = end(&world);
+    let service = Service::new(world.store.clone());
+    service.install_canonical_runtime().unwrap();
+    let runtime = service.canonical_runtime.get().unwrap();
+    let key = enroll(&world, &runtime.durable, &mut request).await;
+    let open = reserve(&world, &runtime.durable, request).await;
+    let offers = runtime.replacer.get().unwrap().offers();
+    let active = offers
+        .register(key.clone(), &open, CancellationToken::new())
+        .unwrap();
+    open.begin().wait().await.unwrap();
+    active.committing().unwrap();
+    let claim = connect_store::PeerOperationClaim {
+        action: OperationAction::Get {
+            operation_id: key.operation.clone(),
+        },
+        conversation_id: Some(world.conversation.clone()),
+        session_id: Some("session".into()),
+        connection_id: Some("connection-1".into()),
+    };
+    let (_, reader) = issue(&world, control_scope("operation.get")).await;
+    let (grant, original) = runtime
+        .authorize_runtime_operation(&reader, &claim)
+        .await
+        .unwrap()
+        .unwrap();
+    let RuntimeObservation::Offer(held) = original else {
+        panic!("wrong owner")
+    };
+    assert_eq!(grant.offer_record(), Some(held.scope.record.as_str()));
+    let committed = open
+        .settle(world.store.clone(), OfferOutcome::Unknown)
+        .unwrap()
+        .wait()
+        .await
+        .unwrap()
+        .value;
+    active.publish(committed).unwrap();
+    drop(active);
+    assert!(grant.current());
+    assert!(offers.observe(&key).unwrap().is_none());
+    let observed = held.respond(&claim).unwrap();
+    assert_eq!(observed.state, OperationState::Unknown);
+    assert_eq!(Some(observed.record_id.as_str()), grant.offer_record());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn signed_end_cancel_is_pending_until_its_original_settles() {
     let directory = tempfile::tempdir().unwrap();
     let world = TestStore::create(&directory.path().join("end-live.sqlite"));
