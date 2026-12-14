@@ -211,8 +211,8 @@ pub use session_invitations::decisions::{
     SessionInvitationDecision, SessionInvitationDecisionClaim, SessionInvitationDecisionOutcome,
 };
 pub use session_invitations::{
-    SessionInvitationCancellation, SessionInvitationMetadata, SessionInvitationRead,
-    SessionInvitationSource,
+    SessionInvitationBatch, SessionInvitationCancellation, SessionInvitationMetadata,
+    SessionInvitationOffer, SessionInvitationRead, SessionInvitationSource,
 };
 mod journal_append;
 mod runtime_journal;

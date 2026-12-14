@@ -253,13 +253,9 @@ impl CanonicalHandler {
                 let caller = authorized
                     .map(crate::canonical_invitations::Caller::capture)
                     .transpose()?;
-                if let Some(caller) = &caller {
-                    self.service
-                        .remember_session_invitation_caller(&record.record_id, caller)
-                        .await?;
-                }
                 self.service
-                    .queue_session_invitations(record.record_id.clone());
+                    .queue_session_invitations(record.record_id.clone(), caller)
+                    .await?;
             }
             self.service.queue_session_initialization(
                 initialization_credential,
