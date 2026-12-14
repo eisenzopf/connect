@@ -678,7 +678,7 @@ async fn another_admission_cannot_consume_a_failed_offer_and_report_a_clean_drai
     while !finished.is_finished() {
         tokio::task::yield_now().await;
     }
-    runtime.reap_control_work(&mut runtime.work.lock().unwrap());
+    assert!(runtime.native_offer_intake().unwrap().is_empty());
     assert!(!runtime.retirement_failed.load(Ordering::Acquire));
 
     let registration = runtime.native_workers.register("offer", 1, &runtime.stop)
@@ -691,7 +691,10 @@ async fn another_admission_cannot_consume_a_failed_offer_and_report_a_clean_drai
     while !abandoned.is_finished() {
         tokio::task::yield_now().await;
     }
-    runtime.spawn_native_control(async {}).unwrap();
+    // Use the admission path that previously discarded a failed JoinError.
+    // Check immediately before any other control or periodic reaper can run.
+    assert!(runtime.native_offer_intake().unwrap().is_empty());
+    assert!(runtime.retirement_failed.load(Ordering::Acquire));
     assert!(runtime.native_workers.register("offer", 1, &runtime.stop)
         .unwrap().is_none(), "abandoned custody must stay closed");
     assert!(runtime.retirement_failed.load(Ordering::Acquire));
