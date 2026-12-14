@@ -112,6 +112,7 @@ struct Authorized {
     scopes: Vec<AuthorityScope>,
     original: Option<SessionInvitationDecisionOutcome>,
     metadata: SessionInvitationMetadata,
+    projection: Option<Arc<crate::session_control::SessionProjection>>,
 }
 
 // A preflight and the writer each need their own current authorization.
@@ -128,8 +129,14 @@ fn authorize(
     }
     claim.decision.validate(source)?;
     actor.require(claim.decision.permission())?;
-    let original = saved(c, claim)?;
-    let (metadata, mut scopes) = metadata_state(c, actor, source, original.is_some())?;
+    let (original, metadata, mut scopes, projection) = match pending(actor, source)? {
+        Some((live, scopes)) => (None, live.metadata, scopes, Some(live.projection)),
+        None => {
+            let original = saved(c, claim)?;
+            let (metadata, scopes) = metadata_state(c, actor, source, original.is_some())?;
+            (original, metadata, scopes, None)
+        }
+    };
     scopes.push(AuthorityScope::conversation(
         &metadata.conversation_id,
         AuthorityMode::Write,
@@ -138,6 +145,7 @@ fn authorize(
         scopes: AuthorityScope::merged(&scopes)?,
         original,
         metadata,
+        projection,
     })
 }
 impl Store {
@@ -185,7 +193,13 @@ impl Store {
         let cid = &metadata.conversation_id;
         let sid = &metadata.session_id;
         self.require_open_session_turn(sid)?;
-        let current = crate::session_control::view(&tx, cid, sid)?;
+        let cold;
+        let current = if let Some(live) = &authorized.projection {
+            &live.session
+        } else {
+            cold = crate::session_control::view(&tx, cid, sid)?;
+            &cold
+        };
         if current.topology_revision >= 9_007_199_254_740_991 {
             return Err(Error::new("conflict", "Session revision exhausted"));
         }

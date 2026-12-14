@@ -16,6 +16,7 @@ pub(crate) enum Publication {
 /// already has a slot on its Session; no second roster is retained.
 pub(crate) struct Issue {
     pub(crate) source: String,
+    pub(crate) created_at: i64,
     pub(crate) targets: Vec<MemberView>,
     pub(crate) offer: Arc<SessionInvitationOffer>,
     pub(crate) actor: String,
@@ -26,12 +27,14 @@ pub(crate) struct Issue {
 impl Publication {
     pub(crate) fn issue(
         source: String,
+        created_at: i64,
         issuer: &MemberView,
         targets: Vec<MemberView>,
         offer: SessionInvitationOffer,
     ) -> Box<Self> {
         Box::new(Self::Issue(Issue {
             source,
+            created_at,
             targets,
             offer: Arc::new(offer),
             actor: issuer.identity_id.clone(),

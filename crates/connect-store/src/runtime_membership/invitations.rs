@@ -3,11 +3,22 @@
 use super::*;
 use crate::session_invitations::publication::Publication;
 mod issue;
+mod metadata;
 
-#[derive(Default)]
 pub(crate) struct Signal {
+    session: Arc<str>,
     pub(crate) generation: Generation,
     pub(crate) terminal: OnceLock<Arc<crate::SessionInvitationResolution>>,
+}
+
+impl Signal {
+    fn new(session: &Arc<str>) -> Arc<Self> {
+        Arc::new(Self {
+            session: session.clone(),
+            generation: Generation::default(),
+            terminal: OnceLock::new(),
+        })
+    }
 }
 
 pub(super) struct Pending {
@@ -53,7 +64,12 @@ impl Index {
         {
             return None;
         }
-        Some(pending.resolved.get_or_init(Default::default).clone())
+        Some(
+            pending
+                .resolved
+                .get_or_init(|| Signal::new(&session.id))
+                .clone(),
+        )
     }
 }
 

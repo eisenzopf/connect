@@ -88,7 +88,8 @@ pub(crate) fn freeze(
     medium: &str,
     intent: &str,
     capabilities: &Value,
-) -> Result<String> {
+) -> Result<(String, i64)> {
+    let created_at = crate::now();
     let source = format!("sinv_{}", uuid::Uuid::new_v4().simple());
     require_all(c.execute(
         "INSERT INTO session_invitation_sources(id,tenant_id,owner_id,operation_id,conversation_id,
@@ -96,7 +97,7 @@ pub(crate) fn freeze(
          SELECT ?1,tenant_id,?2,?3,id,?5,?6,?7,?8,?9,?10,?11 FROM conversations WHERE id=?4",
         params![source,actor.identity_id,r.operation_id,r.conversation_id,r.session_id,
             from.participant_id,from.membership_epoch,medium,intent,
-            crate::provisioning::canonical_json(capabilities)?,crate::now()]), 1)?;
+            crate::provisioning::canonical_json(capabilities)?,created_at]), 1)?;
     for batch in targets.chunks(BATCH) {
         let values = rows("(?1,?2,?,?,?)", batch.len());
         let statement = format!(
@@ -120,5 +121,5 @@ pub(crate) fn freeze(
         )?;
     }
     crate::session_gateways::freeze(c, store, &source, r, targets)?;
-    Ok(source)
+    Ok((source, created_at))
 }

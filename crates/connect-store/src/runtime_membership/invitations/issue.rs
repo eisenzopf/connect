@@ -8,9 +8,10 @@ use crate::SessionInvitationOffer;
 pub(super) struct Origin {
     record: Arc<str>,
     count: usize,
-    offer: Arc<SessionInvitationOffer>,
-    actor: String,
-    epoch: u64,
+    pub(super) offer: Arc<SessionInvitationOffer>,
+    pub(super) actor: String,
+    pub(super) epoch: u64,
+    pub(super) created_at: i64,
 }
 
 pub(crate) struct ActiveBatch {
@@ -45,6 +46,7 @@ impl Session {
             offer: issue.offer.clone(),
             actor: issue.actor.clone(),
             epoch: issue.epoch,
+            created_at: issue.created_at,
         });
         for target in &issue.targets {
             if let Some(pending) = self.original[&target.participant_id].pending.as_ref() {
@@ -95,7 +97,10 @@ impl Index {
                 participant: pid.clone(),
                 identity: member.identity.clone(),
                 epoch: member.epoch,
-                signal: pending.resolved.get_or_init(Default::default).clone(),
+                signal: pending
+                    .resolved
+                    .get_or_init(|| Signal::new(&session.id))
+                    .clone(),
             });
         }
         let issue = origin?;

@@ -227,6 +227,10 @@ fn identity_invitation_peer_proof_seals_original_reference_and_current_projectio
     );
 }
 
+#[cfg(feature = "test-support")]
+#[path = "invitation_live.rs"]
+mod invitation_live;
+
 fn owned_invitation(f: &Fixture) -> (String, Request, crate::SessionInvitationDecisionClaim) {
     let host = f.store.create_identity("owned-inviter").unwrap().id;
     let host = f

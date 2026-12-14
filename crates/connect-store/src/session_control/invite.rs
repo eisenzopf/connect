@@ -182,7 +182,7 @@ pub(super) fn apply(
     }
     if !targets.is_empty() {
         crate::session_invitations::insert_presence(c, r, &targets, "invited", !new)?;
-        let source = crate::session_invitations::freeze(
+        let (source, created_at) = crate::session_invitations::freeze(
             c,
             store,
             actor,
@@ -197,6 +197,7 @@ pub(super) fn apply(
             return Ok(Some(
                 crate::session_invitations::publication::Publication::issue(
                     source,
+                    created_at,
                     own,
                     targets,
                     crate::SessionInvitationOffer {

@@ -119,11 +119,51 @@ impl SessionInvitationRead {
     }
 }
 
+pub(crate) struct ActiveInvitation {
+    pub(crate) metadata: SessionInvitationMetadata,
+    pub(crate) owner: String,
+    pub(crate) projection: Arc<crate::session_control::SessionProjection>,
+}
+
+fn pending(
+    actor: &Actor,
+    source: &SessionInvitationSource,
+) -> Result<Option<(ActiveInvitation, Vec<AuthorityScope>)>> {
+    let Some(signal) = source
+        .registered
+        .as_ref()
+        .filter(|s| s.generation.current())
+    else {
+        return Ok(None);
+    };
+    if !source.owner.current()
+        || !(actor.permits("session_get")
+            || actor.permits("session.accept")
+            || actor.permits("session.reject"))
+    {
+        return Err(Error::forbidden());
+    }
+    let live = source
+        .owner
+        .memberships
+        .pending_invitation(source, signal, actor)?;
+    let scopes = AuthorityScope::merged(&[
+        AuthorityScope::conversation(&live.metadata.conversation_id, AuthorityMode::Read)?,
+        AuthorityScope::identity(&actor.identity_id, AuthorityMode::Read)?,
+        AuthorityScope::identity(&live.metadata.from_identity_id, AuthorityMode::Read)?,
+        AuthorityScope::identity(&live.owner, AuthorityMode::Read)?,
+    ])?;
+    Ok(Some((live, scopes)))
+}
+
 fn metadata(
     c: &Connection,
     actor: &Actor,
     source: &SessionInvitationSource,
 ) -> Result<(SessionInvitationMetadata, Vec<AuthorityScope>)> {
+    if let Some((live, scopes)) = pending(actor, source)? {
+        return Ok((live.metadata, scopes));
+    }
     metadata_state(c, actor, source, false)
 }
 fn metadata_state(
