@@ -10900,12 +10900,56 @@
               "root/scale-c9bc4697.log": "5b5eca207ec5eb75ec1d65bbfac55fe787ee7e2937957a9adcb3b25c510ef2d0",
               "root/scale-3e8e91bc.log": "4da17578e47e2f6bf602a7610d7f4ffd7fc3dc72f7b311b00a2a68040dc5d6cc"
             }
+          },
+          {
+            "commit": "83136ad3496e825861bd9ddce43c131e86f545dd",
+            "scope": "Single-change installation lookup on 0dfffad7",
+            "observed": "The same three public signed SDK cases all failed at the first command. Changing the first namespace lookup alone did not resolve admission.",
+            "local_evidence_sha256": {
+              "proof/server-signed-5d9cb836.log": "906d6895acaf30bcb118c93269dcce2ddb9959d99cf98b7b73b6638d38c0fa8b",
+              "proof/server-signed-5d9cb836.json": "f83018f34dea862d553db3ab908e31dd0155154c08d37efb4314bbe70c47b2fe"
+            }
+          },
+          {
+            "commit": "57aa42d2d1a7a9cb800211aa6fdee6289d3b8b44",
+            "scope": "Joined Mac service and server control before second namespace correction",
+            "observed": "Server 2 passed, 132 filtered. Service 139 passed, 1 failed, 316 filtered. The real bearer fixture failed at admission. Its identity lacked durable provisioning. Keep this failure until a provisioned positive and an unprovisioned negative both run.",
+            "local_evidence_sha256": {
+              "root/service-57aa42d2.log": "cea41e2c187930d14a57f6a0ab3a78c0bd2fe75a6353c6f79533609a47177893"
+            }
+          },
+          {
+            "commit": "197e24486de15ee8670dd482b71a267e60f54bfd",
+            "scope": "Directed audio grant causal controls on the separate owner branch",
+            "observed": "Five targeted checks passed in control and restored runs. Removing retention invalidation, regrant identity, packet epoch, source generation or observer demotion separately caused its corresponding assertion to fail. This checks the owner layer only.",
+            "local_evidence_sha256": {
+              "owner/edge-proof-summary2.log": "d98f433d4177a409653edab033e5841c24dff73ad3c7a383c57909aad7c98565"
+            }
+          },
+          {
+            "commit": "53e0f4362a344263b8460df2b71cc0f0aae9c219",
+            "scope": "Local component suites, durable split, held scopes and isolated residency",
+            "observed": "607 passed across 33 runtime, media, durable and orchestration suites with 5 ignored. Store 4 + 18 integration and 47 unit checks passed, 2 ignored, 2074 filtered. Legacy fixture 197 issued plus 127 executed trigger statements, VM 30860/30850/30858. Prior over-budget runs remain unresolved. Separate release probe with injected outcomes at 50k and 100k unrelated Sessions observed one turn, one lookup, 12 changed edges including setup, 3 readiness updates and one publication at each size. Peak RSS 1281540096 bytes including the build command. No live carrier capacity claim.",
+            "local_evidence_sha256": {
+              "root/core-53e0f436.log": "3b493b2787a878a291d20840cc1a1cb82ced44da18ba2c074f6a44dbbd85d222",
+              "root/verify-53e0f436-store.log": "6a2b9d5d76830efe8b3703cce3262db4d925924b995820bd261860e10db7d8f5",
+              "root/verify-53e0f436-unit.log": "88e192e468a0f2e81f528d41f89fa6a4e0b1c4675ee50fed31ca586e1015c365",
+              "root/scale-53e0f436.log": "f5aa29659041769fd03fa180a48797612d19e5dd97127c2e00f5aa7236e24c46"
+            }
+          },
+          {
+            "commit": "80244cb65697fd2d588780c2c8d59e1498bc88dd",
+            "scope": "Public Mac signed replacement suite before the second namespace correction",
+            "observed": "All ten failed including both explicitly enabled strict cases. Eight authentication or forbidden errors and two storage-unavailable responses. No public movement established.",
+            "local_evidence_sha256": {
+              "root/signed-80244cb6.log": "04f2209678da8df26b3c89ccf6ea6e56415c9e27c0ebe327437195f8bd3ffaaa"
+            }
           }
         ],
         "open": [
-          "Confirm whether 5d9cb836 alone moves the three public failures past admission and rerun the signed SDK cases with the joined adapter.",
-          "Verify current private decoder flow and actual physical publication, teardown, cancellation, restart and decoded continuity with blocked dependencies.",
-          "The legacy VM failure is open. Verify public replacement SQL cost, remaining command switches and service-level residency before table removal."
+          "Run the full signed SDK replacement suite on 3f2bf6be with both namespace checks and the credential fixture correction. Diagnose the earliest remaining refusal.",
+          "Verify private decoder flow, Core publication, teardown, cancellation, restart, and decoded continuity with blocked dependencies.",
+          "Resolve intermittent legacy VM overruns. Measure public replacement SQL volume, remaining command switches, and service residency before table removal."
         ]
       },
       "as_of_main": "7030e167f89308c1062aaf055b2a5a343edc95f9",
