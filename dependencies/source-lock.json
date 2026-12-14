@@ -3968,6 +3968,12 @@
       "path": "patches/rvoip/connect-replacement-owner-signals.patch",
       "sha256": "a5735aaec5bb5c901c4eb932bcabc7acc5342e2fc7b4f68a3d94f768b851561a",
       "source": "Signal control-metadata release after a MetadataBusy refusal, endpoint duplex changes, first remote preroll delivery and replacement confirmation changes, so replace preparation waits on events instead of retrying on a timer."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-pending-offer-receipt.patch",
+      "sha256": "ef76ebc5e70f532f25cdc7536e4dff0b88db17c49d4c0d069c502e12a635849c",
+      "source": "B2-F1. Allow one freshly authenticated FIFO status lookup for an ordinary offer still awaiting its exact callback. Keep the original active, bounded and solely responsible for media."
     }
   ]
 }

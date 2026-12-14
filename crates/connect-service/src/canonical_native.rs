@@ -829,12 +829,14 @@ impl Runtime {
         } else {
             None
         };
-        let a = Arc::new(
-            Arc::try_unwrap(a)
-                .map_err(|_| Error::new("conflict", "Original resource invocation still retained"))?
-                .into_resource_preparation(participant, streams, deadline)
-                .map_err(denied)?,
-        );
+        let original = Arc::try_unwrap(a)
+            .map_err(|_| Error::new("conflict", "Original resource invocation still retained"))?;
+        let preparation = if custody.transport.is_some() {
+            original.into_pending_offer_preparation(participant, streams, deadline, lease.clone())
+        } else {
+            original.into_resource_preparation(participant, streams, deadline)
+        };
+        let a = Arc::new(preparation.map_err(denied)?);
         *stage = "prepare-resources";
         let prepared = native
             .prepare_quarantined_native_offer(&id, a.clone(), quarantined, None)
