@@ -40,11 +40,11 @@ impl Directory {
         self.sessions.insert(session.id.clone(), session);
         Ok(())
     }
-    fn remove(&mut self, id: &str) {
+    fn remove(&mut self, id: &str, pending: &mut Withdrawals) {
         let Some(previous) = self.sessions.remove(id) else {
             return;
         };
-        previous.generation.invalidate();
+        pending.invalidate(&previous.generation);
         for key in previous.dependencies() {
             if let Some(sessions) = self.dependents.get_mut(&key) {
                 sessions.remove(id);
@@ -76,6 +76,7 @@ impl Index {
         if touched.is_empty() {
             return Ok(());
         }
+        let mut retired = Withdrawals::default();
         let mut entries = index.directory.write().map_err(|_| Error::storage())?;
         for sid in touched {
             if entries.suspended.len() as u64 >= index.limits.sessions
@@ -84,7 +85,7 @@ impl Index {
                 return Err(load::capacity());
             }
             if let Some(current) = entries.sessions.get(sid.as_str()) {
-                current.generation.invalidate();
+                retired.invalidate(&current.generation);
             }
             let ticket = Arc::new(());
             entries.suspended.insert(sid.clone(), ticket.clone());
@@ -104,6 +105,7 @@ impl Index {
             } else {
                 Err(Error::storage())
             };
+            let mut retired = Withdrawals::default();
             let Ok(mut entries) = index.directory.write() else {
                 return;
             };
@@ -114,7 +116,7 @@ impl Index {
             {
                 continue;
             }
-            entries.remove(&id);
+            entries.remove(&id, &mut retired);
             entries.suspended.remove(&id);
             // Missing active entries fail closed. A failed read can never
             // install a partial audience or retain the prior generation.
