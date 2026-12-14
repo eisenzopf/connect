@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Connect · Runtime contract audit</title>
+<style>
+:root{color-scheme:light;--ink:#092d39;--muted:#486570;--accent:#065abe;--line:#ccdde0;--ice:#edf6f7;--red:#a11c42;--amber:#825116}
+*{box-sizing:border-box}html{scroll-padding-top:100px}body{margin:0;color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main,header>div,nav>div,footer{width:min(94%,1220px);margin:auto}header{background:#082f3b;color:#f3fafc;padding:40px 0 36px}
+header a{color:#acf1ec}h1,h2,h3{line-height:1.13;letter-spacing:-.03em;text-wrap:balance}h1{font-size:clamp(32px,4vw,52px);margin:18px 0}
+header p{max-width:78ch}h2{font-size:clamp(25px,3vw,35px);margin:0 0 12px}h3{font-size:21px;margin:30px 0 10px}
+a{color:var(--accent);text-underline-offset:3px;overflow-wrap:anywhere}a:hover{color:var(--red)}header a:hover{color:white}
+p{margin:.6em 0}code{font:14px ui-monospace,monospace;overflow-wrap:anywhere}.small,summary{font-size:14px;color:var(--muted)}
+nav{position:sticky;top:0;z-index:2;background:white;border-bottom:1px solid var(--line)}
+nav>div{display:flex;align-items:center;gap:16px;overflow:auto;padding:13px 0;white-space:nowrap;font-size:14px}
+nav a{color:var(--ink);text-decoration:none;font-weight:600}input{border:1px solid #99b4be;padding:8px;border-radius:5px;font:inherit;width:168px}
+section{margin:0;padding:44px 0 10px}section>p{max-width:98ch}.scroll{overflow:auto;border:1px solid var(--line);border-radius:9px;margin:16px 0}
+table{border-collapse:collapse;width:100%;font-size:14px;line-height:1.45;text-align:left;min-width:760px}
+th,td{padding:12px 14px;vertical-align:top;overflow-wrap:anywhere}th{background:var(--ice);font-size:13px}
+td{border-top:1px solid var(--line);min-width:108px;max-width:390px}td p{margin:.4em 0 0}
+#cost td{min-width:70px;font-variant-numeric:tabular-nums}#wire td:last-child{width:31%}
+tbody tr:hover{background:#f7fbfc}article{border:1px solid var(--line);border-left:4px solid var(--red);border-radius:8px;margin:18px 0;padding:22px}
+article.partial{border-left-color:var(--amber)}article h3{margin:0 0 10px}.pair{display:grid;grid-template-columns:1fr 1fr;gap:24px}
+.tag{float:right;text-transform:uppercase;font-size:12px;letter-spacing:.08em;font-weight:bold;color:var(--red);margin-left:8px}
+.partial .tag{color:var(--amber)}details{padding:10px 0;overflow-wrap:anywhere}summary{cursor:pointer;font-weight:bold}
+:target:is(article,tr,h3){outline:3px solid #e0a535;outline-offset:-3px;background:#fff6dd}
+footer{padding:40px 0;color:var(--muted)}.facts{display:flex;flex-wrap:wrap;gap:18px;margin:26px 0 8px}
+.facts b{font-size:26px;display:block}.facts div{padding:4px 24px 4px 0;min-width:132px;border-right:1px solid #3c6069;font-size:14px}
+.facts div:last-child{border:0}#matches{font-size:13px;color:var(--muted)}
+@media(max-width:680px){.pair{display:block}html{scroll-padding-top:76px}article{padding:16px}td,th{padding:9px}body{font-size:15px}.facts{gap:10px}}
+@media print{nav{display:none}.scroll{overflow:visible}table{min-width:0;font-size:9px}td,th{min-width:0!important;padding:4px}article,tr{break-inside:avoid}header,header a{background:white;color:black}}
+</style>
+</head>
+<body>
+<header id="top"><div>
+<div>CONNECT &nbsp; / &nbsp; ENGINEERING REVIEW &nbsp; · &nbsp; 14 DECEMBER 2026</div>
+<h1>The Session cutover is incomplete.</h1>
+<p>Signed and HTTP Session commands use Rust membership state. A fresh Store at schema 155 removes 18 previous Session tables. Other transactions still depend on mutable SQLite state. The measured Session append fits the two-write limit. The complete service path has no such qualification.</p>
+<div class="facts">
+<div><b>21</b>model actions</div><div><b>25</b>typed SDK methods</div><div><b>27</b>transaction groups</div><div><b>234</b>v3 rules</div><div><b>39</b>focused tests passed</div><div><b>4</b>checks blocked or stale</div>
+</div>
+<p><a href="connect-contract-master.html#gaps">Open the master register</a> &nbsp; · &nbsp; <a href="session-runtime-migration-plan.html#current">Migration plan</a> &nbsp; · &nbsp; <a href="connect-runtime-contract-audit.json">Audit data</a> &nbsp; · &nbsp; <a href="../../orchestration/connect.yaml">YAML v3</a> &nbsp; · &nbsp; <a href="../../contracts/">Contracts</a></p>
+</div></header>
+<nav aria-label="Review sections"><div>
+<a href="#top">Summary</a><a href="#actions">Actions</a><a href="#methods">SDK</a><a href="#transactions">Transactions</a><a href="#cost">SQL cost</a><a href="#rules">YAML</a><a href="#wire">UCTP</a><a href="#http">HTTP</a><a href="#inventory">Contracts</a><a href="#requirements">Proofs</a><a href="#checks">Checks</a>
+<input id="query" type="search" placeholder="Filter evidence…" aria-label="Filter evidence by substring"><span id="matches" aria-live="polite"></span>
+</div></nav>
+<main>
+<section id="summary">
+<h2>What blocks sign-off</h2>
+<p>The product contracts and v3 govern together. The transaction map adds the owner’s storage, authority and wait targets. Existing implementation behavior and historical results cannot override them. The audit found <b>@@CONFLICT@@ conflicts and @@PARTIAL@@ partial assessments</b> across the 27 groups.</p>
+<div class="scroll"><table>
+<thead><tr><th>Priority</th><th>Observed behavior</th><th>Required resolution</th></tr></thead>
+<tbody>
+<tr><td>1 · Public results</td><td>Some cancellation replies omit required fields. The departure reason falls outside the enum. The HTTP schema admits a reply-only invitation.</td><td>Review <a href="connect-contract-master.html#item=ALIGN-001">ALIGN-001</a>, <a href="connect-contract-master.html#item=ALIGN-042">ALIGN-042</a> and <a href="connect-contract-master.html#item=ALIGN-044">ALIGN-044</a>. Four isolated comparisons disagree.</td></tr>
+<tr><td>1 · Ordering</td><td>The <a href="#history">event merge</a> uses timestamps. Two facts within one second can appear in the wrong order.</td><td>Give committed events one installation order and test pagination across restart and clock skew.</td></tr>
+<tr><td>1 · Authority</td><td><a href="#end">End</a> can join before the last liveness check. The <a href="#cost">precommit check</a> can precede other jobs in a group. These are race risks from source inspection.</td><td>Test revocation and writer failure at each boundary. Preserve the v3 join before a terminal result and the one-check budget.</td></tr>
+<tr><td>1 · Durable outcomes</td><td><a href="#change">Codec policy</a> lacks the aggregate operation reference. <a href="#decision">Operation decisions</a> can edit journal JSON.</td><td>Preserve the original, link child outcomes and use append-only terminal and reconciliation facts.</td></tr>
+<tr><td>1 · Scope</td><td><a href="#repair">ICE restart</a> duplicates SDP outside dedicated custody. <a href="#signal">DTMF</a> stores the raw payload.</td><td>Keep the required private restart evidence. Bind general operations to references or digests and test retention separately.</td></tr>
+<tr><td>2 · Rule ownership</td><td><a href="#room">Explicit close</a> rejects live Sessions. <a href="#control">Control</a> and <a href="#select">selection</a> can commit before validating an applied result.</td><td>Resolve these paths against the exact v3 rows. Require failure and uncertainty cases through the normal server entry.</td></tr>
+<tr><td>2 · Runtime ownership</td><td><a href="#offer">Media</a>, <a href="#consult">consultation</a>, <a href="#handoff">handoff</a>, <a href="#member">membership</a> and other domain flows retain SQL owners. <a href="#read">Warm reads</a> still access credentials in SQLite.</td><td>Move remaining live state and admission indexes to Rust. Meter each real commit separately from its journal batch.</td></tr>
+<tr><td>2 · Contract drift</td><td><a href="#notice">Timer retries</a> remain in SDK readers and <a href="#room">idle closure</a>. The operation contract itself specifies polling. Some writer inventories describe retired schemas.</td><td>Align the recovery contract with events and actual deadlines, preserving loss recovery. Rebind <a href="#checks">stale checks</a> without removing their assertions.</td></tr>
+</tbody></table></div>
+<p class="small">Audited product <code>@@PRODUCT@@</code> · Local integration branch. All results have the scope stated under <a href="#checks">evidence and limits</a>.</p>
+</section>
+@@REPORT@@
+</main>
+<footer><a href="#top">Return to summary</a> · Generated from <a href="connect-runtime-contract-audit.json">review data</a> by <a href="../../scripts/check-runtime-contract-audit.py">the source integrity checker</a>.</footer>
+<script>
+const input=document.getElementById('query'), count=document.getElementById('matches');
+const records=[...document.querySelectorAll('main tbody tr,main article')].map(el=>[el,(el.id+' '+el.textContent).toLowerCase()]);
+function filter(){
+  const q=input.value.toLowerCase().trim();
+  let shown=0;
+  for(const [el,text] of records){el.hidden=!!q&&!text.includes(q);if(!el.hidden)shown++}
+  count.textContent=q?shown+' matches':'';
+}
+input.addEventListener('input',filter);
+document.addEventListener('click',e=>{if(input.value&&e.target.closest('a[href^="#"]')){input.value='';filter()}});
+</script>
+</body>
+</html>

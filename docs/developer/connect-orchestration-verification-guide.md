@@ -312,6 +312,42 @@ The ledger records the owner’s decision and the independent review of its spec
 
 ## Contract investigation and detailed implementation
 
+The [bidirectional register](connect-contract-master.html) opens at the review
+queue. Use the [SDK paths](connect-sdk-routes.json) and
+[findings](connect-contract-gaps.json) as the structured inputs for this checkpoint.
+The [CSV](connect-contract-master.csv) has the same identifiers as the page.
+A call row identifies a source location on a traced route. Its position is a
+review sequence, including conditional branches, setup and response paths.
+The reverse view groups by function label and module. Scope associations are
+candidates, including SQL references in shared helper bodies. A missing static
+reference cannot establish that a table is unused.
+
+Run the source checks after preparing the pinned dependencies.
+
+```sh
+python3 -B scripts/check-contract-master.py --self-test
+python3 -B scripts/check-contract-master.py --strict
+python3 -B scripts/probe-contract-alignment.py
+```
+
+The first check validates coverage, source fingerprints, JSON pointers, and six deliberately broken associations in memory. The strict check
+also rejects unresolved findings and missing qualification. The final probe uses
+the Gate 6 verification environment with jsonschema. It compares current source
+payloads and the HTTP request schema with their consumers. Exit 1 reports
+disagreements. Exit 2 requires a probe update. The strict check and probe remain
+red at this checkpoint. Review affected references, case IDs, counter-tests and
+scope before using `--write` on the mapping checker. This refreshes the HTML
+and CSV together. Keep this historical checkpoint distinct from future gate
+acceptance.
+
+The [December 14 runtime audit](connect-runtime-contract-audit.html) compares
+product `950e310f6` with the current contracts, v3, scoped model actions and the
+migration targets. It preserves the original audit below. Run
+`python3 -B scripts/check-runtime-contract-audit.py` to check the source map,
+references and generated report. Review any changed observations and their source
+revision before using `--write`. Keep gate and proof status in the existing ledger.
+The review inventory and proposed counter-tests confer no qualification.
+
 The [contract audit](connect-orchestration-contract-audit.html) fingerprints all 168 audited contract artifacts and preserves all 207 UCTP clause IDs. The [implementation specification](connect-orchestration-implementation-details.html) records proposed transition rules, wire-profile drafts, native boundaries, source modules, implementation tasks and failure injections. These are source/design records, not runtime qualification. Broad prose-section candidate mappings are labelled; independent rule/writer review remains explicit.
 
 Regenerate and check these documentation artifacts locally:

@@ -1,0 +1,1147 @@
+[
+  {
+    "id": "ALIGN-001",
+    "priority": 1,
+    "category": "Mismatch",
+    "title": "Offer and replacement cancellation receipts cannot be decoded",
+    "flows": [
+      "decision",
+      "offer",
+      "replace"
+    ],
+    "methods": [
+      "operation.cancel",
+      "connection.replace",
+      "connection.offer"
+    ],
+    "observation": "Both successful branches can return disposition alone. Rust and browser decoders require target_operation_id and state_at_decision. Replacement also copies the target record and Connection scope. Acknowledgement does not establish a recoverable decision.",
+    "review": "Keep the frozen decision scope. Require the complete receipt and its own durable identity. Test cancellation, retry and restored decision status for each target kind.",
+    "refs": [
+      "contracts/sdk-gate-6-api.json:404",
+      "crates/connect-client/src/sdk/decisions.rs:16",
+      "crates/connect-client/src/sdk/decisions.rs:140",
+      "sdk/typescript/src/browser_sdk_decisions.ts:39",
+      "crates/connect-service/src/session_runtime/replace_submit.rs:445",
+      "crates/connect-service/src/session_runtime/offer_journal/observation.rs:181",
+      "crates/connect-service/src/canonical.rs:235",
+      "crates/connect-store/src/transitions/actions.rs:513",
+      "scripts/probe-contract-alignment.py:23"
+    ]
+  },
+  {
+    "id": "ALIGN-002",
+    "priority": 1,
+    "category": "Mismatch",
+    "title": "Live codec policy has no aggregate status",
+    "flows": [
+      "change",
+      "control"
+    ],
+    "methods": [
+      "session.update",
+      "operation.status",
+      "operation.cancel"
+    ],
+    "observation": "The policy uses the membership append. Individual changed targets can receive durable child operations. The projected receipt always omits codec_reconciliation. The frozen set of targets, aggregate result and recovery via the promised separate operation are missing here.",
+    "review": "Change codecs with two eligible live targets. Force one target to fail and the other to lose its response. Query, cancel and restart under the original reference. Separately revoke an active role while the writer is blocked.",
+    "refs": [
+      "contracts/openapi-canonical-http.json:254",
+      "crates/connect-protocol/src/session_codecs.rs:4",
+      "crates/connect-session-runtime/src/membership/lifecycle/staging/proposal.rs:107",
+      "crates/connect-service/src/session_runtime/membership_journal.rs:286",
+      "crates/connect-service/src/session_runtime/membership_journal/projection/receipts.rs:66",
+      "crates/connect-service/src/canonical_sessions.rs:692",
+      "crates/connect-service/src/canonical_session_codecs/runtime.rs:14",
+      "crates/connect-service/src/canonical_session_codecs/runtime.rs:193",
+      "crates/connect-service/src/canonical_native_streams/control.rs:333"
+    ]
+  },
+  {
+    "id": "ALIGN-003",
+    "priority": 1,
+    "category": "Mismatch",
+    "title": "Events are merged by time instead of cursor",
+    "flows": [
+      "history",
+      "notice"
+    ],
+    "methods": [
+      "events",
+      "conversation.snapshot"
+    ],
+    "observation": "The contract makes the installation cursor the only order. A pair of positions preserves progress in each input but a timestamp tie can reverse two commits. Historical replay needs a common durable order.",
+    "review": "Commit a message and then a Session event in the same second. Compare live order with page size one after restart, reverse the order and skew clocks. Check resync after retention loss.",
+    "refs": [
+      "contracts/connect-events.md:10",
+      "contracts/connect-events.md:20",
+      "crates/connect-store/src/events/journal.rs:59",
+      "crates/connect-store/src/events/journal.rs:74",
+      "crates/connect-store/src/events/session_inbox.rs:40",
+      "crates/connect-store/src/events/session_inbox.rs:190"
+    ]
+  },
+  {
+    "id": "ALIGN-004",
+    "priority": 1,
+    "category": "Mismatch",
+    "title": "Explicit close refuses active children",
+    "flows": [
+      "room",
+      "end"
+    ],
+    "methods": [],
+    "observation": "The CLOSE row emits worker.endOwnedSessions. The Store refuses a close when a Session is live. Idle expiry has its own guard.",
+    "review": "Specify and test the explicit close sequence, including a blocked join, failure and replay. Keep idle expiry separate.",
+    "refs": [
+      "orchestration/connect.yaml:2769",
+      "contracts/openapi-canonical-http.json:6333",
+      "crates/connect-store/src/sessions.rs:342"
+    ]
+  },
+  {
+    "id": "ALIGN-005",
+    "priority": 1,
+    "category": "Mismatch",
+    "title": "ICE restart copies the proposed SDP into general intent",
+    "flows": [
+      "repair",
+      "control"
+    ],
+    "methods": [
+      "connection.update"
+    ],
+    "observation": "The contract confines SDP to private tables. The SQL trigger compares proposed_remote_offer to a second copy in operations.intent_json. No public disclosure was established.",
+    "review": "Retain the necessary private evidence and verify correlation using a reference or digest. Check backup, replay, status and cleanup.",
+    "refs": [
+      "contracts/webrtc-ice-restart.md:132",
+      "crates/connect-store/migrations/116_webrtc_ice_custody.sql:49",
+      "crates/connect-store/src/transitions/native_streams.rs:474"
+    ]
+  },
+  {
+    "id": "ALIGN-006",
+    "priority": 1,
+    "category": "Storage",
+    "title": "Decision linkage updates ordinary journal JSON",
+    "flows": [
+      "decision"
+    ],
+    "methods": [
+      "operation.cancel",
+      "operation.reconcile"
+    ],
+    "observation": "When the target revision changes, the Store edits the journal entry in the same transaction. This conflicts with the append-only design even if readers never see an intermediate version.",
+    "review": "Reserve the linkage before appending or emit a separate correlated fact. Measure both paths and compare replay.",
+    "refs": [
+      "contracts/connect-operations.md:101",
+      "crates/connect-store/src/transitions/actions.rs:513",
+      "crates/connect-store/src/transitions/actions.rs:535"
+    ]
+  },
+  {
+    "id": "ALIGN-007",
+    "priority": 1,
+    "category": "Rule ownership",
+    "title": "Native outcomes can commit before applied validation",
+    "flows": [
+      "control",
+      "select"
+    ],
+    "methods": [
+      "connection.update",
+      "stream.subscribe",
+      "stream.unsubscribe"
+    ],
+    "observation": "A signed control commits the durable result before observing the applied transition. Unsuccessful outcomes skip that check. No invocation of the parameter-batch refusal rule was identified here. Quality and capability updates have distinct behavior.",
+    "review": "Require correlated result validation before committing the durable disposition. Exercise applied, refused and unknown results including quality-only changes.",
+    "refs": [
+      "contracts/native-codec-profile.md:40",
+      "orchestration/connect.yaml:5070",
+      "crates/connect-service/src/canonical_native_streams.rs:76",
+      "crates/connect-service/src/canonical_native_streams/control/chart.rs:61",
+      "crates/connect-service/src/canonical_native_streams/control.rs:228",
+      "crates/connect-service/src/canonical_native_streams/update.rs:149",
+      "crates/connect-service/src/session_runtime/offer_journal/finish.rs:41",
+      "crates/connect-service/src/canonical_native_streams/control.rs:228",
+      "crates/connect-service/src/canonical_native_streams/control/chart.rs:70"
+    ]
+  },
+  {
+    "id": "ALIGN-008",
+    "priority": 1,
+    "category": "Race to test",
+    "title": "Revocation across Session end",
+    "flows": [
+      "end",
+      "identity"
+    ],
+    "methods": [
+      "session.end"
+    ],
+    "observation": "Join before the final fact follows v3. A gap remains between releasing admission readers and testing current authority after join. A credential loss, writer rejection or crash there could leave a physical effect without a corresponding terminal fact. This race has not been reproduced.",
+    "review": "Revoke between admission and physical fencing. Pause after join, before enqueue and before COMMIT. Kill and restart at each boundary. Check current authority, one original, no revived media and no invented clean result.",
+    "refs": [
+      "contracts/connect-operations.md:74",
+      "orchestration/connect.yaml:5205",
+      "orchestration/connect.yaml:5386",
+      "crates/connect-store/src/session_admission/access.rs:229",
+      "crates/connect-store/src/peer_authority/session_admission.rs:164",
+      "crates/connect-session-runtime/src/membership/lifecycle/ending.rs:109",
+      "crates/connect-service/src/session_runtime/membership_journal/host.rs:73",
+      "crates/connect-service/src/session_runtime/membership_journal.rs:525",
+      "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:182",
+      "crates/connect-service/src/canonical_sessions.rs:703",
+      "crates/connect-service/src/canonical_native_streams/end.rs:1",
+      "crates/connect-store/src/peer_authority/session_admission.rs:239",
+      "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:333"
+    ]
+  },
+  {
+    "id": "ALIGN-009",
+    "priority": 1,
+    "category": "Race to test",
+    "title": "Authority witness can precede other group jobs",
+    "flows": [
+      "identity",
+      "invite",
+      "reply",
+      "change"
+    ],
+    "methods": [
+      "session.invite",
+      "session.accept",
+      "session.update"
+    ],
+    "observation": "The current witness is evaluated after provisional writes and before membership locking and the final group COMMIT. Real withdrawal and route suspension hooks are present. Stale publication has not been reproduced.",
+    "review": "Hold the shard, enqueue a second job and revoke or expire the credential at each boundary. Enforce immediate fencing and at most one fresh precommit check.",
+    "refs": [
+      "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:179",
+      "crates/connect-session-runtime/src/directory/membership.rs:134",
+      "crates/connect-durable/src/worker_receipt.rs:29",
+      "crates/connect-durable/src/worker_commit.rs:132",
+      "crates/connect-durable/src/worker_commit.rs:257",
+      "crates/connect-store/src/authority_writer_boundary/route_changes.rs:163"
+    ]
+  },
+  {
+    "id": "ALIGN-010",
+    "priority": 1,
+    "category": "Storage",
+    "title": "Raw DTMF content is durable",
+    "flows": [
+      "signal"
+    ],
+    "methods": [],
+    "observation": "The signed path serializes the request payload into intent_json. The migration target excludes raw tones. The signal profile does not clearly define an allowed durable payload.",
+    "review": "Make retention explicit. Use a synthetic sequence and verify that the durable receipt binds the original without retaining raw tones.",
+    "refs": [
+      "contracts/native-signals-profile.md:79",
+      "orchestration/connect.yaml:5656",
+      "crates/connect-service/src/canonical_native_streams/wire.rs:50",
+      "crates/connect-protocol/src/native_streams.rs:111",
+      "crates/connect-store/src/transitions/native_streams.rs:415",
+      "crates/connect-store/src/transitions/native_streams.rs:476",
+      "crates/connect-store/src/transitions/native_streams/dtmf.rs:544"
+    ]
+  },
+  {
+    "id": "ALIGN-011",
+    "priority": 1,
+    "category": "Storage",
+    "title": "Two INSERTs do not bound a native finish",
+    "flows": [
+      "offer",
+      "control",
+      "select",
+      "replace"
+    ],
+    "methods": [
+      "connection.offer",
+      "connection.update",
+      "connection.end",
+      "connection.replace",
+      "stream.subscribe",
+      "stream.unsubscribe"
+    ],
+    "observation": "A fresh native finish can update durable_operations, upsert durable_operation_outcomes, settle durable_external_effects and append to journal. Admission and the attempt have distinct commits.",
+    "review": "Agree on budgets per phase and the end-to-end trace. Count controls, reads, top-level writes, trigger bodies, VM steps and elapsed time for each branch.",
+    "refs": [
+      "crates/connect-durable/src/operations.rs:531",
+      "crates/connect-durable/src/operations.rs:264",
+      "crates/connect-durable/src/external_effects.rs:212",
+      "crates/connect-service/src/session_runtime/offer_journal.rs:229",
+      "crates/connect-service/src/session_runtime/offer_journal/finish.rs:172",
+      "crates/connect-service/src/session_runtime/durable_binding/finish.rs:49",
+      "crates/connect-store/src/journal_append.rs:73"
+    ]
+  },
+  {
+    "id": "ALIGN-012",
+    "priority": 1,
+    "category": "Storage",
+    "title": "Movement writes both journals plus mutable state",
+    "flows": [
+      "consult",
+      "handoff"
+    ],
+    "methods": [
+      "session.consult",
+      "session.consult.return",
+      "session.handoff"
+    ],
+    "observation": "The movement seeds its sequence from SQLite. The same Store transaction can also change connection or operation state and emit ordinary Session control and operation events.",
+    "review": "Define the atomic ownership and order across all facts. Do not infer transaction cost from the two bounded movement INSERTs.",
+    "refs": [
+      "crates/connect-durable/src/session_journal.rs:370",
+      "crates/connect-durable/src/session_journal.rs:83",
+      "crates/connect-store/src/transitions/native_handoffs.rs:664",
+      "crates/connect-store/src/transitions/native_consultations.rs:368",
+      "crates/connect-store/src/transitions/native_returns/custody.rs:946",
+      "crates/connect-store/src/events/session_journal.rs:57"
+    ]
+  },
+  {
+    "id": "ALIGN-013",
+    "priority": 2,
+    "category": "Spec decision",
+    "title": "Shared typed handles omit three canonical operations",
+    "flows": [
+      "room",
+      "history",
+      "receipt"
+    ],
+    "methods": [
+      "events",
+      "message.private"
+    ],
+    "observation": "Conversation close, history paging and explicit read reporting require lower-level canonical or raw calls. Conversation.send exposes the addressed text subset. Client.close retires transport only.",
+    "review": "Decide which actions need common typed helpers, richer content and corresponding operation references. Do not infer one SDK method per model verb.",
+    "refs": [
+      "contracts/connect-uctp.md:196",
+      "contracts/sdk-gate-6-api.json:71",
+      "crates/connect-client/src/canonical/calls.rs:140",
+      "crates/connect-client/src/canonical/calls.rs:205",
+      "crates/connect-client/src/canonical/calls.rs:252",
+      "crates/connect-client/src/canonical/calls.rs:353",
+      "crates/connect-client/src/sdk/raw.rs:149"
+    ]
+  },
+  {
+    "id": "ALIGN-014",
+    "priority": 2,
+    "category": "Spec decision",
+    "title": "Invitation variants share one frozen method ID",
+    "flows": [
+      "invite",
+      "reply"
+    ],
+    "methods": [
+      "session.invite"
+    ],
+    "observation": "The spec adds existing-session invitation outside the methods array. The two entry points differ in target cardinality and required revision. A single naive method lookup misses the second.",
+    "review": "Add a stable variant under session.invite in the validation manifest. Preserve both target, media and revision rules across all bindings.",
+    "refs": [
+      "crates/connect-client/src/sdk/sessions.rs:277",
+      "crates/connect-client/src/sdk/sessions.rs:377",
+      "sdk/typescript/src/node_sessions.ts:187",
+      "sdk/typescript/src/browser_sdk.ts:3067",
+      "sdk/python/connect_sdk/sdk_sessions.py:127",
+      "contracts/sdk-gate-6-api.json:470"
+    ]
+  },
+  {
+    "id": "ALIGN-015",
+    "priority": 2,
+    "category": "Spec decision",
+    "title": "ICE restart and passive repair have different costs",
+    "flows": [
+      "repair"
+    ],
+    "methods": [
+      "connection.update"
+    ],
+    "observation": "A browser-controlled restart requires private durable evidence. Passive probe or migration activity does not have the same durability requirement. The Rust update type has no active browser ICE command.",
+    "review": "Split budgets. Test browser restart and historical decoding on other platforms separately. The browser-only mutation is an intentional capability boundary.",
+    "refs": [
+      "contracts/sdk-gate-6-api.json:483",
+      "contracts/webrtc-ice-restart.md:111",
+      "crates/connect-client/src/sdk/connection_updates.rs:31",
+      "sdk/typescript/src/browser_sdk.ts:3582",
+      "orchestration/connect.yaml:5095"
+    ]
+  },
+  {
+    "id": "ALIGN-016",
+    "priority": 2,
+    "category": "Spec decision",
+    "title": "Operation recovery documentation still prescribes timer retries",
+    "flows": [
+      "notice",
+      "read"
+    ],
+    "methods": [
+      "operation.status",
+      "events"
+    ],
+    "observation": "The current operation contract describes a 40 ms to 1 s TypeScript recovery loop. Rust wait uses a 125 ms to 2 s backoff. Both the documented fallback and periodic SDK reads need reconciliation with the owner’s event and real-deadline policy.",
+    "review": "Specify a loss-safe event, reconnection and deadline path first. Distinguish local IPC timeouts from server reads and measure both.",
+    "refs": [
+      "contracts/connect-operations.md:144",
+      "contracts/connect-operations.md:161",
+      "crates/connect-service/src/session_runtime/membership_journal.rs:545",
+      "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle.rs:283",
+      "crates/connect-client/src/sdk/operation.rs:504",
+      "crates/connect-client/src/sdk/helper/managed/events.rs:93",
+      "sdk/typescript/src/browser_sdk_events.ts:371",
+      "sdk/typescript/src/node_events.ts:366",
+      "sdk/python/connect_sdk/_sdk_readers.py:101"
+    ]
+  },
+  {
+    "id": "ALIGN-017",
+    "priority": 2,
+    "category": "Mismatch",
+    "title": "Idle closure rechecks blocked work on timers",
+    "flows": [
+      "room"
+    ],
+    "methods": [],
+    "observation": "The idle policy arms a 60 second retry for blocked closure and a one second retry for authority contention. The due check issues SQL. This exceeds the owner’s event and actual deadline policy.",
+    "review": "Wake on the relevant child or authority release. Preserve true resource expiry deadlines and demonstrate no idle query cycle.",
+    "refs": [
+      "crates/connect-service/src/idle_policy.rs:184",
+      "crates/connect-service/src/idle_policy.rs:200",
+      "crates/connect-store/src/conversation_control/idle.rs:37"
+    ]
+  },
+  {
+    "id": "ALIGN-018",
+    "priority": 2,
+    "category": "Rule ownership",
+    "title": "Solo Session open needs an explicit v3 trace",
+    "flows": [
+      "invite"
+    ],
+    "methods": [
+      "session.invite"
+    ],
+    "observation": "The targeted reinvitation tests pass. The zero-target branch chooses Accepted locally. No direct open-solo selector was located there. Acceptance and observed Session start are separate. The server must demonstrate which rule owns that branch.",
+    "review": "Exercise an empty invitation and a multi-target reinvitation on each allowed transport. Trace the selected rows. Replay the prior invitation after a new grant and verify no extra append.",
+    "refs": [
+      "orchestration/connect.yaml:8336",
+      "crates/connect-session-runtime/src/membership/lifecycle/invitations.rs:48",
+      "contracts/connect-uctp.md:11",
+      "contracts/connect-events.md:28",
+      "crates/connect-service/src/canonical_sessions.rs:618"
+    ]
+  },
+  {
+    "id": "ALIGN-019",
+    "priority": 2,
+    "category": "Rule ownership",
+    "title": "Handoff and consultation variants lack complete dispatch evidence",
+    "flows": [
+      "consult",
+      "handoff",
+      "replace"
+    ],
+    "methods": [
+      "session.consult",
+      "session.consult.return",
+      "session.handoff",
+      "connection.replace"
+    ],
+    "observation": "An observe-disposition path invokes MovePublishRequest. This does not prove the leave, Conversation scope, consultation return or provider paths select the intended rules.",
+    "review": "Exercise each branch, preserve the retained leg and show one physical switch. Include failed preparation and late recovery.",
+    "refs": [
+      "contracts/connect-transitions.md:56",
+      "orchestration/connect.yaml:4119",
+      "crates/connect-service/src/canonical_handoff/managed_final.rs:326",
+      "crates/connect-service/src/canonical_handoff/managed_final/publication.rs:61",
+      "crates/connect-service/src/canonical_handoff/managed_final/publication.rs:145",
+      "crates/connect-store/src/transitions/native_handoffs/owned_journal.rs:77",
+      "crates/connect-store/src/transitions/native_handoffs.rs:656",
+      "contracts/private-consultation.md:54",
+      "orchestration/connect.yaml:4609",
+      "orchestration/connect.yaml:4692",
+      "crates/connect-service/src/canonical_consultation.rs:468",
+      "crates/connect-store/src/transitions/native_consultations.rs:546",
+      "crates/connect-store/src/transitions/native_consultations.rs:339",
+      "crates/connect-store/src/transitions/native_returns/custody.rs:913"
+    ]
+  },
+  {
+    "id": "ALIGN-020",
+    "priority": 2,
+    "category": "Storage",
+    "title": "Live authority reads still use SQLite",
+    "flows": [
+      "read",
+      "identity"
+    ],
+    "methods": [
+      "operation.status",
+      "conversation.snapshot"
+    ],
+    "observation": "No status mutation is required. Even on a resident hit the HTTP path obtains Store credential metadata in a SQLite read transaction. A cold miss or a different owner can add further SQL.",
+    "review": "Read the same resident receipt twice over HTTP. Measure reads and controls including admission. Revoke before a third read and check denial. Compare cold activation separately.",
+    "refs": [
+      "contracts/connect-operations.md:14",
+      "crates/connect-service/src/canonical_sessions.rs:216",
+      "crates/connect-service/src/canonical_sessions.rs:250",
+      "crates/connect-store/src/session_admission/access.rs:255",
+      "crates/connect-store/src/session_admission/access.rs:216",
+      "crates/connect-store/src/authority_facts.rs:199",
+      "crates/connect-store/src/runtime_membership/snapshots.rs:12",
+      "crates/connect-store/src/peer_credentials/lookup.rs:29",
+      "crates/connect-store/src/cached_sql.rs:7"
+    ]
+  },
+  {
+    "id": "ALIGN-021",
+    "priority": 2,
+    "category": "Storage",
+    "title": "Conversation grants and dependent withdrawal",
+    "flows": [
+      "member"
+    ],
+    "methods": [
+      "participant.add",
+      "participant.update",
+      "participant.remove"
+    ],
+    "observation": "Membership control checks the conversation revision in Store. Participant epochs and history grants live in SQL. The Rust Session owner withdraws invalidated membership. Participant updates or history grants and item inserts accompany a revision update and events. Session withdrawal is a separate journal action. The epoch trigger guards updates.",
+    "review": "Remove and readmit one identity, revoke a history grant and replay an old receipt. Delay the original Session release past readmission and check the new epoch.",
+    "refs": [
+      "contracts/connect-audiences.md:9",
+      "orchestration/connect.yaml:2957",
+      "crates/connect-store/src/membership/control.rs:263",
+      "crates/connect-store/src/membership/mutations.rs:145",
+      "crates/connect-store/src/membership/mutations.rs:318",
+      "crates/connect-service/src/session_runtime/membership_journal/host.rs:356",
+      "crates/connect-store/migrations/019_gate6.sql:50"
+    ]
+  },
+  {
+    "id": "ALIGN-022",
+    "priority": 2,
+    "category": "Storage",
+    "title": "Message audience materialization",
+    "flows": [
+      "message"
+    ],
+    "methods": [
+      "message.private"
+    ],
+    "observation": "Rust resolves the author and recipients in Store. SQL holds messages, immutable audience epochs, attachment links and delivery state. Insert the message, audience rows and any attachment links, then emit journal events. Recipient inserts trigger queued receipts. Total writes grow with audience size.",
+    "review": "Retry one logical send, then add a member and reply privately. Compare recipient and queued receipt counts and check that the reply cannot reveal prior content.",
+    "refs": [
+      "contracts/connect-audiences.md:24",
+      "orchestration/connect.yaml:3027",
+      "crates/connect-service/src/messages.rs:72",
+      "crates/connect-store/src/messages.rs:140",
+      "crates/connect-store/src/messages.rs:143",
+      "crates/connect-store/src/messages.rs:167",
+      "crates/connect-store/migrations/024_recipient_receipts.sql:24"
+    ]
+  },
+  {
+    "id": "ALIGN-023",
+    "priority": 2,
+    "category": "Storage",
+    "title": "Recipient receipt and preference writes",
+    "flows": [
+      "receipt"
+    ],
+    "methods": [
+      "message.private",
+      "events"
+    ],
+    "observation": "Store resolves current membership and preference and reads receipt rank from SQL for the native channel. Provider observations are separate. Preference changes upsert an epoch-scoped row. Acknowledgment may insert delivered and read rows before journal delivery. A provider job trigger records provider observations.",
+    "review": "Acknowledge read with opt-in disabled, enable it and repeat. Replay older delivery and confirm no regression, provider receipt or disclosure of another preference.",
+    "refs": [
+      "contracts/openapi-attachments.json:106",
+      "orchestration/connect.yaml:3106",
+      "crates/connect-store/src/recipient_receipts.rs:25",
+      "crates/connect-store/src/recipient_receipts.rs:75",
+      "crates/connect-store/src/recipient_receipts.rs:92",
+      "crates/connect-store/src/recipient_receipts.rs:134",
+      "crates/connect-store/migrations/024_recipient_receipts.sql:36"
+    ]
+  },
+  {
+    "id": "ALIGN-024",
+    "priority": 2,
+    "category": "Storage",
+    "title": "Artifact publication and retirement",
+    "flows": [
+      "file"
+    ],
+    "methods": [],
+    "observation": "A Rust upload reservation controls verification. The verifier streams SQL chunks and checks the digest. SQL keeps reservation, audience, generation and visibility. Begin inserts the artifact and audiences. Publish and retire update artifact state and emit events. A state change also triggers an artifact revision update.",
+    "review": "Try a bad digest and race retirement with verification. Check that stale publication fails and that a retained reference remains readable only by its audience.",
+    "refs": [
+      "contracts/openapi-attachments.json:944",
+      "orchestration/connect.yaml:3375",
+      "crates/connect-store/src/artifacts/verification.rs:339",
+      "crates/connect-store/src/artifacts.rs:97",
+      "crates/connect-store/src/artifacts.rs:210",
+      "crates/connect-store/src/artifacts.rs:246",
+      "crates/connect-store/migrations/027_event_provenance.sql:11"
+    ]
+  },
+  {
+    "id": "ALIGN-025",
+    "priority": 2,
+    "category": "Storage",
+    "title": "Bulk upload stored as a mutable SQLite BLOB",
+    "flows": [
+      "chunk"
+    ],
+    "methods": [],
+    "observation": "Both upload routes use Store artifact append. Rust validates offset, authority and payload size. SQLite holds the staging bytes and length. Chunk append concatenates bytes into the artifact BLOB with a length predicate. A content change triggers another UPDATE for state revision.",
+    "review": "Retry the same chunk through direct and link routes, then send changed bytes at that offset and replay a stale upload. Check the final digest and storage writes.",
+    "refs": [
+      "contracts/openapi-attachments.json:902",
+      "contracts/openapi-attachments.json:1130",
+      "orchestration/connect.yaml:3264",
+      "crates/connect-store/src/operations/mutations.rs:160",
+      "crates/connect-store/src/artifacts.rs:137",
+      "crates/connect-store/src/artifacts.rs:157",
+      "crates/connect-store/migrations/027_event_provenance.sql:13"
+    ]
+  },
+  {
+    "id": "ALIGN-026",
+    "priority": 2,
+    "category": "Storage",
+    "title": "Task and record domain writes",
+    "flows": [
+      "admin"
+    ],
+    "methods": [],
+    "observation": "Task effects, records, retention and policy have distinct Store owners. Rust validates scope and input. The affected resource and effect states are still mutable SQL records. Task effects insert effect and authority rows then update their outcomes. Record preparation writes audience resources and updates the intent. Retention changes can update policy and enqueue work.",
+    "review": "Revoke delegated task access during execution and retry the same step. Interrupt a record mutation after authorization. Count domain writes, trigger bodies and journal statements separately.",
+    "refs": [
+      "contracts/connect-task-v1.md:104",
+      "contracts/connect-records.md:1",
+      "crates/connect-store/src/tasks/effects/rows.rs:169",
+      "crates/connect-store/src/records/outcomes.rs:155",
+      "crates/connect-store/src/records/retention.rs:122",
+      "crates/connect-store/src/records/retention.rs:228"
+    ]
+  },
+  {
+    "id": "ALIGN-027",
+    "priority": 2,
+    "category": "Storage",
+    "title": "Credential and provisioning state still mutable",
+    "flows": [
+      "identity"
+    ],
+    "methods": [],
+    "observation": "Authority writers invalidate affected generations and suspend routes. The Session owner has a priority withdrawal path. Credential, enrollment and signing data still live in Store. Enrollment revocation updates credentials, keys, operation and enrollment rows as applicable. Provisioning can insert both a key and its binding. A dependent Session withdrawal can append a further fact.",
+    "review": "Revoke during a blocked group commit and while an adapter is active. Check immediate media denial, no later stale publication and no regrant on replay with a reused identity.",
+    "refs": [
+      "contracts/gate6-authority-writers.json:4",
+      "crates/connect-store/src/peer_credentials.rs:181",
+      "crates/connect-store/src/enrollment/revoke.rs:94",
+      "crates/connect-store/src/authority_writer_boundary/route_changes.rs:163",
+      "crates/connect-service/src/session_runtime/membership_journal/withdrawal.rs:195",
+      "crates/connect-session-runtime/src/directory/membership.rs:134",
+      "crates/connect-durable/src/worker_receipt.rs:29",
+      "crates/connect-durable/src/worker_commit.rs:132",
+      "crates/connect-durable/src/worker_commit.rs:257"
+    ]
+  },
+  {
+    "id": "ALIGN-028",
+    "priority": 2,
+    "category": "Evidence",
+    "title": "Assistant withdrawal and telephone recovery",
+    "flows": [
+      "external"
+    ],
+    "methods": [],
+    "observation": "Assistant membership uses a Rust claim. Initial telephone signaling checks durable submission state before dispatch. Store keeps operation, endpoint and external effect rows. Initial signaling inserts a correlated external effect and updates signaling state before dispatch. Settlement or recovery updates effect state in a later transaction.",
+    "review": "Stop after telephone dispatch before reply and recover twice. Check one call attempt. Remove an active assistant, then replay its earlier acceptance and verify no rejoin.",
+    "refs": [
+      "contracts/connect-operations.md:74",
+      "crates/connect-store/src/runtime_membership/assistant.rs:43",
+      "crates/connect-service/src/initial_telephone.rs:348",
+      "crates/connect-store/src/transitions/initial_telephone/lifecycle.rs:128",
+      "crates/connect-store/src/external_effects.rs:72",
+      "crates/connect-store/src/external_effects.rs:112",
+      "crates/connect-store/src/external_effects.rs:140"
+    ]
+  },
+  {
+    "id": "ALIGN-029",
+    "priority": 2,
+    "category": "Evidence",
+    "title": "Startup and indeterminate-write recovery",
+    "flows": [
+      "recovery"
+    ],
+    "methods": [
+      "operation.status"
+    ],
+    "observation": "Catalog startup scans ordered pages of 128 facts, validating contiguous sequence and namespace. Activation folds a Session and its lifecycle. Stale provisioning may require missing child withdrawals and another fold. Recovery reads can scale with the full installation. Repairs append individually. The receipt observer can resolve an indeterminate write. Provider attempts still have separate recovery state.",
+    "review": "Restart with pending invitation, withdrawn assistant, interrupted join and unknown external attempt. Check exact cursor and audience, one repair per dependency, no revived grant or duplicate attempt. Measure pages and elapsed startup.",
+    "refs": [
+      "contracts/connect-operations.md:106",
+      "contracts/connect-events.md:20",
+      "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:25",
+      "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:160",
+      "crates/connect-service/src/session_runtime/membership_journal/recovery.rs:69",
+      "crates/connect-service/src/session_runtime/membership_journal/recovery.rs:96",
+      "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:113",
+      "crates/connect-store/src/external_effects.rs:112"
+    ]
+  },
+  {
+    "id": "ALIGN-030",
+    "priority": 2,
+    "category": "Evidence",
+    "title": "Readiness, decision races and restart",
+    "flows": [
+      "reply"
+    ],
+    "methods": [
+      "session.accept",
+      "session.cancel",
+      "session.reject"
+    ],
+    "observation": "Signed accept or reject supplies the pending invitation. HTTP selects the current issue at the owner turn. Rejection resolves one target. Cancellation ends an unaccepted Session before any invitee accepts. Readiness has its own lifecycle path. The same membership append records a decision and any audience. A later observed start is separate. The admission path still uses Store authority. No full decision-plus-start SQL trace was collected.",
+    "review": "Race accept and cancel, then restart before delivery. Check one winning decision and current-authorized replay. Two ready devices for one Participant must not start a Session with another Participant missing.",
+    "refs": [
+      "contracts/connect-events.md:28",
+      "contracts/connect-uctp.md:19",
+      "crates/connect-service/src/canonical_sessions.rs:629",
+      "crates/connect-session-runtime/src/membership/lifecycle/replies.rs:157",
+      "crates/connect-session-runtime/src/membership/lifecycle/cancellation.rs:137",
+      "crates/connect-service/src/session_runtime/membership_journal/delivery.rs:39",
+      "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle.rs:219",
+      "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:179",
+      "crates/connect-service/src/session_runtime/membership_journal.rs:368",
+      "crates/connect-session-runtime/src/membership/lifecycle/cancellation.rs:70",
+      "docs/developer/session-decisions.md:6"
+    ]
+  },
+  {
+    "id": "ALIGN-031",
+    "priority": 2,
+    "category": "Tooling",
+    "title": "SDK validator is bound to a deleted Store module",
+    "flows": [
+      "reply"
+    ],
+    "methods": [
+      "session.accept",
+      "session.reject",
+      "session.cancel"
+    ],
+    "observation": "The existing SDK checker attempts to open session_decisions.rs before the remaining checks. The frozen SDK flags still report no implementation qualification.",
+    "review": "Rebind the original assertions to current Rust owners and receipts. Keep all positive and negative cases.",
+    "refs": [
+      "scripts/check-gate6-sdk-contract.py:35",
+      "scripts/check-gate6-sdk-contract.py:195",
+      "contracts/sdk-api/README.md:5"
+    ]
+  },
+  {
+    "id": "ALIGN-032",
+    "priority": 2,
+    "category": "Tooling",
+    "title": "Historical reference generators disagree with current inputs",
+    "flows": [
+      "history",
+      "room",
+      "member"
+    ],
+    "methods": [
+      "events",
+      "conversation.snapshot",
+      "participant.add"
+    ],
+    "observation": "The standalone event generator differs from openapi-events.json. The old Conversation and membership generators raise KeyError for 200. The current application-family generator passes.",
+    "review": "Establish the canonical generator for each projection and remove stale validation entry points only after porting their assertions.",
+    "refs": [
+      "scripts/generate-gate6-event-reference.py:96",
+      "scripts/generate-gate6-conversation-reference.py:25",
+      "scripts/generate-gate6-membership-reference.py:1",
+      "scripts/generate-application-family-references.py:1"
+    ]
+  },
+  {
+    "id": "ALIGN-033",
+    "priority": 2,
+    "category": "Tooling",
+    "title": "Writer inventories refer to obsolete schemas",
+    "flows": [
+      "identity",
+      "notice",
+      "history"
+    ],
+    "methods": [
+      "events"
+    ],
+    "observation": "The event writer registry describes removed Session modules and tables. The authority writer inventory tracks a historical schema 34 partial integration. They are insufficient as live owner maps.",
+    "review": "Preserve historical receipts. Publish a current responsibility map covering both SQL callbacks and Rust owners before qualifying lifecycle behavior.",
+    "refs": [
+      "contracts/gate6-event-writers.json:17",
+      "contracts/gate6-event-writers.json:70",
+      "contracts/gate6-authority-writers.json:4",
+      "crates/connect-store/migrations/155_runtime_session_owner.sql:1"
+    ]
+  },
+  {
+    "id": "ALIGN-034",
+    "priority": 2,
+    "category": "Evidence",
+    "title": "Server and SDK qualification is still open",
+    "flows": [
+      "transport"
+    ],
+    "methods": [],
+    "observation": "The 39 passing focused tests cover component paths. The existing assistant, replacement, signed SDK and Gate 6 failures remain separate. Matrix and provider work remains on hold.",
+    "review": "Require real server traces with exact comparable inputs, current authorization and recovery, failure controls and independent review. Keep each original gate and failure ID.",
+    "refs": [
+      "contracts/gate6-transport-matrix.json:107",
+      "docs/developer/session-runtime-migration-status.html:145"
+    ]
+  },
+  {
+    "id": "ALIGN-035",
+    "priority": 2,
+    "category": "Evidence",
+    "title": "Profile-specific envelope bindings need individual disposition",
+    "flows": [
+      "transport",
+      "notice",
+      "repair",
+      "signal"
+    ],
+    "methods": [],
+    "observation": "The wire map flags missing dedicated auth.bye, ICE candidate, active speaker, DTMF receive and observation bindings. Handoff receipts have browser-specific bindings. A missing typed function can be an intentional boundary.",
+    "review": "Review every Open wire row. Classify direction and target, then specify a required helper or an explicit exception with a proof case.",
+    "refs": [
+      "contracts/connect-uctp.md:36",
+      "contracts/schemas/uctp-envelope-2.schema.json:1",
+      "contracts/sdk-gate-6-api.json:69"
+    ]
+  },
+  {
+    "id": "ALIGN-036",
+    "priority": 2,
+    "category": "Storage",
+    "title": "Older durable membership writers remain in the library",
+    "flows": [
+      "member",
+      "invite"
+    ],
+    "methods": [],
+    "observation": "Durable startup still requires durable_sessions and durable_session_invitees. The public library invitation writer updates these tables. No call from the current normal service path was identified. This is separate from the 18 retired Store tables.",
+    "review": "Trace installation, migration and remaining callers before removing anything. Keep this separate from the 18 retired Store tables.",
+    "refs": [
+      "crates/connect-durable/src/membership.rs:1",
+      "crates/connect-durable/src/membership.rs:124",
+      "crates/connect-durable/src/membership.rs:199",
+      "crates/connect-durable/migrations/001_durable.sql:39",
+      "crates/connect-durable/src/schema.rs:143",
+      "crates/connect-durable/src/schema.rs:184",
+      "crates/connect-durable/src/session_invitation_turn.rs:16",
+      "crates/connect-durable/src/session_invitees.rs:118"
+    ]
+  },
+  {
+    "id": "ALIGN-037",
+    "priority": 2,
+    "category": "Evidence",
+    "title": "Coverage by section and pointer is not field-level proof",
+    "flows": [
+      "transport"
+    ],
+    "methods": [],
+    "observation": "A clause can resolve to an owner or family without proving a specific implementation branch. Multiple OpenAPI documents reuse shapes. The shared method list does not define every public convenience or adapter function.",
+    "review": "Review Boundary and Scope items, verify type and result shapes on each supported transport, and bind each expected behavior to a positive and counter-test.",
+    "refs": [
+      "contracts/sdk-api/README.md:3",
+      "docs/developer/connect-orchestration-verification-guide.md:14"
+    ]
+  },
+  {
+    "id": "ALIGN-038",
+    "priority": 1,
+    "category": "Race to test",
+    "title": "Potential operation ID collision across three owners",
+    "flows": [
+      "invite",
+      "message",
+      "offer",
+      "read"
+    ],
+    "methods": [
+      "session.invite",
+      "message.private",
+      "connection.offer",
+      "operation.status"
+    ],
+    "observation": "One tenant, principal and operation ID must identify one intent. Session membership has its own unique index. The other two append guards check each other but do not include the Session fact table. Status looks in Session receipts first. This is a cross-owner risk from source review, not a reproduced duplicate.",
+    "review": "Require one atomic namespace decision without an extra journal write. Try the same ID for different intents in both orders and concurrently, then retry after restart and credential rotation. Expect one owner and conflict for every different intent.",
+    "refs": [
+      "contracts/connect-operations.md:60",
+      "crates/connect-service/src/session_runtime/membership_journal.rs:669",
+      "crates/connect-durable/migrations/013_session_journal.sql:23",
+      "crates/connect-store/src/operations/namespace.rs:73",
+      "crates/connect-durable/src/operations.rs:231",
+      "crates/connect-service/src/canonical_operations.rs:108"
+    ]
+  },
+  {
+    "id": "ALIGN-039",
+    "priority": 1,
+    "category": "Mismatch",
+    "title": "Restorable references require an undocumented continuation",
+    "flows": [
+      "consult",
+      "handoff",
+      "replace",
+      "read"
+    ],
+    "methods": [
+      "session.consult",
+      "session.consult.return",
+      "session.handoff",
+      "connection.replace",
+      "operation.status"
+    ],
+    "observation": "The frozen saved_reference lists four fields. The clients emit and require additional continuation data for movement and consultation restoration. Reconstructing from only the documented fields fails.",
+    "review": "Specify the exact condition and typed fields in each language. Round-trip saved references across restart. Refuse missing or mismatched continuation without network IO.",
+    "refs": [
+      "contracts/sdk-gate-6-api.json:430",
+      "crates/connect-client/src/sdk/operation.rs:239",
+      "crates/connect-client/src/sdk/operation.rs:260",
+      "crates/connect-client/src/sdk/consultations.rs:71",
+      "crates/connect-client/src/sdk/movements.rs:316",
+      "sdk/typescript/src/node_sdk.ts:999",
+      "sdk/python/connect_sdk/client.py:335"
+    ]
+  },
+  {
+    "id": "ALIGN-040",
+    "priority": 2,
+    "category": "Mismatch",
+    "title": "Browser operation-kind names differ from the TypeScript proof",
+    "flows": [
+      "read",
+      "replace",
+      "reply"
+    ],
+    "methods": [
+      "operation.status",
+      "session.cancel",
+      "connection.replace"
+    ],
+    "observation": "The shared declaration and Node use connection_replace and session_cancel. Browser exposes connectionReplace and sessionCancelInvitation. The wire commands exist, but a shared TypeScript restoration example cannot use the same property names.",
+    "review": "Choose one portable public naming contract or declare separate targets explicitly. Compile the same restore examples against installed Node and browser exports.",
+    "refs": [
+      "contracts/sdk-api/typescript/contract.ts:586",
+      "sdk/typescript/src/node_sdk.ts:736",
+      "sdk/typescript/src/node_sdk.ts:785",
+      "sdk/typescript/src/browser_sdk.ts:687",
+      "sdk/typescript/src/browser_sdk.ts:768"
+    ]
+  },
+  {
+    "id": "ALIGN-041",
+    "priority": 2,
+    "category": "Spec decision",
+    "title": "Typed offer excludes preparation markers",
+    "flows": [
+      "offer",
+      "consult",
+      "handoff",
+      "replace"
+    ],
+    "methods": [
+      "connection.offer",
+      "session.handoff",
+      "session.consult",
+      "connection.replace"
+    ],
+    "observation": "The ordinary Rust offer rejects private consultation, handoff and replacement preparation markers. Specialized worker paths cannot establish reachability via that typed offer.",
+    "review": "Identify the supported public preparation methods per transport and test each from its real entry point. Keep adapter-only inputs out of ordinary application calls.",
+    "refs": [
+      "crates/connect-client/src/sdk/connections.rs:226",
+      "crates/connect-client/src/sdk/connections.rs:240",
+      "contracts/native-activation-profile.md:16"
+    ]
+  },
+  {
+    "id": "ALIGN-042",
+    "priority": 1,
+    "category": "Mismatch",
+    "title": "The emitted departure reason is outside the schema",
+    "flows": [
+      "notice",
+      "history",
+      "change"
+    ],
+    "methods": [
+      "events",
+      "session.update"
+    ],
+    "observation": "Lifecycle reconciliation sets disconnected. The event enum permits explicit-leave, all-connections-ended, kicked or transferred-out. The outgoing projection passes through the stored reason.",
+    "review": "Preserve the actual cause. Validate each event against the same schema after live delivery and replay.",
+    "refs": [
+      "contracts/openapi-events.json:2088",
+      "contracts/openapi-canonical-http.json:658",
+      "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/reconcile.rs:103",
+      "crates/connect-service/src/canonical_session_lifecycle.rs:63",
+      "scripts/probe-contract-alignment.py:23"
+    ]
+  },
+  {
+    "id": "ALIGN-043",
+    "priority": 1,
+    "category": "Mismatch",
+    "title": "Joined participant facts replace the display name with identity",
+    "flows": [
+      "notice",
+      "history"
+    ],
+    "methods": [
+      "events"
+    ],
+    "observation": "The join projection sets display_name to the identity ID. The contract preserves the original display name, independently of later edits.",
+    "review": "Capture the authorized display label with the original epoch. Join with a different label, rename, reconnect and replay.",
+    "refs": [
+      "contracts/openapi-canonical-http.json:658",
+      "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/reconcile.rs:119",
+      "crates/connect-service/src/canonical_session_lifecycle.rs:60",
+      "crates/connect-store/src/conversation_control.rs:137"
+    ]
+  },
+  {
+    "id": "ALIGN-044",
+    "priority": 2,
+    "category": "Mismatch",
+    "title": "HTTP schema accepts reply scope that the service refuses",
+    "flows": [
+      "transport",
+      "invite"
+    ],
+    "methods": [
+      "session.invite"
+    ],
+    "observation": "HttpEnvelope excludes signatures but the shared invitation rule permits in_reply_to as an alternative to operation_id. HTTP rejects a transport reply.",
+    "review": "Separate bearer command constraints from peer reply constraints. Test the same envelope through schema and both transports.",
+    "refs": [
+      "contracts/openapi-canonical-http.json:23",
+      "contracts/openapi-canonical-http.json:6381",
+      "contracts/openapi-canonical-http.json:8982",
+      "crates/connect-service/src/canonical_http.rs:33",
+      "crates/connect-service/src/canonical_sessions.rs:100",
+      "scripts/probe-contract-alignment.py:23"
+    ]
+  },
+  {
+    "id": "ALIGN-045",
+    "priority": 2,
+    "category": "Spec decision",
+    "title": "Shared Rust declarations and shipped types differ",
+    "flows": [
+      "reply",
+      "transport"
+    ],
+    "methods": [
+      "session.reject",
+      "session.cancel",
+      "conversation.snapshot"
+    ],
+    "observation": "The target describes required capabilities, a smaller decision type and borrowed capabilities and raw accessors. Shipped types use optional capabilities, additional decision details and owned accessors.",
+    "review": "Resolve which shapes are portable versus Rust-specific. Compile the declared outlines against the actual library and validate the missing-capability case.",
+    "refs": [
+      "contracts/sdk-api/rust/contract.rs:187",
+      "contracts/sdk-api/rust/contract.rs:336",
+      "contracts/sdk-api/rust/contract.rs:793",
+      "crates/connect-client/src/sdk/sessions.rs:53",
+      "crates/connect-client/src/sdk/sessions.rs:401",
+      "crates/connect-client/src/sdk/capabilities.rs:58",
+      "crates/connect-client/src/sdk/raw.rs:47"
+    ]
+  },
+  {
+    "id": "ALIGN-046",
+    "priority": 1,
+    "category": "Evidence",
+    "title": "Digest retention after an explicit purge needs proof",
+    "flows": [
+      "recovery",
+      "decision"
+    ],
+    "methods": [
+      "operation.status",
+      "operation.reconcile"
+    ],
+    "observation": "The durable purge path deletes completed operations and outcomes while retaining high-water marks and counts. Those aggregates cannot identify an expired original or its digest. No automatic server invocation was established.",
+    "review": "Verify that explicit purge preserves deduplication and returns gone after expiry. Never reuse the logical ID. Confirm library reachability before enabling retention jobs.",
+    "refs": [
+      "contracts/connect-operations.md:123",
+      "crates/connect-durable/src/operations.rs:680",
+      "crates/connect-durable/src/operations.rs:703",
+      "crates/connect-durable/src/operations.rs:712",
+      "crates/connect-durable/src/operations.rs:765"
+    ]
+  },
+  {
+    "id": "ALIGN-047",
+    "priority": 2,
+    "category": "Evidence",
+    "title": "Browser recovery lacks an independent result-kind witness",
+    "flows": [
+      "read"
+    ],
+    "methods": [
+      "operation.status"
+    ],
+    "observation": "Browser recover selects its decoder by the supplied command, then checks the same value. Node checks reference provenance separately. A copied reference can retain an incompatible type expectation. This is a local decoding risk.",
+    "review": "Exercise altered command names with compatible scope and distinct result types. Require an independent kind witness or validated provenance before any request.",
+    "refs": [
+      "contracts/sdk-gate-6-api.json:400",
+      "contracts/sdk-api/typescript/contract.ts:37",
+      "sdk/typescript/src/browser_sdk.ts:299",
+      "sdk/typescript/src/browser_sdk.ts:1305",
+      "sdk/typescript/src/browser_sdk.ts:1846",
+      "sdk/typescript/src/node_sdk.ts:954"
+    ]
+  },
+  {
+    "id": "ALIGN-048",
+    "priority": 1,
+    "category": "Evidence",
+    "title": "Exact replay after the in-memory original window fills",
+    "flows": [
+      "recovery",
+      "change",
+      "read"
+    ],
+    "methods": [
+      "session.update",
+      "operation.status"
+    ],
+    "observation": "The resident owner keeps a bounded 1,024-entry history. An evicted digest is a miss. The view can still have the receipt, but the owner can reject the old expected revision before returning that original. This could break a matching authorized retry. A duplicate commit has not been demonstrated.",
+    "review": "Retry the first original after at least 1,024 later updates under the same grant, compare it with operation.get, and repeat after restart. A changed intent must conflict and no retry may create another original.",
+    "refs": [
+      "contracts/connect-operations.md:70",
+      "crates/connect-service/src/session_runtime/replace_wiring.rs:185",
+      "crates/connect-service/src/session_runtime/replace_wiring.rs:215",
+      "crates/connect-session-runtime/src/membership/originals.rs:42",
+      "crates/connect-session-runtime/src/membership/originals.rs:60",
+      "crates/connect-session-runtime/src/membership/lifecycle/state.rs:107",
+      "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:171",
+      "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:214"
+    ]
+  }
+]

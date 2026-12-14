@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Connect · Contract review and SDK trace</title>
+<style>
+:root{color-scheme:light;--ink:#0a303a;--sub:#4c646b;--pale:#eff6f6;--line:#cfdddf;--blue:#0659a2;--hot:#972448;--teal:#00665f}
+*{box-sizing:border-box}body{font:15px/1.5 system-ui,sans-serif;color:var(--ink);margin:0}button,select,input{font:inherit;color:inherit}
+body>header{background:#072f3a;color:white}header>div,main,footer{margin:auto;width:min(94%,1400px)}header>div{padding:27px 0 25px;display:flex;align-items:center;gap:16px;justify-content:space-between}
+h1,h2,h3{letter-spacing:-.028em;line-height:1.15;margin:.55em 0}h1{font-size:clamp(28px,3.1vw,44px);margin:8px 0}h2{font-size:26px}h3{font-size:19px}
+p{margin:.55em 0}header p{max-width:82ch;color:#d9ecef}header a{color:#a3eee6}a{color:var(--blue);text-underline-offset:3px;overflow-wrap:anywhere}
+.small,small{font-size:13px;color:var(--sub)}.kicker{color:#a3eee6;letter-spacing:.12em;font-size:12px;font-weight:650}
+.stats{display:flex;gap:29px;white-space:nowrap}.stats div{display:grid;gap:2px;font-size:13px;color:#bce2e2}.stats b{font-size:33px;color:white;font-weight:600}
+nav,.tools,.line,.pages{display:flex;align-items:center;gap:10px;flex-wrap:wrap}nav{border-bottom:1px solid var(--line);gap:20px;flex-wrap:nowrap;overflow:auto;white-space:nowrap}
+nav a{cursor:pointer;padding:16px 0 12px;text-decoration:none;font-weight:650;color:var(--sub);border-bottom:3px solid transparent}
+nav a.active{color:var(--teal);border-color:var(--teal)}.tools{margin:19px 0 10px}
+input,select,button{padding:8px 11px;border:1px solid #afc2c6;border-radius:6px;background:white;font-size:14px;max-width:100%}
+input{flex:1;min-width:min(240px,100%)}button{cursor:pointer}button:hover,.pages a:hover{background:var(--pale)}button:disabled{opacity:.5}
+.line,.pages{justify-content:space-between}.pages{margin:16px 0}.scroll{overflow:auto;border:1px solid var(--line);border-radius:9px}
+table{border-collapse:collapse;width:100%;text-align:left;font-size:14px}th,td{text-align:left;vertical-align:top;padding:14px;overflow-wrap:anywhere}
+th{background:var(--pale);color:var(--sub);font-size:12px;letter-spacing:.04em;text-transform:uppercase}
+td{border-top:1px solid var(--line);min-width:100px;max-width:400px}td:last-child{max-width:340px}
+tr:hover td{background:#f9fbfb}td p:first-child{margin-top:0}td p:last-child{margin-bottom:0}
+.tag{display:inline-block;background:#e4f2ef;color:#14584c;font-size:12px;padding:3px 7px;border-radius:4px;font-weight:650}
+.p1{color:var(--hot);background:#fce8ed}.p2{color:#825116;background:#fbf1dc}.pill{display:inline-block;padding:2px 6px;border-radius:5px;background:#edf4fb;text-decoration:none;font-size:13px;margin:0 4px 4px 0}
+pre,code{font:13px/1.55 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere}details{margin:8px 0}summary{color:var(--blue);cursor:pointer}summary:hover{text-decoration:underline}
+#help{background:var(--pale);border-left:4px solid var(--teal);padding:12px 18px;margin-top:16px}#help h3{margin-top:0}
+#help p{max-width:115ch}#help strong{color:var(--hot)}.link{border:0;color:var(--blue);background:transparent;padding:0;text-decoration:underline;text-align:left}
+.ref{display:inline-block;margin:2px 8px 2px 0;font-size:13px}.ref a{overflow-wrap:anywhere}
+footer{padding:20px 0 55px;color:var(--sub)}.hint{max-width:100ch}#table{margin-top:12px}
+@media(max-width:930px){header>div{align-items:stretch;flex-direction:column;gap:10px}.stats b{font-size:24px}.stats{flex-wrap:wrap;gap:14px}nav{gap:15px}}
+@media(max-width:700px){table,td,tr,tbody{display:block}tr{padding:13px 0;border-top:1px solid var(--line)}td{max-width:none!important;border:0;padding:5px 13px}td:before{content:attr(data-title);font-size:11px;color:var(--sub);display:block;text-transform:uppercase;letter-spacing:.05em;font-weight:650;margin-bottom:4px}thead{display:none}select{flex:1}h2{font-size:22px}header>div{padding:22px 0}.tools{gap:6px}}
+</style>
+</head>
+<body>
+<header><div>
+<div><div class="kicker">CONNECT &nbsp; / &nbsp; ENGINEERING REVIEW &nbsp; · &nbsp; 14 DEC 2026</div>
+<h1>Contract and SDK alignment</h1>
+<p>Trace a command from a public method through Rust to its state owner. Look up a function or table to see which obligations depend on it.</p>
+<a href="connect-runtime-contract-audit.html">Audit and SQL measurements</a> &nbsp; · &nbsp; <a href="connect-voip3-uctp-design.html#verbs">21 actions</a> &nbsp; · &nbsp; <a href="connect-contract-master.csv" download>All rows as CSV</a> &nbsp; · &nbsp; <a href="connect-contract-gaps.json">Review data</a>
+</div>
+<div class="stats" id="stats"></div>
+</div></header>
+<main>
+<nav id="nav" aria-label="Mapping views"></nav>
+<div id="help"></div>
+<div class="tools">
+<input id="filter" type="search" aria-label="Search this view" placeholder="Filter by ID, name, source path, requirement or table">
+<select id="priority" aria-label="Review priority"><option value="">All priorities</option><option value="1">P1 only</option><option value="2">P2 only</option></select>
+<select id="kind" aria-label="Category"></select>
+<select id="method" aria-label="SDK method"></select>
+<select id="flow" aria-label="Transaction"></select>
+<button id="reset">Reset</button><button id="save">Export selection</button>
+</div>
+<div class="line"><span id="count" class="small" aria-live="polite"></span><span id="controls"></span></div>
+<div id="table" class="scroll"></div>
+<div id="pages" class="pages"></div>
+<details><summary>How to validate and interpret the mapping</summary>
+<p>Use <a href="../../scripts/check-contract-master.py">the validation script</a> after preparing dependencies. It checks identifiers, source fingerprints, JSON pointers, route coverage and reverse edges. A changed source requires a fresh review before regeneration.</p>
+<pre>python3 -B scripts/check-contract-master.py --self-test
+python3 -B scripts/check-contract-master.py --strict</pre>
+<p>With the Gate 6 verification Python, run <code>python3 -B scripts/probe-contract-alignment.py</code> for independent schema and producer checks. Exit 1 identifies disagreements and exit 2 requires a probe review.</p>
+<p>The strict check deliberately fails while obligations or implementation qualification remain open. Neither mode exercises the server. See the <a href="connect-runtime-contract-audit.html#checks">separate test evidence</a> and <a href="connect-sdk-routes.json">ordered SDK paths</a>.</p>
+<p>Source indicates a located declaration, route or call site. Scope indicates a related family, candidate SQL site or requirement. Local means no separate server command. Boundary covers a type, profile, fixture or supporting artifact without a proven call path. Open, conflict and partial require review.</p>
+<p>Granularity is a Markdown section, named clause, SDK declaration, configuration item, OpenAPI operation or component, vector, fixture, route or chart rule. Nested fields inherit their container for navigation. A schema link does not demonstrate field-by-field conformance. Language declarations include protocol accessors. The Rust index covers SDK handle methods and macro-generated ID accessors. Internal workers, arbitrary raw commands and non-contract helpers do not acquire implied coverage.</p>
+</details>
+</main>
+<footer id="footer"></footer>
+<script type="application/json" id="data">@@DATA@@</script>
+<script>
+const $=id=>document.getElementById(id);
+const {rows,product,sources}=JSON.parse($('data').textContent);
+const byId=new Map(rows.map(r=>[r.id,r]));
+const gaps=rows.filter(r=>r.kind==='Gap').sort((a,b)=>a.priority-b.priority||a.id.localeCompare(b.id));
+const sdk=rows.filter(r=>r.kind==='SDK method'), tx=rows.filter(r=>r.kind==='Transaction');
+const steps=rows.filter(r=>r.kind.startsWith('Call · '));
+const E=s=>String(s??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'","&#39;");
+const hash=(v,s='')=>'#'+v+(s?'='+encodeURIComponent(s):'');
+const jump=(v,s,label=s)=>'<a class="pill" href="'+hash(v,s)+'">'+E(label)+'</a>';
+const unique=values=>[...new Set(values)];
+const bind=r=>r.methods.map(k=>jump('route',k)).join('')+r.flows.map(k=>jump('tx',k,'↳ '+k)).join('');
+const L=(src,label='')=>{
+ const parts=src.split('#'), base=parts[0].split(':'), href='../../'+base[0]+(base[1]?'#L'+base[1]:parts[1]?'#'+parts[1]:'');
+ return '<a href="'+E(href)+'" title="'+E(src)+'">'+E(label||parts[0].split('/').at(-1))+'</a>';
+};
+const site=src=>'<span class="ref">'+L(src)+' '+jump('ref',src,'↩')+'</span>';
+const refs=(arr,n=3)=>arr.slice(0,n).map(site).join('')+(arr.length>n?'<details><summary>All '+arr.length+' references</summary>'+arr.map(s=>'<p>'+site(s)+'</p>').join('')+'</details>':'');
+const tag=(v,style='')=>'<span class="tag '+style+'">'+E(v)+'</span>';
+const cat=r=>r.category||r.kind;
+const views={gaps:'Gaps',sdk:'SDK matrix',contracts:'Contract items',functions:'Functions',storage:'SQL tables',yaml:'YAML v3',wire:'Wire and HTTP',all:'All rows'};
+const labels={gaps:'Review before finalizing',sdk:'25 public method paths',contracts:'Contract inventory',functions:'Functions and callers',storage:'Storage dependencies',yaml:'Model version 3',wire:'Server and transport inventory',all:'Master register'};
+const reverse=new Map();
+for(const r of rows)for(const ref of unique([r.source,...r.refs])){if(!reverse.has(ref))reverse.set(ref,[]);reverse.get(ref).push(r)}
+const functions=new Map();
+for(const r of steps){
+ const key=r.source.split(':')[0]+' · '+r.title;
+ if(!functions.has(key))functions.set(key,{id:key,title:r.title,kind:r.kind,source:r.source,methods:[],flows:[],refs:[],note:''});
+ const fn=functions.get(key);
+ fn.methods=unique(fn.methods.concat(r.methods));fn.flows=unique(fn.flows.concat(r.flows));fn.refs=unique(fn.refs.concat(r.refs));
+ fn.note=fn.methods.length+' mapped SDK method'+(fn.methods.length===1?'':'s')+'. Select a method for surrounding branches.';
+}
+let list=[],found=[],page=0,view='',arg='',limit=40;
+const options=(label,items)=>'<option value="">'+label+'</option>'+items.map(k=>'<option>'+E(k)+'</option>').join('');
+$('stats').innerHTML=[[gaps.length,'review items'],[gaps.filter(g=>g.priority===1).length,'priority one'],[steps.length.toLocaleString('en-US'),'route steps']].map(a=>'<div><b>'+a[0]+'</b>'+a[1]+'</div>').join('');
+$('method').innerHTML=options('All SDK methods',sdk.map(r=>r.methods[0]));
+$('flow').innerHTML=options('All transactions',tx.map(r=>r.flows[0]));
+$('footer').innerHTML='Product <code>'+E(product)+'</code> · '+Object.keys(sources).length+' source fingerprints · <a href="session-runtime-migration-plan.html#current">Migration plan</a> · <a href="#gaps">Review gaps</a>';
+function navigate(){
+ const [v,k]=location.hash.slice(1).split('=',2);view=v||'gaps';arg=decodeURIComponent(k||'');
+ let title=labels[view],note='';
+ $('nav').innerHTML=Object.entries(views).map(([key,name])=>'<a href="#'+key+'" class="'+(view===key?'active':'')+'">'+name+'</a>').join('');
+ if(view==='gaps'){list=gaps;note='P1 affects durable identity, recovery, public behavior or data custody. P2 covers remaining migration work, specification questions and evidence. <strong>These are review items, not a count of failed tests.</strong> Each has a stable ID and a proposed check.<p>Four source and schema comparisons reproduced mismatches in '+jump('item','ALIGN-001','cancellation replies')+jump('item','ALIGN-042','departure reason')+jump('item','ALIGN-044','HTTP invitation scope')+'</p>'}
+ else if(view==='sdk'){list=sdk;note='Select any method to inspect its complete traced route, including alternate paths, branches and acknowledgements. Node and Python use the managed helper by default. The browser has a separate peer implementation.'}
+ else if(view==='route'&&byId.has('SDK/'+arg)){
+   const s=byId.get('SDK/'+arg);title=E(arg)+' &nbsp; → &nbsp; '+E(s.title);
+   list=steps.filter(x=>x.methods.includes(arg));
+   note=E(s.note)+'<p>'+s.refs.map((p,i)=>L(p,['Rust','Node','Browser','Python'][i])).join(' · ')+' · '+L(byId.get('Bridge/'+arg).source,'Managed Rust helper')+'</p>'+
+     jump('related',arg,'Related obligations')+jump('issues',arg,'Review items')+jump('sdk','','All methods')+
+     '<p class="small">Steps are source evidence for the normal path and identified branches. Conditional steps, setup and response paths do not all run in one request. Select ↩ to find users of a source location.</p>';limit=120;
+ }else if(view==='related'||view==='issues'){title=E(arg);list=(view==='issues'?gaps:rows).filter(r=>r.methods.includes(arg)&&!r.kind.startsWith('Call · '));note=jump('route',arg,'Open traced steps')+' Related items include indirect transaction associations.'}
+ else if(view==='tx'&&byId.has('TX/'+arg)){const s=byId.get('TX/'+arg);title=E(s.title);note=E(s.note)+'<p>'+L(s.source,'Read transaction evidence')+'</p>';list=rows.filter(r=>r.flows.includes(arg))}
+ else if(view==='ref'){list=reverse.get(arg)||[];title='Source usage';note=L(arg,arg)+'<p>Every occurrence of this exact anchor is listed. Search the file name in All rows for adjacent call sites.</p>'}
+ else if(view==='functions'){list=[...functions.values(),...rows.filter(r=>r.kind==='Rust SDK')];note='Reverse lookup groups traced sites by module path and function label. SDK-local accessors and collection methods are included. Search a file, function name or SDK ID.'}
+ else if(view==='storage'){list=rows.filter(r=>r.kind==='SQL table');note='148 fresh Store tables and 20 durable DDL declarations. Mappings are conservative candidate references from the reviewed sites, including shared SQL helpers. Dynamic per-period tables are outside this count. <strong>An empty row does not authorize deletion.</strong>'}
+ else if(view==='contracts'){list=rows.filter(r=>r.source.startsWith('contracts/'));note='Sections, clauses, schema components, fixtures and declared SDK surfaces are indexed separately. Boundary rows identify their authority without claiming an implementation.'}
+ else if(view==='yaml'){list=rows.filter(r=>r.kind==='YAML v3');note='Family links identify the affected transaction. They cannot establish that a real request selected a row. '+L('docs/developer/connect-runtime-contract-audit.html#rules','Inspect chart evidence')}
+ else if(view==='wire'){list=rows.filter(r=>['Wire','HTTP variant','OpenAPI operation','SDK transport'].includes(r.kind));note='25 frozen method IDs and 70 envelopes have different scopes. Profile-specific notifications and intentional refusals have separate boundaries.'}
+ else if(view==='item'&&byId.has(arg)){const s=byId.get(arg);title=E(s.id);list=[s];note=jump('gaps','','Review register')+jump('all','','Master register')}
+ else{list=rows;title=labels.all;note='Search across every ID, function, source, contract note and assessment.'}
+ $('help').innerHTML='<h3>'+title+'</h3><div>'+note+'</div>';
+ $('kind').innerHTML=options('All categories',unique(list.map(cat)).sort());
+ if(view!=='route')limit=40;
+ $('priority').hidden=!['gaps','issues'].includes(view);
+ for(const k of ['method','flow','filter','priority'])$(k).value='';
+ filter();
+}
+function filter(){
+ page=0;
+ const q=$('filter').value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+ found=list.filter(r=>(!$('priority').value||r.priority===Number($('priority').value))&&(!$('kind').value||cat(r)===$('kind').value)&&(!$('method').value||r.methods.includes($('method').value))&&
+   (!$('flow').value||r.flows.includes($('flow').value))&&q.every(s=>Object.values(r).join(' ').toLowerCase().includes(s)));
+ render();
+}
+function render(){
+ const type=view==='gaps'||view==='issues'||(view==='item'&&list[0]?.kind==='Gap')?'gaps':view;
+ const heads=type==='gaps'?['Priority / ID','Finding','What to resolve or test','Trace and sources']:type==='sdk'?['Public API / route','Source bindings','Rust owners and persistence','Review']:type==='route'?['Step','Function','Branch or responsibility','Source / reverse']:['Item','Boundary or finding','SDK and transaction','Source / reverse'];
+ const line=cells=>'<tr>'+cells.map((c,i)=>'<td data-title="'+E(heads[i])+'">'+c+'</td>').join('')+'</tr>';
+ const output=found.slice(page*limit,(page+1)*limit).map(r=>{
+ if(type==='gaps')return line([tag('P'+r.priority,'p'+r.priority)+'<p>'+jump('item',r.id)+'</p>'+E(r.category),'<b>'+E(r.title)+'</b><p>'+E(r.note)+'</p>',E(r.review),bind(r)+'<div>'+refs(r.refs,2)+'</div>']);
+ if(type==='sdk'){
+   const key=r.methods[0],chain=steps.filter(x=>x.methods.includes(key)),parts=unique(chain.filter(x=>['Call · store','Call · runtime','Call · durable'].includes(x.kind)).map(x=>x.title));
+   return line(['<b>'+jump('route',key)+'</b><p>'+E(r.title)+'</p>'+tag(chain.length+' steps'),r.refs.map((p,i)=>L(p,['Rust','Node','Browser','Python'][i])+' · '+site(p)).join('<br>'),r.flows.map(f=>jump('tx',f)).join('')+'<p>'+E(parts.slice(0,4).join(' · '))+'</p>'+jump('route',key,'Inspect all steps'),jump('issues',key,'Gaps')+jump('related',key,'Contracts')+'<p>'+E(r.note)+'</p>'])}
+ if(type==='route')return line([tag(r.id.split('/').at(-1))+' '+E(r.kind.slice(7)),'<b>'+E(r.title)+'</b>',E(r.note),site(r.source)+'<div class="small">'+E(r.source)+'</div>']);
+ return line([tag(r.kind)+'<p><b>'+E(r.title)+'</b></p><code>'+E(r.id)+'</code>',(r.status?tag(r.status):'')+'<p>'+E(r.note)+'</p>'+E(r.review),
+   bind(r)||'<small>No direct command assigned</small>',site(r.source)+'<div class="small">'+E(r.source)+'</div>'+refs(r.refs.filter(x=>x!==r.source),2)]);
+ }).join('');
+ $('table').innerHTML='<table><thead><tr>'+heads.map(h=>'<th>'+h+'</th>').join('')+'</tr></thead><tbody>'+output+'</tbody></table>';
+ $('count').textContent=found.length+' of '+list.length+' entries · '+rows.length.toLocaleString('en-US')+' total';
+ const pages=Math.max(1,Math.ceil(found.length/limit));
+ const pager='<button data-page="-1" '+(page===0?'disabled':'')+'>Previous</button> &nbsp; '+(page+1)+' / '+pages+' &nbsp; <button data-page="1" '+(page+1>=pages?'disabled':'')+'>Next</button>';
+ $('controls').innerHTML=pages>1?pager:'';
+ $('pages').innerHTML=pages>1?'<span>'+pager+'</span>':'';
+}
+for(const k of ['filter','kind','method','flow','priority'])$(k).addEventListener('input',filter);
+$('reset').onclick=navigate;
+document.addEventListener('click',e=>{if(e.target.dataset.page){page+=Number(e.target.dataset.page);render();$('help').scrollIntoView()}});
+$('save').onclick=()=>{
+ const data=JSON.stringify({product,view,arg,rows:found},null,2),a=document.createElement('a');
+ const url=URL.createObjectURL(new Blob([data],{type:'application/json'}));a.href=url;a.download='connect-'+view+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);
+};
+window.addEventListener('hashchange',()=>{navigate();$('nav').scrollIntoView()});
+navigate();
+</script>
+</body>
+</html>

@@ -7,7 +7,7 @@
   "routes": [
     {
       "source": "crates/connect-mcp/src/listener.rs",
-      "line": 103,
+      "line": 120,
       "registration": "route_service",
       "path": "/mcp",
       "protocol_reference": {
@@ -18,7 +18,7 @@
     },
     {
       "source": "crates/connect-server/src/transports/canonical_http.rs",
-      "line": 19,
+      "line": 18,
       "registration": "route",
       "path": "/v2/commands",
       "operations": [
@@ -37,7 +37,7 @@
     },
     {
       "source": "crates/connect-server/src/transports/canonical_http.rs",
-      "line": 20,
+      "line": 19,
       "registration": "route",
       "path": "/v2/discovery",
       "operations": [
@@ -132,7 +132,7 @@
     },
     {
       "source": "crates/connect-server/src/transports/http.rs",
-      "line": 315,
+      "line": 368,
       "registration": "route",
       "path": "/v1/task-access",
       "operations": [
@@ -151,7 +151,7 @@
     },
     {
       "source": "crates/connect-server/src/transports/http.rs",
-      "line": 322,
+      "line": 375,
       "registration": "route",
       "path": "/v2/incoming-contacts",
       "operations": [
@@ -170,7 +170,7 @@
     },
     {
       "source": "crates/connect-server/src/transports/http.rs",
-      "line": 326,
+      "line": 379,
       "registration": "route",
       "path": "/v2/identities",
       "operations": [
@@ -189,7 +189,7 @@
     },
     {
       "source": "crates/connect-server/src/transports/http.rs",
-      "line": 327,
+      "line": 380,
       "registration": "route",
       "path": "/v2/credentials/{id}/revoke",
       "operations": [
@@ -208,7 +208,7 @@
     },
     {
       "source": "crates/connect-server/src/transports/http.rs",
-      "line": 331,
+      "line": 384,
       "registration": "route",
       "path": "/v2/identities/{id}/record-read-role",
       "operations": [
@@ -227,7 +227,7 @@
     },
     {
       "source": "crates/connect-server/src/transports/http.rs",
-      "line": 335,
+      "line": 388,
       "registration": "route",
       "path": "/v2/identities/{id}/signing-keys",
       "operations": [
@@ -246,7 +246,7 @@
     },
     {
       "source": "crates/connect-server/src/transports/http.rs",
-      "line": 339,
+      "line": 392,
       "registration": "route",
       "path": "/v2/signing-keys/{id}/revoke",
       "operations": [
@@ -265,7 +265,7 @@
     },
     {
       "source": "crates/connect-server/src/transports/http.rs",
-      "line": 343,
+      "line": 396,
       "registration": "route",
       "path": "/v2/devices/{id}/revoke",
       "operations": [
@@ -284,7 +284,7 @@
     },
     {
       "source": "crates/connect-server/src/transports/http.rs",
-      "line": 344,
+      "line": 397,
       "registration": "route",
       "path": "/v2/identities/{id}/endpoints",
       "operations": [
@@ -303,7 +303,7 @@
     },
     {
       "source": "crates/connect-server/src/transports/http.rs",
-      "line": 348,
+      "line": 401,
       "registration": "route",
       "path": "/v2/identities/{id}/revoke",
       "operations": [
@@ -322,7 +322,7 @@
     },
     {
       "source": "crates/connect-server/src/transports/http.rs",
-      "line": 352,
+      "line": 405,
       "registration": "route",
       "path": "/v2/conversations/{id}/participants",
       "operations": [
@@ -341,7 +341,7 @@
     },
     {
       "source": "crates/connect-server/src/transports/http.rs",
-      "line": 356,
+      "line": 409,
       "registration": "route",
       "path": "/v2/endpoints/{id}/verify",
       "operations": [
@@ -360,7 +360,7 @@
     },
     {
       "source": "crates/connect-server/src/transports/http.rs",
-      "line": 360,
+      "line": 413,
       "registration": "route",
       "path": "/v2/endpoints/{id}/revoke",
       "operations": [
@@ -379,7 +379,7 @@
     },
     {
       "source": "crates/connect-server/src/transports/http.rs",
-      "line": 374,
+      "line": 427,
       "registration": "route",
       "path": "/v1/operations",
       "operations": [
@@ -446,7 +446,7 @@
     },
     {
       "source": "crates/connect-server/src/transports/http.rs",
-      "line": 378,
+      "line": 431,
       "registration": "route",
       "path": "/v1/conversations/{conversation_id}/artifacts/{artifact_id}",
       "operations": [
@@ -476,7 +476,7 @@
     },
     {
       "source": "crates/connect-server/src/transports/http.rs",
-      "line": 382,
+      "line": 435,
       "registration": "route",
       "path": "/v1/conversations/{conversation_id}/artifacts/{artifact_id}/links/{token}",
       "operations": [
@@ -506,7 +506,7 @@
     },
     {
       "source": "crates/connect-server/src/transports/http.rs",
-      "line": 390,
+      "line": 443,
       "registration": "route",
       "path": "/webhooks/telnyx",
       "operations": [
@@ -525,7 +525,7 @@
     },
     {
       "source": "crates/connect-server/src/transports/http.rs",
-      "line": 395,
+      "line": 448,
       "registration": "route",
       "path": "/healthz",
       "operations": [
@@ -544,7 +544,7 @@
     },
     {
       "source": "crates/connect-server/src/transports/record_https.rs",
-      "line": 122,
+      "line": 138,
       "registration": "route",
       "path": "/v2/record-references/{token}",
       "operations": [
@@ -623,9 +623,9 @@
     }
   ],
   "inputs": {
-    "contracts/openapi-application-http.json": "cf321fecab16d8fe3d1e1c78e615afd0bb0abd9bdb6d3e95f70e66d8b17fc2e0",
+    "contracts/openapi-application-http.json": "2d06bbcb6c47b80b18ca3304f34451155f8ff8bf6e14219271672bdb671e1c9d",
     "contracts/openapi-attachments.json": "d991d68e0b50456928a110ac6dc7b58e9210e9c9d09b657b3be40b969f35c685",
-    "contracts/openapi-canonical-http.json": "e5c4786071851ab7c5cb626c3459c0799e60b01bbbd70d035045721724186bba",
+    "contracts/openapi-canonical-http.json": "18f02d2e372eae9534c20db8594aabcdf8d2813006c245c44c0c7d694e3b69c8",
     "contracts/openapi-context.json": "04edd01183d47c3844a0620937e7bfd809b7e0d092261a17ab157ee767edc9e8",
     "contracts/openapi-conversations.json": "91c85900303ff4dca6cc41941dc7366fc06284af8f134057dba4b93fcb032d0c",
     "contracts/openapi-enrollment.json": "ad188b86f94575a6f3d9d5b087e645abe7332717604d63c25ac120d35609b268",
@@ -633,22 +633,22 @@
     "contracts/openapi-incoming-contacts.json": "a741e7059fca8a00803a10e8f3b09a77d4361dff7a9ee56c840a4fcde773eb64",
     "contracts/openapi-membership.json": "e1666be68b0043bd57b83dda1d7034f2c96d9e78e5eee36f060cf0f54c5d38e8",
     "contracts/openapi-messages.json": "4225442b07fe26eec866cb21381cc3d9bd181c29527e06e4c193108e3c91f5f9",
-    "contracts/openapi-operations.json": "cd2c402032ffbc43d1863da18136d12359a4dba5b64b613cd5be46221b08c9e8",
+    "contracts/openapi-operations.json": "a6f2208f21c00685da7decf632ecfd3c314ce33600ec0f16db89ccbf08983dc8",
     "contracts/openapi-protected-http.json": "e40039c59978f3dc7c70f292528f0cb8bc46e6f30c67504399facc3903a25aa5",
     "contracts/openapi-provider-observations.json": "0f8a9ca465126bb7da41c325b385e69ee9709b4a77fbe1b38796a8bbd78a73b1",
     "contracts/openapi-provisioning.json": "7ea2ba5731c65bb70b1b4fff124a2e6b68ce400cb43cd1eeb8b08f7475722a09",
     "contracts/openapi-record-mutations.json": "31e79a18676ac0a0f54cf53b5d8ca293b3def6d1826964f5e5b29e251f0b1809",
     "contracts/openapi-routing.json": "e7552260fde3611599353f2e5313592fd37b425045355a60465c8dab567ad800",
     "contracts/openapi-session-decisions.json": "ceaaf8c6023ad04f3a121008f3212a47f7708f1eec07004f9054bd49348f3acb",
-    "crates/connect-mcp/src/listener.rs": "81248af78e15b5238803502dd5e54468f88ab731c139494e9a5de23bb5c514ee",
+    "crates/connect-mcp/src/listener.rs": "4a8db36fe40d71cac43b2b2ccf591c2a59e38dcdc6094bfe7b93ebde28fce32c",
     "crates/connect-protocol/src/canonical_discovery.rs": "1fc644fa5e2cf6b0ab6011e60bb65a2e1b2d521c91477927fcaf3665ad824366",
     "crates/connect-server/src/canonical_websocket.rs": "d27445f3986dc4f0f5911f5999001848bd39d9c18a4b2e637464fc436fca8873",
     "crates/connect-server/src/canonical_webtransport.rs": "50b8f08b7ce7b68acb69030719f7d92bbced6fd1322f4e9c2c804373249fb150",
-    "crates/connect-server/src/transports/canonical_http.rs": "54944369938763864e7b48119d8c4383d7c595c8ca413e9c6560555dd2d76ef6",
+    "crates/connect-server/src/transports/canonical_http.rs": "c3b4cd59262bfa678feaf9ca24761219eb94815478cee6d84af1af04a6448d30",
     "crates/connect-server/src/transports/credential_issuance.rs": "fb16b6a66e3324e03057f22be479ee4afd720d675c5e86a7b000504321833a96",
     "crates/connect-server/src/transports/enrollment.rs": "daf5be01ccb1d8d6a631d1df3689cece82510c25df04d6136cd14e775df3c63b",
-    "crates/connect-server/src/transports/http.rs": "266ace0c1031cfa0966bfa656fb7ab02f297449d1e9ef46f13b3fb073fe9bb8d",
-    "crates/connect-server/src/transports/record_https.rs": "7e1c0fa496f140ba30ab5b2c6ad6e4fba88b52037f7be1615711ea850ba66dfb",
+    "crates/connect-server/src/transports/http.rs": "3ddfcd6c990e3ccbc3d91e6e9a683789edb2526fa7b481a07ec939e95f827cf9",
+    "crates/connect-server/src/transports/record_https.rs": "417da170238429f600593f02fde8736a6b6a3a3e2fcec65ea1a7c5e4173d2ca1",
     "crates/connect-server/src/transports/record_mutations.rs": "49a9ccc35833669aa405ea105d2c0126173c5937055f5bb849f25ee416cc1113",
     "crates/connect-server/src/transports/user_delegation.rs": "de833cdafbb9dbed59c21a5d0f8d482b991eeade37b56b55fe516259be957a66"
   }
