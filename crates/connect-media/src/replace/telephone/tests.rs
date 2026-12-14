@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
+use crate::replace::effect::Begun;
 use crate::replace::lease::LeaseKind;
 use crate::replace::live::{
     ConnectionProjection, NativeMedia, RouteActor, SessionProjection, SourceMedia,
@@ -583,13 +584,44 @@ fn leg_until(upto: Stage) -> Leg {
         leg.begin(&live(), &gate(), stage).unwrap();
         match stage {
             Stage::Allocation => drop(leg.allocated(true, Some(&call("c1"))).unwrap()),
-            Stage::Submission => drop(leg.submitted(&[call("c1")]).unwrap()),
+            Stage::Submission => {
+                dial_recorded(&mut leg);
+                drop(leg.submitted(&[call("c1")]).unwrap())
+            }
             Stage::Resources => drop(leg.resources(&acceptance(), &resources_ok()).unwrap()),
             Stage::Phase(step) => drop(leg.phase(step, true).unwrap()),
             Stage::Commit => unreachable!(),
         }
     }
     leg
+}
+
+/// The DialBegun record of call `c1` committed: the INVITE may go out.
+fn dial_recorded(leg: &mut Leg) {
+    assert_eq!(
+        leg.recorded(
+            &Begun::Dial {
+                revision: 4,
+                call_id: "c1".into()
+            },
+            true
+        ),
+        Ok((
+            Dispatch::Invite {
+                call_id: "c1".into()
+            },
+            None
+        ))
+    );
+}
+
+/// The CutBegun record committed: the cut may be sent.
+fn cut_recorded(leg: &mut Leg) {
+    leg.bind_cut(&live(), &cut_attempt("op-1")).unwrap();
+    assert_eq!(
+        leg.recorded(&Begun::Cut { revision: 4 }, true),
+        Ok((Dispatch::Cut, None))
+    );
 }
 
 #[test]
@@ -609,6 +641,7 @@ fn the_steps_run_in_order_and_record_each_result() {
         })
     );
     leg.begin(&live(), &gate(), Stage::Submission).unwrap();
+    dial_recorded(&mut leg);
     assert_eq!(
         leg.submitted(&[call("c1")]),
         Ok(Progress::TelephoneSubmitted {
@@ -765,6 +798,7 @@ fn a_submission_proves_itself_with_the_recorded_call_id_only() {
     ] {
         let mut leg = leg_until(Stage::Submission);
         leg.begin(&live(), &gate(), Stage::Submission).unwrap();
+        dial_recorded(&mut leg);
         assert_eq!(
             leg.submitted(&refs),
             Err(Refusal::ReconciliationRequired),
@@ -899,7 +933,7 @@ fn published(role: CutRole) -> CutObservation {
 fn committing() -> Leg {
     let mut leg = leg_until(Stage::Commit);
     leg.begin(&live(), &gate(), Stage::Commit).unwrap();
-    leg.bind_cut(&live(), &cut_attempt("op-1")).unwrap();
+    cut_recorded(&mut leg);
     leg
 }
 
@@ -1103,7 +1137,10 @@ impl FakeDurable {
 fn apply(leg: &mut Leg, stage: Stage) {
     match stage {
         Stage::Allocation => drop(leg.allocated(true, Some(&call("c1"))).unwrap()),
-        Stage::Submission => drop(leg.submitted(&[call("c1")]).unwrap()),
+        Stage::Submission => {
+            dial_recorded(leg);
+            drop(leg.submitted(&[call("c1")]).unwrap())
+        }
         Stage::Resources => drop(leg.resources(&acceptance(), &resources_ok()).unwrap()),
         Stage::Phase(step) => drop(leg.phase(step, true).unwrap()),
         Stage::Commit => unreachable!(),
@@ -1146,6 +1183,7 @@ fn a_committed_replace_writes_only_the_dial_begin_the_cut_begin_and_the_finish()
     durable.drain(&mut leg);
     assert!(durable.cut_begun && durable.finish.is_none());
     assert!(!leg.finished());
+    cut_recorded(&mut leg);
     leg.programme_staged().unwrap();
     durable.drain(&mut leg);
     leg.cut(published(CutRole::Observer)).unwrap();
@@ -1203,6 +1241,9 @@ fn a_failure_after_the_dial_tears_the_call_down_before_it_finishes() {
             let mut leg = leg_until(*stage);
             durable.drain(&mut leg);
             leg.begin(&live(), &gate(), *stage).unwrap();
+            if *stage == Stage::Submission {
+                dial_recorded(&mut leg);
+            }
             assert_eq!(fail(&mut leg), Err(Refusal::ReconciliationRequired));
             durable.drain(&mut leg);
             assert_eq!(durable.dial.as_deref(), Some("c1"), "{stage:?}");
@@ -2086,3 +2127,5 @@ fn a_live_deadline_refusal_stays_expired() {
         Refusal::Stale
     );
 }
+
+mod acknowledgement;
