@@ -1,0 +1,251 @@
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/peer_sessions.rs b/crates/foundation/rvoip-core/src/orchestrator/peer_sessions.rs
+index 7dbbd2743c520df22e149f1a3e165b46e7da49cd..7193e03ec9a9878fd77c4f058cce599307b3fd43 100644
+--- a/crates/foundation/rvoip-core/src/orchestrator/peer_sessions.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/peer_sessions.rs
+@@ -77,12 +77,23 @@ struct CreationOrigin {
+     invitees: Vec<MemberEpoch>,
+ }
+ pub(super) struct PeerSessionRegistry {
+-    views: HashMap<(SessionId, Uuid), Arc<PeerSessionPermit>>,
++    // The peer already owns the inverse set in its permit ledger. Session
++    // end removes one bucket, and peer retirement supplies only its own IDs.
++    views: HashMap<SessionId, HashMap<Uuid, Arc<PeerSessionPermit>>>,
+     origins: HashMap<SessionId, CreationOrigin>,
+     retention_limit: usize,
+     pub(super) closing: HashSet<ConversationId>,
+ }
+ impl PeerSessionRegistry {
++    fn release_view(&mut self, session: &SessionId, physical: Uuid) {
++        if let Some(views) = self.views.get_mut(session) {
++            views.remove(&physical);
++            if views.is_empty() {
++                self.views.remove(session);
++            }
++        }
++    }
++
+     pub(super) fn owns(&self, session: &SessionId) -> bool {
+         self.origins.contains_key(session)
+     }
+@@ -266,7 +277,9 @@ impl Orchestrator {
+             .map_err(|_| PeerSessionError::Runtime)?;
+         registry
+             .views
+-            .insert((sid.clone(), peer.incarnation()), permit);
++            .entry(sid.clone())
++            .or_default()
++            .insert(peer.incarnation(), permit);
+         registry.origins.insert(
+             sid.clone(),
+             CreationOrigin {
+@@ -327,11 +340,18 @@ impl Orchestrator {
+                 return Err(PeerSessionError::Authority);
+             }
+         }
+-        let key = (session.clone(), peer.incarnation());
+-        if !registry.views.contains_key(&key) {
++        let physical = peer.incarnation();
++        if !registry
++            .views
++            .get(session)
++            .is_some_and(|views| views.contains_key(&physical))
++        {
++            let permit = peer.reserve_session(self, session)?;
+             registry
+                 .views
+-                .insert(key, peer.reserve_session(self, session)?);
++                .entry(session.clone())
++                .or_default()
++                .insert(physical, permit);
+         }
+         Ok(())
+     }
+@@ -341,25 +361,26 @@ impl Orchestrator {
+         self.peer_sessions
+             .lock()
+             .unwrap_or_else(|p| p.into_inner())
+-            .views
+-            .remove(&(session.clone(), peer.incarnation()));
++            .release_view(session, peer.incarnation());
+     }
+-    pub(crate) fn retire_peer_session_views(&self, physical: Uuid) {
+-        self.peer_sessions
+-            .lock()
+-            .unwrap_or_else(|p| p.into_inner())
+-            .views
+-            .retain(|(_, id), _| *id != physical);
++    pub(crate) fn retire_peer_session_views(&self, physical: Uuid, sessions: Vec<SessionId>) {
++        let mut registry = self.peer_sessions.lock().unwrap_or_else(|p| p.into_inner());
++        for session in sessions {
++            registry.release_view(&session, physical);
++        }
+     }
+     pub(super) fn retire_session_views(&self, session: &SessionId) {
+         self.peer_sessions
+             .lock()
+             .unwrap_or_else(|p| p.into_inner())
+             .views
+-            .retain(|(sid, _), _| sid != session);
++            .remove(session);
+     }
+ }
+ 
++#[cfg(test)]
++mod view_tests;
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/peer_sessions/view_tests.rs b/crates/foundation/rvoip-core/src/orchestrator/peer_sessions/view_tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..144a5f5544645d574b5959bcecb230a69a1b00d8
+--- /dev/null
++++ b/crates/foundation/rvoip-core/src/orchestrator/peer_sessions/view_tests.rs
+@@ -0,0 +1,119 @@
++use super::*;
++use crate::{
++    identity::{AuthenticationMethod, CredentialKind, IdentityAssurance},
++    ids::DeviceId,
++    peer_admission::PeerAdmissionOwner,
++};
++use tokio_util::sync::CancellationToken;
++
++fn owner() -> PeerAdmissionOwner {
++    // Every physical incarnation deliberately has the same logical binding.
++    let principal = AuthenticatedPrincipal {
++        subject: "views".into(),
++        tenant: Some("tenant".into()),
++        scopes: vec![],
++        issuer: Some("fixture".into()),
++        expires_at: Some(chrono::Utc::now() + chrono::Duration::minutes(5)),
++        method: AuthenticationMethod::Bearer,
++        assurance: IdentityAssurance::Identified {
++            credential_kind: CredentialKind::Oidc,
++        },
++    };
++    PeerAdmissionOwner::new(
++        &principal,
++        IdentityId::from_string("identity"),
++        DeviceId::from_string("device"),
++        CancellationToken::new(),
++        Default::default(),
++    )
++    .unwrap()
++}
++
++fn attach(core: &Arc<Orchestrator>, peer: &Arc<PeerAdmission>, sid: &SessionId) {
++    let mut registry = core.peer_sessions.lock().unwrap();
++    let permit = peer.reserve_session(core, sid).unwrap();
++    assert!(registry
++        .views
++        .entry(sid.clone())
++        .or_default()
++        .insert(peer.incarnation(), permit)
++        .is_none());
++}
++
++#[tokio::test]
++async fn session_and_peer_retirement_preserve_unrelated_permits_and_late_incarnations() {
++    let core = Orchestrator::new(crate::config::Config::default());
++    let unrelated: Vec<_> = (0..256)
++        .map(|_| {
++            let owner = owner();
++            for _ in 0..32 {
++                attach(&core, &owner.peer(), &SessionId::new());
++            }
++            owner
++        })
++        .collect();
++    let unaffected = unrelated.len() * 32;
++    let target = SessionId::new();
++    let sibling = SessionId::new();
++    let first = owner();
++    let old = first.peer();
++    let other = owner();
++    for peer in [&old, &other.peer()] {
++        for sid in [&target, &sibling] {
++            attach(&core, peer, sid);
++        }
++    }
++    assert_eq!(
++        core.peer_sessions.lock().unwrap().views.len(),
++        unaffected + 2
++    );
++    core.release_peer_session_view(&old, &sibling);
++    drop(first);
++    assert_eq!(old.snapshot().sessions, 0);
++    assert_eq!(other.peer().snapshot().sessions, 2);
++    let successor = owner();
++    attach(&core, &successor.peer(), &target);
++    core.release_peer_session_view(&old, &target);
++    assert_eq!(successor.peer().snapshot().sessions, 1);
++
++    core.retire_session_views(&target);
++    core.retire_session_views(&target);
++    assert_eq!(successor.peer().snapshot().sessions, 0);
++    assert_eq!(other.peer().snapshot().sessions, 1);
++    core.release_peer_session_view(&other.peer(), &sibling);
++    assert_eq!(core.peer_sessions.lock().unwrap().views.len(), unaffected);
++    assert!(unrelated
++        .iter()
++        .all(|owner| owner.peer().snapshot().sessions == 32));
++    drop(unrelated);
++    assert!(core.peer_sessions.lock().unwrap().views.is_empty());
++}
++
++#[tokio::test]
++async fn peer_close_during_view_installation_catches_the_reserved_permit() {
++    let core = Orchestrator::new(crate::config::Config::default());
++    let owner = owner();
++    let peer = owner.peer();
++    let sid = SessionId::new();
++    std::thread::scope(|scope| {
++        let mut registry = core.peer_sessions.lock().unwrap();
++        let permit = peer.reserve_session(&core, &sid).unwrap();
++        scope.spawn(move || drop(owner));
++        let limit = std::time::Instant::now() + std::time::Duration::from_secs(5);
++        while !peer.is_closed() {
++            assert!(std::time::Instant::now() < limit);
++            std::thread::yield_now();
++        }
++        assert!(matches!(
++            peer.reserve_session(&core, &SessionId::new()),
++            Err(PeerAdmissionError::Closed)
++        ));
++        registry
++            .views
++            .entry(sid.clone())
++            .or_default()
++            .insert(peer.incarnation(), permit);
++    });
++    assert_eq!(peer.snapshot().sessions, 0);
++    assert!(core.peer_sessions.lock().unwrap().views.is_empty());
++}
+diff --git a/crates/foundation/rvoip-core/src/peer_admission.rs b/crates/foundation/rvoip-core/src/peer_admission.rs
+index 084735391f9eeb8f40fd0af5dfb39820a9fee34e..e44deb76f249352887c59e1e5fc89576dca932f5 100644
+--- a/crates/foundation/rvoip-core/src/peer_admission.rs
++++ b/crates/foundation/rvoip-core/src/peer_admission.rs
+@@ -338,18 +338,21 @@ impl PeerAdmission {
+     }
+     fn close(&self) {
+         self.lifetime.cancel();
+-        let (core, routes) = {
++        // Cancellation prevents new reservations. Snapshot the exact view
++        // permits before dropping the peer lock, never nesting it with Core.
++        let (core, routes, sessions) = {
+             let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+             (
+                 state.core.as_ref().and_then(Weak::upgrade),
+                 state.routes.keys().cloned().collect::<Vec<_>>(),
++                state.sessions.keys().cloned().collect::<Vec<_>>(),
+             )
+         };
+         if let Some(core) = core {
+             for connection in routes {
+                 core.retire_peer_admission_route(&connection, self.id);
+             }
+-            core.retire_peer_session_views(self.id);
++            core.retire_peer_session_views(self.id, sessions);
+         }
+     }
+ }

@@ -4040,6 +4040,12 @@
       "path": "patches/rvoip/connect-session-end-wait.patch",
       "sha256": "10f7ec2828e89cf272b6aec288ffc7c01123a75b7bc738cc509612bb9b1b07c2",
       "source": "Release the signed Session end grant while its exact physical owner joins. Restore application reply permission only with fresh original-command authority under the same peer deadline."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-core-session-view-retirement.patch",
+      "sha256": "46a9a9c45e6d124d4c3d4d1960d312726b2e60cbdaf40af57247fa7617696954",
+      "source": "Group peer views by Session and use the physical permit ledger for exact close cleanup without scanning unrelated views."
     }
   ]
 }
