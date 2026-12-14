@@ -28,22 +28,31 @@ fn project(
     for source in &m.sources {
         let runtime = source.runtime_connection_id();
         let view = read.existing(runtime, None).unwrap();
-        members.push((
-            runtime.to_owned(),
-            view.target().session.actor.identity_id.clone(),
-        ));
+        members.push((runtime.to_owned(), view.target().session.actor.clone()));
     }
     members.push((
         candidate.clone(),
-        read.media().target().session.actor.identity_id.clone(),
+        read.media().target().session.actor.clone(),
     ));
-    for (runtime, identity) in &members {
-        session
-            .attach(
-                id(runtime),
-                rt::ParticipantId::new(identity.as_str()).unwrap(),
-            )
-            .unwrap();
+    // Runtime attachments require a current participant permit. Both devices
+    // of the moving member share that permit. Source-by-source restrictions
+    // still come independently from the Store scene below and at admission.
+    for (runtime, actor) in &members {
+        assert!(actor.active);
+        let participant = rt::ParticipantId::new(&actor.participant_id).unwrap();
+        let permit = rt::Permit {
+            epoch: actor.membership_epoch,
+            may_send: actor.role != "observer",
+            may_receive: true,
+        };
+        if let Some(previous) = session.permit_of(&participant) {
+            assert_eq!(previous, permit);
+        } else {
+            assert!(session
+                .permit_for_test(&participant, Some(permit))
+                .is_empty());
+        }
+        session.attach(id(runtime), participant).unwrap();
     }
     // The candidate receives nothing before the cut; its programme is what the
     // owner plans for it. Every existing receiver's programme is its permits.
