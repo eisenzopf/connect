@@ -211,6 +211,7 @@ pub struct PeerAuthorityRequest {
     pub command: PeerCommand,
 }
 pub struct PeerAuthorityGuard {
+    successor: Option<Arc<connection_media::SignedSuccessor>>,
     credential_witness: Option<RuntimeCredentialWitness>,
     membership: Option<crate::runtime_membership::Generation>,
     _owner: Arc<InstallationOwnership>,
@@ -255,6 +256,9 @@ impl PeerAuthorityGuard {
     /// extend the persisted credential/key deadline or grant another resource.
     pub fn limit_expiry(&mut self, expires_at: i64) -> Result<()> {
         self.expires_at = self.expires_at.min(expires_at);
+        if let Some(target) = &mut self.successor {
+            Arc::make_mut(target).limit_expiry(expires_at);
+        }
         if self.current() {
             Ok(())
         } else {
@@ -1186,7 +1190,16 @@ impl Store {
                 drop(guard);
                 continue;
             };
+            let successor = connection_media::SignedSuccessor::capture(
+                replacement,
+                request,
+                &metadata,
+                &key,
+                credential_witness.as_ref(),
+                &owner,
+            )?;
             let proof = PeerAuthorityGuard {
+                successor,
                 credential_witness,
                 membership,
                 replacement_record: replacement.map(|r| r.record.clone()),

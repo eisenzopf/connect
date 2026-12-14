@@ -133,6 +133,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         let target = entry.target.as_ref().ok_or_else(Error::forbidden)?;
         let mut original = accepted(&entry.record.key, entry)?;
         original.target = Some(RuntimeTarget {
+            runtime_connection_id: entry.new.as_str().to_owned(),
             endpoint: target.endpoint_id.clone(),
             endpoint_revision: target.endpoint_revision,
             device: target.device_id.clone(),

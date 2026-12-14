@@ -1,0 +1,206 @@
+//! Runtime-owned native replacement provenance. Only the signed target
+//! admission captures these inputs. Core activation and physical media
+//! custody stay with the Session owner.
+use super::*;
+use connect_protocol::connection_control::PreparedConnection;
+
+/// Snapshot before the mutable public fields of a peer guard escape. There
+/// is no Store connection, authority guard or strong installation reference.
+#[derive(Clone)]
+pub(in crate::peer_authority) struct SignedSuccessor {
+    record: String,
+    source: String,
+    participant: String,
+    epoch: u64,
+    runtime_connection: String,
+    endpoint: Arc<crate::VerifiedEndpoint>,
+    combined: RuntimeCredentialWitness,
+    installed: RuntimeCredentialWitness,
+    binding: PeerAuthorityRequest,
+    public_key: Vec<u8>,
+    intent: OfferIntent,
+}
+
+impl SignedSuccessor {
+    pub(in crate::peer_authority) fn limit_expiry(&mut self, expires_at: i64) {
+        self.installed.limit_expiry(expires_at);
+    }
+
+    pub(in crate::peer_authority) fn capture(
+        replacement: Option<&RuntimeReplacement>,
+        request: &PeerAuthorityRequest,
+        meta: &CredentialMetadata,
+        key: &PeerSigningKey,
+        credentials: Option<&RuntimeCredentialWitness>,
+        owner: &Arc<InstallationOwnership>,
+    ) -> Result<Option<Arc<Self>>> {
+        let Some(original) = replacement else {
+            return Ok(None);
+        };
+        let Some(target) = &original.target else {
+            return Ok(None);
+        };
+        // RuntimeTarget::check already authenticated this exact offer and
+        // endpoint generation under the final fences.
+        let PeerCommand::NativeConnectionOffer(intent) = &request.command else {
+            return Err(Error::forbidden());
+        };
+        let endpoint = target.generation.as_ref().ok_or_else(Error::forbidden)?;
+        let credential = request.credentials.last().ok_or_else(Error::forbidden)?;
+        if endpoint.withdrawn()
+            || credential != &meta.actor.credential_id
+            || intent.connection_id == original.source
+            || intent.connection_id == original.retained
+            || key.identity_id != original.owner
+            || key.device_id != endpoint.device
+        {
+            return Err(Error::forbidden());
+        }
+        // Keep the controller through publication. Afterwards an ordinary
+        // route depends only on its own admitted target credential and key.
+        // Bind both observations under this same signed admission.
+        let mut sources = credential_witness::Sources::default();
+        sources.signed(meta, request);
+        let installed = sources
+            .pin(owner, meta.actor.expires_at.min(key.expires_at))?
+            .ok_or_else(Error::forbidden)?;
+        Ok(Some(Arc::new(Self {
+            record: original.record.clone(),
+            source: original.source.clone(),
+            participant: original.participant.clone(),
+            epoch: original.epoch,
+            runtime_connection: target.runtime_connection_id.clone(),
+            endpoint: endpoint.clone(),
+            combined: credentials.ok_or_else(Error::forbidden)?.clone(),
+            installed,
+            binding: PeerAuthorityRequest {
+                credentials: vec![credential.clone()],
+                device: request.device.clone(),
+                key_id: request.key_id.clone(),
+                algorithm: request.algorithm.clone(),
+                command: PeerCommand::Binding,
+            },
+            public_key: key.public_key.clone(),
+            intent: intent.clone(),
+        })))
+    }
+
+    fn matches(
+        &self,
+        previous: &NativeMediaOrigin,
+        connection: &PreparedConnection,
+        runtime_connection_id: &str,
+    ) -> bool {
+        previous.connection_id() == self.source
+            && previous.session_id() == self.intent.session_id
+            && previous.conversation_id() == self.intent.conversation_id
+            && previous.participant_id() == self.participant
+            && previous.membership_epoch() == self.epoch
+            && previous.generation().checked_add(1) == Some(connection.generation)
+            && previous.endpoint_id != self.endpoint.id
+            && previous.runtime_connection_id() != runtime_connection_id
+            && self.runtime_connection == runtime_connection_id
+            && self.intent.connection_id == connection.connection_id
+            && self.intent.session_id == connection.session_id
+            && self.intent.conversation_id == connection.conversation_id
+            && self.participant == connection.participant_id
+            && self.epoch == connection.membership_epoch
+            && self.endpoint.id == connection.endpoint_id
+            && connection.revision == 1
+            && connection.state == "preparing"
+    }
+}
+
+/// Only the active generation fences survive installation. In particular,
+/// this origin does not keep the source call or the offer's guards alive.
+pub(super) struct ActiveSuccessor {
+    pub(super) record: String,
+    session: crate::runtime_membership::Generation,
+    credentials: RuntimeCredentialWitness,
+    endpoint: Arc<crate::VerifiedEndpoint>,
+}
+
+impl NativeMediaOrigin {
+    /// A negative fence for an owner-activated route. None denotes an
+    /// ordinary Store-backed origin. A true result grants no media access.
+    /// This path touches no file, SQLite handle or provisioning registry.
+    pub fn runtime_successor_current(&self) -> Option<bool> {
+        let NativeMediaAdmission::Runtime(active) = &self.attempt else {
+            return None;
+        };
+        Some(
+            crate::now() < self.expires_at
+                && self.owner.upgrade().is_some_and(|owner| owner.current())
+                && !active.endpoint.withdrawn()
+                && active.session.current()
+                && active.credentials.current(),
+        )
+    }
+}
+
+impl Store {
+    /// Build immutable provenance for the Session owner's activated target,
+    /// from its exact signed offer and reserved Core connection. The caller
+    /// must independently establish Core publication and transport custody.
+    /// This creates no SQL-backed lifetime or packet authorization.
+    pub fn runtime_successor_origin(
+        &self,
+        previous: &NativeMediaOrigin,
+        credentials: &RuntimeCredentialWitness,
+        session: &RuntimeSessionWitness,
+        connection: &PreparedConnection,
+        runtime_connection_id: &str,
+    ) -> Result<Arc<NativeMediaOrigin>> {
+        let target = &session.successor;
+        if !credentials.same_admission(&target.combined)
+            || !credentials.current_in(self)
+            || !session.current()
+            || !target.matches(previous, connection, runtime_connection_id)
+        {
+            return Err(Error::forbidden());
+        }
+        let owner = current_owner(self, previous)?;
+        let mut intent = target.intent.clone();
+        // The signed marker names the private preparation. Ordinary media
+        // retains every negotiated field and the exact original operation.
+        intent
+            .offer
+            .as_object_mut()
+            .and_then(|offer| offer.remove("replacement_preparation"))
+            .ok_or_else(Error::forbidden)?;
+        let snapshot_hints = native_snapshot_hints(
+            &intent.conversation_id,
+            &target.endpoint.identity,
+            &intent.connection_id,
+        )?;
+        let origin = Arc::new(NativeMediaOrigin {
+            attempt: NativeMediaAdmission::Runtime(Arc::new(ActiveSuccessor {
+                record: target.record.clone(),
+                session: session.generation.clone(),
+                credentials: target.installed.clone(),
+                endpoint: target.endpoint.clone(),
+            })),
+            owner: Arc::downgrade(&owner),
+            binding: target.binding.clone(),
+            intent,
+            endpoint_id: target.endpoint.id.clone(),
+            participant_id: target.participant.clone(),
+            membership_epoch: target.epoch,
+            generation: connection.generation,
+            runtime_connection_id: target.runtime_connection.clone(),
+            public_key: target.public_key.clone(),
+            expires_at: target.installed.deadline(),
+            credential_epoch: 0,
+            rtp_credential_projection: None,
+            metadata: snapshot::new_metadata(),
+            snapshot_hints,
+        });
+        if !credentials.current_in(self)
+            || !session.current()
+            || origin.runtime_successor_current() != Some(true)
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(origin)
+    }
+}

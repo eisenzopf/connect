@@ -46,6 +46,8 @@ pub use lifetime_snapshot::{NativeConnectionLifetimeSnapshot, NativeConnectionLi
 mod replacement;
 pub(crate) use replacement::NativeReplacementPacketFacts;
 mod replacement_activation;
+mod runtime_successor;
+pub(super) use runtime_successor::SignedSuccessor;
 mod replacement_continuation;
 pub(crate) use replacement_activation::ReplacementActivationInput;
 pub use replacement_activation::{
@@ -136,10 +138,11 @@ impl NativeMediaOrigin {
         checked: &crate::installation_ownership::CheckedRuntimeOwner<'_>,
     ) -> Result<()> {
         let owner = checked.owner(store)?;
-        if !self
-            .owner
-            .upgrade()
-            .is_some_and(|old| Arc::ptr_eq(&old, owner))
+        if self.runtime_successor_current() == Some(false)
+            || !self
+                .owner
+                .upgrade()
+                .is_some_and(|old| Arc::ptr_eq(&old, owner))
             || crate::now() >= self.expires_at
         {
             return Err(Error::forbidden());
@@ -583,10 +586,11 @@ fn check_original_runtime(
     origin: &NativeMediaOrigin,
     owner: &Arc<InstallationOwnership>,
 ) -> Result<()> {
-    if !origin
-        .owner
-        .upgrade()
-        .is_some_and(|o| Arc::ptr_eq(owner, &o))
+    if origin.runtime_successor_current() == Some(false)
+        || !origin
+            .owner
+            .upgrade()
+            .is_some_and(|o| Arc::ptr_eq(owner, &o))
         || !owner.current()
         || crate::now() >= origin.expires_at
     {

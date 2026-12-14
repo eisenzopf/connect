@@ -334,6 +334,7 @@ impl Store {
         Ok((
             PeerAuthorityGuard {
                 membership: None,
+                successor: None,
                 credential_witness: None,
                 _owner: owner,
                 _scopes: held,
