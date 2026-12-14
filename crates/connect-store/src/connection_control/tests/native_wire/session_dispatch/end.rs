@@ -4,6 +4,7 @@ use crate::connection_control::tests::control_receipt::Attempt;
 use crate::{AuthorityWait, PeerCommand, RuntimeConnectionCommand, RuntimeOffer};
 use connect_protocol::native_streams::{Command, Intent};
 use std::time::Duration;
+mod rotation;
 
 fn enrolled(f: &Fixture, actor: &str, scope: Scope, id: &str) -> String {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
@@ -236,6 +237,16 @@ async fn end_requires_the_original_active_route_then_replays_only_the_exact_inte
             ..original.clone()
         };
         let resume = grant(&f, &request, Some(&subscription)).unwrap().unwrap();
+        let mut alias = subscription.clone();
+        alias.record = origin.offer_record_id().into();
+        match grant(&f, &request, Some(&alias)) {
+            Ok(Some(alias)) => assert!(
+                f.store.prepare_session_control(&alias).is_err(),
+                "a retained selection must not become a fresh dispatch by restating its parent ID"
+            ),
+            Err(error) => assert_eq!(error.code, "forbidden"),
+            Ok(None) => panic!("a retained selection must never reenter general dispatch"),
+        }
         assert!(control
             .check_resumed(&f.store, &resume, &subscription)
             .is_err());

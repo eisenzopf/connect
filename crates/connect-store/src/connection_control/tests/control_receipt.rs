@@ -12,6 +12,10 @@ pub(super) struct Attempt {
 }
 
 impl Attempt {
+    pub(super) fn record(&self) -> String {
+        self.db.ids().encode(self.handle.op())
+    }
+
     pub(super) async fn begin(db: &Arc<d::Durable>, plan: &PreparedControl) -> Self {
         let (tenant, principal) = plan.keys();
         let owner = d::PrincipalKey::new(d::TenantKey::new(tenant), principal);
