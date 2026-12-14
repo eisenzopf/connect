@@ -10,6 +10,7 @@ mod role_wake;
 mod quality;
 mod selection_review;
 mod catalog;
+mod sql;
 
 fn open(f: &Fixture) -> Arc<durable::Durable> {
     let config = durable::Config {
