@@ -475,8 +475,17 @@ async fn bearer_namespaces_session_by_installation_and_operation_by_tenant() {
         .validate_credential(&token.token)
         .await
         .unwrap();
+    let initial = crate::StoreCredentialBinding::from_validated(&store, &credential).unwrap();
+    let unprovisioned = Caller::of(initial.credential_id(), &initial);
+    assert!(unprovisioned.keys.is_none());
+    assert_eq!(
+        unprovisioned.require_current_replace().unwrap_err().code,
+        "forbidden"
+    );
+    crate::provision_identity_durable_keys_offline(&store, &alice).unwrap();
     let binding = crate::StoreCredentialBinding::from_validated(&store, &credential).unwrap();
     let bound = Caller::of(binding.credential_id(), &binding);
+    assert!(bound.keys.is_some());
     let installation = binding.principal().tenant.as_deref().unwrap();
     assert_ne!(installation, bound.tenant);
     let stop = CancellationToken::new();
@@ -508,6 +517,8 @@ async fn bearer_namespaces_session_by_installation_and_operation_by_tenant() {
         .is_err());
     let accepted = admission(&owner, &bound, &request).unwrap();
     assert_eq!(Some(accepted.slot), slot);
+    assert_eq!(accepted.grant.session, session);
+    assert_eq!(accepted.grant.tenant, bound.tenant);
     assert_eq!(accepted.submit.key.tenant, binding.tenant_id);
     assert_eq!(Some(accepted.submit.key.keys), binding.durable_keys);
     for invalid in [

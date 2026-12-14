@@ -151,6 +151,15 @@ impl Start {
 }
 
 impl MediaPolicy for Start {
+    fn current_established_rtp_packet(
+        &self,
+        scope: &MediaScope<'_>,
+        transport: Transport,
+        binding: &rvoip_core::stream_lifecycle::ReadyMediaBinding,
+    ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
+        self.routes.admit(scope, transport, binding)
+    }
+
     fn current_control(
         &self,
         scope: &MediaScope<'_>,

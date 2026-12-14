@@ -20,6 +20,7 @@ pub enum Reconnect {
 }
 
 enum Work {
+    Closed(String),
     Wait(Reconnect),
     Reconcile(String, Option<i64>),
 }
@@ -46,14 +47,23 @@ impl Store {
         let snapshot = self.session_readers.reconnect()?;
         let _facts = crate::authority_facts::Interval::begin(&snapshot, Some(&owner));
         crate::authority_facts::steady(&snapshot, |tx| {
-            let session: Option<(String,String,Option<i64>)> = tx.query_row_cached(
-                "SELECT s.conversation_id,s.state,b.deadline_millis FROM sessions s JOIN session_reconnect_boundaries b ON b.session_id=s.id WHERE s.id=?1",
+            let session: Option<(String,String,Option<i64>,bool)> = tx.query_row_cached(
+                "SELECT s.conversation_id,s.state,b.deadline_millis,b.session_id IS NOT NULL FROM sessions s LEFT JOIN session_reconnect_boundaries b ON b.session_id=s.id WHERE s.id=?1",
                 [sid],
-                |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))
+                |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))
             ).optional().map_err(|_| Error::storage())?;
-            let Some((cid, state, deadline)) = session else {
+            let Some((cid, state, deadline, boundary)) = session else {
                 return Ok(Work::Wait(Reconnect::Idle));
             };
+            if matches!(
+                state.as_str(),
+                "ended" | "failed" | "cancelled" | "rejected"
+            ) {
+                return Ok(Work::Closed(cid));
+            }
+            if !boundary {
+                return Ok(Work::Wait(Reconnect::Idle));
+            }
             if matches!(state.as_str(), "accepted" | "ready") {
                 return Ok(
                     if crate::session_lifecycle::can_activate(tx, self, &cid, sid)? {
@@ -97,15 +107,24 @@ impl Store {
     /// Process one specific Session. Stale or duplicate notifications for a
     /// healthy or closed Session never queue a writer.
     pub fn reconnect_turn(&self, sid: &str) -> Result<Reconnect> {
+        self.reconnect_observation(sid).map(|(turn, _)| turn)
+    }
+
+    /// Also identify a Session that another command already closed. This
+    /// observation is read-only. Only a newly committed loss requests Core
+    /// teardown. A missing row or missing boundary is never an end witness.
+    pub fn reconnect_observation(&self, sid: &str) -> Result<(Reconnect, Option<String>)> {
         match self.reconnect_work(sid)? {
-            Work::Wait(wait) => Ok(wait),
+            Work::Wait(wait) => Ok((wait, None)),
+            Work::Closed(cid) => Ok((Reconnect::Idle, Some(cid))),
             Work::Reconcile(cid, deadline) => {
                 if self.reconcile_loss(&cid, sid, Some(deadline))? {
-                    return Ok(Reconnect::Ended { conversation: cid });
+                    return Ok((Reconnect::Ended { conversation: cid }, None));
                 }
                 // Re-arm from the committed loss instant, never from a retry.
                 match self.reconnect_work(sid)? {
-                    Work::Wait(wait) => Ok(wait),
+                    Work::Wait(wait) => Ok((wait, None)),
+                    Work::Closed(cid) => Ok((Reconnect::Idle, Some(cid))),
                     Work::Reconcile(..) => Err(Error::new(
                         "authority-busy",
                         "Session changed during reconnection",

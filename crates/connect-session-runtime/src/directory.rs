@@ -52,6 +52,15 @@ pub struct RuntimeStats {
     pub deadlines_fired: u64,
 }
 
+/// Bounded position for a single pass after coalesced notifications
+/// overflowed. The index may be sparse. A page is always one shard and
+/// at most 64 slab positions. The caller must verify each candidate.
+#[derive(Default, Clone, Copy, Debug)]
+pub struct ResidentCursor {
+    shard: u32,
+    offset: usize,
+}
+
 type Due = (u64, u32, u32, TimerKind, OriginalId);
 
 #[derive(Default)]
@@ -126,6 +135,30 @@ impl Runtime {
         self.shards[shard as usize]
             .lock()
             .map_err(|_| RuntimeError::Poisoned)
+    }
+
+    pub fn recovery_page(
+        &self,
+        mut cursor: ResidentCursor,
+    ) -> Result<(Vec<SessionKey>, Option<ResidentCursor>), RuntimeError> {
+        if cursor.shard as usize >= self.shards.len() {
+            return Ok((Vec::new(), None));
+        }
+        let state = self.lock(cursor.shard)?;
+        let end = cursor.offset.saturating_add(64).min(state.slab.extent());
+        let page = (cursor.offset..end)
+            .filter_map(|index| state.keys.get(&(index as u32)).cloned())
+            .collect();
+        if end == state.slab.extent() || state.keys.is_empty() {
+            cursor.shard += 1;
+            cursor.offset = 0;
+        } else {
+            cursor.offset = end;
+        }
+        Ok((
+            page,
+            ((cursor.shard as usize) < self.shards.len()).then_some(cursor),
+        ))
     }
 
     /// Create the live owner of a Session.

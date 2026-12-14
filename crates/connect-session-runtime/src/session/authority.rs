@@ -190,6 +190,12 @@ impl Session {
         ]
     }
 
+    /// A terminal Session retains its fenced slot only until the exact
+    /// outstanding physical attempts receive a definite answer.
+    pub fn can_release(&self) -> bool {
+        self.ended && self.publishing.is_empty()
+    }
+
     /// End the Session: fence every route at once, then report cleanup work.
     /// Access stops in this turn; teardown confirmation is the caller's.
     pub fn end(&mut self) -> Vec<Effect> {

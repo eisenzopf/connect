@@ -78,7 +78,8 @@ pub(crate) struct Runtime {
     pub(crate) session_reconnect_worker: Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub(crate) session_lifecycle_worker: Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub(crate) session_codec_worker: Mutex<Option<tokio::task::JoinHandle<()>>>,
-    /// RT-6: the in-process Session owner, observation only until step 4.
+    /// The authenticated installation namespace used at attachment and terminal release.
+    pub(crate) session_namespace: connect_session_runtime::TenantId,
     pub(crate) session_owner: std::sync::OnceLock<Arc<crate::session_runtime::SessionRuntime>>,
     /// The process's one connect-durable handle (boundary entry 8), opened
     /// and recovered while this runtime is built.
@@ -393,6 +394,8 @@ impl Runtime {
             invitation_jobs: Mutex::new(Default::default()),
             session_lifecycle_worker: Mutex::new(None),
             session_codec_worker: Mutex::new(None),
+            session_namespace: connect_session_runtime::TenantId::new(store.installation_id()?)
+                .map_err(|_| Error::storage())?,
             session_owner: std::sync::OnceLock::new(),
             codec_origins: Mutex::new(Default::default()),
             session_reconnect_worker: Mutex::new(None),

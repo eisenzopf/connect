@@ -30,6 +30,13 @@ mod owner_projection;
 mod owner_start;
 mod owner_start_control;
 mod owner_continuation;
+mod owner_final_current;
+mod owner_cut;
+mod owner_adoption;
+mod owner_execution;
+mod owner_turn;
+mod owner_observation;
+mod owner_program;
 mod owner_audio;
 mod owner_routes;
 mod owner_packets;
@@ -114,6 +121,7 @@ pub(crate) struct Connection {
     /// read it without the owner; an attachment it does not know is unfenced.
     pub(crate) owner_view: std::sync::OnceLock<Arc<connect_session_runtime::RouteView>>,
     /// The exact live attachment installed by this physical activation.
+    routes: Arc<owner_program::Routes>,
     owner_attachment: std::sync::OnceLock<(connect_session_runtime::SlotRef, u64)>,
 }
 pub(crate) struct Policy {
@@ -1031,6 +1039,7 @@ impl Policy {
             binding: Published::new(None),
             preparation: Published::new(None),
             owner_view: Default::default(),
+            routes: Default::default(),
             owner_attachment: Default::default(),
         });
         connection
@@ -1183,7 +1192,18 @@ impl Policy {
             "initial_weak_entries_and_with_strong_owner": initial})
     }
     pub(crate) fn remove(&self, id: &ConnectionId) {
+        self.remove_selected(id, None);
+    }
+
+    fn remove_incarnation(&self, id: &ConnectionId, expected: &Arc<Connection>) {
+        self.remove_selected(id, Some(expected));
+    }
+
+    fn remove_selected(&self, id: &ConnectionId, expected: Option<&Arc<Connection>>) {
         let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        if expected.is_some_and(|entry| !entries.get(id).is_some_and(|e| Arc::ptr_eq(e, entry))) {
+            return;
+        }
         if let Some(binding) = entries
             .get(id)
             .and_then(|entry| entry.established_quic.as_ref())
@@ -1467,6 +1487,11 @@ impl MediaPolicy for Policy {
         transport: Transport,
         binding: &rvoip_core::stream_lifecycle::ReadyMediaBinding,
     ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
+        if let Ok(target) = self.entry(scope.connection) {
+            if let Some(result) = target.routes.admit(scope, transport, binding) {
+                return Some(result);
+            }
+        }
         self.current_private_rtp_packet(scope, transport, binding)
             .or_else(|| {
                 if transport == Transport::Sip {

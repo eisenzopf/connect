@@ -1,0 +1,194 @@
+//! Resolve operation status, accepted views and durable receipts.
+use super::*;
+use connect_protocol::transitions::OperationState;
+
+impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
+    /// Never infer publication from a missing slot. A terminal Session may
+    /// have been released while its exact, accepted finish is queued, being
+    /// written, or awaiting a retry. All three are positive evidence.
+    fn progress<T>(
+        &self,
+        slot: SlotRef,
+        original: &OriginalId,
+        read: impl FnOnce(&Live, OperationState) -> T,
+    ) -> Option<T> {
+        let receipt = self
+            .owner
+            .receipt(slot, original)
+            .ok()
+            .flatten()
+            .map(|r| r.state);
+        let waiting = receipt.is_none() && self.owner.settlement_pending(slot, original);
+        let live = self.carriers.lock();
+        let entry = live.get(original)?;
+        if entry.slot != slot || entry.accept_refused.is_some() {
+            return None;
+        }
+        let state = match receipt {
+            None if entry.accepted.is_some()
+                && (waiting || entry.finishing || entry.owed.is_some()) =>
+            {
+                OperationState::Committing
+            }
+            None if entry
+                .replayed
+                .as_ref()
+                .is_some_and(|d| d.state == DurableState::Committing) =>
+            {
+                OperationState::Committing
+            }
+            Some(ReceiptState::Preparing) if entry.prepared => OperationState::Preparing,
+            Some(ReceiptState::Accepted | ReceiptState::Preparing) | None => {
+                OperationState::Accepted
+            }
+            Some(_) => OperationState::Committing,
+        };
+        Some(read(entry, state))
+    }
+
+    /// The public record also requires a successful view of the same original.
+    pub(crate) fn status(&self, slot: SlotRef, original: &OriginalId) -> ReplaceStatus {
+        self.progress(slot, original, |entry, state| {
+            if let Some(done) = entry.finished.as_ref().or(entry.replayed.as_ref()) {
+                return if done.state.is_final() {
+                    ReplaceStatus::Finished(done.clone())
+                } else if done.state == DurableState::Committing {
+                    ReplaceStatus::Committing
+                } else {
+                    ReplaceStatus::Accepted
+                };
+            }
+            if entry.cancel_requested {
+                return ReplaceStatus::CancelRequested;
+            }
+            match state {
+                OperationState::Committing => ReplaceStatus::Committing,
+                OperationState::Preparing => ReplaceStatus::Preparing,
+                _ => ReplaceStatus::Accepted,
+            }
+        })
+        .unwrap_or(ReplaceStatus::Accepted)
+    }
+
+    /// Wait for the accepted record of a submitted replace: woken by the
+    /// durable worker when the write ends. The replayed record of a command
+    /// accepted before (for example before a restart) answers as accepted.
+    pub(crate) async fn accepted(
+        &self,
+        slot: SlotRef,
+        original: &OriginalId,
+    ) -> Result<AcceptView, ReplaceRefusal> {
+        let waiting = {
+            let mut live = self.carriers.lock();
+            let entry = live.get_mut(original).ok_or(ReplaceRefusal::Stopped)?;
+            if entry.accept_settled {
+                None
+            } else {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                entry.accept_waiters.push(tx);
+                Some(rx)
+            }
+        };
+        if let Some(rx) = waiting {
+            match tokio::time::timeout(ACCEPT_WAIT, rx).await {
+                Ok(Ok(())) => {}
+                _ => return Err(ReplaceRefusal::Stopped),
+            }
+        }
+        self.view(slot, original).ok_or(ReplaceRefusal::Stopped)
+    }
+
+    /// The record view of an accepted live replace, if it is accepted.
+    pub(crate) fn view(&self, slot: SlotRef, original: &OriginalId) -> Option<AcceptView> {
+        self.progress(slot, original, |entry, underlying| {
+            let accepted = entry
+                .accepted
+                .as_ref()
+                .or_else(|| entry.replayed.as_ref().map(|r| &r.accepted))?;
+            Some(AcceptView {
+                record_id: accepted.record_id.clone(),
+                created_at: entry.created_at,
+                expires_at: entry.record.expires_at.map(|ms| ms / 1000),
+                underlying,
+            })
+        })?
+    }
+
+    /// Why the accepted record was refused, once its write ended.
+    pub(crate) fn accept_refused(&self, original: &OriginalId) -> Option<ReplaceRefusal> {
+        self.carriers
+            .lock()
+            .get(original)
+            .and_then(|entry| entry.accept_refused)
+    }
+
+    /// Resolve the original under its exact tenant, principal and public ID.
+    pub(crate) fn find(
+        &self,
+        key: &OperationKey,
+    ) -> Option<(
+        OriginalId,
+        SlotRef,
+        crate::session_runtime::replace_submit::Named,
+    )> {
+        let original = key.replacement_id()?;
+        let live = self.carriers.lock();
+        let entry = live.get(&original)?;
+        (&entry.record.key == key).then(|| (original, entry.slot, entry.named.clone()))
+    }
+
+    /// The stored record of a replace this process does not hold live
+    /// (after a restart, or forgotten): one durable read.
+    pub(crate) fn stored(&self, key: &OperationKey) -> Result<Option<DurableRecord>, DurableError> {
+        self.carriers.sink.stored(key)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn receipt_state_for_test(
+        &self,
+        slot: SlotRef,
+        original: &OriginalId,
+    ) -> Option<ReceiptState> {
+        self.owner
+            .receipt(slot, original)
+            .ok()
+            .flatten()
+            .map(|r| r.state)
+    }
+
+    /// Couple a verified physical observation to the exact owner cut. A
+    /// stale report cannot install data for a newer attempt. The result is
+    /// visible to the finish worker before the owner releases its effects.
+    pub(crate) fn published(
+        &self,
+        slot: SlotRef,
+        attempt: &CutAttempt,
+        result_json: String,
+        seal: impl FnOnce(&connect_session_runtime::Session) -> bool,
+    ) -> bool {
+        let Some(result) = self
+            .carriers
+            .lock()
+            .get(&attempt.original)
+            .filter(|e| e.slot == slot && e.accepted.is_some() && e.finished.is_none())
+            .map(|e| e.result_json.clone())
+        else {
+            return false;
+        };
+        let structured = serde_json::from_str::<serde_json::Value>(&result_json)
+            .is_ok_and(|v| v.as_object().is_some_and(|o| !o.is_empty()));
+        let now = self.owner.now();
+        self.owner
+            .turn(slot, |s| {
+                if s.issued_cut(&attempt.original) != Some(attempt) {
+                    return (false, Vec::new());
+                }
+                let Ok(effects) = s.complete_cut(attempt, CutOutcome::Published, now) else {
+                    return (false, Vec::new());
+                };
+                let recorded = seal(s) && structured && result.set(result_json).is_ok();
+                (recorded, effects)
+            })
+            .unwrap_or(false)
+    }
+}

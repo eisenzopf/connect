@@ -162,3 +162,44 @@ async fn observer_loses_only_its_send_routes_and_old_generation_stays_invalid() 
     }
     finish(call).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn authoritative_end_releases_the_live_owner_and_replay_cannot_reopen_it() {
+    let call = call().await;
+    pair(&call, true, true).await;
+    let service = &call.f.server.service;
+    assert_eq!(
+        service.native_session_resident_for_test(SESSION),
+        Some(true)
+    );
+    let mut client = replace_support::http_as(&call.f, &call.f.client.credential).await;
+    let request = Request {
+        operation_id: "routes-end".into(),
+        conversation_id: call.cid.clone(),
+        session_id: SESSION.into(),
+        by_participant: None,
+        expected_revision: Some(topology_revision(&call).await),
+        action: Action::End {
+            reason_code: 0,
+            reason: "normal".into(),
+        },
+    };
+    let original = client.session_command(request.clone()).await.unwrap();
+    assert_eq!(
+        service.native_session_resident_for_test(SESSION),
+        Some(false)
+    );
+    assert!(service.native_audio_pair_for_test(OLD, RETAINED).is_none());
+    let replay = client.session_command(request).await.unwrap();
+    assert_eq!(
+        serde_json::to_value(replay).unwrap(),
+        serde_json::to_value(original).unwrap()
+    );
+    assert_eq!(
+        service.native_session_resident_for_test(SESSION),
+        Some(false)
+    );
+    let _ = call.old.shutdown().await;
+    let _ = call.retained.shutdown().await;
+    call.f.server.shutdown().await.unwrap();
+}

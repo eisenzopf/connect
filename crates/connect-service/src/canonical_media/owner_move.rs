@@ -20,7 +20,8 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 pub(crate) struct NativeMove {
-    runtime: Weak<Runtime>,
+    pub(super) runtime: Weak<Runtime>,
+    pub(super) retiring: AtomicBool,
     pub(crate) source: Arc<Connection>,
     pub(crate) retained: Arc<Connection>,
     pub(crate) endpoint: Arc<VerifiedEndpoint>,
@@ -29,6 +30,9 @@ pub(crate) struct NativeMove {
     pub(super) edges: super::owner_routes::Directions,
     pub(crate) slot: SlotRef,
     pub(crate) original: OriginalId,
+    pub(super) operation: String,
+    pub(super) expected_revision: u64,
+    pub(super) conversation_k: i64,
     pub(crate) candidate: ConnectionId,
     pub(crate) deadline: Instant,
     pub(crate) cancel: CancellationToken,
@@ -121,6 +125,7 @@ impl NativeMove {
         let deadline = Instant::now() + std::time::Duration::from_secs(30);
         let plan = Arc::new(Self {
             runtime: Arc::downgrade(runtime),
+            retiring: AtomicBool::new(false),
             source,
             retained,
             endpoint,
@@ -138,6 +143,9 @@ impl NativeMove {
             )?,
             slot: admission.slot,
             original,
+            operation: submit.key.operation.clone(),
+            expected_revision: request.expected_revision,
+            conversation_k: submit.conversation_k,
             candidate: ConnectionId::from_string(submit.new.as_str()),
             deadline,
             cancel: runtime.stop.child_token(),

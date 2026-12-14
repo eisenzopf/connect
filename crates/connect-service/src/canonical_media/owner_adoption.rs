@@ -1,0 +1,205 @@
+//! The signed target remains private through resource construction. Only
+//! the exact Core publication may install it in the native registry.
+use super::{owner_cut::Prepared, owner_move::NativeMove, owner_turn::Publication, *};
+use crate::{canonical_runtime::Runtime, session_runtime::SessionRuntime};
+use connect_protocol::{Error, Result};
+use connect_session_runtime::{AttachmentState, ConnectionId as AttachmentId, Session};
+use rvoip_core::relationships::BindingState;
+
+pub(super) struct Successor {
+    pub(super) entry: Arc<Connection>,
+    pub(super) id: AttachmentId,
+    pub(super) old: AttachmentId,
+}
+
+impl Prepared {
+    pub(super) fn successor(&self) -> Result<Successor> {
+        let root = &self.held.root;
+        let runtime = &self.runtime;
+        let allocated = root.allocated.get().ok_or_else(Error::forbidden)?;
+        let start = &self.held.started().map_err(|_| Error::forbidden())?.start;
+        let physical = allocated.physical.upgrade().ok_or_else(Error::forbidden)?;
+        if !self.active.same_incarnation(start.pending.binding())
+            || self.active.state() != BindingState::Active
+            || self.active.generation() != start.target.connection.generation
+            || self.active.connection() != &root.candidate
+            || physical.lifetime.is_cancelled()
+        {
+            return Err(Error::forbidden());
+        }
+        let origin = runtime.media.store.runtime_successor_origin(
+            &root.source.origin,
+            &allocated.credentials,
+            &allocated.session,
+            &start.target.connection,
+            root.candidate.as_str(),
+        )?;
+        if origin.offer_record_id() != start.record
+            || origin.runtime_successor_current() != Some(true)
+            || start.target.session.conversation_k != root.conversation_k
+        {
+            return Err(Error::forbidden());
+        }
+        let mut view = start.target.clone();
+        view.connection.state = "ready".into();
+        view.connection.revision = view
+            .connection
+            .revision
+            .checked_add(1)
+            .ok_or_else(Error::forbidden)?;
+        view.session.session.topology_revision = root
+            .expected_revision
+            .checked_add(1)
+            .ok_or_else(Error::forbidden)?;
+        view.offer
+            .as_object_mut()
+            .and_then(|o| o.remove("replacement_preparation"))
+            .ok_or_else(Error::forbidden)?;
+        let activation = start
+            .activation
+            .get()
+            .cloned()
+            .ok_or_else(Error::forbidden)?;
+        let entry = Arc::new(Connection {
+            original_view: Arc::new(view),
+            domain: Arc::downgrade(&runtime.media).into(),
+            origin,
+            principal: start.principal.clone(),
+            profile: start.profile.clone(),
+            plan: start.plan.clone(),
+            routes: start.routes.clone(),
+            enrollment: Default::default(),
+            snapshots: Default::default(),
+            private_audio_retired: Default::default(),
+            physical_retirement: Default::default(),
+            established_quic: None,
+            lifetime: Default::default(),
+            negotiated_remote: Published::new(start.plan.remote_capabilities().clone()),
+            activation: Published::new(Some(activation)),
+            binding: Published::new(Some(self.active.clone())),
+            preparation: Default::default(),
+            owner_view: Default::default(),
+            owner_attachment: Default::default(),
+        });
+        entry.physical_retirement.bind(&physical.lifetime);
+        let view = root.source.owner_view.get().ok_or_else(Error::forbidden)?;
+        if !root
+            .retained
+            .owner_view
+            .get()
+            .is_some_and(|v| Arc::ptr_eq(view, v))
+        {
+            return Err(Error::forbidden());
+        }
+        entry
+            .owner_view
+            .set(view.clone())
+            .map_err(|_| Error::forbidden())?;
+        let id = AttachmentId::new(root.candidate.as_str()).map_err(|_| Error::forbidden())?;
+        let old = AttachmentId::new(root.source.origin.runtime_connection_id())
+            .map_err(|_| Error::forbidden())?;
+        Ok(Successor { entry, id, old })
+    }
+}
+
+impl Successor {
+    pub(super) fn install(
+        &self,
+        runtime: &Runtime,
+        root: &NativeMove,
+        publication: &Publication,
+    ) -> Result<String> {
+        let observation = root.observation(publication)?;
+        let entry = &self.entry;
+        if entry.origin.runtime_successor_current() != Some(true)
+            || entry.physical_retirement.peer_ended()
+            || !runtime.native_connection_live(&root.candidate)
+            || !runtime.native_connection_live(&publication.observed.retained)
+        {
+            return Err(Error::forbidden());
+        }
+        let owner = entry
+            .owner(&entry.original_view, &entry.principal, false)
+            .map_err(|_| Error::forbidden())?;
+        entry
+            .activation()
+            .map_err(|_| Error::forbidden())?
+            .ok_or_else(Error::forbidden)?
+            .current(owner)
+            .map_err(|_| Error::forbidden())?;
+        let commit = publication.handle.audience().commit();
+        for id in commit.connections() {
+            if id != &publication.observed.replaced {
+                runtime
+                    .observe_native_audio_audience_commit(id, commit)
+                    .map_err(|_| Error::forbidden())?;
+            }
+        }
+        let started = root.started.get().ok_or_else(Error::forbidden)?;
+        {
+            let mut entries = runtime.media.entries.lock().map_err(|_| Error::storage())?;
+            let source = &publication.observed.replaced;
+            let retained = &publication.observed.retained;
+            if !entries
+                .get(source)
+                .is_some_and(|e| Arc::ptr_eq(e, &root.source))
+                || !entries
+                    .get(retained)
+                    .is_some_and(|e| Arc::ptr_eq(e, &root.retained))
+                || entries.contains_key(&root.candidate)
+                || entries.len().saturating_sub(1) >= runtime.media.capacity
+            {
+                return Err(Error::forbidden());
+            }
+            entries.insert(root.candidate.clone(), entry.clone());
+        }
+        if let Err(error) = started.lifecycle.activate(entry.clone()) {
+            runtime.media.remove_incarnation(&root.candidate, entry);
+            return Err(error);
+        }
+        Ok(observation)
+    }
+
+    /// Under the owning shard. No SQL, Core callbacks or transport calls.
+    pub(super) fn project(
+        &self,
+        owner: &SessionRuntime,
+        root: &NativeMove,
+        s: &Session,
+        publication: &Publication,
+    ) -> bool {
+        let view = &self.entry.original_view;
+        let target = &view.connection;
+        let Some(a) = s.attachment(&self.id) else {
+            return false;
+        };
+        if !matches!(a.state, AttachmentState::Active)
+            || a.participant.as_str() != target.participant_id
+            || s.topology_revision() != view.session.session.topology_revision
+            || !publication.pair.seal(s)
+            || self
+                .entry
+                .owner_attachment
+                .set((root.slot, a.generation))
+                .is_err()
+        {
+            return false;
+        }
+        owner.project_owner(
+            self.id.clone(),
+            &target.connection_id,
+            &view.session.actor.identity_id,
+            root.slot,
+            &target.conversation_id,
+        );
+        owner.project_role(self.id.clone(), &view.presence_role);
+        owner.project_origin(
+            &self.id,
+            root.slot,
+            &target.conversation_id,
+            root.conversation_k,
+            &view.session.initiator_identity,
+            target.membership_epoch,
+        )
+    }
+}

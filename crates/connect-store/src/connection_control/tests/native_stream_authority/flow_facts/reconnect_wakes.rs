@@ -77,5 +77,15 @@ fn expired_grace_waits_only_for_a_current_negotiation_and_restart_cannot_reuse_i
         }
     );
     assert_eq!(f.store.reconnect_turn(sid).unwrap(), Reconnect::Idle);
+    let before = f.store.connection().unwrap().total_changes();
+    assert_eq!(
+        f.store.reconnect_observation(sid).unwrap(),
+        (Reconnect::Idle, Some(origin.conversation_id().into()))
+    );
+    assert_eq!(
+        f.store.reconnect_observation("absent").unwrap(),
+        (Reconnect::Idle, None)
+    );
+    assert_eq!(f.store.connection().unwrap().total_changes(), before);
     assert_eq!(f.count("session_terminal_facts"), 1);
 }

@@ -29,6 +29,7 @@ async fn actual_worker_recovers_once_and_never_scans_for_an_unrelated_commit() {
         agenda: Agenda::default(),
         claims: HashSet::new(),
         cursor: String::new(),
+        resident: Default::default(),
         recover_again: false,
         trace: Some(tx),
     };
@@ -56,4 +57,140 @@ async fn actual_worker_recovers_once_and_never_scans_for_an_unrelated_commit() {
     assert_eq!(timeout(limit, trace.recv()).await.unwrap(), Some(Job::Seed));
     stop.cancel();
     timeout(limit, task).await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn a_dropped_terminal_notification_releases_only_a_confirmed_closed_owner() {
+    use connect_protocol::{
+        session_control::{Action, Request},
+        Operation, Outcome,
+    };
+    use connect_session_runtime::{ConnectionId, ParticipantId};
+    let directory = tempfile::tempdir().unwrap();
+    let store = Arc::new(
+        Store::initialize(&directory.path().join("state.sqlite3"), Default::default()).unwrap(),
+    );
+    let actor = store.create_identity("actor").unwrap().id;
+    let other = store.create_identity("other").unwrap().id;
+    let key = store
+        .issue(
+            &actor,
+            connect_store::Scope::operator(),
+            chrono::Utc::now().timestamp() + 600,
+        )
+        .unwrap();
+    let Outcome::Conversation(room) = store
+        .execute(
+            &key.id,
+            &Operation::Create {
+                request_id: "room".into(),
+                request: connect_protocol::conversations::CreateRequest::persistent(vec![
+                    other.clone()
+                ]),
+            },
+        )
+        .unwrap()
+    else {
+        panic!("room")
+    };
+    let member = |identity: &str| {
+        room.participants
+            .iter()
+            .find(|p| p.identity_id == identity)
+            .unwrap()
+            .participant_id
+            .clone()
+    };
+    let service = crate::Service::new(store.clone());
+    service.install_canonical_runtime().unwrap();
+    let runtime = service.canonical_runtime.get().unwrap().clone();
+    let request = Request {
+        operation_id: "scope-invite".into(),
+        conversation_id: room.id.clone(),
+        session_id: "invited".into(),
+        by_participant: None,
+        expected_revision: None,
+        action: Action::Invite {
+            participants: vec![member(&other)],
+            medium: "voice".into(),
+            intent: "phone-callback".into(),
+            capabilities: serde_json::json!({"audio":["g.711-mu"]}),
+        },
+    };
+    store
+        .execute_session_control_record(&key.id, request.clone())
+        .unwrap();
+    let owner = runtime.session_owner.get().unwrap();
+    let project = |id: &str| {
+        let session =
+            crate::session_runtime::session_key(Some(runtime.session_namespace.as_str()), id)
+                .unwrap();
+        owner
+            .project_attach(
+                session.clone(),
+                ConnectionId::new(id).unwrap(),
+                ParticipantId::new(member(&actor)).unwrap(),
+                1,
+                &room.id,
+                0,
+            )
+            .unwrap();
+        session
+    };
+    let real = project("invited");
+    let absent = project("never-created");
+    // A Store-side command commits without the normal service callback.
+    let result = store
+        .execute_session_control_record(
+            &key.id,
+            Request {
+                operation_id: "scope-cancel".into(),
+                action: Action::Cancel {
+                    reason_code: 487,
+                    reason: "request-cancelled".into(),
+                },
+                expected_revision: Some(0),
+                ..request
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        result.state,
+        connect_protocol::transitions::OperationState::Completed
+    );
+    assert!(owner.resolve(&real).is_ok());
+    let (inputs, rx) = Inputs::new(1);
+    let stop = CancellationToken::new();
+    let mut worker = Worker {
+        store,
+        inputs: inputs.clone(),
+        rx,
+        stop: stop.clone(),
+        runtime: Arc::downgrade(&runtime),
+        agenda: Agenda::default(),
+        claims: HashSet::new(),
+        cursor: String::new(),
+        resident: Default::default(),
+        recover_again: false,
+        trace: None,
+    };
+    inputs.changed(&StoreChange::SessionInput("unrelated".into()));
+    inputs.changed(&StoreChange::SessionInput("invited".into()));
+    let task = tokio::spawn(async move {
+        worker.run().await;
+    });
+    timeout(Duration::from_secs(5), async {
+        while owner.resolve(&real).is_ok() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("missed terminal owner retained");
+    assert!(
+        owner.resolve(&absent).is_ok(),
+        "absence is not terminal evidence"
+    );
+    stop.cancel();
+    task.await.unwrap();
+    service.drain_canonical_runtime().await.unwrap();
 }

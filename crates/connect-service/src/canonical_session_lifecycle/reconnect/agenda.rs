@@ -7,6 +7,7 @@ pub(super) enum Job {
     Recheck(String),
     Cleanup(String),
     Seed,
+    ResidentRecovery,
 }
 
 #[derive(Default)]

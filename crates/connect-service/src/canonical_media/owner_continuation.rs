@@ -26,8 +26,8 @@ impl HeldAuthority for Authority {
 
 #[derive(Clone)]
 pub(super) struct Invocation {
-    root: Arc<NativeMove>,
-    phase: HeldPhase,
+    pub(super) root: Arc<NativeMove>,
+    pub(super) phase: HeldPhase,
 }
 
 impl Invocation {
@@ -56,7 +56,7 @@ impl Invocation {
         Ok(saved)
     }
 
-    fn owner(&self, id: &ConnectionId) -> ControlResult<MediaOwner> {
+    pub(super) fn owner(&self, id: &ConnectionId) -> ControlResult<MediaOwner> {
         let start = &self.started()?.start;
         if id == &self.root.candidate {
             let (new, old) = start.owners()?;
@@ -74,12 +74,33 @@ impl Invocation {
             .current(old)
     }
 
-    fn entry(&self, id: &ConnectionId) -> ControlResult<&Connection> {
+    pub(super) fn entry(&self, id: &ConnectionId) -> ControlResult<&Connection> {
         [&self.root.source, &self.root.retained]
             .into_iter()
             .find(|c| c.origin.runtime_connection_id() == id.as_str())
             .map(Arc::as_ref)
             .ok_or(StreamControlError::Authority)
+    }
+
+    /// Pure scope check. This is also used while Core holds its final locks.
+    pub(super) fn matches_role(
+        &self,
+        scope: &ParticipantReplacementScope<'_>,
+        start: &super::owner_start::Start,
+    ) -> bool {
+        scope.intent == start.pending.intent()
+            && same_credential(scope.principal, self.root.credential.principal())
+            && scope.conversation.as_str() == start.target.connection.conversation_id
+            && scope.session.as_str() == start.target.connection.session_id
+            && match (&self.phase, scope.phase, scope.plan) {
+                (HeldPhase::Attach, ReplacementPhase::Attach, None)
+                | (HeldPhase::Activate(_), ReplacementPhase::Activate, None)
+                | (HeldPhase::AudioPreroll { .. }, ReplacementPhase::Preroll, None) => true,
+                (HeldPhase::Commit(expected), ReplacementPhase::Commit, Some(plan)) => {
+                    expected.media().audience().same_intent(plan.audience())
+                }
+                _ => false,
+            }
     }
 
     pub(super) fn role_control(
@@ -110,6 +131,9 @@ impl Invocation {
         let active = self.started()?;
         let candidate = scope.connection == &self.root.candidate;
         let valid = match (&self.phase, intent) {
+            (HeldPhase::Commit(planned), MediaControlIntent::DeviceReplacement { plan }) => {
+                planned.media().audience().same_intent(plan)
+            }
             (HeldPhase::Attach, MediaControlIntent::PreparePrivateAudio { expected, .. }) => {
                 candidate && *expected == 2
             }
@@ -198,18 +222,7 @@ impl ParticipantReplacementLease for Invocation {
         let active = self.started().map_err(|_| refuse())?;
         let start = &active.start;
         let controller = self.root.credential.principal();
-        if scope.intent != start.pending.intent()
-            || scope.plan.is_some()
-            || !matches!(
-                (&self.phase, scope.phase),
-                (HeldPhase::Attach, ReplacementPhase::Attach)
-                    | (HeldPhase::Activate(_), ReplacementPhase::Activate)
-                    | (HeldPhase::AudioPreroll { .. }, ReplacementPhase::Preroll)
-            )
-            || !same_credential(scope.principal, controller)
-            || scope.conversation.as_str() != start.target.connection.conversation_id
-            || scope.session.as_str() != start.target.connection.session_id
-        {
+        if !self.matches_role(scope, start) {
             return Err(refuse());
         }
         let owner = self.owner(&self.root.candidate).map_err(|_| refuse())?;

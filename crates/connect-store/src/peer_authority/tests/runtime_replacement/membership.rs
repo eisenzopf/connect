@@ -232,3 +232,31 @@ fn joined_handle_updates_are_seen_by_the_runtime_without_a_second_installation()
     drop(writer);
     assert!(!allowed(&f, &original));
 }
+
+#[test]
+fn overflow_suppresses_active_duplicates_and_requires_a_positive_terminal_observation() {
+    let (f, original) = setup();
+    let candidates = || {
+        let _held = f.store.connection().unwrap();
+        let mut ids = vec!["missing".to_owned(), original.session.clone()];
+        f.store.retain_unindexed_sessions(&mut ids).unwrap();
+        ids
+    };
+    assert_eq!(candidates(), ["missing"]);
+    change(&f, &original, |c| {
+        c.execute(
+            "UPDATE sessions SET state='ended' WHERE id=?1",
+            [&original.session],
+        )
+        .unwrap();
+    });
+    assert_eq!(candidates(), ["missing", &original.session]);
+    assert_eq!(
+        f.store.reconnect_observation("missing").unwrap(),
+        (crate::Reconnect::Idle, None)
+    );
+    assert_eq!(
+        f.store.reconnect_observation(&original.session).unwrap(),
+        (crate::Reconnect::Idle, Some(original.conversation))
+    );
+}

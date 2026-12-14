@@ -84,6 +84,23 @@ impl Policy {
         original: &NativeMediaOrigin,
         physical: Option<&ConnectionBinding>,
     ) -> connect_protocol::Result<bool> {
+        if let Some(live) = original.runtime_successor_current() {
+            let entry = self
+                .entry(&ConnectionId::from_string(original.runtime_connection_id()))
+                .map_err(|_| connect_protocol::Error::forbidden())?;
+            if !live
+                || !std::ptr::eq(original, Arc::as_ptr(&entry.origin))
+                || entry.physical_retirement.peer_ended()
+                || physical.is_some_and(|p| {
+                    !entry
+                        .lifetime_binding()
+                        .is_ok_and(|b| b.same_incarnation(p))
+                })
+            {
+                return Err(connect_protocol::Error::forbidden());
+            }
+            return Ok(true);
+        }
         self.connection_lifetime_generation(original, physical)
             .map(|_| true)
     }

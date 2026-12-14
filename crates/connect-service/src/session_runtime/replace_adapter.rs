@@ -4,6 +4,47 @@ use super::*;
 use crate::session_runtime::replace_wiring::ServiceReplacer;
 
 impl ServiceReplacer {
+    pub(crate) async fn begin_native(
+        self: &Arc<Self>,
+        plan: &Arc<crate::canonical_media::owner_move::NativeMove>,
+        stamp: &CutAttempt,
+    ) -> Option<(AcceptedRef, ExternalAttempt)> {
+        let (accepted, credential, fresh) = {
+            let live = self.carriers.lock();
+            let entry = live.get(&stamp.original)?;
+            if entry.slot != plan.slot
+                || !entry.prepared
+                || entry.finished.is_some()
+                || entry.replayed.is_some()
+                || !Arc::ptr_eq(entry.scope.native.as_ref()?, plan)
+            {
+                return None;
+            }
+            (
+                entry.accepted.clone()?,
+                entry.credential.clone(),
+                entry.fresh_at_switch,
+            )
+        };
+        let attempt = ExternalAttempt::takeover(stamp);
+        let sink = self.carriers.sink.clone();
+        let authority = self.carriers.fresh.clone();
+        let current = plan.clone();
+        self.carriers
+            .runtime
+            .spawn_blocking(move || {
+                if fresh && !authority.still_authorized(&credential) {
+                    return None;
+                }
+                current.current().ok()?;
+                sink.begin_external(&accepted, &attempt).ok()?;
+                Some((accepted, attempt))
+            })
+            .await
+            .ok()
+            .flatten()
+    }
+
     pub(crate) fn native_plan(
         &self,
         record: &str,
@@ -119,6 +160,21 @@ impl ReplaceMedia for ServiceMedia {
                 generation,
                 ..
             } => self.prepare(slot, original, candidate, generation, live),
+            Effect::RetireReceiver {
+                original, receiver, ..
+            } => {
+                let native = self.replacer().and_then(|owner| {
+                    owner
+                        .carriers
+                        .lock()
+                        .get(&original)
+                        .filter(|entry| entry.slot == slot && entry.old == receiver)
+                        .and_then(|entry| entry.scope.native.clone())
+                });
+                if let Some(native) = native {
+                    native.retire_source();
+                }
+            }
             Effect::Discard {
                 original,
                 candidate,
@@ -141,8 +197,18 @@ impl ReplaceMedia for ServiceMedia {
     }
 
     fn cut(&self, slot: SlotRef, plan: CutPlan, _: &ReplaceLive) -> Vec<MediaEffect> {
-        // No physical publication can be reported without a confirmed takeover.
-        if let Some(owner) = self.replacer() {
+        let Some(owner) = self.replacer() else {
+            return Vec::new();
+        };
+        let native = owner
+            .carriers
+            .lock()
+            .get(&plan.attempt.original)
+            .filter(|entry| entry.slot == slot && entry.prepared)
+            .and_then(|entry| entry.scope.native.clone());
+        if let Some(native) = native {
+            native.dispatch_cut(owner, plan);
+        } else {
             owner.complete_cut(slot, &plan.attempt, CutOutcome::Unpublished);
         }
         Vec::new()

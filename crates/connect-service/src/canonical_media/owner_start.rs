@@ -35,6 +35,7 @@ pub(super) struct Start {
     pub(super) plan: NativeOfferPlan,
     pub(super) profile: Arc<NativeMediaProfile>,
     pub(super) activation: OnceLock<Arc<Activation>>,
+    pub(super) routes: Arc<super::owner_program::Routes>,
     pub(super) private: OnceLock<Arc<super::owner_packets::PrivateAudio>>,
 }
 
@@ -42,6 +43,7 @@ pub(super) struct Started {
     pub(super) start: Arc<Start>,
     pub(super) controller: Arc<StreamController>,
     pub(super) lifecycle: PreparedReplacementLifecycle,
+    pub(super) accepted: Vec<String>,
     pub(super) observer: Option<Arc<data_writes::PendingObserver>>,
 }
 
@@ -114,6 +116,7 @@ impl Start {
             plan,
             profile,
             activation: OnceLock::new(),
+            routes: Default::default(),
             private: OnceLock::new(),
         });
         start.owners().map_err(|_| Error::forbidden())?;
@@ -273,6 +276,11 @@ impl Start {
         Ok(Arc::new(Started {
             start: self.clone(),
             controller,
+            accepted: outcome
+                .accepted
+                .iter()
+                .map(|s| s.as_str().to_owned())
+                .collect(),
             lifecycle,
             observer,
         }))

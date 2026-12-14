@@ -123,6 +123,7 @@ impl Service {
             }
         }
         let store = self.store.clone();
+        let conversation = request.conversation_id.clone();
         let runtime = self.canonical_runtime.get().cloned();
         let result = tokio::task::spawn_blocking(move || match authority {
             Some(authority) => {
@@ -181,6 +182,7 @@ impl Service {
                 if let (Some(runtime), Some((sid, _held))) =
                     (self.canonical_runtime.get(), retirement)
                 {
+                    runtime.terminal_session(&conversation, &sid);
                     runtime
                         .consultation_audiences
                         .lock()

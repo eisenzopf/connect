@@ -216,6 +216,8 @@ pub(crate) fn admission(
     Ok(Admission {
         slot: old.slot,
         grant: ReplaceGrant {
+            session,
+            tenant: caller.tenant.clone(),
             credential: caller.credential.clone(),
             identity: caller.identity.clone(),
             may_replace: caller.may_replace,
