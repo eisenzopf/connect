@@ -1,0 +1,191 @@
+use super::*;
+use crate::{EndpointDirectory, VerifiedEndpoint};
+use std::{cell::Cell, sync::Arc};
+use EndpointTransport::{Quic, Webrtc, Webtransport};
+
+fn select(
+    directory: &EndpointDirectory,
+    original: &VerifiedEndpoint,
+) -> connect_protocol::Result<Arc<VerifiedEndpoint>> {
+    directory.native(
+        &original.tenant,
+        &original.identity,
+        &original.device,
+        &original.transport,
+    )
+}
+
+fn refusal(result: connect_protocol::Result<Arc<VerifiedEndpoint>>) -> String {
+    result
+        .err()
+        .expect("endpoint selection must fail closed")
+        .code
+}
+
+fn verify(f: &Fixture, id: &str) {
+    f.store
+        .execute_provisioning(
+            &f.admin,
+            ProvisioningCommand::VerifyEndpoint {
+                operation_id: format!("verify-{id}"),
+                endpoint_id: id.into(),
+                expected_revision: 0,
+                evidence_ref: "native-directory-fixture".into(),
+            },
+        )
+        .unwrap();
+}
+
+#[test]
+fn native_directory_is_scoped_by_exact_device_identity_tenant_and_transport() {
+    let f = Fixture::new();
+    let directory = f.store.endpoint_directory().unwrap();
+    let original = directory.verified(&f.endpoints[0]).unwrap();
+    let lookup =
+        |kind| directory.native(&original.tenant, &original.identity, &original.device, kind);
+    assert!(Arc::ptr_eq(&lookup(&Quic).unwrap(), &original));
+    assert_eq!(refusal(lookup(&EndpointTransport::Telephone)), "forbidden");
+    assert_eq!(refusal(lookup(&Webrtc)), "not-ready");
+    let wt = extra_endpoint_for_transport(&f, Webtransport);
+    assert_eq!(refusal(lookup(&Webtransport)), "not-ready");
+    verify(&f, &wt);
+    assert_eq!(lookup(&Webtransport).unwrap().id, wt);
+    for (tenant, actor, device) in [
+        ("other", original.identity.as_str(), "device-0"),
+        (original.tenant.as_str(), "other", "device-0"),
+        (
+            original.tenant.as_str(),
+            original.identity.as_str(),
+            "device-1",
+        ),
+    ] {
+        assert_eq!(
+            refusal(directory.native(tenant, actor, device, &Quic)),
+            "not-ready"
+        );
+    }
+    // Holding the primary writer cannot block the independent directory.
+    let c = f.store.connection().unwrap();
+    let selected = std::thread::scope(|scope| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let id = original.clone();
+        let view = directory.clone();
+        let worker = scope.spawn(move || tx.send(select(&view, &id)).unwrap());
+        let answer = rx.recv_timeout(Duration::from_secs(2));
+        drop(c);
+        worker.join().unwrap();
+        answer.unwrap().unwrap()
+    });
+    assert!(Arc::ptr_eq(&selected, &original));
+}
+
+#[test]
+fn a_second_verification_or_revocation_cannot_temporarily_expose_a_unique_sibling() {
+    let f = Fixture::new();
+    let directory = f.store.endpoint_directory().unwrap();
+    let original = directory.verified(&f.endpoints[0]).unwrap();
+    let independent = directory.verified(&f.endpoints[1]).unwrap();
+    let other = extra_endpoint(&f);
+    let first = || select(&directory, &original);
+    let unchanged = || {
+        assert!(Arc::ptr_eq(
+            &independent,
+            &select(&directory, &independent).unwrap()
+        ))
+    };
+    for commit in [false, true] {
+        let mut writer = f.change_fixture();
+        let tx = writer.transaction().unwrap();
+        tx.execute(
+            "UPDATE endpoints SET verification_state='verified', verified_at=1,
+             verification_evidence='fixture',revision=revision+1 WHERE id=?1",
+            [&other],
+        )
+        .unwrap();
+        assert!(Arc::ptr_eq(&original, &first().unwrap()));
+        if !commit {
+            tx.rollback().unwrap();
+            drop(writer);
+            assert!(Arc::ptr_eq(&original, &first().unwrap()));
+            assert!(directory.verified(&other).is_none());
+            continue;
+        }
+        tx.commit().unwrap();
+        // The commit hook has run. The SQL unit still holds the writer
+        // and has yet to reproject the newly verified ID.
+        assert_eq!(refusal(first()), "authority-busy");
+        unchanged();
+        drop(writer);
+    }
+    let sibling = directory.verified(&other).unwrap();
+    assert_eq!(refusal(first()), "conflict");
+    let revoke = |id: &str| {
+        let mut writer = f.change_fixture();
+        let tx = writer.transaction().unwrap();
+        tx.execute(
+            "UPDATE endpoints SET verification_state='revoked',revision=revision+1 WHERE id=?1",
+            [id],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        writer
+    };
+    let writer = revoke(&other);
+    assert!(sibling.withdrawn());
+    assert_eq!(refusal(first()), "conflict");
+    unchanged();
+    drop(writer);
+    assert!(Arc::ptr_eq(&first().unwrap(), &original));
+    let writer = revoke(&original.id);
+    assert_eq!(refusal(first()), "not-ready");
+    unchanged();
+    drop(writer);
+    assert_eq!(refusal(first()), "not-ready");
+}
+
+thread_local! {
+    static COST: Cell<(u64, u64)> = const {Cell::new((0,0))};
+}
+
+fn charge(sql: &str) {
+    let text = sql.trim_start();
+    let trigger = text.starts_with("-- TRIGGER connect_native_endpoint_");
+    let statement = text.starts_with("--") && text.contains("'native-endpoint:'");
+    COST.with(|cost| {
+        let (programs, bodies) = cost.get();
+        cost.set((programs + u64::from(trigger), bodies + u64::from(statement)));
+    });
+}
+
+#[test]
+fn only_verification_executes_the_additional_profile_callback_in_provisioning() {
+    let f = Fixture::new();
+    let directory = f.store.endpoint_directory().unwrap();
+    let original = directory.verified(&f.endpoints[0]).unwrap();
+    f.store.connection().unwrap().trace(Some(charge));
+    let reset = || COST.with(|cost| cost.replace((0, 0)));
+    reset();
+    let other = extra_endpoint(&f);
+    let create = reset();
+    verify(&f, &other);
+    let verify = reset();
+    assert_eq!(refusal(select(&directory, &original)), "conflict");
+    f.store
+        .execute_provisioning(
+            &f.admin,
+            ProvisioningCommand::RevokeEndpoint {
+                operation_id: "revoke-sibling".into(),
+                endpoint_id: other,
+                expected_revision: 1,
+            },
+        )
+        .unwrap();
+    let revoke = reset();
+    f.store.connection().unwrap().trace(None);
+    eprintln!("native endpoint (programs, statements) create={create:?} verify={verify:?} revoke={revoke:?}");
+    assert_eq!((create, verify, revoke), ((1, 0), (1, 1), (1, 0)));
+    assert!(Arc::ptr_eq(
+        &select(&directory, &original).unwrap(),
+        &original
+    ));
+}
