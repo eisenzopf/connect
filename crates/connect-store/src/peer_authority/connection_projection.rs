@@ -2,6 +2,12 @@
 use super::*;
 use connect_protocol::connection_control::{PrepareRequest, PreparedConnection};
 use serde_json::Value;
+mod session_offer;
+pub(super) use session_offer::Issuer;
+pub(crate) enum PreparedSource {
+    Ledger(String),
+    Session(Box<session_offer::Plan>),
+}
 
 /// Backend facts only. Keep the exact originating PeerAuthorityGuard through
 /// Core preparation/retention. This value cannot authorize future media reads.
@@ -30,7 +36,7 @@ pub struct PeerConnectionProjection {
 /// opaque fields prevent the command layer from supplying a different
 /// principal, conversation address or set of recipients to the writer.
 pub struct PreparedOffer {
-    pub(crate) preparation: String,
+    pub(crate) preparation: PreparedSource,
     pub(crate) view: PeerConnectionProjection,
     intent: connect_protocol::connection_control::OfferIntent,
     pub(crate) recipients: Vec<String>,
@@ -199,7 +205,7 @@ impl Store {
             return Err(Error::forbidden());
         }
         Ok(PreparedOffer {
-            preparation: record.record_id,
+            preparation: PreparedSource::Ledger(record.record_id),
             view: projection,
             intent: request.intent.clone(),
             recipients: saved.resources,

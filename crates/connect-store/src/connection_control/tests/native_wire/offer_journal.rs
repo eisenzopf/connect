@@ -407,7 +407,7 @@ fn leave_withdraws_the_prepared_generation_and_blocks_new_offers() {
                     conversation_id: f.cid.clone(),
                     session_id: intent.session_id.clone(),
                     by_participant: None,
-                    expected_revision: Some(original.session.session.revision),
+                    expected_revision: Some(original.session.session.topology_revision),
                     action: Action::Leave {
                         participant_id: member.participant_id.clone(),
                     },

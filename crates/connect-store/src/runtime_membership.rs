@@ -44,6 +44,7 @@ struct Session {
     view: Box<crate::session_control::SessionProjection>,
     tenant: String,
     source: Option<String>,
+    reconnect_deadline: Option<i64>,
     original: HashMap<String, Member>,
     identities: HashSet<String>,
     generation: Generation,

@@ -41,6 +41,7 @@ pub(crate) struct NativeMember {
     pub accepted: Arc<serde_json::Value>,
     pub subjects: Vec<String>,
     pub generation: Generation,
+    pub reconnect_deadline: Option<i64>,
 }
 
 impl Index {
@@ -125,6 +126,7 @@ impl Index {
                 accepted,
                 subjects,
                 generation: session.generation.clone(),
+                reconnect_deadline: session.reconnect_deadline,
             })
         })?
         .ok_or_else(Error::forbidden)

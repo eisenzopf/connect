@@ -333,6 +333,7 @@ impl Store {
         };
         Ok((
             PeerAuthorityGuard {
+                offer_issuer: None,
                 membership: None,
                 successor: None,
                 credential_witness: None,

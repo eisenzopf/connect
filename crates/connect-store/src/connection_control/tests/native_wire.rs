@@ -2,6 +2,7 @@
 use super::*;
 mod endpoint_directory;
 mod offer_journal;
+mod session_plan;
 pub(super) mod offer_statements;
 mod webrtc_continuation;
 mod webrtc_ice;

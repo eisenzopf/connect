@@ -97,7 +97,9 @@ impl NativeOfferLease {
     /// Only the original accepting invocation can dispatch. A recovery
     /// lease is a cleanup capability and carries no admission digest.
     pub fn acceptance(&self) -> Option<(&str, &crate::RuntimeCredentialWitness)> {
-        self.acceptance.as_ref().map(|(digest, pin)| (digest.as_str(), pin))
+        self.acceptance
+            .as_ref()
+            .map(|(digest, pin)| (digest.as_str(), pin))
     }
     pub(crate) fn source_expires_at(&self) -> i64 {
         self.source_expires_at
@@ -367,7 +369,11 @@ impl Store {
         }
         crate::session_reconnect::permit_offer(&tx, self, &wire.session_id)?;
         let prepared = self.prepared_connection_at(&tx, credential, proof)?;
-        let preparation = prepared.preparation;
+        let crate::peer_authority::connection_projection::PreparedSource::Ledger(preparation) =
+            prepared.preparation
+        else {
+            return Err(Error::forbidden());
+        };
         let view = prepared.view;
         let recipients = prepared.recipients;
         let resources = serde_json::to_string(&recipients).map_err(|_| Error::storage())?;
