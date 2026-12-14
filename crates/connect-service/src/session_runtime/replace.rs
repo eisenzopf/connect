@@ -10,6 +10,8 @@
 //! Authorization is granted from owner state at admission. One fresh durable
 //! check runs at the switch, and only when the credential may have been
 //! revoked by another process ([`ReplaceGrant::revocable_elsewhere`]).
+#[path = "replace_index.rs"]
+mod index;
 use super::durable_sink::{
     Accept, AcceptRecord, AcceptedRef, DurableError, DurableKeys, DurableRecord, DurableSink,
     DurableState, ExternalAttempt, Finish, JournalNote, OperationKey,
@@ -287,7 +289,7 @@ pub(crate) struct ReplaceCarriers<S: DurableSink, M: ReplaceMedia> {
     media: Arc<M>,
     fresh: Arc<dyn FreshAuthority>,
     owner: OnceLock<Weak<SessionRuntime>>,
-    live: Mutex<HashMap<OriginalId, Live>>,
+    live: Mutex<index::Index>,
     /// Protected room for every admitted replace's terminal facts.
     capacity: Mutex<CapacityLedger<OriginalId>>,
     budgets: Arc<dyn CapacityBudgets>,
@@ -320,7 +322,7 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
             media,
             fresh,
             owner: OnceLock::new(),
-            live: Mutex::new(HashMap::new()),
+            live: Mutex::new(index::Index::default()),
             capacity: Mutex::new(CapacityLedger::new()),
             budgets,
             leases: Mutex::new(LiveGenerations::default()),
@@ -682,7 +684,7 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
         self.capacity().held(Scope::Tenant(tenant))
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<OriginalId, Live>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, index::Index> {
         self.live.lock().unwrap_or_else(|p| p.into_inner())
     }
 
@@ -950,14 +952,7 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
                     return DurableOutcome::Refused;
                 };
                 match self.sink.accept(&record) {
-                    Ok(Accept::New(accepted)) => {
-                        if let Some(entry) = self.lock().get_mut(original) {
-                            entry.created_at = accepted.created_at;
-                            entry.accepted = Some(accepted);
-                            entry.settle_accept(None);
-                        }
-                        DurableOutcome::Committed
-                    }
+                    Ok(Accept::New(accepted)) => self.lock().accept(original, accepted),
                     Ok(Accept::Replay(existing)) => {
                         self.capacity().release(original);
                         if let Some(entry) = self.lock().get_mut(original) {

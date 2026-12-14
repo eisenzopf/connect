@@ -1833,3 +1833,28 @@ async fn a_role_projection_cannot_roll_back_the_topology_or_change_conversation(
     assert_eq!(r.sink.writes(), Writes::default());
     r.stop.cancel();
 }
+
+#[tokio::test]
+async fn target_resolves_the_accepted_record_only_during_its_live_window() {
+    let r = accepted_rig("record-check").await;
+    let original = o("record-check");
+    let accepted = r.replacer.accepted(r.slot, &original).await.unwrap();
+    assert!(r.replacer.find_record("record-check").is_none());
+    assert!(r.replacer.find_record(original.as_str()).is_none());
+    assert!(r.replacer.find_record("foreign-record").is_none());
+    let (key, id, slot, _) = r.replacer.find_record(&accepted.record_id).unwrap();
+    assert_eq!(id, original);
+    assert_eq!(key, submit("record-check", 60_000).key);
+    assert_eq!(slot, r.slot);
+    r.replacer.cancel(slot, &id);
+    assert!(r.replacer.find_record(&accepted.record_id).is_none());
+    eventually("cancel settled", || finished(&r, "record-check").is_some()).await;
+    r.replacer.forget(&id);
+    assert!(r.replacer.find(&key).is_none());
+    assert!(r.replacer.find_record(&accepted.record_id).is_none());
+    assert_eq!(
+        r.replacer.stored(&key).unwrap().unwrap().accepted.record_id,
+        accepted.record_id
+    );
+    r.stop.cancel();
+}
