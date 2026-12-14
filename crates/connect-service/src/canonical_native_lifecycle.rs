@@ -162,6 +162,12 @@ impl Policy {
             if runtime.stop.is_cancelled() || self.physical.is_cancelled() {
                 return Err(DispatchError::Closed);
             }
+            if matches!(event, NativeLifecycleEvent::ConnectionReady { .. })
+                && self.entry.origin.session_offer_live().is_some()
+                && self.entry.origin.runtime_successor_current().is_none()
+            {
+                return self.authorize_session_flow(scope, event).await;
+            }
             // No reader is held while waiting for current authority. The engine
             // bounds the entire admission and actual reliable write to one second.
             let read = loop {
@@ -313,4 +319,5 @@ impl Policy {
 }
 
 mod replacement;
+mod session_flow;
 pub(crate) use replacement::PreparedReplacementLifecycle;
