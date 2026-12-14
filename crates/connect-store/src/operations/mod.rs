@@ -304,7 +304,7 @@ fn execute_context(
     if matches!(operation, Operation::ArtifactLinkAppend { .. }) {
         crate::artifact_links::check_operation(c, actor, operation, context, store)?;
     }
-    receipts::save(
+    let (record, member) = receipts::save(
         c,
         actor,
         operation,
@@ -315,7 +315,9 @@ fn execute_context(
         membership_origin.as_ref(),
     )?;
     Ok(OperationCommit {
-        invitation: publication.filter(|_| result.is_ok() && context.is_none()),
+        invitation: publication
+            .filter(|_| result.is_ok() && context.is_none())
+            .and_then(|p| p.bind(record, member)),
         outcome: result,
         new_receipt: true,
     })

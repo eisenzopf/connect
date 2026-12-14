@@ -2,6 +2,7 @@
 //! enrollment changes and rolled-back decisions leave that wait intact.
 use super::*;
 use crate::session_invitations::publication::Publication;
+mod issue;
 
 #[derive(Default)]
 pub(crate) struct Signal {
@@ -11,6 +12,7 @@ pub(crate) struct Signal {
 
 pub(super) struct Pending {
     source: String,
+    origin: OnceLock<Arc<issue::Origin>>,
     // Only a live delivery needs a notification. Never an IO grant.
     resolved: OnceLock<Arc<Signal>>,
 }
@@ -19,6 +21,7 @@ impl Pending {
     pub(super) fn new(source: String) -> Box<Self> {
         Box::new(Self {
             source,
+            origin: OnceLock::new(),
             resolved: OnceLock::new(),
         })
     }
@@ -66,7 +69,7 @@ impl Session {
                 && s.view.session.conversation_id == self.view.session.conversation_id
         });
         for (pid, member) in &self.original {
-            let Some(watched) = member.pending.as_ref().and_then(|p| p.resolved.get()) else {
+            let Some(previous) = member.pending.as_ref() else {
                 continue;
             };
             let same = next
@@ -81,9 +84,15 @@ impl Session {
             if let Some(pending) = same {
                 // The replacement is still under the directory write lock.
                 // No listener can see it before this transfer.
-                if pending.resolved.set(watched.clone()).is_ok() {
-                    continue;
+                if let Some(origin) = previous.origin.get() {
+                    let _ = pending.origin.set(origin.clone());
                 }
+            }
+            let Some(watched) = previous.resolved.get() else {
+                continue;
+            };
+            if same.is_some_and(|pending| pending.resolved.set(watched.clone()).is_ok()) {
+                continue;
             }
             if let Some(result) =
                 committed.and_then(|p| p.result(member.pending_id()?, pid, member.epoch))

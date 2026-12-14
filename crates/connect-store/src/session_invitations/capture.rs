@@ -88,7 +88,7 @@ pub(crate) fn freeze(
     medium: &str,
     intent: &str,
     capabilities: &Value,
-) -> Result<()> {
+) -> Result<String> {
     let source = format!("sinv_{}", uuid::Uuid::new_v4().simple());
     require_all(c.execute(
         "INSERT INTO session_invitation_sources(id,tenant_id,owner_id,operation_id,conversation_id,
@@ -119,5 +119,6 @@ pub(crate) fn freeze(
             batch.len(),
         )?;
     }
-    crate::session_gateways::freeze(c, store, &source, r, targets)
+    crate::session_gateways::freeze(c, store, &source, r, targets)?;
+    Ok(source)
 }

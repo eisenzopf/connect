@@ -293,7 +293,9 @@ fn apply_checked(
         return Err(conflict());
     }
     match &r.action {
-        Action::Invite { .. } => invite::apply(c, actor, r, store, &own, old.as_ref(), targets)?,
+        Action::Invite { .. } => {
+            *publication = invite::apply(c, actor, r, store, &own, old.as_ref(), targets)?;
+        }
         Action::Accept { capabilities } => {
             if appearance(c, r, &own.participant_id, own.membership_epoch)?.as_deref()
                 != Some("invited")

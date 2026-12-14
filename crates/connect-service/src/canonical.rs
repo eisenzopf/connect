@@ -254,7 +254,11 @@ impl CanonicalHandler {
                     .map(crate::canonical_invitations::Caller::capture)
                     .transpose()?;
                 self.service
-                    .queue_session_invitations(record.record_id.clone(), caller)
+                    .queue_session_invitations(
+                        initialization.session_id.clone(),
+                        record.record_id.clone(),
+                        caller,
+                    )
                     .await?;
             }
             self.service.queue_session_initialization(

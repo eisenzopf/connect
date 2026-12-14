@@ -26,6 +26,8 @@ pub use resolution::SessionInvitationResolution;
 #[derive(Clone)]
 pub struct SessionInvitationSource {
     owner: Arc<InstallationOwnership>,
+    // A delivery's generation is a cursor, never part of its durable identity.
+    registered: Option<Arc<crate::runtime_membership::InvitationSignal>>,
     runtime: String,
     source: String,
     participant: String,
@@ -246,6 +248,7 @@ impl Store {
         let (participant, epoch) = c.query_row("SELECT participant_id,membership_epoch FROM session_invitation_targets WHERE source_id=?1 AND identity_id=?2", params![invitation_id,identity], |r| Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
         Ok(SessionInvitationSource {
             owner,
+            registered: None,
             runtime: self.runtime_epoch.clone(),
             source: invitation_id.into(),
             participant,

@@ -41,6 +41,15 @@ impl SessionInvitationWatch {
     }
 }
 impl SessionInvitationSource {
+    /// A decision can commit after caller registration but before a route
+    /// starts its request. It belongs to the same held generation.
+    pub fn committed(&self) -> Option<&SessionInvitationResolution> {
+        let signal = self.registered.as_ref()?;
+        if !self.owner.current() || signal.generation.current() {
+            return None;
+        }
+        signal.terminal.get().map(Arc::as_ref)
+    }
     /// Register before sending. None means the target is no longer pending
     /// or its owner is unavailable. If a request was already sent, only
     /// the original journal may confirm cancellation and supply its reason.
@@ -52,6 +61,13 @@ impl SessionInvitationSource {
             .owner
             .memberships
             .invitation_generation(session_id, self)?;
+        if self
+            .registered
+            .as_ref()
+            .is_some_and(|old| !Arc::ptr_eq(old, &signal))
+        {
+            return None;
+        }
         Some(SessionInvitationWatch {
             signal,
             owner: self.owner.clone(),
