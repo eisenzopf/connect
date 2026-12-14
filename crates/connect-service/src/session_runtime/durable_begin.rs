@@ -135,6 +135,17 @@ impl Attempt {
         provider: durable::Provider,
     ) -> Result<(), DurableError> {
         self.resolve(writer, accepted)?;
+        // A private cut cannot cross from SIP into a device takeover.
+        // An ambiguous SIP step also closes any earlier dial's send gate.
+        let device = attempt.provider == "device-takeover";
+        if self
+            .effects
+            .first()
+            .is_some_and(|e| (e.attempt.provider == "device-takeover") != device)
+            || (!device && self.effects.iter().any(|e| !e.acknowledged))
+        {
+            return Err(DurableError::Refused);
+        }
         if let Some(old) = self.effects.iter().find(|e| e.attempt.id == attempt.id) {
             return if old.attempt == *attempt && old.key.is_some() && old.acknowledged {
                 Ok(())
@@ -144,7 +155,7 @@ impl Attempt {
         }
         // Only a correlated Unpublished permits another takeover. Dial
         // and telephone cut are distinct, ordered phases.
-        let previous = if attempt.provider == "device-takeover" {
+        let previous = if device {
             self.effects
                 .iter_mut()
                 .enumerate()
@@ -157,9 +168,6 @@ impl Attempt {
                     Some((index, key))
                 })
         } else {
-            if self.effects.iter().any(|e| !e.acknowledged) {
-                return Err(DurableError::Refused);
-            }
             None
         };
         let handle = self.handle.clone();
