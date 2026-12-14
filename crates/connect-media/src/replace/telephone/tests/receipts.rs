@@ -136,3 +136,57 @@ fn control_rechecks_exact_credential_recipients_and_expiry() {
         );
     }
 }
+
+fn changed_target(candidate: &str, generation: u64) -> ReplaceLive {
+    let mut facts = live();
+    let saved = Arc::make_mut(facts.telephone_replacement.as_mut().unwrap());
+    saved.candidate = Some(candidate.into());
+    saved.generation = Some(generation);
+    facts
+}
+
+#[test]
+fn independent_commit_ignores_another_candidates_loss_even_with_the_same_call_id() {
+    let mut leg = committing();
+    let before = leg.clone();
+    assert_eq!(
+        leg.event(&changed_target("other", 2), &lost("op-1", "other")),
+        Ok(None)
+    );
+    assert_eq!(leg, before);
+}
+
+#[test]
+fn independent_commit_ignores_another_generations_loss_even_with_the_same_call_id() {
+    let mut leg = committing();
+    let before = leg.clone();
+    assert_eq!(
+        leg.event(&changed_target("phone", 3), &lost("op-1", "phone")),
+        Ok(None)
+    );
+    assert_eq!(leg, before);
+}
+
+#[test]
+fn independent_cut_cannot_bind_after_candidate_changed() {
+    let mut leg = leg_until(Stage::Commit);
+    leg.begin(&live(), &gate(), Stage::Commit).unwrap();
+    let before = leg.clone();
+    assert_eq!(
+        leg.bind_cut(&changed_target("other", 2), &cut_attempt("op-1")),
+        Err(Refusal::Forbidden)
+    );
+    assert_eq!(leg, before);
+}
+
+#[test]
+fn independent_cut_cannot_bind_after_candidate_generation_changed() {
+    let mut leg = leg_until(Stage::Commit);
+    leg.begin(&live(), &gate(), Stage::Commit).unwrap();
+    let before = leg.clone();
+    assert_eq!(
+        leg.bind_cut(&changed_target("phone", 3), &cut_attempt("op-1")),
+        Err(Refusal::Forbidden)
+    );
+    assert_eq!(leg, before);
+}
