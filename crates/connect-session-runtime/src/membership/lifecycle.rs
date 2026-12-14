@@ -3,6 +3,7 @@
 //! The route owner ([`Session`]) is passed into every step that can change
 //! media, so a leave, a removal, an observer role or the end of the Session
 //! fences routes in the same synchronous turn that decides it.
+mod cancellation;
 mod changes;
 mod invitations;
 mod media;
@@ -15,8 +16,12 @@ use super::{
 };
 use crate::ids::{ConnectionId, OriginalId, ParticipantId, SessionId};
 use crate::session::{Edge, Effect, MoveError, Permit, Session};
+pub use cancellation::{
+    CancelInvitation, CancelledInvitations, InvitationMember, InvitationSource,
+};
 pub use reconnect::GraceTimer;
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EndKind {
@@ -66,6 +71,8 @@ pub struct Presence {
     pub state: PresenceState,
     /// Connections this participant attached through [`SessionMembership::attach`].
     pub connections: BTreeSet<ConnectionId>,
+    /// The invitation that created this pending appearance, shared across its targets.
+    invitation: Option<Arc<InvitationSource>>,
     /// The conversation still counts this Session as a dependent of `epoch`.
     registered: bool,
 }
@@ -187,14 +194,12 @@ impl SessionMembership {
         self.creator = Some((creator.participant.clone(), creator.identity.clone()));
         let creator_id = creator.participant.clone();
         let creator_epoch = creator.epoch;
-        self.insert(creator, PresenceState::Accepted);
         let invited_ids: Vec<(ParticipantId, u64)> = invited
             .iter()
             .map(|g| (g.participant.clone(), g.epoch))
             .collect();
-        for g in invited {
-            self.insert(g, PresenceState::Invited);
-        }
+        self.insert_invited(invited, original, &creator.identity, self.revision);
+        self.insert(creator, None);
         self.originals
             .record(&original.id, &original.digest, self.revision);
         let intent = self.intent(

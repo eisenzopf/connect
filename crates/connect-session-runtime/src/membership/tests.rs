@@ -579,7 +579,31 @@ impl World {
             12 => m.reject(&mut l.routes, &o, &actor, expected, "busy"),
             13 => m.leave(&mut l.routes, &o, &actor, expected, &target),
             14 if self.rng.chance(30) => m.end(&mut l.routes, &o, &actor, expected, "done"),
-            15 => m.cancel(&mut l.routes, &o, &actor, expected, "cancel"),
+            15 => self
+                .conv
+                .participant_of(&actor.identity)
+                .and_then(|by| {
+                    self.conv
+                        .member(by)
+                        .filter(|member| member.active)
+                        .map(|member| (by, member.epoch))
+                })
+                .ok_or(Refusal::Forbidden)
+                .and_then(|(by, epoch)| {
+                    m.cancel(
+                        &mut l.routes,
+                        &o,
+                        &actor,
+                        expected,
+                        CancelInvitation {
+                            by,
+                            epoch,
+                            reason_code: 487,
+                            reason: "cancel",
+                            cancelled_at: 1_840_000_000 + now as i64,
+                        },
+                    )
+                }),
             16 => {
                 let role = if self.rng.chance(50) {
                     Role::observer()

@@ -3,6 +3,11 @@
 CREATE INDEX session_invitation_latest ON session_invitation_targets(
  session_id,participant_id,membership_epoch,invitation_k DESC
 );
+-- The primary key also contains every former epoch. Cancellation only
+-- visits outstanding invitations, even after a long sequence of departures.
+CREATE INDEX session_pending_presence ON session_participants(
+ session_id,participant_id,membership_epoch
+) WHERE state='invited';
 CREATE VIEW pending_session_invitations AS
  SELECT p.session_id,p.participant_id,p.membership_epoch,t.source_id
  FROM session_participants p

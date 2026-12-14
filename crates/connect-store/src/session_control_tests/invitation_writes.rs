@@ -38,3 +38,48 @@ fn three_invitees_share_one_target_batch_and_one_presence_batch_without_slot_wri
     eprintln!("original invitation writes [source, targets, slots, presence, audience, capability cleanup] = {counts:?}");
     assert_eq!(counts, [1, 1, 0, 2, 2, 2]);
 }
+
+#[test]
+fn cancellation_looks_up_only_pending_targets_among_closed_epochs() {
+    use rusqlite::StatementStatus;
+    let f = Fixture::new();
+    f.apply(0, f.invite());
+    let scope = crate::AuthorityScope::conversation(&f.cid, crate::AuthorityMode::Write).unwrap();
+    let writer = f.store.try_acquire_authority(&[scope]).unwrap();
+    let c = f.store.connection_with_authority(&writer).unwrap();
+    let measure = || {
+        let mut q = c
+            .prepare(
+                "SELECT source_id,participant_id,membership_epoch
+             FROM pending_session_invitations WHERE session_id=?1",
+            )
+            .unwrap();
+        let mut targets = q
+            .query_map(["main-session"], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, u64>(2)?,
+                ))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        targets.sort_unstable();
+        assert_eq!(q.get_status(StatementStatus::FullscanStep), 0);
+        (targets, q.get_status(StatementStatus::VmStep))
+    };
+    let (before, small) = measure();
+    assert_eq!(before.len(), 3);
+    // Synthetic closed epochs in the actual Store schema, isolated to this test.
+    let inserted = c.execute(
+        "WITH RECURSIVE n(epoch) AS (SELECT 2 UNION ALL SELECT epoch+1 FROM n WHERE epoch<10001)
+         INSERT INTO session_participants(session_id,conversation_id,tenant_id,participant_id,membership_epoch,role,state)
+         SELECT 'main-session',p.conversation_id,p.tenant_id,p.participant_id,n.epoch,'participant','left'
+         FROM participants p CROSS JOIN n WHERE p.participant_id=?1", [&f.pids[1]]).unwrap();
+    assert_eq!(inserted, 10000);
+    let (after, large) = measure();
+    assert_eq!(before, after);
+    eprintln!("pending targets with 0 and 10000 closed epochs: {small} and {large} VM steps");
+    assert!(large <= small + 16 && large < 300);
+}

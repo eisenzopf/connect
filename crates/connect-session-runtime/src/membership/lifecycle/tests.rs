@@ -2,6 +2,9 @@ use super::*;
 use crate::ids::TrackId;
 use crate::membership::tests::{a, cid, grant, orig, p, sid};
 
+mod cancellation;
+use cancellation::cancel;
+
 fn c(x: &str) -> ConnectionId {
     ConnectionId::new(x).unwrap()
 }
@@ -431,10 +434,16 @@ fn reject_by_the_last_invitee_ends_as_rejected_cancel_ends_as_cancelled() {
 
     let (mut m, mut s, _) = opened("alice", &["bob"]);
     assert_eq!(
-        m.cancel(&mut s, &orig("c"), &a("bob"), None, "x"),
+        m.cancel(&mut s, &orig("c"), &a("bob"), None, cancel(&p("bob"), "x")),
         Err(Refusal::Forbidden)
     );
-    applied(m.cancel(&mut s, &orig("c"), &a("alice"), None, "changed my mind"));
+    applied(m.cancel(
+        &mut s,
+        &orig("c"),
+        &a("alice"),
+        None,
+        cancel(&p("alice"), "changed my mind"),
+    ));
     assert_eq!(m.phase(), Phase::Ended(EndKind::Cancelled));
     assert_eq!(m.live_participants(), 0);
 }
@@ -443,7 +452,13 @@ fn reject_by_the_last_invitee_ends_as_rejected_cancel_ends_as_cancelled() {
 fn cancel_after_acceptance_needs_end() {
     let (mut m, mut s) = call();
     assert_eq!(
-        m.cancel(&mut s, &orig("c"), &a("alice"), Some(1), "x"),
+        m.cancel(
+            &mut s,
+            &orig("c"),
+            &a("alice"),
+            Some(1),
+            cancel(&p("alice"), "x")
+        ),
         Err(Refusal::WrongState)
     );
     let d = applied(m.end(&mut s, &orig("e"), &a("bob"), Some(1), "done"));
