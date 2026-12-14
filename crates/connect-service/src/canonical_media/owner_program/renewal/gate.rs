@@ -1,0 +1,110 @@
+//! The Session can reissue one exact selected direction. Neither a role nor
+//! an endpoint name can restore a detached, fenced or unrelated attachment.
+use connect_session_runtime::{
+    AttachmentState, ConnectionId, DirectedEdgeWitness, Edge, Session, TrackId,
+};
+
+#[derive(Clone, Copy)]
+pub(super) struct End<'a> {
+    pub id: &'a ConnectionId,
+    pub generation: u64,
+    pub participant: &'a str,
+    pub epoch: u64,
+}
+
+impl End<'_> {
+    fn exact(self, session: &Session) -> bool {
+        session.attachment(self.id).is_some_and(|a| {
+            a.state == AttachmentState::Active
+                && a.generation == self.generation
+                && a.participant.as_str() == self.participant
+                && a.membership_epoch == self.epoch
+        })
+    }
+}
+
+pub(super) fn issue(
+    session: &mut Session,
+    [source, receiver]: [End<'_>; 2],
+    track: &TrackId,
+    topology: u64,
+    role: &str,
+    selected: impl FnOnce() -> bool,
+) -> Option<DirectedEdgeWitness> {
+    if !connect_protocol::session_control::role_permits_rtp_source(role)
+        || track.as_str() != "audio"
+        || session.topology_revision() != topology
+        || !source.exact(session)
+        || !receiver.exact(session)
+        || !selected()
+    {
+        return None;
+    }
+    session
+        .subscribe(Edge {
+            source: source.id.clone(),
+            receiver: receiver.id.clone(),
+            track: track.clone(),
+        })
+        .ok()?;
+    session.directed_witness(source.id, receiver.id, track)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use connect_session_runtime::ParticipantId;
+
+    #[test]
+    fn demotion_keeps_the_return_direction_and_reissue_cannot_revive_old_packets() {
+        let mut session = Session::new(4);
+        let phone = ConnectionId::new("phone").unwrap();
+        let retained = ConnectionId::new("retained").unwrap();
+        let track = TrackId::new("audio").unwrap();
+        let member = ParticipantId::new("alice").unwrap();
+        let other = ParticipantId::new("bob").unwrap();
+        session.project_permit(&member, 4).unwrap();
+        session.project_permit(&other, 7).unwrap();
+        let a = End {
+            id: &phone,
+            generation: session.attach(phone.clone(), member.clone()).unwrap(),
+            participant: "alice",
+            epoch: 4,
+        };
+        let b = End {
+            id: &retained,
+            generation: session.attach(retained.clone(), other).unwrap(),
+            participant: "bob",
+            epoch: 7,
+        };
+        session.project_topology("conversation", 10).unwrap();
+        let old = issue(&mut session, [a, b], &track, 10, "speaker", || true).unwrap();
+        let receive = issue(&mut session, [b, a], &track, 10, "speaker", || true).unwrap();
+        session.restrict_observer(&member).unwrap();
+        assert!(!old.current() && receive.current());
+        session.project_topology("conversation", 11).unwrap();
+        assert!(issue(&mut session, [a, b], &track, 11, "observer", || true).is_none());
+        assert!(issue(&mut session, [a, b], &track, 10, "speaker", || true).is_none());
+        assert!(issue(&mut session, [a, b], &track, 11, "speaker", || false).is_none());
+        for index in [0, 1] {
+            for field in [0, 1, 2] {
+                let mut ends = [a, b];
+                match field {
+                    0 => ends[index].generation += 1,
+                    1 => ends[index].participant = "foreign",
+                    _ => ends[index].epoch += 1,
+                }
+                assert!(issue(&mut session, ends, &track, 11, "speaker", || true).is_none());
+            }
+        }
+        assert!(session.directed_audio_witness(&phone, &retained).is_none());
+        let fresh = issue(&mut session, [a, b], &track, 11, "speaker", || true).unwrap();
+        assert!(fresh.current() && !old.current() && receive.current());
+        assert_ne!(fresh.generation(), old.generation());
+        session.restrict_observer(&member).unwrap();
+        assert!(!fresh.current() && receive.current());
+        session.fence_connection(&retained);
+        assert!(issue(&mut session, [a, b], &track, 11, "speaker", || true).is_none());
+        assert!(!receive.current());
+    }
+}

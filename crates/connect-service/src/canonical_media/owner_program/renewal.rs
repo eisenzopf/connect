@@ -1,0 +1,190 @@
+//! Issue a new audio lease for a confirmed role. Both media ends share the
+//! new direction. Existing packet leases keep their original, retired epoch.
+use super::*;
+use crate::canonical_media::owner_telephone::line::Line;
+use crate::canonical_runtime::Runtime;
+use connect_session_runtime::SlotRef;
+mod gate;
+use connect_store::RuntimeTelephoneRole;
+
+#[derive(Clone)]
+pub(in crate::canonical_media) struct Sender {
+    phone: Arc<Program>,
+    remote: Arc<Program>,
+    retained: Arc<Connection>,
+    from_target: bool,
+}
+
+fn visible(routes: &Routes) -> Option<Arc<Program>> {
+    routes.0.snapshot().ok()?.visible().cloned()
+}
+
+impl Sender {
+    pub(in crate::canonical_media) fn capture(line: &Arc<Line>, from_target: bool) -> Option<Self> {
+        let phone = visible(&line.routes)?;
+        let retained = phone.epoch.audio.retained.upgrade()?;
+        let remote = visible(&retained.routes)?;
+        if !Arc::ptr_eq(&phone.send.get()?.audio, &remote.epoch.audio)
+            || !Arc::ptr_eq(&remote.send.get()?.audio, &phone.epoch.audio)
+            || phone.owner.connection.connection() != &line.connection
+        {
+            return None;
+        }
+        let sender = Self {
+            phone,
+            remote,
+            retained,
+            from_target,
+        };
+        sender.installed(line).then_some(sender)
+    }
+
+    fn source(&self) -> &Program {
+        if self.from_target {
+            &self.phone
+        } else {
+            &self.remote
+        }
+    }
+
+    fn receiver(&self) -> &Program {
+        if self.from_target {
+            &self.remote
+        } else {
+            &self.phone
+        }
+    }
+
+    pub(in crate::canonical_media) fn installed(&self, line: &Arc<Line>) -> bool {
+        let old = &self.receiver().epoch.audio;
+        line.published_present()
+            && old.publication.is_published()
+            && old.granted.get().is_some()
+            && old.expires > chrono::Utc::now()
+            && old.retained_current()
+            && matches!(&old.successor, Successor::Telephone(w) if w.upgrade().is_some_and(|current| Arc::ptr_eq(&current,line)))
+            && visible(&line.routes).is_some_and(|p| Arc::ptr_eq(&p, &self.phone))
+            && visible(&self.retained.routes).is_some_and(|p| Arc::ptr_eq(&p, &self.remote))
+    }
+
+    pub(in crate::canonical_media) fn principal(&self) -> &AuthenticatedPrincipal {
+        &self.source().principal
+    }
+
+    pub(in crate::canonical_media) fn owner(&self) -> &MediaOwner {
+        &self.source().owner
+    }
+
+    pub(in crate::canonical_media) fn origin(&self) -> &AttachmentId {
+        &self.receiver().epoch.audio.from
+    }
+
+    pub(in crate::canonical_media) fn generations(
+        &self,
+        slot: SlotRef,
+        phone: u64,
+    ) -> Option<[u64; 2]> {
+        let &(peer, remote) = self.retained.owner_attachment.get()?;
+        (peer == slot).then_some(if self.from_target {
+            [phone, remote]
+        } else {
+            [remote, phone]
+        })
+    }
+
+    /// Match both fully negotiated ports. The previous selection, a public
+    /// connection name or a successful role mutation alone cannot route RTP.
+    fn matches_pair(&self, selected: &[SelectedRtpEdge]) -> bool {
+        let same = |a: &SelectedRtpPort, b: &SelectedRtpPort| {
+            !a.is_retired()
+                && !b.is_retired()
+                && a.connection == b.connection
+                && a.matches(b.transport, &b.binding)
+        };
+        matches!(selected, [edge] if edge.source.binding.negotiated.requested.medium == Medium::Audio
+            && self.receiver().incoming.iter().any(|old|
+               same(&old.target, &edge.target) && same(&old.source, &edge.source)))
+    }
+
+    pub(in crate::canonical_media) fn issue(
+        &self,
+        host: &Runtime,
+        line: &Arc<Line>,
+        role: &RuntimeTelephoneRole,
+        slot: SlotRef,
+        generations: [u64; 2],
+    ) -> Option<()> {
+        let sid = self.owner().presence.session();
+        let clock = host.core.staged_media_selection_clock(sid).ok()?;
+        let selection = clock.generation();
+        let selected = host
+            .core
+            .try_selected_rtp_pair(
+                sid,
+                self.receiver().owner.connection.connection(),
+                self.owner().connection.connection(),
+            )
+            .ok()?;
+        if !self.matches_pair(&selected) || selection == u64::MAX {
+            return None;
+        }
+        let previous = &self.receiver().epoch;
+        let renewed = previous.renewed.as_ref()?;
+        let old = &previous.audio;
+        let source_role = if self.from_target {
+            None
+        } else {
+            self.retained.origin.capture_publication_direction().ok()?
+        };
+        let next = Arc::new(Direction {
+            publication: old.publication.clone(),
+            attempt: old.attempt.clone(),
+            view: old.view.clone(),
+            from: old.from.clone(),
+            to: old.to.clone(),
+            track: old.track.clone(),
+            granted: OnceLock::new(),
+            telephone_role: Some(role.clone()),
+            source_role,
+            retained: old.retained.clone(),
+            successor: old.successor.clone(),
+            expires: old.expires,
+        });
+        let current = || {
+            role.observed()
+                && self.installed(line)
+                && next.authorized()
+                && selection == clock.generation()
+        };
+        let owner = host.session_owner.get()?;
+        let grant = owner
+            .turn(slot, |s| {
+                let source = &self.source().owner.member;
+                let receiver = &self.receiver().owner.member;
+                let ends = [
+                    gate::End {
+                        id: &next.from,
+                        generation: generations[0],
+                        participant: source.participant().as_str(),
+                        epoch: source.epoch(),
+                    },
+                    gate::End {
+                        id: &next.to,
+                        generation: generations[1],
+                        participant: receiver.participant().as_str(),
+                        epoch: receiver.epoch(),
+                    },
+                ];
+                let grant =
+                    gate::issue(s, ends, &next.track, role.topology(), role.role(), current);
+                (grant, Vec::new())
+            })
+            .ok()??;
+        next.granted.set(grant).ok()?;
+        if !current() || !next.current() {
+            return None;
+        }
+        renewed.store(Some(next));
+        Some(())
+    }
+}

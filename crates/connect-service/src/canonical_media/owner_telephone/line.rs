@@ -75,11 +75,18 @@ impl Line {
         &self,
         from: &AttachmentId,
         to: &AttachmentId,
+        role: Option<&connect_store::RuntimeTelephoneRole>,
     ) -> bool {
         let from_target = from == &self.attachment;
         from_target != (to == &self.attachment)
             && self.route_current()
-            && self.membership.telephone_sender_current(from_target)
+            && match role {
+                None => self.membership.telephone_sender_current(from_target),
+                Some(role) => {
+                    connect_protocol::session_control::role_permits_rtp_source(role.role())
+                        && self.membership.telephone_role_current(from_target, role)
+                }
+            }
     }
 
     pub(super) fn adopt(
@@ -125,7 +132,12 @@ impl Line {
         }
     }
     pub(crate) async fn watch(self: Arc<Self>) {
-        self.retired().await;
+        tokio::select! {
+            biased;
+            _ = self.retired() => {},
+            _ = super::roles::follow(&self, true) => {},
+            _ = super::roles::follow(&self, false) => {},
+        }
         Box::pin(self.end()).await;
     }
     pub(crate) async fn end(&self) {
