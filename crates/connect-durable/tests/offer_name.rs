@@ -35,6 +35,11 @@ fn claim(
 
 #[tokio::test]
 async fn an_original_name_rejects_new_operations_and_principals_without_blocking_replay() {
+    for command in Command::ALL {
+        assert_eq!(command.code() < 2, *command == Command::ConnectionOffer);
+    }
+    assert_eq!(Command::ConnectionOffer.code(), 1);
+    assert_eq!(Command::ConnectionReplace.code(), 2);
     let path = db("offer-name");
     let writer = open(&path);
     let fx = fixture(&writer).await;

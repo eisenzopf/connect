@@ -206,7 +206,7 @@ macro_rules! append {
             "video_reservation,replacement_transport",$column,") ",
             "VALUES(?1,?2,?3,?4,?5,?6,1,1,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23",
             $value, ") ON CONFLICT(operation_id,owner_k) DO NOTHING ",
-            "ON CONFLICT(connection_id) WHERE command=1 AND connection_id IS NOT NULL DO NOTHING"
+            "ON CONFLICT(connection_id) WHERE command<2 AND connection_id IS NOT NULL DO NOTHING"
         )
     };
 }
