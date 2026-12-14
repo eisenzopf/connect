@@ -23,6 +23,20 @@ pub struct ControlSignal {
     effect: EffectKey,
 }
 
+impl Accepted {
+    /// The writer publishes this job's ticket only after the containing
+    /// transaction commits. A reservation may use this fact on rollback.
+    /// Dispatch still requires the original writer's one-use ControlSignal.
+    pub fn session_end_committed(&self) -> bool {
+        self.committing
+            && self.device_signal.is_some()
+            && self
+                .control()
+                .is_some_and(|original| original.command == Command::SessionEnd)
+            && self.issuance.load(Ordering::Acquire)
+    }
+}
+
 impl ControlSignal {
     /// Verify the still-issued Session dispatch before the physical turn.
     pub fn permits_session_end(&self, handle: &Accepted) -> bool {

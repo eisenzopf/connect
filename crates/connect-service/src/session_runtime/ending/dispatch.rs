@@ -96,31 +96,29 @@ impl Dispatch {
         }
         let plan = Admission::from_grant(&grant).map_err(rejected)?;
         let cutoff = self.cutoff;
+        let holds = runtime.end_holds.clone();
         let started = plan
             .accept_with(writer, runtime.media.store.clone(), move |tx, handle| {
                 grant.verify_original(&handle)?;
                 if cutoff <= Instant::now() {
                     return Err(d::Error::Forbidden("expired Session end"));
                 }
-                let attempt = tx.begin_effect_kept(
+                let (handle, effect) = tx.begin_effect_kept(
                     &handle,
                     d::EffectIntent {
                         provider: d::Provider::DeviceSignal,
                         provider_ref: None,
                     },
                 )?;
-                Ok((attempt, grant))
+                let (handle, issued) = holds.prepare(&grant, handle)?;
+                Ok((handle, effect, issued, grant))
             })
             .await
             .map_err(rejected)?;
-        let ((handle, effect), grant) = match started {
+        let (handle, effect, issued, grant) = match started {
             Reservation::Replay(row) => return Ok(row),
             Reservation::New(original) => original,
         };
-        let handle = Arc::new(handle);
-        // The receipt contains the original authority until this hold is
-        // installed. A refused or rolled-back writer has no issued hold.
-        let issued = runtime.end_holds.issue(&grant.session().id, handle.op())?;
         let signal = writer.control_signal(&handle, effect).map_err(rejected)?;
         let joined = tokio::time::timeout_at(
             self.cutoff,

@@ -2,7 +2,7 @@
 //! read. Admission stays closed from that commit through terminal publication.
 //! Dropping the worker cannot declare success or transfer the obligation.
 use super::UnresolvedEnds;
-use connect_durable::OpKey;
+use connect_durable::{self as durable, OpKey};
 use connect_protocol::{Error, Result};
 use connect_session_runtime::{Runtime, RuntimeError, SessionId, SessionKey, SlotRef};
 use std::{
@@ -26,6 +26,7 @@ pub(super) struct Issued {
     owner: Arc<EndHolds>,
     session: SessionId,
     op: OpKey,
+    ticket: Arc<durable::Accepted>,
 }
 
 impl EndHolds {
@@ -62,7 +63,23 @@ impl EndHolds {
         runtime.open(key)
     }
 
-    pub(super) fn issue(self: &Arc<Self>, sid: &str, op: OpKey) -> Result<Issued> {
+    /// Stage the hold inside the accepting job. The result can be dropped
+    /// by the writer itself if its original future disappears before wake.
+    pub(super) fn prepare(
+        self: &Arc<Self>,
+        grant: &connect_store::RuntimeSessionEnd,
+        handle: durable::Accepted,
+    ) -> durable::Result<(Arc<durable::Accepted>, Issued)> {
+        grant.verify_original(&handle)?;
+        let handle = Arc::new(handle);
+        let issued = self
+            .issue(&grant.session().id, handle.clone())
+            .map_err(|_| durable::Error::Conflict("Session end hold unavailable"))?;
+        Ok((handle, issued))
+    }
+
+    fn issue(self: &Arc<Self>, sid: &str, ticket: Arc<durable::Accepted>) -> Result<Issued> {
+        let op = ticket.op();
         let session = SessionId::new(sid).map_err(|_| Error::forbidden())?;
         let mut live = self.shard(&session).lock().map_err(|_| Error::storage())?;
         if self.recovered.contains(&session) {
@@ -76,16 +93,27 @@ impl EndHolds {
             owner: self.clone(),
             session,
             op,
+            ticket,
         })
     }
 }
 
 impl Issued {
     pub(super) fn matches(&self, owner: &Arc<EndHolds>, sid: &str, op: OpKey) -> bool {
-        self.op == op && self.session.as_str() == sid && Arc::ptr_eq(owner, &self.owner)
+        self.ticket.session_end_committed()
+            && self.op == op
+            && self.session.as_str() == sid
+            && Arc::ptr_eq(owner, &self.owner)
     }
 
     pub(super) fn release(self, op: OpKey) -> Result<()> {
+        if !self.ticket.session_end_committed() {
+            return Err(Error::forbidden());
+        }
+        self.remove(op)
+    }
+
+    fn remove(&self, op: OpKey) -> Result<()> {
         let mut live = self
             .owner
             .shard(&self.session)
@@ -96,5 +124,15 @@ impl Issued {
         }
         live.remove(&self.session);
         Ok(())
+    }
+}
+
+impl Drop for Issued {
+    fn drop(&mut self) {
+        // A committed attempt remains blocked even when no receiver ever
+        // observes the writer's wake. Only terminal proof can release it.
+        if !self.ticket.session_end_committed() {
+            let _ = self.remove(self.op);
+        }
     }
 }

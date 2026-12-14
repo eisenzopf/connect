@@ -78,10 +78,7 @@ async fn interrupt(world: &TestStore) -> (Saved, u64) {
         panic!("new end")
     };
     let record = writer.ids().encode(handle.op());
-    let issued = runtime
-        .end_holds
-        .issue(&grant.session().id, handle.op())
-        .unwrap();
+    let (handle, issued) = runtime.end_holds.prepare(&grant, handle).unwrap();
     let signal = writer.control_signal(&handle, effect).unwrap();
     let joined = runtime
         .join_session_end(grant, &handle, &signal, issued)

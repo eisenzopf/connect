@@ -76,11 +76,7 @@ async fn retain_the_fenced_slot_through_the_terminal_journal_transaction() {
             .await
             .unwrap()
             .value;
-        let handle = Arc::new(handle);
-        let issued = runtime
-            .end_holds
-            .issue(&start.session().id, handle.op())
-            .unwrap();
+        let (handle, issued) = runtime.end_holds.prepare(&start, handle).unwrap();
         let signal = writer.control_signal(&handle, effect).unwrap();
         let joined = tokio::time::timeout(
             std::time::Duration::from_secs(5),
