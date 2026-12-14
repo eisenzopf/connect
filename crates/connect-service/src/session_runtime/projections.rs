@@ -209,18 +209,38 @@ impl SessionRuntime {
         revision: u64,
         role: &str,
     ) -> bool {
+        self.project_role_revision_at(connection, conversation, revision, role, None)
+    }
+
+    pub(super) fn project_role_revision_at(
+        &self,
+        connection: &ConnectionId,
+        conversation: &str,
+        revision: u64,
+        role: &str,
+        expected: Option<(SlotRef, u64)>,
+    ) -> bool {
         let slot = {
             let projections = self.owners.lock().unwrap_or_else(|p| p.into_inner());
             let Some(entry) = projections.by_runtime.get(connection) else {
                 return false;
             };
-            if entry.conversation.as_ref() != conversation {
+            if entry.conversation.as_ref() != conversation
+                || expected.is_some_and(|(slot, _)| slot != entry.slot)
+            {
                 return false;
             }
             entry.slot
         };
         self.turn(slot, |s| {
-            let Some(participant) = s.attachment(connection).map(|a| a.participant.clone()) else {
+            let Some(participant) = s
+                .attachment(connection)
+                .filter(|a| {
+                    a.state == connect_session_runtime::AttachmentState::Active
+                        && expected.is_none_or(|(_, generation)| a.generation == generation)
+                })
+                .map(|a| a.participant.clone())
+            else {
                 return (false, Vec::new());
             };
             let Ok(mut effects) = s.project_topology(conversation, revision) else {

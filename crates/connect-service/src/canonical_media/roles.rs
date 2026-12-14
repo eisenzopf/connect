@@ -296,7 +296,7 @@ impl Runtime {
                 .ok()
         };
         // Pin the exact source's Session before observing the role or mutating its scene.
-        let (_serial, probe) = if let Ok(entry) = self.media.entry(id) {
+        let (_serial, probe, projection) = if let Ok(entry) = self.media.entry(id) {
             let Some(serial) = lock_session(entry.origin.session_id()) else {
                 return false;
             };
@@ -312,7 +312,11 @@ impl Runtime {
                 return false;
             }
             let facts = native_facts(read.target());
-            (serial, facts)
+            (
+                serial,
+                facts,
+                entry.owner_attachment.get().copied().map(Some),
+            )
         } else {
             let Ok(Some(entry)) = self.media.telephone_target(id) else {
                 return false;
@@ -329,19 +333,22 @@ impl Runtime {
             if !read.current() {
                 return false;
             }
-            (serial, phone_facts(&read))
+            // Telephone enrollment has no native physical generation.
+            (serial, phone_facts(&read), Some(None))
         };
         // Native and telephone observations carry the same authoritative
         // Session revision. Never substitute the Core route generation.
-        if let (Some(replacer), Ok(connection)) = (
+        if let (Some(replacer), Ok(connection), Some(expected)) = (
             self.replacer.get(),
             connect_session_runtime::ConnectionId::new(id.as_str()),
+            projection,
         ) {
-            replacer.role_changed(
+            replacer.role_changed_at(
                 &connection,
                 &probe.conversation,
                 probe.topology,
                 &probe.role,
+                expected,
             );
         }
         let sid = SessionId::from_string(probe.session.clone());

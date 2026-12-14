@@ -66,6 +66,8 @@ async fn stale_detach_cannot_clear_a_reused_session_and_its_authority() {
         owner.project_detach(old, &c("alice")),
         Err(RuntimeError::Stale)
     );
+    assert!(!owner.project_role_revision_at(&c("alice"), "room", 4, "observer", Some((old, a))));
+    assert_eq!(owner.read(slot, |s| s.topology_revision()).unwrap(), 1);
     intact(&owner, slot);
     owner.project_disconnect(slot, &c("alice"), b).unwrap();
     assert!(owner.attached("alice").is_none());
@@ -115,6 +117,14 @@ async fn prior_same_slot_generation_cannot_remove_restored_attachment_or_its_rou
         owner.project_disconnect(slot, &c("alice"), original),
         Err(RuntimeError::Stale)
     );
+    assert!(!owner.project_role_revision_at(
+        &c("alice"),
+        "room",
+        4,
+        "observer",
+        Some((slot, original))
+    ));
+    assert_eq!(owner.read(slot, |s| s.topology_revision()).unwrap(), 1);
     intact(&owner, slot);
     owner.project_disconnect(slot, &c("alice"), next).unwrap();
     assert!(owner.attached("alice").is_none());

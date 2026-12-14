@@ -66,6 +66,38 @@ fn accepted(key: &OperationKey, live: &Live) -> Result<RuntimeReplacement> {
 }
 
 impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
+    /// A delayed role observation may only affect the exact slot and
+    /// physical generation admitted by the native media registry.
+    pub(crate) fn role_changed_at(
+        &self,
+        connection: &ConnectionId,
+        conversation: &str,
+        revision: u64,
+        role: &str,
+        expected: Option<(SlotRef, u64)>,
+    ) {
+        if !self
+            .owner
+            .project_role_revision_at(connection, conversation, revision, role, expected)
+        {
+            return;
+        }
+        let moving = self.carriers.lock().moving(connection);
+        for (original, slot, participant) in moving {
+            if expected.is_some_and(|(observed, _)| observed != slot) {
+                continue;
+            }
+            self.carriers.deliver(
+                slot,
+                OwnerEvent::RoleChanged {
+                    original: original.as_str().to_owned(),
+                    participant: participant.as_str().to_owned(),
+                    role: role.to_owned(),
+                },
+            );
+        }
+    }
+
     /// No matching owner is distinct from a record whose scope is missing.
     /// Missing scope never falls back to a different operation store.
     pub(crate) fn operation_resources(
