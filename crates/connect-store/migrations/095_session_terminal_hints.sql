@@ -17,7 +17,5 @@ CREATE TRIGGER session_terminal_hint AFTER INSERT ON session_terminal_facts BEGI
  AND p.membership_epoch=a.membership_epoch AND p.conversation_id=a.conversation_id AND p.active=1
  JOIN identities i ON i.id=p.identity_id AND i.revoked=0
  WHERE a.kind='session' AND a.id=NEW.session_id AND a.conversation_id=NEW.conversation_id;
- INSERT INTO session_lifecycle_hints(kind,fact_id,conversation_id,session_id)
- VALUES('session_ended',NEW.session_id,NEW.conversation_id,NEW.session_id);
 END;
 PRAGMA user_version=95;

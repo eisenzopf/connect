@@ -1,7 +1,8 @@
 -- Capture terminal metadata before the original record snapshot can be released.
 -- This is a new isolated state version, not conversion of earlier installations.
 CREATE TABLE session_terminal_facts (
- session_id TEXT PRIMARY KEY REFERENCES sessions(id),
+ fact_k INTEGER PRIMARY KEY CHECK(fact_k>0),
+ session_id TEXT NOT NULL UNIQUE REFERENCES sessions(id),
  conversation_id TEXT NOT NULL REFERENCES conversations(id),
  journal_kind TEXT NOT NULL CHECK(journal_kind IN ('session_control','session_ended')),
  resource_revision INTEGER NOT NULL CHECK(resource_revision BETWEEN 0 AND 9007199254740991),
@@ -26,16 +27,6 @@ CREATE VIEW session_terminal_event_snapshot AS
  JOIN session_record_intents i ON i.session_id=s.id AND i.state='pending'
  LEFT JOIN participants p ON p.conversation_id=s.conversation_id AND p.active=1 AND p.identity_id=(SELECT actor FROM journal_context WHERE singleton=1)
  WHERE s.state='ended';
-CREATE TRIGGER freeze_session_terminal_fact AFTER INSERT ON journal
- WHEN (NEW.kind='session_ended' OR (NEW.kind='session_control' AND json_extract(NEW.data_json,'$.session.state')='ended'))
- BEGIN
- INSERT OR IGNORE INTO session_terminal_facts(session_id,conversation_id,journal_kind,resource_revision,fact_json)
- SELECT v.session_id,v.conversation_id,NEW.kind,v.resource_revision,
- json_object('session',json(CASE WHEN NEW.kind='session_control' THEN json_extract(NEW.data_json,'$.session') ELSE v.session_json END),
- 'by_participant',v.by_participant,'by_membership_epoch',v.by_membership_epoch,'reason_code',v.reason_code,'reason',v.reason,'ended_at',v.ended_at)
- FROM session_terminal_event_snapshot v WHERE v.conversation_id=NEW.conversation_id AND v.session_id=COALESCE(json_extract(NEW.data_json,'$.session.id'),json_extract(NEW.session_json,'$.id'))
- AND NOT EXISTS(SELECT 1 FROM session_terminal_facts f WHERE f.session_id=v.session_id);
- END;
 CREATE TRIGGER session_terminal_fact_immutable BEFORE UPDATE ON session_terminal_facts
  BEGIN SELECT RAISE(ABORT,'original Session terminal fact is immutable'); END;
 CREATE TRIGGER session_terminal_fact_reserved BEFORE DELETE ON session_terminal_facts

@@ -71,8 +71,8 @@ impl Fact {
         let Self { data, members } = self;
         let (id, session, pid, epoch, kind) = fields(&data)?;
         c.execute(
-            "INSERT INTO session_participant_facts(fact_id,conversation_id,session_id,participant_id,
-               membership_epoch,kind,fact_json,audience_json) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+            "INSERT INTO session_participant_facts(fact_k,fact_id,conversation_id,session_id,participant_id,
+               membership_epoch,kind,fact_json,audience_json) VALUES((SELECT next_k FROM next_lifecycle_key),?1,?2,?3,?4,?5,?6,?7,?8)",
             params![
                 id,
                 session.conversation_id,

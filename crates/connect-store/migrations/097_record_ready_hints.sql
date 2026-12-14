@@ -1,6 +1,7 @@
 -- Original readiness identifies a durable record, never bytes or a read grant.
 CREATE TABLE record_ready_facts (
- uuid TEXT PRIMARY KEY REFERENCES session_records(uuid),
+ fact_k INTEGER PRIMARY KEY CHECK(fact_k>0),
+ uuid TEXT NOT NULL UNIQUE REFERENCES session_records(uuid),
  conversation_id TEXT NOT NULL REFERENCES conversations(id),
  session_id TEXT NOT NULL REFERENCES sessions(id),
  revision INTEGER NOT NULL CHECK(revision=1)
@@ -32,7 +33,5 @@ CREATE TRIGGER record_ready_hint AFTER INSERT ON record_ready_facts BEGIN
  AND p.membership_epoch=a.membership_epoch AND p.active=1
  JOIN identities i ON i.id=p.identity_id AND i.revoked=0
  WHERE a.uuid=NEW.uuid AND a.source_group='session';
- INSERT INTO session_lifecycle_hints(kind,fact_id,conversation_id,session_id)
- VALUES('record_ready',NEW.uuid,NEW.conversation_id,NEW.session_id);
 END;
 PRAGMA user_version=97;

@@ -262,7 +262,7 @@ pub use tasks::{
 mod cached_sql;
 pub(crate) mod native_stream_projection;
 mod wake;
-pub const SCHEMA_VERSION: u32 = 150;
+pub const SCHEMA_VERSION: u32 = 151;
 const STARTUP_BLOB_CLEANUP_LIMIT: usize = 100;
 // Compiled operation/source SQL only; never a row, transaction or grant cache.
 // One connection.offer runs ~190 statements; a cache smaller than one command's
@@ -833,6 +833,8 @@ impl Store {
         tx.execute_batch(include_str!("../migrations/149_pending_invitations.sql"))
             .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/150_appearance_projection.sql"))
+            .map_err(|_| Error::storage())?;
+        tx.execute_batch(include_str!("../migrations/151_lifecycle_order.sql"))
             .map_err(|_| Error::storage())?;
         if database.is_memory() {
             records::retention::write_policy(&tx, &Default::default(), true)?;

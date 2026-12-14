@@ -242,6 +242,20 @@ impl crate::Store {
 
 /// TEMP triggers are connection-local, so every writable handle installs them.
 pub(crate) fn install_store_change_triggers(db: &Connection) -> Result<()> {
+    let lifecycle = [
+        "session_participant_facts",
+        "session_started_facts",
+        "session_terminal_facts",
+        "record_ready_facts",
+    ]
+    .map(|table| {
+        format!(
+            "CREATE TEMP TRIGGER IF NOT EXISTS connect_change_{table}
+             AFTER INSERT ON main.{table}
+             BEGIN SELECT {LIFECYCLE}(NEW.session_id); END;"
+        )
+    })
+    .concat();
     // A signed video phase is written once and never changed. The client reads it
     // through the operation, whose own state stays `preparing` throughout.
     let phases = [
@@ -259,17 +273,15 @@ pub(crate) fn install_store_change_triggers(db: &Connection) -> Result<()> {
     })
     .concat();
     db.execute_batch(&format!(
-        "{phases}
+        "{lifecycle}
+         {phases}
          CREATE TEMP TRIGGER IF NOT EXISTS connect_change_operation_state
          AFTER UPDATE OF state,revision,cancel_requested,expires_at ON main.operations
          WHEN OLD.state IS NOT NEW.state OR (NEW.session_id IS NOT NULL
             AND NEW.command_type IN ('connection.replace','connection.offer')
             AND (OLD.cancel_requested IS NOT NEW.cancel_requested OR OLD.expires_at IS NOT NEW.expires_at))
          BEGIN SELECT {OPERATION}(NEW.owner_id,NEW.operation_id,NEW.state,NEW.revision,
-             NEW.conversation_id,NEW.session_id,0,COALESCE(NEW.command_type IN ('connection.replace','connection.offer'),0)); END;
-         CREATE TEMP TRIGGER IF NOT EXISTS connect_change_session_lifecycle
-         AFTER INSERT ON main.session_lifecycle_hints
-         BEGIN SELECT {LIFECYCLE}(NEW.session_id); END;"
+             NEW.conversation_id,NEW.session_id,0,COALESCE(NEW.command_type IN ('connection.replace','connection.offer'),0)); END;"
     ))
     .map_err(|_| Error::storage())
 }
@@ -353,7 +365,10 @@ mod tests {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch(
             "CREATE TABLE operations(record_id TEXT PRIMARY KEY,owner_id,operation_id,state,revision,conversation_id,session_id,cancel_requested,expires_at,command_type);
-             CREATE TABLE session_lifecycle_hints(sequence INTEGER PRIMARY KEY,kind,session_id);
+             CREATE TABLE session_participant_facts(session_id);
+             CREATE TABLE session_started_facts(session_id);
+             CREATE TABLE session_terminal_facts(session_id);
+             CREATE TABLE record_ready_facts(session_id);
              CREATE TABLE native_replacement_public_video_phases(operation_record_id);
              CREATE TABLE native_replacement_public_video_bridge(operation_record_id);
              CREATE TABLE native_replacement_public_video_terminals(operation_record_id);
@@ -366,7 +381,7 @@ mod tests {
 
         db.execute_batch(
             "BEGIN; UPDATE operations SET state='preparing',revision=2;
-             INSERT INTO session_lifecycle_hints(kind,session_id) VALUES('session_started','s'); ROLLBACK;",
+             INSERT INTO session_started_facts VALUES('s'); ROLLBACK;",
         )
         .unwrap();
         db.execute_batch("UPDATE operations SET session_id='s'")
@@ -376,7 +391,10 @@ mod tests {
         db.execute_batch(
             "BEGIN; UPDATE operations SET state='committing',revision=2;
              UPDATE operations SET state='completed',revision=3;
-             INSERT INTO session_lifecycle_hints(kind,session_id) VALUES('session_started','s'); COMMIT;",
+             INSERT INTO session_participant_facts VALUES('s');
+             INSERT INTO session_started_facts VALUES('s');
+             INSERT INTO session_terminal_facts VALUES('s');
+             INSERT INTO record_ready_facts VALUES('s'); COMMIT;",
         )
         .unwrap();
         assert_eq!(

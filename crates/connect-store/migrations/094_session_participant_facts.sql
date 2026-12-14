@@ -1,5 +1,5 @@
 CREATE TABLE session_participant_facts (
- fact_k INTEGER PRIMARY KEY,
+ fact_k INTEGER PRIMARY KEY CHECK(fact_k>0),
  fact_id TEXT NOT NULL UNIQUE,
  conversation_id TEXT NOT NULL REFERENCES conversations(id),
  session_id TEXT NOT NULL REFERENCES sessions(id),
@@ -23,20 +23,4 @@ CREATE TRIGGER session_participant_fact_immutable BEFORE UPDATE ON session_parti
  BEGIN SELECT RAISE(ABORT,'original participant fact is immutable'); END;
 CREATE TRIGGER session_participant_fact_reserved BEFORE DELETE ON session_participant_facts
  BEGIN SELECT RAISE(ABORT,'original participant fact remains reserved'); END;
-CREATE TABLE session_lifecycle_hints (
- sequence INTEGER PRIMARY KEY AUTOINCREMENT,
- kind TEXT NOT NULL,
- fact_id TEXT NOT NULL,
- conversation_id TEXT NOT NULL,
- session_id TEXT NOT NULL,
- UNIQUE(kind,fact_id)
-);
-CREATE TRIGGER session_start_hint AFTER INSERT ON session_started_facts BEGIN
- INSERT INTO session_lifecycle_hints(kind,fact_id,conversation_id,session_id)
- VALUES('session_started',NEW.session_id,NEW.conversation_id,NEW.session_id);
-END;
-CREATE TRIGGER session_participant_hint AFTER INSERT ON session_participant_facts BEGIN
- INSERT INTO session_lifecycle_hints(kind,fact_id,conversation_id,session_id)
- VALUES(NEW.kind,NEW.fact_id,NEW.conversation_id,NEW.session_id);
-END;
 PRAGMA user_version=94;

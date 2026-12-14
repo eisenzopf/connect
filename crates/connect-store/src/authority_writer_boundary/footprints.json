@@ -2048,6 +2048,7 @@
     },
     "record_ready_facts": {
       "columns": [
+        "fact_k",
         "uuid",
         "conversation_id",
         "session_id",
@@ -2180,15 +2181,6 @@
         "membership_epoch"
       ]
     },
-    "session_lifecycle_hints": {
-      "columns": [
-        "sequence",
-        "kind",
-        "fact_id",
-        "conversation_id",
-        "session_id"
-      ]
-    },
     "session_participant_facts": {
       "columns": [
         "fact_k",
@@ -2300,6 +2292,7 @@
     },
     "session_started_facts": {
       "columns": [
+        "fact_k",
         "session_id",
         "conversation_id",
         "fact_json",
@@ -2316,6 +2309,7 @@
     },
     "session_terminal_facts": {
       "columns": [
+        "fact_k",
         "session_id",
         "conversation_id",
         "journal_kind",

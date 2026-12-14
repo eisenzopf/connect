@@ -1,5 +1,6 @@
 CREATE TABLE session_started_facts (
- session_id TEXT PRIMARY KEY REFERENCES sessions(id),
+ fact_k INTEGER PRIMARY KEY CHECK(fact_k>0),
+ session_id TEXT NOT NULL UNIQUE REFERENCES sessions(id),
  conversation_id TEXT NOT NULL REFERENCES conversations(id),
  fact_json TEXT NOT NULL CHECK(json_valid(fact_json) AND length(CAST(fact_json AS BLOB))<=65536),
  audience_json TEXT NOT NULL CHECK(json_valid(audience_json)),

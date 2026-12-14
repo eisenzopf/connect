@@ -111,7 +111,7 @@ fn intent_no_started_boundary_is_exactly_noop_but_actual_loss_requires_writer() 
             serde_json::json!({"session":{"id":f.sid,"conversation_id":f.cid,"state":"active"}})
                 .to_string();
         c.execute(
-            "INSERT INTO session_started_facts VALUES(?1,?2,?3,'[]')",
+            "INSERT INTO session_started_facts(fact_k,session_id,conversation_id,fact_json,audience_json) VALUES((SELECT next_k FROM next_lifecycle_key),?1,?2,?3,'[]')",
             params![f.sid, f.cid, fact],
         )
         .unwrap();
@@ -244,9 +244,9 @@ fn intent_pending_departure_refuses_read_birth_even_without_a_started_boundary()
             "fact_id":"prior-joined","session":{"id":f.sid,"conversation_id":f.cid},
             "membership_epoch":1,"participant":{"participant_id":f.parts[2]}
         }}).to_string();
-        c.execute("INSERT INTO session_participant_facts(fact_id,conversation_id,session_id,participant_id,
+        c.execute("INSERT INTO session_participant_facts(fact_k,fact_id,conversation_id,session_id,participant_id,
             membership_epoch,kind,fact_json,audience_json)
-            VALUES('prior-joined',?1,?2,?3,1,'session_participant_joined',?4,'[]')",params![f.cid,f.sid,f.parts[2],fact]).unwrap();
+            VALUES((SELECT next_k FROM next_lifecycle_key),'prior-joined',?1,?2,?3,1,'session_participant_joined',?4,'[]')",params![f.cid,f.sid,f.parts[2],fact]).unwrap();
         c.execute(
             "UPDATE connections SET state='retired' WHERE id='conn-carol'",
             [],

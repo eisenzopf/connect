@@ -4,7 +4,8 @@ use crate::{Actor, PeerAuthorityGuard, PeerCommand};
 use connect_protocol::events::RecordAvailability;
 
 pub(super) fn capture(c: &Connection, scope: &RecordScope, uuid: &str) -> Result<()> {
-    c.execute("INSERT INTO record_ready_facts(uuid,conversation_id,session_id,revision) VALUES(?1,?2,?3,1)",params![uuid,scope.conversation_id,scope.session_id]).map_err(|_|Error::storage())?;
+    c.execute("INSERT INTO record_ready_facts(fact_k,uuid,conversation_id,session_id,revision)
+        VALUES((SELECT next_k FROM next_lifecycle_key),?1,?2,?3,1)",params![uuid,scope.conversation_id,scope.session_id]).map_err(|_|Error::storage())?;
     Ok(())
 }
 pub(crate) fn stored(

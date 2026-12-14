@@ -268,7 +268,7 @@ fn queued_data_lifecycle_witness_refusal_uses_the_existing_historical_writer() {
         let fact = json!({"session":{"id":"session","conversation_id":f.cid,"state":"active"}})
             .to_string();
         c.execute(
-            "INSERT OR IGNORE INTO session_started_facts VALUES('session',?1,?2,'[]')",
+            "INSERT OR IGNORE INTO session_started_facts(fact_k,session_id,conversation_id,fact_json,audience_json) VALUES((SELECT next_k FROM next_lifecycle_key),'session',?1,?2,'[]')",
             params![f.cid, fact],
         )
         .unwrap();

@@ -141,7 +141,7 @@ fn commit(
     };
     let raw = serde_json::to_string(&fact).map_err(|_| Error::storage())?;
     c.execute(
-        "INSERT INTO session_started_facts VALUES(?1,?2,?3,?4)",
+        "INSERT INTO session_started_facts(fact_k,session_id,conversation_id,fact_json,audience_json) VALUES((SELECT next_k FROM next_lifecycle_key),?1,?2,?3,?4)",
         params![
             sid,
             cid,
