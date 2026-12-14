@@ -304,6 +304,12 @@ fn record(
     committing_at: Option<i64>,
 ) -> rusqlite::Result<OperationRecord> {
     let accepted_at: i64 = r.get(9)?;
+    let command = r.get(2)?;
+    let revision: u64 = r.get(5)?;
+    let accepted_revision: u64 = r.get(15)?;
+    if !(1..=revision).contains(&accepted_revision) || Status::from_stored(state, code).is_err() {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
     let updated_at = finished_at
         .or(committing_at)
         .unwrap_or(accepted_at)
@@ -315,17 +321,17 @@ fn record(
             tenant: r.get(1)?,
         },
         operation_id: key.1,
-        command: r.get(2)?,
+        command,
         digest: r.get(3)?,
         session: r.get::<_, Option<i64>>(4)?.map(SessionKey),
-        revision: r.get(5)?,
+        revision,
         owner_epoch: r.get(6)?,
         terminal_reserve: r.get(7)?,
         expires_at: r.get(8)?,
         accepted_at,
         journal: r.get(10)?,
-        source: OperationSource::from_row(r)?,
-        accepted_revision: r.get(15)?,
+        source: OperationSource::from_row(r, command)?,
+        accepted_revision,
         state,
         code,
         finished_at,
