@@ -228,6 +228,7 @@ use mapping::{command_of, error, finish_in, owner_key, provider_of, record_of};
 pub(crate) use mapping::{digest_bytes, replacement_source};
 
 impl DurableSink for DurableBinding {
+    #[cfg(test)]
     fn stored(&self, key: &OperationKey) -> Result<Option<DurableRecord>, DurableError> {
         self.read_operation(key)?
             .filter(|record| record.command == durable::Command::ConnectionReplace)
