@@ -12,6 +12,27 @@ use connect_protocol::transitions::TransitionIntent;
 use connect_protocol::{transitions::OperationAction, Error, Result};
 use connect_store::RuntimeOperationGuard;
 
+impl Grant {
+    /// A held get cannot authorize a cancel on the same record or a claim
+    /// with different assertions. The signed invocation selected both.
+    pub(crate) fn runtime_status(
+        &self,
+        credential: &str,
+        claim: &PeerOperationClaim,
+    ) -> Result<Option<&RuntimeObservation>> {
+        match self.replacement.as_deref() {
+            Some(CommandSource::Status(original))
+                if self.request.credentials.last().map(String::as_str) == Some(credential)
+                    && matches!(&self.request.command, PeerCommand::Operation(held) if held == claim) =>
+            {
+                Ok(Some(original))
+            }
+            Some(_) => Err(Error::forbidden()),
+            None => Ok(None),
+        }
+    }
+}
+
 fn status(
     replacer: &ServiceReplacer,
     binding: &StoreCredentialBinding,
