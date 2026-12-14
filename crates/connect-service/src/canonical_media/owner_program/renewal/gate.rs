@@ -179,6 +179,31 @@ mod tests {
         })
         .unwrap();
         assert!(receive.current());
+        // While preparing the forward direction an unrelated reverse
+        // withdrawal must neither strand it nor bring back a former grant.
+        drop(routes);
+        let routes = observe(&mut session, a, b);
+        let scene = session.route_generation();
+        session.set_programme(&phone, &[]).unwrap();
+        assert_ne!(scene, session.route_generation());
+        let promoted = issue(&mut session, [a, b], &track, 11, &routes, "speaker", || {
+            true
+        })
+        .unwrap();
+        assert!(promoted.current() && !fresh.current() && !old.current() && !receive.current());
+        // Model the instant between the final current() check and installing
+        // a pointer. Withdrawal must veto even a subsequent late read of it.
+        session.set_programme(&retained, &[]).unwrap();
+        let late = arc_swap::ArcSwapOption::empty();
+        late.store(Some(std::sync::Arc::new(promoted)));
+        assert!(!late.load_full().unwrap().current());
+        drop(routes);
+        let routes = observe(&mut session, b, a);
+        let receive = issue(&mut session, [b, a], &track, 11, &routes, "speaker", || {
+            true
+        })
+        .unwrap();
+        assert!(receive.current());
         session.fence_connection(&retained);
         drop(routes);
         let routes = observe(&mut session, a, b);
