@@ -29,7 +29,19 @@ use connect_protocol::{
     session_control::{Action, Request},
     Limits, Operation,
 };
+type SignalHistory = std::sync::Arc<
+    std::sync::Mutex<
+        Vec<(
+            String,
+            Request,
+            connect_protocol::membership::MemberView,
+            connect_protocol::transitions::OperationRecord,
+        )>,
+    >,
+>;
 struct Fixture {
+    signal_history: SignalHistory,
+    signal_writer: Option<std::sync::Arc<connect_durable::Durable>>,
     packet_scope: Option<crate::PacketObserverScope>,
     _dir: tempfile::TempDir,
     admin: String,
@@ -112,6 +124,13 @@ impl Fixture {
         )
     }
     fn with_identity_kinds(capabilities: Vec<String>, kinds: [IdentityKind; 3]) -> Self {
+        Self::provisioned(capabilities, kinds, false)
+    }
+    fn provisioned(
+        capabilities: Vec<String>,
+        kinds: [IdentityKind; 3],
+        signal_owner: bool,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store =
             Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
@@ -172,6 +191,21 @@ impl Fixture {
             else {
                 panic!()
             };
+            if signal_owner {
+                store
+                    .execute_provisioning(
+                        &admin,
+                        ProvisioningCommand::VerifyEndpoint {
+                            operation_id: format!("verify-{index}"),
+                            endpoint_id: endpoint_id.clone(),
+                            expected_revision: 0,
+                            evidence_ref: "controlled-store-fixture".into(),
+                        },
+                    )
+                    .unwrap();
+                endpoints.push(endpoint_id);
+                continue;
+            }
             // Controlled provisioning evidence only; this fixture deliberately
             // exercises durable intent, not a physical native/media proof.
             let writer = store
@@ -215,6 +249,23 @@ impl Fixture {
                     .clone()
             })
             .collect::<Vec<_>>();
+        if signal_owner {
+            // Signal cases stage the real Rust owner after provisioning.
+            // A telephone answer must consume its own pending invitation.
+            store.load_runtime_memberships().unwrap();
+            return Self {
+                packet_scope: Some(store.retain_packet_observers().unwrap()),
+                signal_history: Default::default(),
+                signal_writer: None,
+                _dir: dir,
+                admin,
+                store,
+                keys,
+                pids,
+                endpoints,
+                cid: room.id,
+            };
+        }
         store
             .execute(
                 &keys[0],
@@ -256,6 +307,8 @@ impl Fixture {
         }
         let packet_scope = Some(store.retain_packet_observers().unwrap());
         Self {
+            signal_history: Default::default(),
+            signal_writer: None,
             packet_scope,
             _dir: dir,
             admin,

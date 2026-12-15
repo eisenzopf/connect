@@ -82,7 +82,9 @@ pub use canonical_native_subscriptions::publisher_probe::PendingPublisherProbe;
 pub use connect_orchestration::compiler::MODEL_YAML;
 pub use connect_session_runtime::RuntimeModel;
 pub use session_runtime::durable_keys::provision_identity_durable_keys_offline;
-pub use session_runtime::durable_open::durable_installation_for_backup;
+pub use session_runtime::durable_open::{
+    durable_installation_for_backup, protected_sdp_for_backup,
+};
 #[cfg(feature = "test-support")]
 pub use session_runtime::offer_journal::catalog_probe::CatalogAckProbe;
 #[cfg(test)]

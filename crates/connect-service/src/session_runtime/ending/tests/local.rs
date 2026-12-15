@@ -175,3 +175,57 @@ async fn local_and_authenticated_session_end_share_one_runtime_record_without_a_
     assert!(world.operation_events(&cursor).is_empty());
     service.drain_canonical_runtime().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn losing_the_admitted_caller_before_the_end_fence_keeps_the_session_usable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let world = TestStore::create(&tmp.path().join("before-fence.sqlite"));
+    let service = Service::new(world.store.clone());
+    service.install_canonical_runtime().unwrap();
+    let runtime = service.canonical_runtime.get().unwrap();
+    let invite = invitation(&world);
+    service
+        .canonical_session_held(world.key.clone(), invite.clone(), None, None, None)
+        .await
+        .unwrap();
+    let view = || {
+        world
+            .store
+            .session_view(&world.key, &world.conversation, &invite.session_id)
+            .unwrap()
+    };
+    let before = view();
+    let mut end = Request {
+        operation_id: "withdrawn-before-fence".into(),
+        expected_revision: Some(before.topology_revision),
+        action: Action::End {
+            reason_code: 200,
+            reason: "done".into(),
+        },
+        ..invite.clone()
+    };
+    let result = service
+        .runtime_session_command(world.key.clone(), end.clone(), None, None, || false)
+        .await;
+    assert!(matches!(result, Err(e) if e.code == "forbidden"));
+    assert_eq!(view(), before);
+    assert!(runtime
+        .session_operation(&world.owner, &end.operation_id)
+        .is_none());
+    let facts = runtime
+        .durable
+        .read(|r| r.session_recovery(0, 8))
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(facts.len(), 1, "a refused physical fence recorded an end");
+    // A distinct end demonstrates that the first request did not leave a
+    // confirmed teardown or an in-flight fence hidden behind the old view.
+    end.operation_id = "authorized-end".into();
+    service
+        .runtime_session_command(world.key.clone(), end, None, None, || true)
+        .await
+        .unwrap();
+    assert_eq!(view().state, "ended");
+    service.drain_canonical_runtime().await.unwrap();
+}

@@ -145,6 +145,11 @@ class Operation(Generic[T]):
     _record: str | None = field(default=None, init=False)
 
     def __post_init__(self):
+        # A dataclass copy can otherwise bypass Operations.recover and send
+        # a fabricated typed reference directly to a follow-up mutation.
+        # Administrative operations have a distinct reference and dispatch.
+        if type(self) is Operation:
+            _require_issued(self.reference)
         if self.reference.command == "session.consult":
             context = cast(Any,self.reference._saved)["continuation"]
             object.__setattr__(self, "_record", context.get("record_id"))
@@ -167,6 +172,7 @@ class Operation(Generic[T]):
 
     async def _run(self, action: dict, options: RequestOptions, decode: Callable[[Any], R],
                    key: OperationKey | None = None, mutation: bool = False) -> R:
+        _require_issued(self.reference)
         request = {"type":"operation", "reference":self.reference._saved, "kind":self.reference._kind._name, "action":action}
         receipt = self.reference._acknowledgement
         if receipt is not None and not mutation:
@@ -341,6 +347,12 @@ _KINDS = OperationKinds()
 _REFERENCE_KINDS: WeakKeyDictionary[OperationReference[Any], OperationKind[Any]] = WeakKeyDictionary()
 
 
+def _require_issued(reference: OperationReference[Any]) -> None:
+    if (type(reference) is not OperationReference or reference._proof is not _PROOF
+            or _REFERENCE_KINDS.get(reference) is not reference._kind):
+        _invalid()
+
+
 @dataclass(frozen=True, repr=False)
 class Operations:
     _client: Client
@@ -385,10 +397,7 @@ class Operations:
             return _invalid()
 
     def recover(self, reference: OperationReference[T]) -> Operation[T]:
-        if type(reference) is not OperationReference or reference._proof is not _PROOF:
-            return _invalid()
-        if _REFERENCE_KINDS.get(reference) is not reference._kind:
-            return _invalid()
+        _require_issued(reference)
         operation = self.restore(reference._saved, reference._kind)
         if operation.reference._key != reference._key:
             return _invalid()

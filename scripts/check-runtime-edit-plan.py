@@ -129,7 +129,11 @@ def check_changes(index, changes, changed=None):
     """Validate reviewed content and reverse applicability. Never infer behavior from an anchor."""
     baseline = changes['baseline']
     require(re.fullmatch('[a-f0-9]{40}', baseline), 'Missing integration baseline')
-    hashes = changes['sha256']
+    # Regression evidence often depends on unchanged adapters or fixtures.
+    # Keep their digests in the receipt without inflating the product diff.
+    unchanged = changes.get('unchanged_inputs', {})
+    require(not unchanged.keys() & changes['sha256'].keys(), 'A changed input cannot be historical')
+    hashes = changes['sha256'] | unchanged
     outcomes = validate_receipts(changes, read('validation-ids'))
     for case, (status, scope) in outcomes.items():
         require(index.get(case, {}).get('status') == status and index[case]['note'].startswith(scope + '.'),
@@ -154,9 +158,31 @@ def check_changes(index, changes, changed=None):
         'CHANGE-08': 'OPS-001 OPS-003 OPS-004 OPS-010',
         'CHANGE-09': 'OPS-001 OPS-006 OPS-010',
         'CHANGE-10': 'OPS-003 OPS-007 OPS-010',
+        'CHANGE-11': 'OPS-001 OPS-002 OPS-003 OPS-006 OPS-007',
+        'CHANGE-12': 'OPS-003 OPS-006 OPS-010',
+        'CHANGE-13': 'OPS-001 OPS-002 OPS-003 OPS-007 OPS-009',
+        'CHANGE-14': 'OPS-001 OPS-002 OPS-003 OPS-004 OPS-006 OPS-007 OPS-010',
+        'CHANGE-15': 'OPS-002 OPS-005 OPS-006 OPS-008',
+        'CHANGE-16': 'OPS-001 OPS-002 OPS-003 OPS-004 OPS-005 OPS-006 OPS-007 OPS-010',
+        'CHANGE-17': 'OPS-001 OPS-003 OPS-006 OPS-007',
+        'CHANGE-18': 'OPS-001 OPS-002 OPS-006 OPS-007',
+        'CHANGE-19': 'OPS-002 OPS-005 OPS-006 OPS-007 OPS-008',
+        'CHANGE-20': 'OPS-001 OPS-006 OPS-007',
+        'CHANGE-21': 'OPS-001 OPS-003 OPS-004 OPS-005 OPS-006 OPS-007 OPS-010',
+        'CHANGE-22': 'OPS-001 OPS-003 OPS-006 OPS-007',
+        'CHANGE-23': 'OPS-001 OPS-004 OPS-005 OPS-006 OPS-007',
+        'CHANGE-24': 'OPS-001 OPS-003 OPS-004 OPS-005 OPS-006 OPS-007 OPS-010',
+        'CHANGE-25': 'OPS-001 OPS-003 OPS-006 OPS-007',
     }.items():
         require(changes['reviews'].get(group, {}).get('obligations') == selected.split(),
                 group + ' review selected runtime obligations')
+    switch = changes['reviews']['CHANGE-21']
+    guards = {'CO-R040', 'CO-R041', 'CO-R042', 'CO-R043', 'CO-R044'}
+    require(switch['transactions'] == ['TX-009'] and switch['methods'] == ['SDK-018']
+            and guards <= set(switch['requirements'])
+            and index['YAML-057']['original'] == 'ORCH-REPLACE/request-publish'
+            and 'YAML-057' in index['TX-009']['links']['YAML v3'],
+            'Keep the incumbent through readiness and atomic publication')
     for group, required in [('CHANGE-07', 'SDK-025'), ('CHANGE-08', 'SDK-020 SDK-021'),
                             ('CHANGE-09', 'SDK-016 SDK-022')]:
         require(set(required.split()) <= set(changes['reviews'][group]['methods']),
@@ -174,14 +200,30 @@ def check_changes(index, changes, changed=None):
             reasons = set(index[t]['links'].get('Gap', []) + index[t]['links'].get('Requirement', []))
             require(reasons.intersection(item['findings'] + item['requirements']),
                     f'{code} transaction {t} has no specific finding or requirement')
+        profile = code == 'CHANGE-15'
+        if profile:
+            require(tx == ['TX-019'] and not item['methods'] and
+                    item.get('profile') == ['C123', 'WIRE-039', 'YAML-107', 'YAML-109'] and
+                    all(rule in index['TX-019']['links']['YAML v3'] for rule in item['profile'][2:]) and
+                    'WIRE-039' in index['TX-019']['links']['Wire'] and
+                    index['C123']['source'] == 'contracts/native-signals-profile.md',
+                    'Signal review needs the exact wire, profile and YAML bindings')
+        else:
+            require('profile' not in item, code + ' unexpected shared method substitution')
         for key, label in relation.items():
             eligible = {v for t in tx for v in index[t]['links'].get(label, [])}
+            if profile and key == 'methods':
+                require(not eligible, 'Review new shared signal SDK method')
+                continue
             require(item[key] and set(item[key]) <= eligible, f'{code} out-of-scope {label}')
         node = index[code]
         require(node['title'] == item['title'] and node['source'].endswith('#' + code),
                 f'{code} wrong review target')
         links = node['links']
-        for field in (*relation, 'functions', 'transactions'):
+        for field in (*relation, 'functions', 'transactions', 'profile'):
+            if not item.get(field):
+                require('Reviewed ' + field not in links, code + ' spurious link ' + field)
+                continue
             for ref in item[field]:
                 expected_reverse[ref].add(code)
             require(links.get('Reviewed ' + field) == item[field] and
@@ -219,7 +261,7 @@ def check_changes(index, changes, changed=None):
             require(back, 'Orphan test ' + key)
     require(reviewed == set(hashes), f'Source inventory differs from change review {sorted(reviewed ^ set(hashes))}')
     if changed is not None:
-        require(changed == reviewed, f'Unmapped edit or stale baseline {sorted(changed ^ reviewed)}')
+        require(changed == set(changes['sha256']), f'Unmapped edit or stale baseline {sorted(changed ^ set(changes['sha256']))}')
     for path, digest in hashes.items():
         require(path.split('/')[0] in PRODUCT_ROOTS and length(path) > 0 and
                 hashlib.sha256((ROOT / path).read_bytes()).hexdigest() == digest,
@@ -384,7 +426,9 @@ def render(index, edits, review, audit, gaps, journal, ids, changes):
             f'<article id="{code}"><div class="line">{ref(code)}</div><h3>{esc(change["title"])}</h3>'
             + '<p>' + ''.join(link(t, t + ' · ' + index[t]['title']) for t in change['transactions']) + '</p>'
             + group('Requirements and runtime obligations', change['requirements'] + change['obligations'])
-            + group('Shared SDK and indexed functions', change['methods'] + change['functions'])
+            + group('Profile, wire and YAML rules' if 'profile' in change else 'Shared SDK',
+                    change.get('profile', change['methods']))
+            + group('Indexed functions', change['functions'])
             + group('Findings to review', change['findings'])
             + '<p><b>Remaining verification</b> · ' + esc(change['remaining']) + '</p>'
             + details('Behavior checks and counterexamples', '<ul>' + ''.join(cases) + '</ul>')
@@ -392,7 +436,7 @@ def render(index, edits, review, audit, gaps, journal, ids, changes):
     baseline = changes['baseline']
     counts = Counter(index[key]['status'] for key in codes(index, 'Regression reference'))
     result = f'{counts["Passed"]} passed · {counts["Failed"]} failed · {counts["Unrun"]} unrun'
-    coverage = f'{len(reviews)} change groups · {len(changes["sha256"])} unique files since {baseline[:9]}'
+    coverage = f'{len(reviews)} change groups · {len(changes["sha256"])} changed files since {baseline[:9]} · {len(changes.get("unchanged_inputs", {}))} unchanged dependencies'
     common = codes(index, 'Requirement').difference(*(index[code]['links']['Requirement'] for code in tx.values()))
     shared = details('Shared requirements for cross-cutting review', requirements(common))
     shared += details('Runtime obligations for all transactions', refs(sorted(codes(index, 'Runtime obligation')), True))
@@ -506,6 +550,9 @@ def self_test(data):
     for output, replace_digest in [(b'test result: ok. 15 passed', True),
                                     (b'test other ... ok', True), (b'wrong log', False)]:
         sample = copy.deepcopy(data['changes']['runs']['client'])
+        # Exercise a concrete pass even while the next client run is pending.
+        sample['cases']['RTEST-004'] = 'Passed'
+        sample['log_sha256'] = '0' * 64
         if replace_digest:
             sample['log_sha256'] = hashlib.sha256(output).hexdigest()
         try:
@@ -535,6 +582,9 @@ def self_test(data):
                     f'Accepted a namesake for {key}')
     print('Rejected five matching test names from other modules, classes or targets.')
     faults = [
+        lambda d: d['changes']['reviews']['CHANGE-21']['requirements'].remove('CO-R040'),
+        lambda d: d['index']['TX-009']['links']['YAML v3'].remove('YAML-057'),
+        lambda d: d['changes']['unchanged_inputs'].update({next(iter(d['changes']['sha256'])): '0'*64}),
         lambda d: d['edits']['transactions'].pop('invite'),
         lambda d: d['edits']['transactions']['reply'].pop('negative'),
         lambda d: d['edits']['transactions']['read'].update(stage='EDIT-99'),
@@ -569,6 +619,10 @@ def self_test(data):
         lambda d: d['changes']['reviews']['CHANGE-03']['functions'].remove('RS-623'),
         lambda d: d['changes']['reviews']['CHANGE-09']['obligations'].remove('OPS-006'),
         lambda d: d['changes']['reviews']['CHANGE-07']['methods'].clear(),
+        lambda d: d['changes']['reviews']['CHANGE-15']['profile'].remove('YAML-109'),
+        lambda d: d['changes']['reviews']['CHANGE-15']['methods'].append('SDK-014'),
+        lambda d: d['changes']['reviews']['CHANGE-12']['methods'].clear(),
+        lambda d: d['index']['C123']['links'].pop('Change reviews'),
         lambda d: d['changes']['reviews']['CHANGE-01']['transactions'].append('TX-014'),
         lambda d: d['index']['RS-667']['links'].pop('Change reviews'),
         lambda d: d['index']['CHANGE-09']['links'].pop('Regression references'),

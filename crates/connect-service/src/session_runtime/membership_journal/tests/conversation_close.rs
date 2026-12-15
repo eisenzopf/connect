@@ -2,14 +2,13 @@
 //! Session change. This standalone fixture owns no media transports.
 use super::*;
 use close_journal::{Checkpoint, Subject};
+use connect_durable::session_journal::SUBJECT_CONVERSATION_CLOSE;
 use connect_protocol::conversations::CloseOptions;
-
-// Test-only subject number. The production owner must assign its own.
-const SUBJECT: i64 = 6;
-fn subject() -> Subject {
-    Subject::register(SUBJECT).unwrap()
-}
 use connect_session_runtime::membership::close::{Action as Close, Child, Observation, Recovery};
+
+fn subject() -> Subject {
+    Subject::register(SUBJECT_CONVERSATION_CLOSE).unwrap()
+}
 
 #[path = "conversation_close/mixed.rs"]
 mod mixed;
@@ -274,14 +273,50 @@ async fn empty_close_persists_its_exact_scope_reason_and_audience_in_one_append(
         panic!()
     };
     let first = cut.first(&ticket, options(), 1_765_432_100_010).unwrap();
+    assert_eq!(first.subject_kind, SUBJECT_CONVERSATION_CLOSE);
     assert_eq!(first.deliveries.len(), 4);
     assert!(matches!(first.phase, Phase::Immediate { .. }));
+    let corrupt = writer(&tmp.path().join("lost-recipient.sqlite"));
+    let mut incomplete = first.clone();
+    incomplete.deliveries.pop();
+    corrupt
+        .journal
+        .write(move |tx| tx.append_session_facts(&[incomplete]))
+        .await
+        .unwrap();
+    assert!(matches!(
+        Catalog::load_installed(&corrupt.journal, 1).await,
+        Err(Storage::Invalid("invalid Conversation close history"))
+    ));
     let result = db
         .journal
         .write(move |tx| tx.append_session_facts(&[first]))
         .await
         .unwrap();
     assert_eq!(result.cost.data_statements(), 2);
+    assert!(matches!(
+        Catalog::load_installed(&db.journal, 1).await,
+        Err(Storage::Invalid(
+            "missing historical Conversation directory"
+        ))
+    ));
+    let (_, index) = Catalog::load_registered(&db.journal, 1).await.unwrap();
+    let mut restored = index
+        .restore(
+            |cut| {
+                assert_eq!(cut.sequence, result.value[0]);
+                assert_eq!(cut.revision, 0);
+                Arc::try_unwrap(room()).map_err(|_| Refusal::Unavailable)
+            },
+            0,
+        )
+        .await
+        .unwrap();
+    assert_eq!(restored.len(), 1);
+    assert!(matches!(
+        restored.pop().unwrap().recovery,
+        Recovery::Closed { revision: 1, sequence } if sequence == result.value[0]
+    ));
     let row = db
         .journal
         .read(|r| r.session_result(9, 1, "empty"))

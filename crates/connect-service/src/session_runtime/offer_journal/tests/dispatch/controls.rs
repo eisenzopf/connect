@@ -141,7 +141,7 @@ async fn signed_end_cancel_is_pending_until_its_original_settles() {
         .unwrap();
     assert!(retained.cancel_requested);
     assert_eq!(pending["record_id"], retained.record_id);
-    assert_eq!(pending["record_id"], response["payload"]["record_id"]);
+    assert_ne!(pending["record_id"], response["payload"]["record_id"]);
     assert_eq!(pending["operation_id"], retained.operation_id);
     assert_eq!(pending["revision"], retained.revision);
     assert_eq!(pending["state"], "preparing");
@@ -161,7 +161,12 @@ async fn signed_end_cancel_is_pending_until_its_original_settles() {
     let completed = http(&service, &reader, status(&world), true).await;
     assert_eq!(completed["state"], "cancelled");
     assert_eq!(completed["record_id"], pending["record_id"]);
-    let late = http(&service, &canceller, decision(&world), true).await;
+    let repeated = http(&service, &canceller, decision(&world), true).await;
+    assert_eq!(repeated, response["payload"]);
+    let mut later = decision(&world);
+    later["operation_id"] = json!("second-decision");
+    let late = http(&service, &canceller, later, true).await;
+    assert_ne!(late["record_id"], repeated["record_id"]);
     assert_eq!(late["result"]["disposition"], "already_terminal");
     let events = world.operation_events(&before);
     assert_eq!(events.len(), 1);
@@ -181,6 +186,7 @@ async fn recovered_unknown_end_has_no_retry_or_cancellation_worker() {
     open.begin().wait().await.unwrap();
     active.committing().unwrap();
     drop((active, open));
+    world.release_view();
     Arc::try_unwrap(db).ok().unwrap().close();
     let world = world.reopen();
     let service = activate(&world).await;
@@ -203,7 +209,7 @@ async fn recovered_unknown_end_has_no_retry_or_cancellation_worker() {
     let response = signed(&service, &world, credential, &decision(&world)).await;
     assert_eq!(response["type"], "operation.updated", "{response}");
     let answer = &response["payload"];
-    assert_eq!(answer["record_id"], id);
+    assert_ne!(answer["record_id"], id);
     assert_eq!(answer["result"]["state_at_decision"], "unknown");
     assert_eq!(answer["result"]["disposition"], "reconciliation_required");
     let http_answer = http(&service, &canceller, decision(&world), true).await;

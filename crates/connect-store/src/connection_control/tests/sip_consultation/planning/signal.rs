@@ -279,7 +279,8 @@ fn private_sip_signal_owns_complete_interval_and_rejects_partial_coverage() {
 fn private_sip_received_info_and_rfc_freeze_only_original_native_partner_and_recheck_delivery() {
     use connect_protocol::received_dtmf::{RtpObservation, SourceKind, SourceObservation};
     for kind in [SourceKind::SipInfo, SourceKind::SipRfc4733] {
-        let s = sealed();
+        let mut s = sealed();
+        s.f.install_signal_writer();
         let observation = SourceObservation {
             kind,
             observation_id: "private-sip-observed-digit".into(),

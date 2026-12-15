@@ -79,18 +79,20 @@ pub(super) fn create_captured(
             |value| value.checked_add(1),
         )
         .map_err(|_| Error::new("capacity-exceeded", "Snapshot sequence exhausted"))?;
+    let ceiling = scope(actor)?;
+    let cursor = position(c, actor, cid, epoch, &ceiling, watermark)?;
     let cached = Cached {
         sequence,
         identity: actor.identity_id.clone(),
         credential: actor.credential_id.clone(),
-        ceiling: scope(actor)?,
+        ceiling,
         conversation: cid.into(),
         epoch,
         expires_at: actor
             .expires_at
             .min(crate::now() + i64::from(SNAPSHOT_LEASE_SECONDS)),
         revision,
-        cursor: position(c, actor, cid, epoch, watermark)?,
+        cursor,
         items,
         projected,
         bytes,

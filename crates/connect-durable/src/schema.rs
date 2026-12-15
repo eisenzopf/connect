@@ -34,6 +34,11 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (11, include_str!("../migrations/011_session_invitees.sql")),
     (12, include_str!("../migrations/012_media_reservation.sql")),
     (13, include_str!("../migrations/013_session_journal.sql")),
+    (14, include_str!("../migrations/014_installation_order.sql")),
+    (
+        15,
+        include_str!("../migrations/015_retire_purge_ledgers.sql"),
+    ),
 ];
 
 /// Every table this crate owns. Each has exactly one writer module.
@@ -51,8 +56,6 @@ pub const TABLES: &[&str] = &[
     "durable_invitations",
     "durable_operations",
     "durable_operation_outcomes",
-    "durable_operation_purges",
-    "durable_tenant_purges",
     "durable_journal_periods",
     "durable_journal_facts",
     "durable_journal_deliveries",
@@ -82,6 +85,10 @@ pub(crate) fn migrate(connection: &mut Connection, config: &crate::Config) -> Re
         // Publish the schema and its installation fingerprint atomically.
         let tx = connection.transaction().map_err(storage)?;
         for &(version, sql) in MIGRATIONS.iter().filter(|m| m.0 > current) {
+            if version == 15 {
+                // Recheck in the migration transaction before either DROP.
+                verify_empty_ledgers(&tx)?;
+            }
             // SQLite reparses unrelated Store views on RENAME COLUMN. Only
             // Store readers have the installed Session audience functions.
             // When 008 and 012 share this transaction, create the final slot
@@ -108,6 +115,23 @@ pub(crate) fn migrate(connection: &mut Connection, config: &crate::Config) -> Re
             }
         }
         tx.commit().map_err(storage)?;
+    }
+    Ok(())
+}
+
+/// Neither the installation nor a backup may forget a retired original.
+/// A populated legacy ledger has no owner, logical ID or digest to replay.
+fn verify_empty_ledgers(connection: &Connection) -> Result<()> {
+    let populated: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT ledger,high_op_k,purged_total,purged_at FROM durable_operation_purges)
+                  OR EXISTS(SELECT tenant_k,operations FROM durable_tenant_purges)",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(storage)?;
+    if populated {
+        return Err(Error::Invalid("legacy purge lacks digest witnesses"));
     }
     Ok(())
 }
@@ -161,6 +185,12 @@ fn version(connection: &Connection) -> Result<i64> {
             return Err(Error::Invalid("incomplete durable schema"));
         }
     }
+    if current < 15 {
+        if !tables.remove("durable_operation_purges") || !tables.remove("durable_tenant_purges") {
+            return Err(Error::Invalid("incomplete durable schema"));
+        }
+        verify_empty_ledgers(connection)?;
+    }
     // A retained period must still own both tables, even after newer
     // periods have opened. Dropped periods retain only their catalog row.
     let mut periods = connection
@@ -205,7 +235,7 @@ fn version(connection: &Connection) -> Result<i64> {
             .map_err(|_| Error::Invalid("incomplete durable Session invitation schema"))?;
     }
     if current >= 13 {
-        crate::session_journal::verify_schema(connection)?;
+        crate::session_journal::verify_schema(connection, current)?;
     }
     // Check before migrating or certifying a backup. A current membership
     // cannot supply the epoch of an earlier replacement.

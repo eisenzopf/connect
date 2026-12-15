@@ -217,7 +217,16 @@ impl Service {
         let Some(replacer) = self.canonical_runtime.get().and_then(|r| r.replacer.get()) else {
             return Ok(None);
         };
-        let target = match &action {
+        let claim = connect_store::PeerOperationClaim {
+            action,
+            conversation_id: None,
+            session_id: None,
+            connection_id: None,
+        };
+        let admission = replacer
+            .decision_target(&caller, &claim)?
+            .unwrap_or_else(|| claim.clone());
+        let target = match &admission.action {
             OperationAction::Get { operation_id } => operation_id,
             OperationAction::Cancel {
                 target_operation_id,
@@ -227,15 +236,8 @@ impl Service {
         };
         let key = caller.key(target)?;
         let replacer = replacer.clone();
-        let claim = connect_store::PeerOperationClaim {
-            action,
-            conversation_id: None,
-            session_id: None,
-            connection_id: None,
-        };
         let wait = connect_store::AuthorityWait::new(std::time::Duration::from_secs(2));
         let store = self.store.clone();
-        let admission = claim.clone();
         let _cancel = wait.cancel_on_drop();
         let guard = tokio::task::spawn_blocking(move || {
             let Some(original) = replacer.observe_operation(&key)? else {
@@ -259,8 +261,16 @@ impl Service {
         if !guard.current() {
             return Err(Error::forbidden());
         }
-        let record =
-            self.replace_operation(&caller, &claim, guard.replacement_record(), &observation)?;
+        let record = self
+            .replace_operation(
+                &caller,
+                &claim,
+                guard.replacement_record(),
+                &observation,
+                || Ok(std::sync::Arc::new(guard.commit_guard())),
+            )
+            .await?
+            .record;
         if !guard.current() {
             return Err(Error::forbidden());
         }

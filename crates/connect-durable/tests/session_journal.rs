@@ -736,3 +736,124 @@ async fn activating_one_subject_uses_its_full_namespace_and_exclusive_cursor() {
     }
     d.close();
 }
+
+/// A dense Session sequence alone is not an installation position. Use a
+/// second writer to exercise gaps left by conflict, retention and rollback.
+#[tokio::test]
+async fn installation_order_survives_clock_reversal_gaps_pruning_and_reopen() {
+    let path = db("installation-order");
+    let ordinary = rusqlite::Connection::open(&path).unwrap();
+    ordinary
+        .execute_batch(
+            "CREATE TABLE journal(sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                              id TEXT NOT NULL UNIQUE, observed_at INTEGER NOT NULL);
+         INSERT INTO journal(id, observed_at) VALUES('first',1700000000);",
+        )
+        .unwrap();
+    let d = open(&path);
+    let initial = d
+        .write(|tx| {
+            let equal = immediate("tie", 1);
+            let mut earlier = immediate("clock-displaced", 1);
+            earlier.occurred_ms -= 86_400_000;
+            tx.append_session_facts(&[equal, earlier])
+        })
+        .await
+        .unwrap();
+    assert_eq!(initial.value, [1, 2]);
+    assert_eq!(initial.cost.data_statements(), 2);
+    assert_eq!(initial.cost.control_statements, 2);
+    assert!(initial.cost.vm_steps > 0);
+    ordinary.execute_batch(
+        "INSERT INTO journal(id, observed_at) VALUES('first',1700000000) ON CONFLICT(id) DO NOTHING;
+         INSERT INTO journal(id, observed_at) VALUES('middle',1690000000);
+         BEGIN IMMEDIATE;
+         INSERT INTO journal(id, observed_at) VALUES('never-committed',1690000000);
+         ROLLBACK;"
+    ).unwrap();
+    let rolled = d
+        .write(|tx| {
+            tx.append_session_facts(&[immediate("rollback", 1)])?;
+            Err::<(), _>(Error::Conflict("force rollback"))
+        })
+        .await;
+    assert!(matches!(rolled, Err(Error::Conflict("force rollback"))));
+    let last = d
+        .write(|tx| tx.append_session_facts(&[immediate("last", 0)]))
+        .await
+        .unwrap();
+    assert_eq!(last.value, [3]);
+    assert_eq!(last.cost.data_statements(), 1);
+    d.close();
+    // A retained Session row must not move when the ordinary rows retire.
+    ordinary.execute("DELETE FROM journal", []).unwrap();
+    let d = open(&path);
+    let reopened = d
+        .write(|tx| tx.append_session_facts(&[immediate("restart", 2)]))
+        .await
+        .unwrap();
+    assert_eq!(reopened.value, [4]);
+    assert_eq!(reopened.cost.data_statements(), 2);
+    let positions: Vec<(i64, i64)> = ordinary
+        .prepare(
+            "SELECT ordinary_anchor,seq+ordinary_anchor FROM durable_journal_facts ORDER BY seq",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    // Slot 4 belongs to an ignored insert, slot 5 to the middle message.
+    assert_eq!(positions, [(1, 2), (1, 3), (3, 6), (3, 7)]);
+    assert_eq!(
+        d.read(|r| r.session_recovery(0, 8))
+            .await
+            .unwrap()
+            .value
+            .len(),
+        4
+    );
+    d.close();
+}
+
+#[tokio::test]
+async fn installation_order_upgrade_keeps_old_facts_and_places_new_ones_after_the_snapshot() {
+    let path = db("installation-order-upgrade");
+    let d = open(&path);
+    let original = immediate("older", 1);
+    let copy = original.clone();
+    d.write(move |tx| tx.append_session_facts(&[copy]))
+        .await
+        .unwrap();
+    d.close();
+    let c = rusqlite::Connection::open(&path).unwrap();
+    fixture_before_installation_order(&c);
+    c.execute_batch(
+        "CREATE TABLE journal(sequence INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT);
+         INSERT INTO journal(id) VALUES('prior'),('snapshot');",
+    )
+    .unwrap();
+    let d = open(&path);
+    let recovered = d.read(|r| r.session_recovery(0, 8)).await.unwrap();
+    assert_eq!(
+        recovered.value,
+        vec![Entry {
+            seq: 1,
+            fact: original
+        }]
+    );
+    d.write(|tx| tx.append_session_facts(&[immediate("next", 1)]))
+        .await
+        .unwrap();
+    assert_eq!(
+        c.query_row(
+            "SELECT seq+ordinary_anchor FROM durable_journal_facts WHERE mutation_id='next'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        4
+    );
+    assert_no_legacy_purges(&path);
+    d.close();
+}

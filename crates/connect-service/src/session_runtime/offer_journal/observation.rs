@@ -1,7 +1,7 @@
 //! Operation reads share the original owner namespace with replacement.
 //! This module only projects the exact record the Store just authorized.
 use super::{durable, source, Arc};
-use crate::session_runtime::durable_sink::OperationKey;
+use crate::session_runtime::{durable_sink::OperationKey, replace::decisions::Signal};
 use connect_protocol::{
     transitions::{OperationAction, OperationRecord, OperationState},
     Error, Result,
@@ -152,28 +152,54 @@ impl Observation {
 
     pub(crate) fn respond(&self, claim: &PeerOperationClaim) -> Result<OperationRecord> {
         self.scope.operation(claim)?;
-        let Self { status, .. } = self;
-        let record = match status {
-            Status::Live(original) => original.respond(claim)?,
-            Status::Stored(record) => (**record).clone(),
-        };
-        if let OperationAction::Cancel { operation_id, .. } = &claim.action {
-            let control = self.scope.command != connect_store::RuntimeConnectionCommand::Offer;
-            if !record.state.terminal()
-                && !(control && record.state == OperationState::Unknown)
-                && !record.cancel_requested
-            {
-                return Err(Error::new(
-                    "authority-busy",
-                    "Original offer is not available for cancellation",
-                ));
-            }
-            return crate::session_runtime::replace_submit::cancel_reply(
-                operation_id,
-                &record,
-                chrono::Utc::now().timestamp(),
-            );
+        if !matches!(claim.action, OperationAction::Get { .. }) {
+            return Err(Error::forbidden());
         }
-        Ok(record)
+        match &self.status {
+            Status::Live(original) => original.respond(claim, false),
+            Status::Stored(record) => Ok((**record).clone()),
+        }
+    }
+
+    pub(crate) fn prepare_cancel(
+        &self,
+        claim: &PeerOperationClaim,
+    ) -> Result<(OperationRecord, Signal)> {
+        self.scope.operation(claim)?;
+        if !matches!(claim.action, OperationAction::Cancel { .. }) {
+            return Err(Error::forbidden());
+        }
+        let (record, signal) = match &self.status {
+            Status::Live(active) => {
+                let record = active.respond(claim, false)?;
+                let original = active.clone();
+                let check = active.clone();
+                let (state, revision) = (record.state, record.revision);
+                let claim = claim.clone();
+                // The withdrawal is best effort. A newer irreversible
+                // boundary cannot be undone by a delayed request.
+                (
+                    record,
+                    Signal::new(
+                        move || check.still_observed(state, revision),
+                        move || {
+                            let _ = original.respond(&claim, true);
+                        },
+                    ),
+                )
+            }
+            Status::Stored(record) => ((**record).clone(), Signal::settled()),
+        };
+        let control = self.scope.command != connect_store::RuntimeConnectionCommand::Offer;
+        if !record.state.terminal()
+            && !(control && record.state == OperationState::Unknown)
+            && !record.cancel_requested
+        {
+            return Err(Error::new(
+                "authority-busy",
+                "Original offer is not available for cancellation",
+            ));
+        }
+        Ok((record, signal))
     }
 }

@@ -442,6 +442,7 @@ impl Views {
                 .ok_or(Refusal::Capacity)?,
         };
         Ok(Proposal {
+            codec: a.codec.as_ref().map(|p| p.reference()),
             retention: a.record_retention.clone(),
             manager_end,
             reservation: self.reserve(a.initial, participants)?,

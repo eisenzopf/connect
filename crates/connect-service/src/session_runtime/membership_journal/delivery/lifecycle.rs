@@ -20,6 +20,10 @@ use std::{
 };
 use tokio::sync::Notify;
 
+#[path = "lifecycle/departure.rs"]
+mod departure;
+use departure::Departure;
+pub(crate) use departure::EndClaim;
 #[path = "lifecycle/journal.rs"]
 mod journal;
 #[path = "lifecycle/receipt.rs"]
@@ -75,6 +79,9 @@ pub(super) struct Live {
     published_through: i64,
     flows: BTreeMap<String, Arc<Flow>>,
     joined: BTreeMap<String, u64>,
+    departures: BTreeMap<String, (u64, Departure)>,
+    ending: BTreeMap<String, Arc<Flow>>,
+    end_receipts: BTreeMap<String, departure::EndReceipt>,
     started_event: Option<Hint>,
     ended_event: Option<Hint>,
     appearances: BTreeMap<String, Hint>,
@@ -126,6 +133,9 @@ impl Live {
         self.public_connections.clear();
         self.flows.clear();
         self.joined.clear();
+        self.departures.clear();
+        self.ending.clear();
+        self.end_receipts.clear();
     }
 }
 
@@ -254,9 +264,7 @@ impl DeliveryIndex {
             expires,
             capabilities: observation.negotiated_capabilities,
         };
-        session
-            .flows
-            .insert(observation.runtime_connection_id, Arc::new(flow));
+        session.record_flow(observation.runtime_connection_id, Arc::new(flow));
         session.generation += 1;
         q.dirty(sid);
         events.wake.notify_one();

@@ -68,6 +68,7 @@ pub(super) fn project_validated(
         by_participant: payload["by_participant"].as_str().map(str::to_owned),
         offer: payload,
     };
+    crate::protected_sdp::restore_offer(c, &actor.identity_id, &mut offer)?;
     offer.normalize()?;
     let resources: Vec<String> =
         serde_json::from_str(&row.resources).map_err(|_| Error::storage())?;

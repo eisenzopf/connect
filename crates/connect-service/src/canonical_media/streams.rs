@@ -1,6 +1,6 @@
 //! A separate exact subscription command lease; no initial-offer privilege.
-mod source_preflight;
 mod session;
+mod source_preflight;
 use super::sources::StreamSource;
 use super::*;
 use rvoip_uctp::v2::native_negotiation::NativeOfferPlan;
@@ -102,50 +102,77 @@ impl StreamInvocation {
             .ok_or(StreamControlError::NotReady)?
             .current(owner)
     }
-    /// Call only after this exact native command returned success. Remember
-    /// its confirmed selected formats for existing packet IO; future choices
-    /// still use the broker's latest declaration and current Store ceilings.
+    /// Retain only inert media metadata while the receipt is submitted.
+    /// In particular a StreamInvocation owns live authority readers.
+    pub(crate) fn pending_formats(&self) -> Option<PendingFormats> {
+        Some(PendingFormats {
+            connection: Arc::downgrade(&self.connection),
+            streams: self.plan.media()?.selected().to_vec(),
+        })
+    }
+
     pub(crate) fn remember_confirmed_selection(&self) {
-        let Some(media) = self.plan.media() else {
-            return;
-        };
-        let mut known = self
-            .connection
-            .negotiated_remote
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        for stream in media.selected() {
-            let medium = stream.requested.medium;
-            let add = |set: &mut Vec<MediaCapability>| {
-                if let Some(cap) = set.iter_mut().find(|c| c.medium == medium) {
-                    if !cap.formats.contains(&stream.format) {
-                        cap.formats.push(stream.format.clone());
-                    }
-                } else {
-                    set.push(MediaCapability {
-                        medium,
-                        formats: vec![stream.format.clone()],
-                    });
-                }
-            };
-            if matches!(
-                stream.requested.direction,
-                rvoip_core::stream_lifecycle::StreamDirection::Receive
-                    | rvoip_core::stream_lifecycle::StreamDirection::Both
-            ) {
-                add(&mut known.send);
-            }
-            if matches!(
-                stream.requested.direction,
-                rvoip_core::stream_lifecycle::StreamDirection::Send
-                    | rvoip_core::stream_lifecycle::StreamDirection::Both
-            ) {
-                add(&mut known.receive);
-            }
+        if let Some(media) = self.plan.media() {
+            remember_formats(&self.connection, media.selected());
         }
-        known.max_streams = known.max_streams.max(media.selected().len()).min(32);
     }
 }
+
+pub(crate) struct PendingFormats {
+    connection: Weak<Connection>,
+    streams: Vec<rvoip_core::stream_lifecycle::NegotiatedStream>,
+}
+
+impl PendingFormats {
+    /// Only after the exact control's completed receipt has been published.
+    pub(crate) fn publish(self) {
+        if let Some(connection) = self.connection.upgrade() {
+            remember_formats(&connection, &self.streams);
+        }
+    }
+}
+
+// Future choices still use the broker declaration and current Store ceilings.
+fn remember_formats(
+    connection: &Connection,
+    streams: &[rvoip_core::stream_lifecycle::NegotiatedStream],
+) {
+    let mut known = connection
+        .negotiated_remote
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    for stream in streams {
+        let medium = stream.requested.medium;
+        let add = |set: &mut Vec<MediaCapability>| {
+            if let Some(cap) = set.iter_mut().find(|c| c.medium == medium) {
+                if !cap.formats.contains(&stream.format) {
+                    cap.formats.push(stream.format.clone());
+                }
+            } else {
+                set.push(MediaCapability {
+                    medium,
+                    formats: vec![stream.format.clone()],
+                });
+            }
+        };
+        if matches!(
+            stream.requested.direction,
+            rvoip_core::stream_lifecycle::StreamDirection::Receive
+                | rvoip_core::stream_lifecycle::StreamDirection::Both
+        ) {
+            add(&mut known.send);
+        }
+        if matches!(
+            stream.requested.direction,
+            rvoip_core::stream_lifecycle::StreamDirection::Send
+                | rvoip_core::stream_lifecycle::StreamDirection::Both
+        ) {
+            add(&mut known.receive);
+        }
+    }
+    known.max_streams = known.max_streams.max(streams.len()).min(32);
+}
+
 impl Policy {
     pub(crate) fn stream_invocation(
         self: &Arc<Self>,
@@ -412,7 +439,10 @@ impl MediaAuthorityLease for StreamHeld {
         &self.owner
     }
     fn stages_selected_rtp(&self) -> bool {
-        self.invocation.connection.established_quic.as_ref()
+        self.invocation
+            .connection
+            .established_quic
+            .as_ref()
             .is_some_and(|route| route.is_ordinary())
     }
 
@@ -424,7 +454,12 @@ impl MediaAuthorityLease for StreamHeld {
         let i = &self.invocation;
         i.current()?;
         super::established_native::stage_command_rtp(
-            &i.policy, &i.connection, &i.target, &i.sources, publishers, edges,
+            &i.policy,
+            &i.connection,
+            &i.target,
+            &i.sources,
+            publishers,
+            edges,
         )
     }
 

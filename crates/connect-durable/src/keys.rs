@@ -175,6 +175,8 @@ pub(crate) struct Keys {
     pub seq: i64,
     /// Dense immutable Session facts, restored with every savepoint.
     pub session_seq: i64,
+    /// Whether this installation also allocates ordinary Store events.
+    pub shared_journal: bool,
     /// Highest reserved block per [`KeyKind`] (index `code - 1`).
     pub blocks: [i64; 3],
 }

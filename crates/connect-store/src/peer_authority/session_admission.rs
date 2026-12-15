@@ -84,9 +84,24 @@ impl Context<'_> {
             (PeerCommand::Operation(claim), Some((identity, record))) => {
                 self.directory.issuer(meta)?;
                 if meta.actor.identity_id != identity
-                    || !matches!(&claim.action,OperationAction::Get{operation_id} if operation_id==&record.operation_id)
                     || record.conversation_id.as_ref() != Some(&self.directory.conversation)
                     || record.connection_id.is_some()
+                {
+                    return Err(Error::forbidden());
+                }
+                if record.command_type == "session.codec-reconcile" {
+                    if matches!(&claim.action,OperationAction::Cancel { target_operation_id, .. } if target_operation_id == &record.operation_id)
+                    {
+                        RuntimeSessionAdmission::require_codec_cancel(
+                            claim,
+                            &self.directory.conversation,
+                            record.session_id.as_deref().ok_or_else(Error::forbidden)?,
+                        )?;
+                        meta.actor.require("operation.cancel")?;
+                        return meta.actor.require("session.update");
+                    }
+                }
+                if !matches!(&claim.action,OperationAction::Get{operation_id} if operation_id==&record.operation_id)
                 {
                     return Err(Error::forbidden());
                 }
@@ -96,7 +111,12 @@ impl Context<'_> {
                     record.session_id.as_deref().ok_or_else(Error::forbidden)?,
                 )?;
                 meta.actor.require("operation.get")?;
-                meta.actor.require(&record.command_type)
+                meta.actor
+                    .require(if record.command_type == "session.codec-reconcile" {
+                        "session.update"
+                    } else {
+                        &record.command_type
+                    })
             }
             _ => Err(Error::forbidden()),
         }
@@ -105,8 +125,8 @@ impl Context<'_> {
 
 impl Store {
     /// Called only after the trusted dispatcher looked up the issuer's
-    /// receipt in the Session runtime. This proof cannot authorize a
-    /// general operation writer, cancellation or a reconciliation.
+    /// receipt in the Session runtime. A codec cancellation can only name
+    /// that same aggregate. This never grants a general operation writer.
     pub fn admit_runtime_session_get(
         &self,
         request: &PeerAuthorityRequest,

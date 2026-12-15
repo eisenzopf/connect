@@ -63,9 +63,46 @@ pub fn fixture_before_invitations(db: &rusqlite::Connection) {
     .expect("build v10 fixture");
 }
 
-pub fn fixture_before_media_reservation(db: &rusqlite::Connection) {
+/// Restore the two historical tables using their original definitions.
+pub fn fixture_before_ledger_retirement(db: &rusqlite::Connection) {
+    let original = include_str!("../../migrations/001_durable.sql");
+    for name in ["durable_operation_purges", "durable_tenant_purges"] {
+        let start = original.find(&format!("CREATE TABLE {name} (")).unwrap();
+        let (ddl, _) = original[start..].split_once(';').unwrap();
+        db.execute_batch(ddl).expect("restore historical ledger");
+    }
+    assert_eq!(
+        db.execute("DELETE FROM durable_schema WHERE version=15", [])
+            .unwrap(),
+        1
+    );
+}
+
+pub fn fixture_before_installation_order(db: &rusqlite::Connection) {
+    fixture_before_ledger_retirement(db);
     db.execute_batch(
-        "DELETE FROM durable_schema WHERE version=13;
+        "DROP INDEX journal_position;
+         DROP INDEX journal_prefix;
+         ALTER TABLE durable_journal_facts DROP COLUMN ordinary_anchor;
+         DELETE FROM durable_schema WHERE version=14;",
+    )
+    .expect("build v13 fixture");
+}
+
+pub fn assert_no_legacy_purges(path: &std::path::Path) {
+    let db = rusqlite::Connection::open(path).unwrap();
+    let tables: i64 = db.query_row(
+        "SELECT count(*) FROM sqlite_schema WHERE name IN ('durable_operation_purges','durable_tenant_purges')",
+        [],
+        |r| r.get(0),
+    ).unwrap();
+    assert_eq!(tables, 0);
+}
+
+pub fn fixture_before_media_reservation(db: &rusqlite::Connection) {
+    fixture_before_ledger_retirement(db);
+    db.execute_batch(
+        "DELETE FROM durable_schema WHERE version IN (13,14);
          DROP TABLE durable_journal_deliveries;
          DROP TABLE durable_journal_facts;
          DELETE FROM durable_schema WHERE version=12;

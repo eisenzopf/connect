@@ -18,6 +18,7 @@ use tokio_util::sync::CancellationToken;
 
 #[cfg(test)]
 mod admission;
+pub(crate) mod aggregate;
 mod runtime;
 mod worker;
 use worker::run;

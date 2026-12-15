@@ -250,7 +250,11 @@ pub(crate) fn apply(
             format!("conn_{}", uuid::Uuid::new_v4().simple()),
             r.intent.operation_id,
             actor.credential_id,
-            crate::provisioning::canonical_json(&r.intent.offer)?,
+            crate::provisioning::canonical_json(&crate::protected_sdp::stored_offer(
+                c,
+                &actor.identity_id,
+                &r.intent,
+            )?)?,
             crate::now()
         ],
     )

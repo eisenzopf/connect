@@ -14,7 +14,8 @@ struct Signal {
     lease: crate::NativeStreamLease,
 }
 fn fixture() -> Signal {
-    let (f, phone, sources, route) = established();
+    let (mut f, phone, sources, route) = established();
+    f.install_signal_writer();
     permissions(&f, &route, &["sip_dial", "dtmf.receive"]);
     permissions(
         &f,
@@ -247,6 +248,7 @@ fn established_gateway_dtmf_recovery_preserves_original_reserved_uncertainty_and
         }
         let path = s.f.store.path.clone();
         let key = s.f.keys[1].clone();
+        drop(s.f.signal_writer);
         drop(s.f.store);
         let successor = Store::open(&path, connect_protocol::Limits::default()).unwrap();
         successor.recover_native_streams(256).unwrap();

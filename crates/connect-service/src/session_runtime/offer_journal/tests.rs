@@ -130,6 +130,11 @@ async fn setup_with_reply(
             .shutdown_until(tokio::time::Instant::now() + std::time::Duration::from_secs(3))
             .await
     );
+    let observer: Arc<dyn connect_store::RuntimeSessionMedia> = owner;
+    store
+        .install_runtime_media(Arc::downgrade(&observer))
+        .unwrap();
+    *world.session_view.lock().unwrap() = Some(observer);
     offer
 }
 
@@ -331,6 +336,7 @@ fn admission_and_finish_are_atomic_and_a_replay_cannot_dispatch() {
         accepted.cost.data_statements(),
         done.cost.data_statements()
     );
+    world.release_view();
     Arc::try_unwrap(db).ok().unwrap().close();
 }
 
@@ -354,6 +360,7 @@ fn restart_closes_once_and_retry_preserves_the_original_scope() {
     else {
         panic!()
     };
+    world.release_view();
     Arc::try_unwrap(first).ok().unwrap().close();
     let db = Arc::new(durable::Durable::open(&path, durable_open::test_config(2)).unwrap());
     let recover = || {
@@ -404,5 +411,6 @@ fn restart_closes_once_and_retry_preserves_the_original_scope() {
         .map(|e| e["data"]["data"]["state"].as_str().unwrap())
         .collect();
     assert_eq!(states, ["accepted", "failed", "accepted", "cancelled"]);
+    world.release_view();
     Arc::try_unwrap(db).ok().unwrap().close();
 }

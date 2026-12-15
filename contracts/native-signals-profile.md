@@ -467,6 +467,11 @@ IO, and cancelled/retired/stale source epochs continue to refuse.
 
 ### Durable signal evidence
 
+The YAML v3 selector `ORCH-SIGNAL/dtmf.send` decides dispatch under
+`currentBinding` and `signalScope`. Its binding is opaque. An execution may
+read digits from the admitted live request only. Signed `dtmf.received` frames
+still carry the exact digits and timing to the authorized physical recipient.
+
 Received tones alone create no journal entry. For an authorized outbound
 schedule, retain a protected intent witness, expiry and the exact destination
 attempts before submission. Bind the witness to the original full request
@@ -474,6 +479,23 @@ without persisting raw tones or a publicly testable digest of a short sequence.
 The replay verifier must still detect changed content across restart. Keep the
 raw schedule only for the authorized live execution. Never include it in
 journal bodies, operation results, diagnostics or general context.
+
+The witness is an installation-keyed HMAC-SHA-256 over a domain-separated
+canonical intent, tenant and principal. For signed requests it includes all
+scope, revision, method, timing and extension fields and exact digit spelling.
+Only a format tag and the keyed witness survive with the operation scope.
+Never store the canonical input, its plain hash or the installation secret.
+If the private installation key is unavailable, refuse before dispatch.
+
+For a received SIP source, derive an opaque observation ID from the parent,
+source kind and original adapter observation ID using a distinct keyed domain.
+RTP adapter IDs can encode the event number. Keep those IDs, digits and the
+RTP event number out of durable facts, correlation keys and status results.
+Preserve measured duration, packet timing, start evidence, source kind and
+first receive time. Bind the full original observation and source to the
+witness. A duplicate with a different receive timestamp compares against the
+original recorded timestamp. It cannot renew a deadline or change any other
+field. Recheck current source and audience authority before replay.
 
 Record attributable outcomes per destination. A confirmed send, a definite
 refusal before IO and a possible submission remain distinct. Exact retry

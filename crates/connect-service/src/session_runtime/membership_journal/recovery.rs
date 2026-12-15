@@ -24,6 +24,7 @@ impl Directory {
             closed: false,
             history: HashMap::new(),
             display_names: HashMap::new(),
+            provisioning: None,
             revoked: Default::default(),
             tenant_label: self.tenant_label.clone(),
             conversation_revision: self.conversation_revision,
@@ -205,6 +206,10 @@ impl Writer {
                                         fact.occurred_ms,
                                         policy,
                                     )?;
+                                    staged.roster_departure(
+                                        recovered_key.session.as_str(),
+                                        &intent.fact,
+                                    )?;
                                     staged.withdraw(&history, &identity);
                                     after = entry.seq;
                                     continue;
@@ -224,6 +229,7 @@ impl Writer {
                                         entry.seq,
                                         tick(turn.clock),
                                     )?;
+                                    staged.transfer_departure(&effect.effect)?;
                                     after = entry.seq;
                                     continue;
                                 }
@@ -264,6 +270,7 @@ impl Writer {
                                 // Historical scope is confined to this private
                                 // decision. All future admissions authenticate anew.
                                 let admission = Admission {
+                                    codec: body.codec.map(Arc::new),
                                     closing: None,
                                     original_request: body.original_request.clone(),
                                     gateway_digest: body.gateway_digest.clone(),

@@ -113,12 +113,19 @@ class Index:
                     require(any(src in e for e in self.links[dst].values()), 'Missing reverse '+src+' '+dst)
         for code, item in self.items.items():
             if item['kind']=='Change review':
-                require(all(self.links[code].get('Reviewed ' + field)
-                            for field in ('transactions', 'requirements', 'obligations', 'findings', 'methods', 'functions'))
+                profile = self.links[code].get('Reviewed profile')
+                require((self.links[code].get('Reviewed methods') or (
+                        self.links[code].get('Reviewed transactions') == ['TX-019']
+                        and profile == ['C123', 'WIRE-039', 'YAML-107', 'YAML-109']))
+                        and all(self.links[code].get('Reviewed ' + field)
+                            for field in ('transactions', 'requirements', 'obligations', 'findings', 'functions'))
                         and self.links[code].get('Regression references'), 'Incomplete change review ' + code)
             if item['kind']=='SDK method':
                 require({'UCTP command','Primary transaction','SDK implementation' if item['status']!='Open'
                          else 'Lower-level command'} <= self.links[code].keys(), 'SDK route '+code)
+            if code in ('YAML-107', 'YAML-109'):
+                require(self.links[code].get('Signal profile') == ['C123'] and
+                        code in self.links['C123'].get('Profile rules', []), 'Missing signal profile ' + code)
             if item['kind']=='YAML v3':
                 require('Trigger' in self.links[code] and 'Transaction scope' in self.links[code], code)
             if item['kind']=='Historical rule':
@@ -561,6 +568,13 @@ def build(numbers):
         prior = add('code','RS',file+'#'+former,former,'Former function name',graph.items[target]['source'],
                     'Follow the replacement for the current implementation.', 'Historical')
         edge(prior,target,'Replacement','Former name')
+    # The implementation moved into the aggregate coordinator. Preserve
+    # the original reference and provide a two-way link to the live symbol.
+    previous = 'crates/connect-service/src/canonical_session_codecs/runtime.rs#Runtime::issue_codec_jobs'
+    active = names[previous.replace('runtime.rs#', 'aggregate/coordinator.rs#')]
+    former = add('code','RS',previous,'Runtime::issue_codec_jobs','Former function name',
+                 graph.items[active]['source'],'Moved to the codec aggregate coordinator.', 'Historical')
+    edge(former,active,'Replacement','Former name')
     # A change cross-reference is not a CO-R binding or a behavior result.
     # Keep these edges separate from the route and test ownership graphs.
     report = 'docs/developer/connect-runtime-change-review.json'
@@ -572,6 +586,10 @@ def build(numbers):
         for field in ('transactions', 'requirements', 'obligations', 'findings', 'methods', 'functions'):
             for target in group[field]:
                 edge(code, target, 'Reviewed ' + field, 'Change reviews')
+        # Passive physical observations and signed DTMF have no shared
+        # SDK method. Preserve the frozen chart and index the profile here.
+        for target in group.get('profile', []):
+            edge(code, target, 'Reviewed profile', 'Change reviews')
         for path, case in group['checks']:
             key = 'Regression/' + path + '#' + case
             if key not in names:
@@ -581,6 +599,10 @@ def build(numbers):
             edge(code, names[key], 'Regression references', 'Change reviews')
     for ref, (status, scope) in validate_receipts(manifest, numbers.data).items():
         graph.items[ref].update(status=status, note=scope + '. See service verification for the limits of this run.')
+    # Compatibility chart rows retain their historical contract paths.
+    # Track the current signal custody contract as a separate review edge.
+    for rule in ('YAML-107', 'YAML-109'):
+        edge(rule, 'C123', 'Signal profile', 'Profile rules')
     graph.verify()
     numbers.verify()
     return graph

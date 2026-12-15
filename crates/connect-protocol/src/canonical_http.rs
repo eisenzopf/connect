@@ -20,6 +20,7 @@ impl Problem {
             "unauthorized" => (401, "auth", "authentication_failed"),
             "forbidden" => (403, "auth", "forbidden"),
             "not-found" => (404, "state", "resource_not_found"),
+            "gone" => (410, "state", "operation_gone"),
             "incompatible-capabilities" => (488, "media", "incompatible_capabilities"),
             "record-reference-changed" => (409, "state", "record_view_changed"),
             "record-reference-unavailable" => (503, "storage", "record_delivery_unavailable"),

@@ -1,6 +1,10 @@
 //! Real durable attempt on an isolated database. Count writer requests
 //! independently of the Store so a rejected witness cannot hide a rollback.
 use super::*;
+use crate::session_runtime::offer_journal::CodecSelection;
+use rvoip_uctp::v2::{
+    native_negotiation::NativeOfferError, native_session_codecs::NativeSessionCodecError,
+};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Default)]
@@ -18,10 +22,18 @@ impl JournalWriter for Journal {
     }
 }
 
+fn codec_selection() -> CodecSelection {
+    CodecSelection::capture(vec![
+        json!({"id":"voice","kind":"audio","direction":"sendrecv","codec":{"name":"pcma","params":{"payload_type":8}}}),
+        json!({"id":"other","kind":"audio","direction":"sendonly","codec":{"name":"pcmu","params":{"payload_type":0}}}),
+    ]).unwrap()
+}
+
 async fn dispatched(
     db: &Arc<durable::Durable>,
     journal: &Arc<Journal>,
     operation: &str,
+    selection: Option<CodecSelection>,
 ) -> (Open, Registered) {
     let actor = durable::OfferAuthority {
         actor_participant_id: "actor".into(),
@@ -57,6 +69,14 @@ async fn dispatched(
     let (handle, effect) = open.begun().unwrap();
     assert!(!handle.control_dispatched(effect));
     assert!(!open.issued_control());
+    if let Some(selection) = selection {
+        assert!(open
+            .bind_codec_selection("wrong-operation", selection.clone())
+            .is_err());
+        open.bind_codec_selection(operation, selection.clone())
+            .unwrap();
+        assert!(open.bind_codec_selection(operation, selection).is_err());
+    }
     let _signal = db.control_signal(handle, effect).unwrap();
     assert!(handle.control_dispatched(effect));
     assert!(open.issued_control());
@@ -81,9 +101,9 @@ async fn a_wrong_attempt_or_generation_cannot_select_a_retry_or_submit_a_writer_
     .await
     .unwrap();
     let journal = Arc::new(Journal::default());
-    let (applied, _a) = dispatched(&db, &journal, "quality-1").await;
-    let (refused, _b) = dispatched(&db, &journal, "codec-refused").await;
-    let (uncertain, _c) = dispatched(&db, &journal, "codec-lost").await;
+    let (applied, _a) = dispatched(&db, &journal, "quality-1", None).await;
+    let (refused, _b) = dispatched(&db, &journal, "codec-refused", Some(codec_selection())).await;
+    let (uncertain, _c) = dispatched(&db, &journal, "codec-lost", Some(codec_selection())).await;
     let units = journal.0.load(Ordering::Relaxed);
     for answer in [
         finish::Answer::Failed(durable::FailureCode::Refused),
@@ -153,7 +173,20 @@ async fn a_wrong_attempt_or_generation_cannot_select_a_retry_or_submit_a_writer_
     );
     bind_turn(&refused, ControlIntent::Codecs);
     bind_turn(&uncertain, ControlIntent::Codecs);
+    let no_effect = NativeSessionCodecError {
+        error: NativeOfferError::Conflict,
+        effect_possible: false,
+    };
+    let possible = NativeSessionCodecError {
+        error: NativeOfferError::Conflict,
+        effect_possible: true,
+    };
+    assert!(refused.codec_refusal("codec-refused", &possible).is_err());
+    assert!(refused.codec_refusal("codec-lost", &no_effect).is_err());
+    let scoped_refusal = refused.codec_refusal("codec-refused", &no_effect).unwrap();
     for doubtful in [
+        scoped_refusal,
+        finish::Answer::Failed(durable::FailureCode::Refused),
         finish::Answer::Failed(durable::FailureCode::ProviderFailed),
         finish::Answer::Failed(durable::FailureCode::Expired),
         finish::Answer::Cancelled,
@@ -205,27 +238,108 @@ async fn a_wrong_attempt_or_generation_cannot_select_a_retry_or_submit_a_writer_
         .value;
     assert_eq!(row.state, durable::OperationState::Succeeded);
     assert_eq!(row.outcome.unwrap(), serde_json::to_vec(&observed).unwrap());
-    for (open, outcome, expected) in [
-        (
-            refused,
-            OfferOutcome::Refused,
-            durable::OperationState::Failed,
-        ),
-        (
-            uncertain,
-            OfferOutcome::Unknown,
-            durable::OperationState::Unknown,
-        ),
-    ] {
-        let row = open
-            .settle(journal.clone(), outcome)
-            .unwrap()
-            .wait()
-            .await
-            .unwrap()
-            .value;
-        assert_eq!(row.state, expected);
-        assert!(row.outcome.is_none());
-    }
+    let row = refused
+        .codec_refused(journal.clone(), "codec-refused", &no_effect)
+        .unwrap()
+        .wait()
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(row.state, durable::OperationState::Failed);
+    assert_eq!(row.code, Some(durable::FailureCode::Refused));
+    assert!(row.outcome.is_none());
+    let row = uncertain
+        .settle(journal.clone(), OfferOutcome::Unknown)
+        .unwrap()
+        .wait()
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(row.state, durable::OperationState::Unknown);
+    assert!(row.outcome.is_none());
+    assert!(uncertain.codec_refusal("codec-lost", &no_effect).is_err());
     assert_eq!(journal.0.load(Ordering::Relaxed), units + 3);
+}
+
+#[tokio::test]
+async fn mismatched_or_incomplete_codec_results_cannot_select_an_answer_at_the_right_revision() {
+    use connect_protocol::native_streams::{CodecBinding, CodecObservation};
+    let dir = tempfile::tempdir().unwrap();
+    let db = Arc::new(
+        durable::Durable::open(
+            &dir.path().join("codec.sqlite"),
+            durable_open::test_config(1),
+        )
+        .unwrap(),
+    );
+    db.write(|tx| {
+        let tenant = tx.provision_tenant("tnt")?;
+        tx.provision_principal(tenant, "idn")
+    })
+    .await
+    .unwrap();
+    let journal = Arc::new(Journal::default());
+    let (open, _registration) = dispatched(&db, &journal, "codec", Some(codec_selection())).await;
+    bind_turn(&open, ControlIntent::Codecs);
+    let units = journal.0.load(Ordering::Relaxed);
+    let origin = &open.request.parent.as_ref().unwrap().origin;
+    let voice = CodecBinding {
+        stream_id: "voice".into(),
+        medium: "audio".into(),
+        direction: "sendrecv".into(),
+        codec: json!({"name":"pcma","params":{"payload_type":8}}),
+        stream_local_id: 4,
+        stream_generation: 1,
+        connection_generation: origin.generation,
+    };
+    let other = CodecBinding {
+        stream_id: "other".into(),
+        direction: "sendonly".into(),
+        codec: json!({"name":"pcmu","params":{"payload_type":0}}),
+        stream_local_id: 5,
+        ..voice.clone()
+    };
+    let actual = CodecObservation {
+        connection_id: origin.connection_id.clone(),
+        stream_revision: 8,
+        resources_changed: true,
+        // Iteration order is immaterial. Identity and formats are exact.
+        codec_bindings: vec![other, voice],
+    };
+    let witness = |observation: &CodecObservation| {
+        open.control_witness(
+            origin,
+            "codec",
+            Some(7),
+            control::Applied::Codecs(observation),
+        )
+    };
+    for change in ["format", "direction", "omitted", "logical-id", "medium"] {
+        let mut altered = actual.clone();
+        match change {
+            "format" => altered.codec_bindings[0].codec["params"]["payload_type"] = 1.into(),
+            "direction" => altered.codec_bindings[0].direction = "recvonly".into(),
+            "omitted" => {
+                altered.codec_bindings.pop();
+            }
+            "logical-id" => altered.codec_bindings[0].stream_id = "unadmitted".into(),
+            "medium" => altered.codec_bindings[0].medium = "video".into(),
+            _ => unreachable!(),
+        }
+        altered
+            .validate(&origin.connection_id, Some(origin.generation), 7)
+            .unwrap();
+        assert!(witness(&altered).is_err(), "accepted {change}");
+        assert!(open.attempt.answer.get().is_none());
+    }
+    assert_eq!(journal.0.load(Ordering::Relaxed), units);
+    let answer = finish::Answer::Control(witness(&actual).unwrap());
+    let row = open
+        .finish(&db, journal.clone(), answer)
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(row.state, durable::OperationState::Succeeded);
+    assert_eq!(row.outcome.unwrap(), serde_json::to_vec(&actual).unwrap());
+    assert_eq!(journal.0.load(Ordering::Relaxed), units + 1);
 }

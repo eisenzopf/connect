@@ -58,6 +58,8 @@ impl Host {
         stamp: &MembershipStamp,
         admission: &Admission,
         request: &Request,
+        clock: Instant,
+        current: &mut (impl Fn() -> bool + Send),
     ) -> Result<(), Refusal> {
         use rvoip_core::{adapter::EndReason, ids::SessionId as CoreId, SessionState};
         let runtime = self
@@ -101,6 +103,15 @@ impl Host {
         }
         let (turn, release) = owner
             .turn(slot, |s| {
+                // This physical use can outlive the admission guards. Check the
+                // original in-memory pins inside the turn that issues the fence.
+                // A retry joining a confirmed end never invokes the adapter.
+                if tick(clock) >= stamp.deadline() || runtime.stop.is_cancelled() {
+                    return (Err(Refusal::Unavailable), Vec::new());
+                }
+                if !current() {
+                    return (Err(Refusal::Forbidden), Vec::new());
+                }
                 match s.fence_staged_end(stamp, &admission.actor, request.expected_revision) {
                     Ok((turn, effects)) => (Ok((turn, owner.joins.fence(slot))), effects),
                     Err(error) => (Err(error), Vec::new()),
@@ -305,6 +316,7 @@ impl Directory {
             rows,
         )
         .map_err(refused)?;
+        directory.provisioning = Some(input.clone());
         for row in input.members.iter().filter(|r| r.member.active) {
             if let Some(name) = &row.display_name {
                 directory
@@ -535,6 +547,7 @@ impl Writer {
             None
         };
         Ok(Admission {
+            codec: None,
             closing: None,
             record_retention,
             original_request: None,
@@ -616,6 +629,7 @@ impl Server {
                     writer.host.retire_if_complete(slot);
                 }
                 writer.restore_lifecycle().await.map_err(refused)?;
+                self.codec_book.finish_recovery(&self.durable).await?;
                 self.install_routed_adapter()?;
                 self.install_topology_adapter()?;
                 Ok::<(), Error>(())

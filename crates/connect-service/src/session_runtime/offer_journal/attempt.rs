@@ -25,6 +25,7 @@ pub(super) struct Attempt {
     // The slot has acknowledged this exact device signal. A replay cannot
     // install a turn, nor can a different worker settle the original.
     pub(super) turn: OnceLock<connect_session_runtime::connection::ControlTurn>,
+    pub(super) codec: OnceLock<super::CodecSelection>,
     // A rolled back job's proof cannot be used. Only a retried write for
     // this very same answer may replace it.
     pub(super) control: std::sync::Mutex<Option<durable::ControlPublication>>,
@@ -150,7 +151,12 @@ impl Open {
         &self,
         turn: connect_session_runtime::connection::ControlTurn,
     ) -> Result<()> {
-        if !self.issued_control() || self.attempt.answer.get().is_some() {
+        if !self.issued_control()
+            || self.attempt.answer.get().is_some()
+            || (turn.effect()
+                == connect_session_runtime::connection::ControlEffect::PrepareParameters)
+                != self.attempt.codec.get().is_some()
+        {
             return Err(Error::forbidden());
         }
         self.attempt.turn.set(turn).map_err(|_| Error::forbidden())

@@ -259,6 +259,7 @@ async fn exercise(registered: bool, outcome: OfferOutcome) {
             .value,
         Some(row)
     );
+    world.release_view();
     Arc::try_unwrap(db).ok().unwrap().close();
 }
 

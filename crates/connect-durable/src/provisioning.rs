@@ -18,7 +18,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 macro_rules! public_owner {
     ($key:literal) => {
         concat!(
-            "(SELECT t.tenant_id, p.principal_id AS owner_id
+            "(SELECT t.tenant_id, p.tenant_k, p.principal_id AS owner_id
               FROM durable_principals p JOIN durable_tenants t ON t.tenant_k=p.tenant_k
               WHERE p.principal_k=",
             $key,
@@ -27,6 +27,21 @@ macro_rules! public_owner {
     };
 }
 pub(crate) use public_owner;
+
+// The independent Store writer still shares a file with this worker.
+// Check its existing unique key under the INSERT lock, with no extra
+// statement. Standalone worker files do not reference Store tables.
+pub(crate) const STORE_DISJOINT: &str = concat!(
+    "(b.mutation_id IS NULL OR (EXISTS (
+        SELECT 1 FROM durable_principals p
+          JOIN durable_tenants t ON t.tenant_k=p.tenant_k
+          LEFT JOIN main.operations o ON o.tenant_id=t.tenant_id AND o.owner_id=p.principal_id
+                                     AND o.operation_id=b.mutation_id
+         WHERE p.principal_k=b.actor_k AND p.tenant_k=b.tenant_k AND o.operation_id IS NULL)
+     AND (b.mutation_id NOT GLOB 'topology_*' OR ",
+    crate::operations::external_movement_available!(),
+    ")))"
+);
 
 pub(crate) fn seed(c: &Connection, keys: &mut Keys) -> Result<()> {
     // Both installation-wide frontiers are independent PK edge seeks.

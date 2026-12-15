@@ -118,9 +118,12 @@ pub(super) async fn replay(
             .proof
             .replacement_record()
             .ok_or_else(Error::forbidden)?;
-        let record = replacer.replay_record(replay, &key, command, permitted)?;
+        let record = replacer.replay_record(replay, &key, command, permitted);
         grant.proof.controller_record(&caller.credential, command)?;
-        return Ok(Some(record));
+        if !grant.proof.current() {
+            return Err(Error::forbidden());
+        }
+        return record.map(Some);
     }
     let credential = caller.credential.clone();
     let until = caller.expires_at.ok_or_else(Error::forbidden)?;
@@ -135,7 +138,7 @@ pub(super) async fn replay(
         };
         let guard =
             store.admit_runtime_replay(&credential, until, &command, &replay.scope, &wait)?;
-        let record = replacer.replay_record(&replay, &key, &command, guard.replacement_record())?;
+        let record = replacer.replay_record(&replay, &key, &command, guard.replacement_record());
         Ok(Some((record, guard)))
     })
     .await
@@ -147,7 +150,7 @@ pub(super) async fn replay(
         return Err(Error::forbidden());
     }
     *http_guard = Some(guard);
-    Ok(Some(record))
+    record.map(Some)
 }
 
 pub(super) struct AdmissionGuard {

@@ -6,48 +6,101 @@ use crate::{
     session_runtime::{
         durable_binding::DurableBinding,
         durable_keys::provision,
-        durable_open::{open_for_store, TestStore},
+        durable_open::TestStore,
         durable_sink::{Accept, AcceptRecord, DurableSink, Finish, JournalNote, OperationKey},
         replace_submit::digest,
     },
     Service, StoreCredentialBinding, StoreValidator,
 };
-use connect_protocol::{Operation, Outcome};
+use connect_protocol::session_control::{Action, Request};
 use connect_store::Scope;
 use rvoip_auth_core::BearerValidator;
 use rvoip_uctp::v2::Envelope;
 use serde_json::{json, Value};
-use std::sync::Arc;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn both_dispatchers_replay_after_reopening_the_journal_with_no_live_source() {
+    wire_replay(false, Probe::Replace).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn expired_replacement_is_gone_for_authorized_http_and_signed_replay_after_restart() {
+    wire_replay(true, Probe::Replace).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn expired_replacement_status_requires_current_authority_on_both_transports() {
+    wire_replay(true, Probe::Status).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn expired_replacement_cannot_start_a_new_cancellation_on_either_transport() {
+    wire_replay(true, Probe::Cancel).await;
+}
+
+enum Probe {
+    Replace,
+    Status,
+    Cancel,
+}
+
+async fn wire_replay(expire: bool, probe: Probe) {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("state.sqlite3");
     let world = TestStore::create(&path);
     let mut scope = Scope::collaboration(vec!["*".into()]);
     scope.operations.push("connection.replace".into());
+    if matches!(probe, Probe::Cancel) {
+        scope.operations.push("operation.cancel".into());
+    }
     let later = chrono::Utc::now().timestamp() + 600;
     let key = world.store.issue(&world.owner, scope, later).unwrap();
     let mut authority = world.replacement_authority("old-connection");
     authority.candidate_connection_id = None;
-    let Outcome::Session(session) = world
+    let guest = world
         .store
-        .execute(
-            &world.key,
-            &Operation::SessionInvite {
-                request_id: "invite".into(),
-                conversation_id: world.conversation.clone(),
-                participant_id: authority.retained_identity.clone(),
-                media: vec!["audio".into()],
-            },
-        )
-        .unwrap()
-    else {
-        panic!("Session invitation")
+        .issue(&authority.retained_identity, Scope::operator(), later)
+        .unwrap();
+    let session = Request {
+        operation_id: "invite".into(),
+        conversation_id: world.conversation.clone(),
+        session_id: "move-session".into(),
+        by_participant: None,
+        expected_revision: None,
+        action: Action::Invite {
+            participants: vec![authority.retained_identity.clone()],
+            medium: "voice".into(),
+            intent: "conference".into(),
+            capabilities: json!({"audio":["opus"]}),
+        },
     };
+    let service = Service::new(world.store.clone());
+    service.install_canonical_runtime().unwrap();
+    service.activate_session_journal().await.unwrap();
+    service
+        .runtime_session_command(world.key.clone(), session.clone(), None, None, || true)
+        .await
+        .unwrap();
+    service
+        .runtime_session_command(
+            guest.id,
+            Request {
+                operation_id: "join".into(),
+                expected_revision: Some(0),
+                action: Action::Accept {
+                    capabilities: json!({"audio":["opus"]}),
+                },
+                ..session.clone()
+            },
+            None,
+            None,
+            || true,
+        )
+        .await
+        .unwrap();
     let request = json!({
         "v":2,"type":"connection.replace","id":"lost-reply","ts":chrono::Utc::now(),
-        "cid":world.conversation,"sid":session.id,"connid":authority.source_connection_id,
+        "cid":world.conversation,"sid":session.session_id,"connid":authority.source_connection_id,
         "operation_id":"replay","expected_revision":3,
         "payload":{"retained_connid":authority.retained_connection_id,"endpoint_id":"old-endpoint"}
     });
@@ -55,7 +108,7 @@ async fn both_dispatchers_replay_after_reopening_the_journal_with_no_live_source
         crate::canonical_transitions::command(&Envelope::from_value(request.clone()).unwrap())
             .unwrap()
             .unwrap();
-    let durable = Arc::new(open_for_store(&world.store, true).unwrap());
+    let durable = service.canonical_runtime.get().unwrap().durable.clone();
     let keys = provision(&world.store, &durable, &world.owner)
         .await
         .unwrap();
@@ -74,7 +127,7 @@ async fn both_dispatchers_replay_after_reopening_the_journal_with_no_live_source
         digest: digest(&command).unwrap(),
         conversation: world.conversation.clone(),
         conversation_k: world.conversation_k,
-        session: session.id,
+        session: session.session_id,
         connection: command.connection_id,
         expected_revision: Some(3),
         authority: Some(authority),
@@ -86,6 +139,7 @@ async fn both_dispatchers_replay_after_reopening_the_journal_with_no_live_source
         world.store.clone(),
         tokio::runtime::Handle::current(),
     );
+    let operation = intent.key.clone();
     let id = tokio::task::spawn_blocking(move || {
         let Accept::New(accepted) = sink.accept(&intent).unwrap() else {
             panic!("new operation")
@@ -106,13 +160,59 @@ async fn both_dispatchers_replay_after_reopening_the_journal_with_no_live_source
         )
         .unwrap();
         drop(sink);
-        Arc::try_unwrap(durable).ok().unwrap().close();
         accepted.record_id
     })
     .await
     .unwrap();
+    if expire {
+        let owner = service
+            .canonical_runtime
+            .get()
+            .unwrap()
+            .replacer
+            .get()
+            .unwrap();
+        let held = tokio::task::spawn_blocking({
+            let owner = owner.clone();
+            let operation = operation.clone();
+            move || owner.observe_operation(&operation).unwrap().unwrap()
+        })
+        .await
+        .unwrap();
+        durable.close_period().await.unwrap();
+        assert_eq!(
+            durable
+                .purge_operations(i64::MAX, 16)
+                .await
+                .unwrap()
+                .removed,
+            1
+        );
+        assert_eq!(
+            owner
+                .observed_record(&held, &operation, &id, false)
+                .unwrap_err()
+                .code,
+            "gone"
+        );
+        let gone = owner.observe_operation(&operation).unwrap().unwrap();
+        assert_eq!(gone.scope.record, id);
+        assert_eq!(
+            owner
+                .observed_record(&gone, &operation, "crossed", false)
+                .unwrap_err()
+                .code,
+            "forbidden"
+        );
+        assert_eq!(durable.counters().live_operations, 0);
+    }
+    drop(durable);
+    service.drain_canonical_runtime().await.unwrap();
+    drop(service);
+    let world = world.reopen();
     let service = Service::new(world.store.clone());
     service.install_canonical_runtime().unwrap();
+    service.activate_session_journal().await.unwrap();
     let runtime = service.canonical_runtime.get().unwrap();
     assert!(runtime
         .session_owner
@@ -130,20 +230,56 @@ async fn both_dispatchers_replay_after_reopening_the_journal_with_no_live_source
     };
     let writes = runtime.durable.counters().live_operations;
     let (status, reply) = call(request.clone()).await.unwrap();
-    assert_eq!(status, 200);
     let payload = &reply.envelopes[0]["payload"];
-    assert_eq!(payload["record_id"], id);
-    assert_eq!(payload["state"], "completed");
-    assert_eq!(payload["result"]["generation"], 2);
-    let via_peer = signed(&service, &world, credential, &request).await;
+    let mut checked = request.clone();
+    if expire {
+        assert_eq!(status, 410);
+        assert_eq!(payload["reason"], "operation_gone");
+        assert!(payload.get("result").is_none());
+        let get = json!({
+            "v":2, "type":"operation.get", "id":"expired-status", "ts":chrono::Utc::now(),
+            "cid":world.conversation, "sid":"move-session", "connid":"old-connection",
+            "payload":{"operation_id":"replay"}
+        });
+        if matches!(probe, Probe::Status | Probe::Cancel) {
+            checked = get.clone();
+            if matches!(probe, Probe::Cancel) {
+                checked["type"] = json!("operation.cancel");
+                checked["id"] = json!("expired-cancel");
+                checked["operation_id"] = json!("new-decision");
+                let (code, target) = call(checked.clone()).await.unwrap();
+                assert_eq!(code, 410);
+                assert_eq!(target.envelopes[0]["payload"], *payload);
+            }
+        }
+        let (status, status_reply) = call(get).await.unwrap();
+        assert_eq!(status, 410);
+        assert_eq!(status_reply.envelopes[0]["payload"], *payload);
+    } else {
+        assert_eq!(status, 200);
+        assert_eq!(payload["record_id"], id);
+        assert_eq!(payload["state"], "completed");
+        assert_eq!(payload["result"]["generation"], 2);
+    }
+    let via_peer = signed(&service, &world, credential, &checked).await;
     assert_eq!(&via_peer["payload"], payload);
     let mut changed = request.clone();
     changed["payload"]["endpoint_id"] = json!("other-endpoint");
     let (status, conflict) = call(changed).await.unwrap();
-    assert_ne!(status, 200);
+    assert_eq!(status, 409);
     assert_eq!(conflict.envelopes[0]["type"], "error");
     assert_eq!(runtime.durable.counters().live_operations, writes);
+    if matches!(probe, Probe::Cancel) {
+        let keys = operation.keys;
+        assert!(runtime
+            .durable
+            .read(move |r| r.session_original(keys.tenant, keys.principal, "new-decision"))
+            .await
+            .unwrap()
+            .value
+            .is_none());
+    }
     let admin = world.store.revalidate(&world.key).unwrap();
     world.store.revoke(&admin, &key.id).unwrap();
-    assert!(call(request).await.is_err());
+    assert!(call(checked).await.is_err());
 }

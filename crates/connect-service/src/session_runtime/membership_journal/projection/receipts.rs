@@ -71,7 +71,7 @@ impl Proposal {
                 operation_id: r.operation_id.clone(),
                 action: r.action.name().into(),
                 session: self.session.clone(),
-                codec_reconciliation: None,
+                codec_reconciliation: self.codec.clone(),
             }),
         };
         let manager = match &r.action {

@@ -415,7 +415,18 @@ impl Store {
             ));
         }
         let source = self.connection()?;
-        backup_connection(&source, destination)
+        let snapshot = backup_connection(&source, destination)?;
+        if let Some(writer) = self
+            .runtime_ownership
+            .permit(&self.path)?
+            .as_ref()
+            .and_then(|owner| owner.session_writer.get())
+        {
+            writer.sdp.copy_snapshot(destination)?;
+        } else {
+            Store::protected_sdp_snapshot(destination, None, None)?;
+        }
+        Ok(snapshot)
     }
 
     /// Backup a supported previous schema without upgrading it. This remains a

@@ -247,21 +247,23 @@ impl<T> OperationReference<T> {
         {
             return Err(Error::local(ErrorKind::Validation));
         }
-        // Serde otherwise accepts explicitly null optional fields. Cross-SDK
-        // references omit absent IDs. Only the handoff candidate is nullable.
-        if value.get("continuation").is_some_and(Value::is_null)
-            || value
-                .pointer("/continuation/record_id")
-                .is_some_and(Value::is_null)
-            || value
-                .get("scope")
-                .and_then(Value::as_object)
-                .is_some_and(|scope| scope.values().any(Value::is_null))
-        {
-            return Err(Error::local(ErrorKind::Validation));
+        let invalid = || Error::local(ErrorKind::Validation);
+        let saved = SavedReference::deserialize(&value).map_err(|_| invalid())?;
+        // Serde can also decode structs from sequences, unit variants from
+        // maps, and omitted IDs from null. Only the portable JSON shape is
+        // valid. The optional handoff candidate may be absent or explicit null.
+        let mut portable = serde_json::to_value(&saved).map_err(|_| invalid())?;
+        if value.pointer("/continuation/candidate").is_none() {
+            if let Some(context) = portable
+                .get_mut("continuation")
+                .and_then(Value::as_object_mut)
+            {
+                context.remove("candidate");
+            }
         }
-        let saved: SavedReference =
-            serde_json::from_value(value).map_err(|_| Error::local(ErrorKind::Validation))?;
+        if value != portable {
+            return Err(invalid());
+        }
         if saved.schema != "connect-operation-reference/1"
             || saved.command != kind.command
             || !saved.scope.valid()
@@ -707,5 +709,152 @@ mod continuation_contract {
         assert!(OperationReference::parse(plain.clone(), kinds.conversation_create).is_ok());
         plain["continuation"] = Value::Null;
         assert!(OperationReference::parse(plain, kinds.conversation_create).is_err());
+    }
+
+    #[test]
+    fn all_24_mutation_descriptors_enforce_command_and_continuation_provenance_before_io() {
+        use std::collections::BTreeMap;
+        type Restore = Box<dyn Fn(Value) -> Result<Value>>;
+        fn restore<T: 'static>(kind: OperationKind<T>) -> Restore {
+            Box::new(move |value| OperationReference::parse(value, kind).map(|r| r.to_json()))
+        }
+        let kinds = OperationKinds::new();
+        macro_rules! descriptors {
+            ($($name:ident),+ $(,)?) => {
+                BTreeMap::from([$((stringify!($name).replace('_', "."), restore(kinds.$name))),+])
+            };
+        }
+        let descriptors = descriptors!(
+            conversation_create,
+            conversation_close,
+            conversation_participant_add,
+            conversation_participant_update,
+            conversation_participant_remove,
+            message_send,
+            message_read,
+            session_invite,
+            session_accept,
+            session_reject,
+            session_cancel,
+            session_update,
+            session_end,
+            session_consult,
+            session_consult_return,
+            session_handoff,
+            connection_offer,
+            connection_update,
+            connection_replace,
+            connection_end,
+            stream_subscribe,
+            stream_unsubscribe,
+            operation_cancel,
+            operation_reconcile,
+        );
+        let contract: Value =
+            serde_json::from_str(include_str!("../../../../contracts/sdk-gate-6-api.json"))
+                .unwrap();
+        let cases: Value =
+            serde_json::from_str(include_str!("../../../../sdk/tests/reference_cases.json"))
+                .unwrap();
+        let saved: Vec<Value> = serde_json::from_str(include_str!(
+            "../../../../sdk/tests/saved_continuations.json"
+        ))
+        .unwrap();
+        let methods: Vec<_> = contract["methods"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["logical_operation_id_required"] == true)
+            .map(|m| m["canonical_type"].as_str().unwrap())
+            .collect();
+        let contexts = contract["saved_reference"]["continuation"]["commands"]
+            .as_object()
+            .unwrap();
+        assert_eq!(methods.len(), 24);
+        assert_eq!(descriptors.len(), methods.len());
+        assert_eq!(cases["allowed"].as_object().unwrap().len(), methods.len());
+        assert_eq!(saved.len(), contexts.len());
+        for command in methods {
+            let parse = &descriptors[command];
+            let allowed = cases["allowed"][command].as_array().unwrap();
+            let original = saved.iter().find(|v| v["command"] == command).cloned().unwrap_or_else(|| json!({
+                "schema":contract["saved_reference"]["schema"], "command":command,
+                "operation_id":"original", "scope":cases["scopes"][allowed[0].as_str().unwrap()],
+            }));
+            let reject = |value: Value| {
+                assert_eq!(
+                    parse(value.clone()).unwrap_err().kind,
+                    ErrorKind::Validation,
+                    "{command} {value}"
+                );
+            };
+            for (name, scope) in cases["scopes"].as_object().unwrap() {
+                let mut value = original.clone();
+                value["scope"] = scope.clone();
+                if !allowed.contains(&json!(name)) {
+                    reject(value);
+                    continue;
+                }
+                let portable = parse(value.clone()).unwrap();
+                assert_eq!(portable, value);
+                assert_eq!(parse(portable).unwrap(), value);
+            }
+            for (other, descriptor) in &descriptors {
+                if other != command {
+                    assert_eq!(
+                        descriptor(original.clone()).unwrap_err().kind,
+                        ErrorKind::Validation
+                    );
+                }
+            }
+            let mut invalid = original.clone();
+            invalid["operation_id"] = json!("x".repeat(129));
+            reject(invalid);
+            let mut invalid = original.clone();
+            invalid["scope"]["extra"] = json!("extra");
+            reject(invalid);
+            let mut invalid = original.clone();
+            invalid["extra"] = json!(true);
+            reject(invalid);
+            reject(json!([
+                original["schema"],
+                original["operation_id"],
+                command,
+                original["scope"]
+            ]));
+            let Some(context) = contexts.get(command) else {
+                for value in [Value::Null, saved[0]["continuation"].clone()] {
+                    let mut invalid = original.clone();
+                    invalid["continuation"] = value;
+                    reject(invalid);
+                }
+                continue;
+            };
+            for field in ["required", "optional"] {
+                for key in context[field].as_array().unwrap() {
+                    let mut reduced = original.clone();
+                    reduced["continuation"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove(key.as_str().unwrap());
+                    if field == "required" {
+                        reject(reduced);
+                    } else {
+                        parse(reduced).unwrap();
+                    }
+                }
+            }
+            for fields in cases["reject_continuation_fields"][command]
+                .as_array()
+                .unwrap()
+            {
+                let mut invalid = original.clone();
+                invalid["continuation"]
+                    .as_object_mut()
+                    .unwrap()
+                    .extend(fields.as_object().unwrap().clone());
+                reject(invalid);
+            }
+        }
     }
 }

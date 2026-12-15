@@ -54,6 +54,50 @@ impl NativeRecoveryWait {
         result
     }
 
+    /// A failed nonblocking lock acquisition has no side effects. Subscribe
+    /// only on contention, then recheck that exact lock to close the gap.
+    /// Never repeat a SQL statement, a transaction or a physical write here.
+    fn immediate<T>(
+        &mut self,
+        listen: impl FnOnce() -> EventListener,
+        mut acquire: impl FnMut() -> Result<T>,
+    ) -> Result<T> {
+        self.0 = None;
+        let busy = |result: &Result<T>| result.as_ref().is_err_and(|e| e.code == "authority-busy");
+        let first = acquire();
+        if !busy(&first) {
+            return first;
+        }
+        let released = listen();
+        let result = acquire();
+        self.0 = busy(&result).then_some(released);
+        result
+    }
+
+    pub(crate) fn signal_sql<'a>(
+        &mut self,
+        store: &'a Store,
+    ) -> Result<super::ConnectionGuard<'a>> {
+        self.immediate(|| store.sql_released.listen(), || store.try_connection())
+    }
+
+    pub(crate) fn signal_authority(
+        &mut self,
+        store: &Store,
+        scopes: &[crate::AuthorityScope],
+    ) -> Result<Arc<crate::AuthorityGuardSet>> {
+        self.immediate(
+            || store.authority.native_recovery_release(),
+            || store.try_acquire_authority(scopes),
+        )
+    }
+
+    /// Only an actual contention owner may wake a retry. Failed SQL, revoked
+    /// rights and rolled-back transactions do not imply a future commit.
+    pub fn blocked(&self) -> bool {
+        self.0.is_some()
+    }
+
     /// Cancellation during housekeeping keeps a signalled listener intact.
     pub async fn released(&mut self) {
         let Some(listener) = self.0.as_mut() else {
@@ -120,6 +164,82 @@ impl Store {
 mod tests {
     use super::*;
     use std::task::Poll;
+
+    #[tokio::test]
+    async fn dtmf_wait_retains_only_the_contended_lock_release_before_first_poll() {
+        let temp = tempfile::tempdir().unwrap();
+        let store =
+            Store::initialize(&temp.path().join("state.sqlite3"), Default::default()).unwrap();
+        let mut wake = NativeRecoveryWait::default();
+        let until = std::time::Duration::from_secs(1);
+
+        // The SQL mutex is released without writing a row or emitting a commit.
+        let held = store.connection().unwrap();
+        assert!(matches!(wake.signal_sql(&store), Err(error) if error.code == "authority-busy"));
+        assert!(wake.blocked());
+        drop(held);
+        tokio::time::timeout(until, wake.released()).await.unwrap();
+        assert!(!wake.blocked());
+        drop(wake.signal_sql(&store).unwrap());
+
+        let read =
+            crate::AuthorityScope::identity("dtmf-owner", crate::AuthorityMode::Read).unwrap();
+        let write =
+            crate::AuthorityScope::identity("dtmf-owner", crate::AuthorityMode::Write).unwrap();
+        let held = store.try_acquire_authority(&[read]).unwrap();
+        let scopes = [write];
+        assert!(
+            matches!(wake.signal_authority(&store, &scopes), Err(error) if error.code == "authority-busy")
+        );
+        // Dropping our own unrelated SQL guard cannot wake an authority wait.
+        drop(store.connection().unwrap());
+        {
+            let mut waiting = std::pin::pin!(wake.released());
+            std::future::poll_fn(|cx| {
+                assert!(std::future::Future::poll(waiting.as_mut(), cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+        }
+        drop(held);
+        tokio::time::timeout(until, wake.released()).await.unwrap();
+        assert!(!wake.blocked());
+        drop(wake.signal_authority(&store, &scopes).unwrap());
+    }
+
+    #[test]
+    fn dtmf_contention_closes_the_registration_gap_without_retrying_storage_failure() {
+        let signal = crate::wake::Signal::new();
+        let mut wake = NativeRecoveryWait::default();
+        let mut attempts = 0;
+        let acquired = wake
+            .immediate(
+                || signal.listen(),
+                || {
+                    attempts += 1;
+                    if attempts == 1 {
+                        signal.notify();
+                        return Err(connect_protocol::Error::new("authority-busy", "held"));
+                    }
+                    Ok(42)
+                },
+            )
+            .unwrap();
+        assert_eq!(acquired, 42);
+        assert_eq!(attempts, 2);
+        assert!(!wake.blocked());
+
+        let failure: Result<()> = wake.immediate(
+            || panic!("unexpected subscription"),
+            || {
+                attempts += 1;
+                Err(connect_protocol::Error::storage())
+            },
+        );
+        assert_eq!(failure.unwrap_err(), connect_protocol::Error::storage());
+        assert_eq!(attempts, 3);
+        assert!(!wake.blocked());
+    }
 
     #[tokio::test]
     async fn housekeeping_keeps_one_registration_parked_until_the_scan() {

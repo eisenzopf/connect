@@ -1,0 +1,68 @@
+{
+  "scopes": {
+    "root": {},
+    "conversation": {"conversation_id":"room"},
+    "session": {"conversation_id":"room","session_id":"session"},
+    "connection": {"conversation_id":"room","session_id":"session","connection_id":"controller"},
+    "missing_conversation": {"session_id":"session"},
+    "missing_session": {"conversation_id":"room","connection_id":"controller"},
+    "null_session": {"conversation_id":"room","session_id":null},
+    "sequence": ["room","session","controller"]
+  },
+  "allowed": {
+    "conversation.create": ["root"],
+    "conversation.close": ["conversation"],
+    "conversation.participant.add": ["conversation"],
+    "conversation.participant.update": ["conversation"],
+    "conversation.participant.remove": ["conversation"],
+    "message.send": ["conversation"],
+    "message.read": ["conversation"],
+    "session.invite": ["session"],
+    "session.accept": ["session"],
+    "session.reject": ["session"],
+    "session.cancel": ["session"],
+    "session.update": ["session"],
+    "session.end": ["session"],
+    "session.consult": ["connection"],
+    "session.consult.return": ["connection"],
+    "session.handoff": ["connection"],
+    "connection.offer": ["connection"],
+    "connection.update": ["connection"],
+    "connection.replace": ["connection"],
+    "connection.end": ["connection"],
+    "stream.subscribe": ["connection"],
+    "stream.unsubscribe": ["connection"],
+    "operation.cancel": ["root","conversation","session"],
+    "operation.reconcile": ["root","conversation","session"]
+  },
+  "reject_continuation_fields": {
+    "session.consult": [
+      {"record_id":"invalid record"},
+      {"consultation_record_id":"opaque_consult"}
+    ],
+    "session.consult.return": [
+      {"consultation_record_id":""},
+      {"record_id":"opaque_consult"}
+    ],
+    "session.handoff": [
+      {"candidate":"controller"},
+      {"candidate":"retained"},
+      {"candidate":false},
+      {"source_participant":"receiver"},
+      {"role":{"scope":"session","expected_conversation_revision":2}},
+      {"role":{"scope":"conversation"}},
+      {"role":{"scope":"conversation","expected_conversation_revision":9007199254740991}},
+      {"role":{"scope":"conversation","expected_conversation_revision":false}},
+      {"outgoing":{"leave":null}},
+      {"outgoing":"stay"}
+    ],
+    "connection.replace": [
+      {"target":{"kind":"candidate","id":"controller"}},
+      {"target":{"kind":"candidate","id":"retained"}},
+      {"target":{"kind":"candidate"}},
+      {"target":{"kind":"endpoint","id":"new_endpoint","extra":false}},
+      {"target":{"kind":"unknown","id":"new_endpoint"}},
+      {"target":["endpoint","new_endpoint"]}
+    ]
+  }
+}

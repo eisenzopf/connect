@@ -75,6 +75,7 @@ pub(super) fn verify_installation(
         installation.is_some() == files.contains_key(INSTALLATION),
         "Incomplete or unrelated durable installation material"
     );
+    connect_service::protected_sdp_for_backup(&directory.join("state.sqlite3"), None)?;
     Ok(())
 }
 
@@ -137,6 +138,10 @@ pub fn backup(server_path: &Path, operator_path: &Path, output: &Path) -> Result
     // safe because SQLite's backup API captures one committed snapshot.
     private_directory(output).context("Backup destination must be a new directory")?;
     let snapshot = Store::backup_database(&server.database, &output.join("state.sqlite3"))?;
+    connect_service::protected_sdp_for_backup(
+        &server.database,
+        Some(&output.join("state.sqlite3")),
+    )?;
     private_write(
         &output.join("certificate.der"),
         &bounded_read(&server.certificate)?,
@@ -265,6 +270,10 @@ pub fn restore(
             )?;
         }
     }
+    connect_service::protected_sdp_for_backup(
+        &backup.join("state.sqlite3"),
+        Some(&directory.join("state.sqlite3")),
+    )?;
     verify_installation(directory, &manifest.files)?;
     private_write(
         &directory.join("server.toml"),

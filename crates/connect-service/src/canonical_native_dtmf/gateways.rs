@@ -5,6 +5,7 @@ use connect_store::{NativeDtmfGatewayRead, NativeDtmfGatewayTarget, SipSignalOri
 type WriteResult<T> = std::result::Result<T, DtmfWriteError>;
 
 struct Policy {
+    deadline: Instant,
     runtime: crate::back_reference::BackRef<Runtime>,
     source: Arc<Connection>,
     leg: SipLeg,
@@ -87,35 +88,13 @@ impl Policy {
         // Prepare engine metadata before acquiring any Store readers. The
         // exact source/route physical guards will surround each actual poll.
         let disclosure = self.observed.disclosure().ok_or(DtmfWriteError::Refused)?;
-        let fence = loop {
-            if self.leg.cancelled()
-                || runtime.stop.is_cancelled()
-                || self
-                    .flight
-                    .state
-                    .lock()
-                    .map_err(|_| DtmfWriteError::Refused)?
-                    .0
-            {
-                return Err(DtmfWriteError::Refused);
-            }
-            match runtime.core.native_sip_dtmf_audience_fence(
-                disclosure,
-                &connection,
-                &controller,
-                &principal,
-            ) {
-                Ok(fence) => break fence,
-                Err(
-                    rvoip_core::orchestrator::participant_control::ParticipantControlError::Media(
-                        rvoip_core::staged_streams::StreamControlError::NotReady,
-                    ),
-                ) => tokio::time::sleep(Duration::from_millis(5)).await,
-                Err(_) => return Err(DtmfWriteError::Refused),
-            }
-        };
+        let fence = runtime
+            .core
+            .native_sip_dtmf_audience_fence(disclosure, &connection, &controller, &principal)
+            .map_err(|_| DtmfWriteError::Refused)?;
         loop {
             if self.leg.cancelled()
+                || Instant::now() >= self.deadline
                 || runtime.stop.is_cancelled()
                 || self
                     .flight
@@ -126,14 +105,17 @@ impl Policy {
             {
                 return Err(DtmfWriteError::Refused);
             }
+            let mut wake = connect_store::NativeRecoveryWait::default();
             let read = match runtime
                 .media
                 .store
-                .try_native_dtmf_gateway_read(&self.target)
+                .try_native_dtmf_gateway_read_waiting(&self.target, &mut wake)
             {
                 Ok(read) => Arc::new(read),
-                Err(e) if matches!(e.code.as_str(), "authority-busy" | "storage-unavailable") => {
-                    tokio::time::sleep(Duration::from_millis(5)).await;
+                Err(e) if e.code == "authority-busy" => {
+                    if !wait::released(&mut wake, &runtime.stop, self.deadline).await {
+                        return Err(DtmfWriteError::Refused);
+                    }
                     continue;
                 }
                 Err(_) => return Err(DtmfWriteError::Refused),
@@ -153,7 +135,7 @@ impl Policy {
                 let result = runtime
                     .media
                     .store
-                    .try_start_native_dtmf_gateway_write(&read, &self.attempt);
+                    .try_start_native_dtmf_gateway_write_waiting(&read, &self.attempt, &mut wake);
                 if result.is_ok() {
                     flight.1 += 1;
                 }
@@ -161,9 +143,11 @@ impl Policy {
             };
             match reserved {
                 Ok(()) => (),
-                Err(e) if matches!(e.code.as_str(), "authority-busy" | "storage-unavailable") => {
+                Err(e) if e.code == "authority-busy" => {
                     drop(read);
-                    tokio::time::sleep(Duration::from_millis(5)).await;
+                    if !wait::released(&mut wake, &runtime.stop, self.deadline).await {
+                        return Err(DtmfWriteError::Refused);
+                    }
                     continue;
                 }
                 Err(_) => return Err(DtmfWriteError::Refused),
@@ -241,8 +225,10 @@ pub(super) async fn deliver(
     target: NativeDtmfGatewayTarget,
     expires_at: i64,
 ) -> bool {
+    let deadline = wait::expiry(expires_at);
     let policy = Arc::new(Policy {
         runtime: Arc::downgrade(&runtime).into(),
+        deadline,
         source,
         leg,
         observed: observed.clone(),
@@ -251,20 +237,12 @@ pub(super) async fn deliver(
         flight: Arc::new(Flight::default()),
         touched: Arc::new(AtomicBool::new(false)),
     });
-    let remaining = chrono::DateTime::from_timestamp(expires_at, 0)
-        .map(|at| at - chrono::Utc::now())
-        .and_then(|v| v.to_std().ok())
-        .unwrap_or(Duration::ZERO);
-    let deadline = Instant::now() + remaining;
     let cancel = runtime.stop.child_token();
-    let result = match runtime
-        .prepare_original_dtmf_route(
-            &observed,
-            ConnectionId::from_string(policy.target.origin().runtime_connection_id()),
-            deadline,
-        )
-        .await
-    {
+    let result = match runtime.prepare_original_dtmf_route(
+        &observed,
+        ConnectionId::from_string(policy.target.origin().runtime_connection_id()),
+        deadline,
+    ) {
         Ok(route) => {
             runtime
                 .core
@@ -289,19 +267,12 @@ pub(super) async fn deliver(
         Err(_) if policy.touched.load(Ordering::Acquire) => SubmissionDisposition::OutcomeUnknown,
         Err(_) => SubmissionDisposition::NotStarted,
     };
-    loop {
-        match runtime
+    wait::record(&runtime.stop, expires_at, |wake| {
+        runtime
             .media
             .store
-            .try_record_native_dtmf_gateway_outcome(&policy.target, disposition)
-        {
-            Ok(()) => return true,
-            Err(e) if matches!(e.code.as_str(), "authority-busy" | "storage-unavailable") => (),
-            Err(e) => {
-                tracing::debug!(code=%e.code,"SIP DTMF outcome awaits runtime recovery");
-                return false;
-            }
-        }
-        tokio::select! { _=runtime.stop.cancelled()=>return false,_=tokio::time::sleep(Duration::from_millis(10))=>{} }
-    }
+            .try_record_native_dtmf_gateway_outcome_waiting(&policy.target, disposition, wake)
+    })
+    .await
+    .is_ok()
 }

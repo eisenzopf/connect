@@ -1,5 +1,5 @@
 //! A principal cannot spend the same logical ID on a Store mutation and
-//! a Session runtime command. Both ledgers are in one database. Each writer
+//! a Session runtime command. All originals are in one database. Each writer
 //! checks the other inside its own INSERT, under SQLite's single write lock.
 use connect_protocol::{Error, Result};
 use rusqlite::{Connection, Params};
@@ -76,7 +76,14 @@ macro_rules! insert {
                  WHERE o.operation_id=CAST(?4 AS BLOB)
                    AND o.owner_k=(SELECT p.principal_k FROM main.durable_principals p
                        JOIN main.durable_tenants t ON t.tenant_k=p.tenant_k
-                       WHERE t.tenant_id=?2 AND p.principal_id=?3))"
+                       WHERE t.tenant_id=?2 AND p.principal_id=?3))
+                   AND NOT EXISTS (
+                SELECT 1 FROM main.durable_principals p
+                  JOIN main.durable_tenants t ON t.tenant_k=p.tenant_k
+                  JOIN main.durable_journal_facts f
+                    ON f.tenant_k=t.tenant_k AND f.actor_k=p.principal_k
+                   AND f.mutation_id=?4
+                 WHERE t.tenant_id=?2 AND p.principal_id=?3)"
             ),
             $args,
             $on_error,

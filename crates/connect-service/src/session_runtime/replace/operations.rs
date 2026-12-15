@@ -24,7 +24,18 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         if entry.slot != slot || entry.accept_refused.is_some() {
             return None;
         }
-        let state = match receipt {
+        Some(read(
+            entry,
+            Self::progress_state(entry, receipt.as_ref(), waiting),
+        ))
+    }
+
+    fn progress_state(
+        entry: &Live,
+        receipt: Option<&ReceiptState>,
+        waiting: bool,
+    ) -> OperationState {
+        match receipt {
             None if entry.accepted.is_some()
                 && (waiting || entry.finishing || entry.owed.is_some()) =>
             {
@@ -42,14 +53,52 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                 OperationState::Accepted
             }
             Some(_) => OperationState::Committing,
-        };
-        Some(read(entry, state))
+        }
+    }
+
+    /// The writer cannot wait on a Session shard, a settlement ticket or
+    /// the replacement index. A released slot or missing receipt no longer
+    /// witnesses a live cancellation, even if an ordinary status read can
+    /// still explain the pending settlement.
+    pub(super) fn still_observed(
+        &self,
+        slot: SlotRef,
+        original: &OriginalId,
+        record: &str,
+        revision: u64,
+        expected: OperationState,
+        pending: bool,
+    ) -> bool {
+        self.owner
+            .runtime
+            .try_check_receipt(slot, original, |receipt| {
+                let Ok(live) = self.carriers.live.try_lock() else {
+                    return false;
+                };
+                live.get(original).is_some_and(|entry| {
+                    entry.slot == slot
+                        && entry.accept_refused.is_none()
+                        && entry.finished.is_none()
+                        && entry.replayed.is_none()
+                        && entry.accepted.as_ref().is_some_and(|accepted| {
+                            accepted.record_id == record && accepted.accepted_revision == revision
+                        })
+                        && entry.cancel_requested == pending
+                        && Self::progress_state(entry, Some(receipt), false) == expected
+                })
+            })
     }
 
     /// Bind cancellation to the same acceptance that supplied the grant.
     /// No intervening settlement or new incarnation may redirect it.
     /// The Session turn routes effects only after both locks have gone.
-    pub(super) fn cancel_record(&self, slot: SlotRef, original: &OriginalId, record: &str) -> bool {
+    pub(super) fn cancel_record(
+        &self,
+        slot: SlotRef,
+        original: &OriginalId,
+        record: &str,
+        revision: u64,
+    ) -> bool {
         self.owner
             .turn(slot, |session| {
                 let mut index = self.carriers.lock();
@@ -60,7 +109,10 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                     .accepted
                     .as_ref()
                     .or_else(|| entry.replayed.as_ref().map(|r| &r.accepted));
-                if entry.slot != slot || accepted.is_none_or(|a| a.record_id != record) {
+                if entry.slot != slot
+                    || accepted
+                        .is_none_or(|a| a.record_id != record || a.accepted_revision != revision)
+                {
                     return (false, Vec::new());
                 }
                 if entry.finished.is_some()
@@ -86,8 +138,18 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
 
     #[cfg(test)]
     pub(crate) fn cancel(&self, slot: SlotRef, original: &OriginalId) -> ReplaceStatus {
-        if let Some(view) = self.view(slot, original) {
-            self.cancel_record(slot, original, &view.record_id);
+        let accepted = self
+            .carriers
+            .lock()
+            .get(original)
+            .and_then(|entry| entry.acceptance().ok());
+        if let Some(accepted) = accepted {
+            self.cancel_record(
+                slot,
+                original,
+                &accepted.record_id,
+                accepted.accepted_revision,
+            );
         }
         self.status(slot, original)
     }

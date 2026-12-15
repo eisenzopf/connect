@@ -17,10 +17,10 @@ pub struct Counters {
     pub journal_deliveries: i64,
 }
 
-/// The purge ledger and the period catalog's bounds, mirrored in memory.
+/// The expiry count and the period catalog's bounds, mirrored in memory.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Tally {
-    /// Operation rows ever purged (`durable_operation_purges.purged_total`).
+    /// Number of private operation expiry facts in the journal.
     pub purged_total: i64,
     /// `delivery_total` of the newest event.
     pub last_delivery_total: i64,
@@ -46,6 +46,11 @@ impl Tally {
 
 /// In-memory state that must be undone when a job rolls back.
 pub(crate) enum Undo {
+    Original(crate::originals::Name),
+    Expired(
+        crate::originals::Name,
+        Option<crate::replacement_expiry::Witness>,
+    ),
     Tenant {
         tenant: i64,
         operations: i64,
@@ -56,10 +61,9 @@ pub(crate) enum Undo {
     },
 }
 
-/// Live counts: per-tenant operations and deliveries. No cache and no
-/// string-to-key map exists.
-#[derive(Default)]
+/// Live operation ownership and per-tenant operation and delivery counts.
 pub(crate) struct Live {
+    pub(crate) originals: crate::originals::Originals,
     pub tenants: HashMap<i64, TenantCounts>,
     /// The current period's per-tenant accepts and deliveries, written as
     /// the period's totals rows when it closes (no scan) and then cleared.
@@ -83,6 +87,8 @@ impl Live {
     pub(super) fn undo(&mut self, undo: Vec<Undo>) {
         for entry in undo.into_iter().rev() {
             match entry {
+                Undo::Original(name) => self.originals.release(name),
+                Undo::Expired(name, _) => self.originals.undo_expiry(name),
                 Undo::Tenant {
                     tenant,
                     operations,

@@ -210,6 +210,15 @@ fn records_carry_the_state_and_a_cancel_reply_only_says_requested() {
     );
     assert!(reply.problem.is_none());
     assert_eq!(reply.operation_id, "op-cancel");
+    assert_ne!(reply.record_id, pending.record_id);
+    assert_eq!(
+        reply.record_id,
+        decision_id("op-cancel", &pending.record_id)
+    );
+    assert_ne!(
+        reply.record_id,
+        decision_id("other-cancel", &pending.record_id)
+    );
     assert_eq!(reply.conversation_id, pending.conversation_id);
     assert_eq!(reply.session_id, pending.session_id);
     assert!(reply.connection_id.is_none());

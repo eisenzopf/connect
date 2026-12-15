@@ -388,8 +388,8 @@ async fn every_write_has_a_measured_budget() {
     }
 }
 
-/// A purge batch that removes rows is the DELETE (with RETURNING), the
-/// outcome DELETE, the ledger upsert and one upsert per tenant touched.
+/// Retirement without a result body needs one DELETE with RETURNING
+/// and one immutable expiry INSERT per batch. Include both in the cost.
 #[tokio::test]
 async fn purge_batch_budget() {
     let path = db("budget-purge");
@@ -409,7 +409,7 @@ async fn purge_batch_budget() {
     assert_eq!(durable.counters().live_operations, 0);
     assert_eq!(count(&path, "durable_operations"), 0);
     report("purge.2_batches", purged.cost);
-    assert_eq!(purged.cost.data_statements(), 2 * 4);
+    assert_eq!(purged.cost.data_statements(), 2 * 2);
     assert!(purged.cost.vm_steps <= steps::PURGE_2_BATCHES);
 }
 

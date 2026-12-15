@@ -6,26 +6,27 @@ use std::sync::mpsc;
 use std::task::Poll;
 use std::time::Duration;
 
-#[tokio::test]
-async fn final_observation_guard_refuses_a_stale_flow_or_directory_before_publishing_a_join() {
-    use crate::session_runtime::membership_journal::tests::{first, room, slot, writer};
+use crate::session_runtime::membership_journal::tests::{first, room, slot, writer};
 
-    let tmp = tempfile::tempdir().unwrap();
-    let w = writer(&tmp.path().join("appearance.sqlite"));
-    let d = room();
-    w.delivery.prepare();
-    first(&w, &d).await;
-    let slot = slot(&w);
-    let events = w.delivery.events.get().unwrap();
+fn named_room(name: &str) -> Arc<Directory> {
+    let mut directory = room();
+    Arc::get_mut(&mut directory)
+        .unwrap()
+        .display_names
+        .insert("pid1".into(), name.into());
+    directory
+}
+
+fn appearance(w: &Writer, d: &Directory, id: &str, at: i64) -> Published {
     let member = d.member("id1").unwrap();
-    let event = Published {
+    Published {
         members: vec![member.clone()],
         terminal: false,
         loss_deadline_ms: None,
         retention: None,
         lineage: Vec::new(),
         data: JournalData::SessionParticipantJoined(SessionParticipantJoined {
-            fact_id: "spf_first".into(),
+            fact_id: id.into(),
             session: w.views.session("call").unwrap(),
             membership_epoch: member.epoch,
             participant: SessionJoinedParticipant {
@@ -33,13 +34,26 @@ async fn final_observation_guard_refuses_a_stale_flow_or_directory_before_publis
                 identity_id: member.identity.clone(),
                 kind: member.kind.clone(),
                 role: member.role.clone(),
-                display_name: "Original name".into(),
-                joined_at: 1_765_432_101,
+                display_name: d.joined_label(member).unwrap().into(),
+                joined_at: at / 1000,
             },
             via_connection: "device".into(),
         }),
-    };
+    }
+}
+
+#[tokio::test]
+async fn final_observation_guard_refuses_a_stale_flow_or_directory_before_publishing_a_join() {
+    let tmp = tempfile::tempdir().unwrap();
+    let w = writer(&tmp.path().join("appearance.sqlite"));
+    let d = named_room("Original name");
+    w.delivery.prepare();
+    first(&w, &d).await;
+    let slot = slot(&w);
+    let events = w.delivery.events.get().unwrap();
+    let member = d.member("id1").unwrap();
     let now = 1_765_432_101_000;
+    let event = appearance(&w, &d, "spf_first", now);
     let generation = || events.lock().sessions["call"].generation;
     for lose_flow in [true, false] {
         // Block the previous group, then enqueue the observation and its
@@ -124,4 +138,363 @@ async fn final_observation_guard_refuses_a_stale_flow_or_directory_before_publis
         .value;
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].fact.body, serde_json::to_vec(&event).unwrap());
+}
+
+#[tokio::test]
+async fn provisioning_lost_before_submit_cannot_publish_an_old_profile_at_the_new_generation() {
+    use crate::session_runtime::durable_open::TestStore;
+    let tmp = tempfile::tempdir().unwrap();
+    let world = TestStore::create(&tmp.path().join("pins.sqlite"));
+    // Directory admission requires the installation's durable keys even
+    // though this counter-test uses a separate, controlled receipt writer.
+    let db = crate::session_runtime::durable_open::open_for_store(&world.store, true).unwrap();
+    for identity in world.store.unprovisioned_session_identities().unwrap() {
+        crate::session_runtime::durable_keys::provision(&world.store, &db, &identity)
+            .await
+            .unwrap();
+    }
+    db.close();
+    let pins = world
+        .store
+        .runtime_session_directory(&world.conversation)
+        .unwrap();
+    let w = writer(&tmp.path().join("observation.sqlite"));
+    let mut d = named_room("Old name");
+    Arc::get_mut(&mut d).unwrap().provisioning = Some(pins.clone());
+    w.delivery.prepare();
+    first(&w, &d).await;
+    assert!(pins.current());
+    let now = 1_765_432_101_000;
+    let event = appearance(&w, &d, "spf_already_stale", now);
+    // Simulate the interval between generation advance and rebind. The
+    // counter will not change again during this write.
+    world.release_view();
+    drop(world);
+    assert!(!pins.current());
+    d.generation.fetch_add(1, MemoryOrder::AcqRel);
+    let _receipt = d.receipts.write().await;
+    assert!(append(&w, &d, event, now).await.is_err());
+    assert!(!w.delivery.events.get().unwrap().lock().sessions["call"]
+        .joined
+        .contains_key("pid1"));
+    assert!(w
+        .journal
+        .read(|r| r.session_recovery(1, 2))
+        .await
+        .unwrap()
+        .value
+        .is_empty());
+}
+
+async fn append(w: &Writer, d: &Arc<Directory>, event: Published, at: i64) -> Result<(), Refusal> {
+    let generation = w.delivery.events.get().unwrap().lock().sessions["call"].generation;
+    w.append_observations(d, slot(w), generation, 1, at, vec![event])
+        .await
+}
+
+#[tokio::test]
+async fn final_end_receipt_waits_for_the_exact_committed_departure_and_reopens() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("final-end.sqlite");
+    let w = writer(&path);
+    w.delivery.prepare();
+    let d = room();
+    first(&w, &d).await;
+    let at = 1_765_432_101_000;
+    let mut event = appearance(&w, &d, "spf_ready", at);
+    append(&w, &d, event.clone(), at).await.unwrap();
+    let events = w.delivery.events.get().unwrap();
+    events.lock().sessions.get_mut("call").unwrap().record_flow(
+        "runtime".into(),
+        Arc::new(Flow {
+            connection: SessionActiveConnection {
+                connid: "device".into(),
+                participant_id: "pid1".into(),
+                transport: "quic".into(),
+            },
+            physical: 3,
+            generation: 13,
+            epoch: 1,
+            at,
+            expires: i64::MAX,
+            replaces: None,
+            capabilities: serde_json::json!({}),
+        }),
+    );
+    let claim = w
+        .delivery
+        .track_end("call", "runtime", "device", "pid1", 1, 3)
+        .unwrap();
+    let mut waiter = claim.confirmed().unwrap();
+    event.data = JournalData::SessionParticipantLeft(SessionParticipantLeft {
+        fact_id: "spf_end".into(),
+        session: w.views.session("call").unwrap(),
+        participant_id: "pid1".into(),
+        membership_epoch: 1,
+        left_at: at / 1000 + 1,
+        reason: "all-connections-ended".into(),
+    });
+    for (epoch, reason) in [(2, "all-connections-ended"), (1, "disconnected")] {
+        let mut wrong = event.clone();
+        let JournalData::SessionParticipantLeft(left) = &mut wrong.data else {
+            unreachable!()
+        };
+        left.membership_epoch = epoch;
+        left.reason = reason.into();
+        assert_eq!(
+            wrong.fold(events.lock().sessions.get_mut("call").unwrap()),
+            Err(Refusal::Conflict)
+        );
+        assert!(matches!(
+            waiter.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ));
+    }
+    append(&w, &d, event.clone(), at + 1000).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(1), waiter)
+        .await
+        .unwrap()
+        .unwrap();
+    drop(w);
+    let restored = writer(&path);
+    restored.delivery.prepare();
+    restored
+        .recover(room(), SessionId::new("call").unwrap(), 101, || true)
+        .await
+        .unwrap();
+    assert!(restored.delivery.current_event(&event));
+    let queue = restored.delivery.events.get().unwrap().lock();
+    assert!(queue.sessions["call"].joined.is_empty());
+    assert!(queue.sessions["call"].end_receipts.is_empty());
+}
+
+#[tokio::test]
+async fn confirmed_leave_and_removal_keep_their_cause_across_both_restart_windows() {
+    use crate::session_runtime::membership_journal::tests::{accept, admission, req};
+    let at = 1_765_432_101_000;
+    let pending = |w: &Writer, d: &Directory| {
+        let view = w.views.session("call").unwrap();
+        w.observe(w.delivery.events.get().unwrap(), d, slot(w), &view, at)
+            .unwrap()
+            .unwrap()
+            .changes(&view, at)
+            .unwrap()
+    };
+    for (actor, expected) in [(2, "explicit-leave"), (1, "kicked")] {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("leave.sqlite");
+        let w = writer(&path);
+        w.delivery.prepare();
+        let d = room();
+        first(&w, &d).await;
+        w.execute(
+            admission(&d, 2, false),
+            req("accept", Some(0), accept()),
+            || true,
+            |_, _| {},
+        )
+        .await
+        .unwrap();
+        let mut joined = appearance(&w, &d, "spf_participant", at);
+        let target = d.member("id2").unwrap();
+        joined.members = vec![target.clone()];
+        let JournalData::SessionParticipantJoined(v) = &mut joined.data else {
+            unreachable!()
+        };
+        v.participant.identity_id = target.identity.clone();
+        v.participant.participant_id = target.participant.clone();
+        v.participant.display_name = d.joined_label(target).unwrap().into();
+        append(&w, &d, joined, at).await.unwrap();
+        w.execute(
+            admission(&d, actor, false),
+            req(
+                "leave",
+                Some(1),
+                Action::Leave {
+                    participant_id: "pid2".into(),
+                },
+            ),
+            || true,
+            |_, _| {},
+        )
+        .await
+        .unwrap();
+        let check = |rows: &[Published]| {
+            assert_eq!(rows.len(), 1);
+            let JournalData::SessionParticipantLeft(v) = &rows[0].data else {
+                panic!("missing departure")
+            };
+            assert_eq!(v.participant_id, "pid2");
+            assert_eq!(v.membership_epoch, 1);
+            assert_eq!(v.reason, expected);
+        };
+        check(&pending(&w, &d));
+        drop(w);
+
+        // The command alone must recover the cause before the worker
+        // appends the departure. A restart cannot promote loss to End.
+        let w = writer(&path);
+        w.delivery.prepare();
+        let d = room();
+        w.recover(d.clone(), SessionId::new("call").unwrap(), 101, || true)
+            .await
+            .unwrap();
+        w.restore_lifecycle().await.unwrap();
+        let mut rows = pending(&w, &d);
+        check(&rows);
+        let left = rows.pop().unwrap();
+        append(&w, &d, left.clone(), at).await.unwrap();
+        assert!(pending(&w, &d).is_empty());
+        drop(w);
+
+        let w = writer(&path);
+        w.delivery.prepare();
+        let d = room();
+        w.recover(d.clone(), SessionId::new("call").unwrap(), 101, || true)
+            .await
+            .unwrap();
+        assert!(w.delivery.current_event(&left));
+        assert!(pending(&w, &d).is_empty());
+    }
+}
+
+#[tokio::test]
+async fn joined_label_survives_restart_and_reentry_freezes_the_new_profile() {
+    use crate::canonical_session_lifecycle::participant_payload;
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("joined.sqlite");
+    let at = 1_765_432_101_000;
+    let w = writer(&path);
+    w.delivery.prepare();
+    let d = named_room("Original name");
+    first(&w, &d).await;
+    let initial = appearance(&w, &d, "spf_initial", at);
+    let payload = participant_payload(&initial.data).unwrap();
+    assert_eq!(payload["participant"]["display_name"], "Original name");
+    append(&w, &d, initial.clone(), at).await.unwrap();
+    assert!(w.delivery.current_event(&initial));
+    drop(w);
+
+    let reopened = writer(&path);
+    reopened.delivery.prepare();
+    let renamed = named_room("New name");
+    reopened
+        .recover(
+            renamed.clone(),
+            SessionId::new("call").unwrap(),
+            101,
+            || true,
+        )
+        .await
+        .unwrap();
+    assert!(reopened.delivery.current_event(&initial));
+    let events = reopened.delivery.events.get().unwrap();
+    let original_hint = events.lock().sessions["call"].get("spf_initial").unwrap();
+    assert_eq!(participant_payload(&original_hint.data).unwrap(), payload);
+
+    // A departure closes the appearance. Re-entry on the same SID and
+    // membership epoch is a new observation with a fresh public name.
+    let mut departure = initial.clone();
+    departure.data = JournalData::SessionParticipantLeft(SessionParticipantLeft {
+        fact_id: "spf_departure".into(),
+        session: reopened.views.session("call").unwrap(),
+        participant_id: "pid1".into(),
+        membership_epoch: 1,
+        left_at: at / 1000 + 1,
+        reason: "disconnected".into(),
+    });
+    append(&reopened, &renamed, departure, at + 1000)
+        .await
+        .unwrap();
+    let next = appearance(&reopened, &renamed, "spf_reentry", at + 2000);
+    append(&reopened, &renamed, next.clone(), at + 2000)
+        .await
+        .unwrap();
+    assert!(reopened.delivery.current_event(&next));
+    assert!(!reopened.delivery.current_event(&initial));
+    drop(reopened);
+
+    let restored = writer(&path);
+    restored.delivery.prepare();
+    restored
+        .recover(room(), SessionId::new("call").unwrap(), 101, || true)
+        .await
+        .unwrap();
+    assert!(restored.delivery.current_event(&next));
+    let history = restored
+        .journal
+        .read(|r| r.session_subject(9, SUBJECT_LIFECYCLE, 101, 0, 8))
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(history.len(), 3);
+    let body = |index: usize| {
+        let event = Published::checked(&history[index].fact, [9, 11, 101], "call", "room").unwrap();
+        participant_payload(&event.data).unwrap()
+    };
+    assert_eq!(body(0), payload);
+    assert_eq!(body(2)["participant"]["display_name"], "New name");
+}
+
+#[tokio::test]
+async fn crossed_label_epoch_or_role_cannot_publish_or_restore_a_join() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("invalid-join.sqlite");
+    let at = 1_765_432_101_000;
+    let w = writer(&path);
+    w.delivery.prepare();
+    let d = named_room("Original name");
+    first(&w, &d).await;
+    let original = appearance(&w, &d, "spf_initial", at);
+    let changes: &[fn(&mut SessionParticipantJoined)] = &[
+        |j| j.participant.display_name = "Wrong profile".into(),
+        |j| j.participant.display_name.clear(),
+        |j| j.membership_epoch += 1,
+        |j| j.participant.identity_id = "id2".into(),
+        |j| j.participant.role = "host".into(),
+        |j| j.participant.participant_id = "pid2".into(),
+    ];
+    for change in changes {
+        let mut bad = original.clone();
+        let JournalData::SessionParticipantJoined(ref mut join) = bad.data else {
+            unreachable!()
+        };
+        change(join);
+        assert!(append(&w, &d, bad, at).await.is_err());
+    }
+    assert!(!w.delivery.current_event(&original));
+    assert!(w
+        .journal
+        .read(|r| r.session_recovery(1, 1))
+        .await
+        .unwrap()
+        .value
+        .is_empty());
+
+    // Even a well-sealed body cannot grant a different historical role.
+    let mut bad = original;
+    let JournalData::SessionParticipantJoined(ref mut join) = bad.data else {
+        unreachable!()
+    };
+    join.participant.role = "host".into();
+    let crossed = bad.seal([9, 11, 101], 1, at).unwrap();
+    w.journal
+        .write(move |tx| tx.append_session_facts(&[crossed]))
+        .await
+        .unwrap();
+    drop(w);
+    let reopened = writer(&path);
+    reopened.delivery.prepare();
+    assert!(reopened
+        .recover(room(), SessionId::new("call").unwrap(), 101, || true)
+        .await
+        .is_err());
+    assert!(reopened
+        .delivery
+        .events
+        .get()
+        .unwrap()
+        .lock()
+        .sessions
+        .is_empty());
 }

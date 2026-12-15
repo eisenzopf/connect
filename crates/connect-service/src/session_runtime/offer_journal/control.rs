@@ -10,6 +10,9 @@ use connect_store::{PreparedControl, RuntimeConnectionCommand as Kind};
 use durable::{Command, OperationAuthority as Authority};
 use serde_json::Value;
 mod catalog;
+mod codecs;
+pub(super) use codecs::CodecRefusal;
+pub(crate) use codecs::CodecSelection;
 mod witness;
 pub(super) use witness::{Applied, Witness};
 mod update;
@@ -249,6 +252,18 @@ impl Open {
         plan: &PreparedControl,
         fact: &ConnectionFact,
     ) -> Result<Pending<durable::OperationRecord>> {
+        self.verify_end(plan, fact)?;
+        self.control_result(
+            journal,
+            plan,
+            Applied::End {
+                connection_id: fact.connection.as_str(),
+                ended: true,
+            },
+        )
+    }
+
+    pub(crate) fn verify_end(&self, plan: &PreparedControl, fact: &ConnectionFact) -> Result<()> {
         let parent = plan.reference()?;
         if plan.intent().command != Wire::End
             || self
@@ -268,14 +283,7 @@ impl Open {
         {
             return Err(Error::forbidden());
         }
-        self.control_result(
-            journal,
-            plan,
-            Applied::End {
-                connection_id: &parent.connection_id,
-                ended: true,
-            },
-        )
+        Ok(())
     }
 
     pub(crate) fn selection_refused(

@@ -12,6 +12,7 @@
 //! revoked by another process ([`ReplaceGrant::revocable_elsewhere`]).
 mod admission;
 pub(crate) mod control_capacity;
+pub(crate) mod decisions;
 mod dispatch;
 mod effects;
 pub(crate) mod observation;
@@ -176,6 +177,7 @@ const ACCEPT_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReplaceRefusal {
     Forbidden,
+    Gone,
     Conflict,
     Busy,
     Invalid,
@@ -212,7 +214,7 @@ struct Live {
     decoder_receipt: Option<Weak<crate::canonical_media::ReadyReceipt>>,
     result_json: Arc<OnceLock<String>>,
     closed: bool,
-    /// In memory only: the cancel decision itself is never written.
+    /// Owner signal after the private cancellation decision commits.
     cancel_requested: bool,
     /// A finish attempt is running; another waits for it.
     finishing: bool,
@@ -346,6 +348,7 @@ pub(crate) struct ReplaceCarriers<S: DurableSink, M: ReplaceMedia> {
     fresh: Arc<dyn FreshAuthority>,
     owner: OnceLock<Weak<SessionRuntime>>,
     live: Mutex<index::Index>,
+    decisions: Arc<Mutex<decisions::Index>>,
     /// Protected room for every admitted replace's terminal facts.
     capacity: Mutex<CapacityLedger<OriginalId>>,
     budgets: Arc<dyn CapacityBudgets>,
@@ -379,6 +382,7 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
             fresh,
             owner: OnceLock::new(),
             live: Mutex::new(index::Index::default()),
+            decisions: Arc::default(),
             capacity: Mutex::new(CapacityLedger::new()),
             budgets,
             leases: Mutex::new(LiveGenerations::default()),

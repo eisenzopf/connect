@@ -11,7 +11,7 @@ pub(crate) use frames::Visibility;
 #[path = "delivery/lifecycle.rs"]
 mod lifecycle;
 use lifecycle::Events;
-pub(crate) use lifecycle::{Hint, Published};
+pub(crate) use lifecycle::{EndClaim, Hint, Published};
 pub(super) use lifecycle::{Replay, SUBJECT_LIFECYCLE};
 
 pub(crate) struct Offer {
@@ -335,6 +335,7 @@ impl DeliveryIndex {
             }
         }
         drop(state);
+        self.roster_departure(sid, &intent.fact)?;
         if let Some(events) = self.events.get() {
             events.committed(body, end);
         }

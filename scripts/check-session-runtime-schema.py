@@ -23,6 +23,62 @@ VIEWS = {
 }
 
 
+def check_sdp_custody(db):
+    """Exercise the installed predicates in isolation from admission data."""
+    sql = dict(db.execute("SELECT name,sql FROM sqlite_schema WHERE type='trigger'"))
+    binding = sql.get("native_webrtc_ice_operation_binding", "")
+    expected = "json_extract(o.intent_json,'$.payload.details.setup.protected_ref')=NEW.proposed_remote_offer"
+    if expected not in binding or "$.payload.details.setup.sdp" in binding:
+        raise ValueError("ICE operation must bind the exact protected reference")
+    ref = 'sdp1_' + '1' * 64
+    invalid = ['v=0', ref[:-1], ref[:-1] + 'g', ref + '0', 4, None]
+    with sqlite3.connect(':memory:') as fixture:
+        fixture.execute('CREATE TABLE operations(command_type TEXT, intent_json TEXT)')
+        fixture.execute('CREATE TABLE connection_offers(offer_json TEXT)')
+        fixture.execute('CREATE TABLE operation_effects(provider TEXT, observation_json TEXT)')
+        for name in ('protected_initial_offer', 'protected_wire_sdp', 'protected_offer_changed',
+                     'protected_replacement_descriptor', 'protected_replacement_changed'):
+            if name not in sql:
+                raise ValueError(f'Missing {name}')
+            fixture.execute(sql[name])
+
+        def attempt(table, args, allowed):
+            placeholders = ','.join('?' for _ in args)
+            statements = [f'INSERT INTO {table} VALUES ({placeholders})']
+            # Install one valid row before testing UPDATE as well as INSERT.
+            if table == 'connection_offers':
+                statements.append('UPDATE connection_offers SET offer_json=?')
+            if table == 'operation_effects':
+                statements.append('UPDATE operation_effects SET provider=?, observation_json=?')
+            for statement in statements:
+                try:
+                    changed = fixture.execute(statement, args).rowcount
+                except sqlite3.IntegrityError:
+                    if allowed:
+                        raise
+                else:
+                    if not allowed or changed < 1:
+                        raise ValueError(f'Unexpected protected description result for {statement}')
+
+        def restart(setup, allowed=False):
+            body = {'payload': {'action': 'ice-restart', 'details': {'setup': setup}}}
+            attempt('operations', ('connection.update', json.dumps(body)), allowed)
+
+        for value in [ref, *invalid]:
+            body = {'substrate_setup': {'sdp': value}}
+            attempt('connection_offers', (json.dumps(body),), value == ref)
+            for provider in ('native-replacement-allocate', 'native-replacement-start'):
+                for description, binding in ((value, ref), (ref, value)):
+                    offer = {'substrate': 'websocket+webrtc', 'substrate_setup': {'sdp': description}}
+                    stored = {'intent': {'offer': offer}, 'sdp_binding': binding}
+                    attempt('operation_effects', (provider, json.dumps(stored)), value == ref)
+            for command in ('connection.prepare', 'connection.offer'):
+                attempt('operations', (command, json.dumps({'payload': body})), value == ref)
+            restart({'protected_ref': value}, value == ref)
+            restart({'protected_ref': ref, 'sdp': value})
+        restart({})
+
+
 def verify():
     lib = (STORE / 'src/lib.rs').read_text()
     migrations = re.findall(r'include_str!\(\s*"\.\./migrations/([^"]+)"', lib)
@@ -41,8 +97,9 @@ def verify():
             db.executescript((STORE / 'migrations' / name).read_text())
         db.executescript((STORE / 'src/runtime_sql_indexes/indexes.sql').read_text())
         actual = db.execute('PRAGMA user_version').fetchone()[0]
-        if not version or int(version[1]) != actual or actual < 155:
+        if not version or int(version[1]) != actual or actual < 158:
             raise ValueError(f'Unexpected schema {actual}')
+        check_sdp_custody(db)
         tables = {name for name, in db.execute(
             "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
         delta = tables.symmetric_difference(registry['all_tables'])
@@ -71,6 +128,7 @@ def verify():
         # DDL. EXPLAIN compiles the statement without executing a query.
         durable = ROOT / 'crates/connect-durable'
         db.executescript((durable / 'migrations/013_session_journal.sql').read_text())
+        db.executescript((durable / 'migrations/014_installation_order.sql').read_text())
         inbox = (STORE / 'src/events/session_inbox.rs').read_text()
         statement = re.search(r'"(SELECT f\.seq,f\.subject_kind,[^"]+)"', inbox)
         if not statement:

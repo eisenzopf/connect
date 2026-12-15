@@ -1807,6 +1807,21 @@ export class SdkOperation<T> {
                 this.#observedRecord !== observed.recordId
             )
                 return protocol();
+            if (
+                this.#observedRecord === undefined &&
+                this.reference.command === "session.consult"
+            ) {
+                // The first authorized status can resolve an unbound record.
+                // Export, recovery and follow-up requests share the same proof.
+                const metadata = references.get(this.reference)!;
+                metadata.saved = freeze({
+                    ...metadata.saved,
+                    continuation: {
+                        ...(metadata.saved.continuation as JsonObject),
+                        record_id: observed.recordId,
+                    },
+                });
+            }
             this.#observedRecord = observed.recordId;
         }
         return observed;
@@ -1815,7 +1830,7 @@ export class SdkOperation<T> {
         private readonly client: OperationOwner,
         readonly reference: SdkOperationReference<T>,
         private readonly kind: SdkOperationKind<T>,
-        private readonly saved: Json,
+        saved: Json,
         private readonly decode: (value: Json) => T,
     ) {
         const context = (saved as JsonObject).continuation;
@@ -1828,14 +1843,20 @@ export class SdkOperation<T> {
             this.#observedRecord = context.record_id;
         Object.freeze(this);
     }
+    private get saved(): Json {
+        const metadata = references.get(this.reference);
+        if (!metadata || metadata.kind !== this.kind) invalid();
+        return metadata.saved;
+    }
     returnToRetained(
         this: SdkOperation<SdkConsultationResult>,
         input: { readonly expectedTopologyRevision: SdkRevision<"topology"> },
         options: SdkMutationOptions,
     ): Promise<SdkOperation<SdkSession>> {
-        if (!input) invalid();
+        const metadata = references.get(this.reference);
+        if (!input || metadata?.kind !== operationKinds.session_consult) invalid();
         return this.client[returnConsultation](
-            this.saved,
+            metadata.saved,
             this.reference,
             input.expectedTopologyRevision,
             options,

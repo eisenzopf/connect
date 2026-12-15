@@ -53,7 +53,8 @@ def main():
         assert result['source_observation_id']==facts['observation_id']
         assert result['received_at']==payload['received_at']==facts['received_at']
         assert datetime.datetime.fromisoformat(facts['received_at'].replace('Z','+00:00')).tzinfo
-        assert payload['digits']==facts['digits']=='5' and payload['duration_ms']==facts['duration_ms']==237
+        assert 'digits' not in facts and 'event' not in (facts.get('rtp') or {})
+        assert payload['digits']=='5' and payload['duration_ms']==facts['duration_ms']==237
         assert len(result['recipients'])==1
         recipient=result['recipients'][0]
         assert recipient['frame_id']==frame['id'] and recipient['connection_id']==frame['connid']

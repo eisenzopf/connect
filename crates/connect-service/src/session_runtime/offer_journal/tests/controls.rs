@@ -41,6 +41,35 @@ fn cancel(operation: &str) -> PeerOperationClaim {
 }
 
 #[test]
+fn cancellation_guard_refuses_a_busy_control_without_signalling_it() {
+    use crate::session_runtime::durable_sink::OperationKey;
+    use tokio_util::sync::CancellationToken;
+    let f = readiness::Fixture::new();
+    let registrations = Operations::default();
+    let input = request(&f);
+    let key = OperationKey {
+        owner: f.world.owner.clone(),
+        tenant: "tenant".into(),
+        operation: input.operation.clone(),
+        keys: TEST_KEYS,
+    };
+    let open = open(&f, &input);
+    let stop = CancellationToken::new();
+    let active = registrations
+        .register(key.clone(), &open, stop.clone())
+        .unwrap();
+    let prior = registrations.observe(&key).unwrap().unwrap();
+    let (_, signal) = prior.prepare_cancel(&cancel(&input.operation)).unwrap();
+    {
+        let state = active.hold_state();
+        signal.assert_busy_while_held();
+        assert!(!state.cancel_requested);
+    }
+    assert!((signal.valid)());
+    assert!(!stop.is_cancelled());
+}
+
+#[test]
 fn cancellation_prevents_a_not_yet_dispatched_end_but_cannot_undo_a_confirmed_release() {
     use crate::session_runtime::durable_sink::{DurableKeys, OperationKey};
     use tokio_util::sync::CancellationToken;
@@ -71,9 +100,25 @@ fn cancellation_prevents_a_not_yet_dispatched_end_but_cannot_undo_a_confirmed_re
             bind_turn(&open, ControlIntent::End);
         }
         if !early {
+            // The control wins between preparation and the actual writer
+            // fence. The stale preparation can neither commit nor wake it.
+            let (_, pending) = prior.prepare_cancel(&cancel(&input.operation)).unwrap();
+            assert!((pending.valid)());
             active.committing().unwrap();
+            assert!(!(pending.valid)());
+            drop(pending);
+            assert!(!stop.is_cancelled());
         }
-        let decision = prior.respond(&cancel(&input.operation)).unwrap();
+        let (target, signal) = prior.prepare_cancel(&cancel(&input.operation)).unwrap();
+        let decision = crate::session_runtime::replace_submit::cancel_reply(
+            &format!("cancel-{}", input.operation),
+            &target,
+            1,
+        )
+        .unwrap();
+        assert!(!stop.is_cancelled());
+        assert!((signal.valid)());
+        signal.publish();
         assert_eq!(decision.result.unwrap()["disposition"], "cancel_requested");
         assert_eq!(stop.is_cancelled(), early);
         let journal = f.world.store.clone();
@@ -118,14 +163,10 @@ fn cancellation_prevents_a_not_yet_dispatched_end_but_cannot_undo_a_confirmed_re
                 OperationState::Completed
             }
         );
-        assert_eq!(
-            prior
-                .respond(&cancel(&input.operation))
-                .unwrap()
-                .result
-                .unwrap()["disposition"],
-            "already_terminal"
-        );
+        let (terminal, _) = prior.prepare_cancel(&cancel(&input.operation)).unwrap();
+        let later =
+            crate::session_runtime::replace_submit::cancel_reply("later", &terminal, 2).unwrap();
+        assert_eq!(later.result.unwrap()["disposition"], "already_terminal");
     }
 }
 
@@ -143,6 +184,7 @@ fn restart_does_not_redeliver_end_and_reholds_the_same_unconfirmed_stream_origin
     drop(active);
     let op = open.op();
     drop(open);
+    f.world.release_view();
     Arc::try_unwrap(f.db).ok().unwrap().close();
     let db = Arc::new(
         durable::Durable::open(

@@ -451,6 +451,18 @@ async fn movement_intent_and_reference_validation_precede_any_mutation() {
     assert!(
         matches!(session(&client).handoff(input,mutation("invalid")).await,Err(e) if e.certainty==sdk::Certainty::NotSubmitted)
     );
+    // A valid parent for a different retained leg must never issue even
+    // the resolving operation.get. The peer still expects the move below.
+    for known in [false, true] {
+        let mut input = handoff_input(&client, false, Outgoing::Observe, Some(known));
+        input.retain = "different_remote".parse().unwrap();
+        let error = session(&client)
+            .handoff(input, mutation("invalid_parent"))
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind, sdk::ErrorKind::Validation);
+        assert_eq!(error.certainty, sdk::Certainty::NotSubmitted);
+    }
     let mut wrong = saved_move(false);
     wrong["continuation"]["retained_connection_id"] = json!("source");
     assert!(client

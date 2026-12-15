@@ -17,7 +17,7 @@ def references(register):
 def review_digest(cases, register, manifest):
     tests = references(register)
     selected = {tests[key] for key in cases}
-    hashes = manifest['sha256']
+    hashes = manifest['sha256'] | manifest.get('unchanged_inputs', {})
     paths = sorted({path for change in manifest['reviews'].values()
                     if any(tuple(case) in selected for case in change['checks'])
                     for path in change['files']})

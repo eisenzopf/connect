@@ -147,6 +147,7 @@ pub(crate) struct Views {
 }
 
 pub(crate) struct Proposal {
+    codec: Option<connect_protocol::session_codecs::ReconciliationReference>,
     retention: Option<connect_protocol::record_retention::Policy>,
     key: Key,
     conversation_k: i64,

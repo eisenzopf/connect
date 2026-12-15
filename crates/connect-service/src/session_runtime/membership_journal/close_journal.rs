@@ -2,7 +2,7 @@
 //! installation owns the subject number and historical roster. A terminal
 //! Session row, never a timeout or an empty live slot, proves a child release.
 use super::*;
-use connect_durable::session_journal::Entry;
+use connect_durable::session_journal::{Entry, SUBJECT_CONVERSATION_CLOSE};
 use connect_protocol::conversations::CloseOptions;
 use connect_session_runtime::membership::close::{Child, Plan, Recovery, Scope, Ticket};
 use std::collections::BTreeMap;
@@ -18,10 +18,9 @@ pub(super) struct Subject(i64);
 
 impl Subject {
     pub(super) fn register(kind: i64) -> Result<Self, Refusal> {
-        if kind <= 0 || matches!(kind, SUBJECT_SESSION | delivery::SUBJECT_LIFECYCLE) {
-            return Err(Refusal::InvalidRequest);
-        }
-        Ok(Self(kind))
+        (kind == SUBJECT_CONVERSATION_CLOSE)
+            .then_some(Self(kind))
+            .ok_or(Refusal::InvalidRequest)
     }
 }
 

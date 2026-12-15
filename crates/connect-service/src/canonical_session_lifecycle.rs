@@ -99,7 +99,7 @@ impl connect_store::StoreChangeSignal for Changes {
                 if change.progress
                     || matches!(
                         change.state.as_str(),
-                        "ready" | "committing" | "completed" | "failed" | "cancelled"
+                        "ready" | "committing" | "completed" | "failed" | "cancelled" | "unknown"
                     ) =>
             {
                 self.readers.before_send(change);

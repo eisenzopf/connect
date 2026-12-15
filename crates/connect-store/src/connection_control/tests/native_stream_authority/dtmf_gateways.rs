@@ -416,6 +416,7 @@ fn native_gateway_dtmf_restart_recovers_reserved_uncertainty_and_never_replays_a
         }
         let path = s.f.store.path.clone();
         let key = s.f.keys[0].clone();
+        drop(s.f.signal_writer);
         drop(s.f.store);
         let successor = Store::open(&path, connect_protocol::Limits::default()).unwrap();
         successor.recover_native_streams(256).unwrap();

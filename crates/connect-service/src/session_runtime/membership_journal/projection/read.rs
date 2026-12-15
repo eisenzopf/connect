@@ -176,6 +176,38 @@ impl Views {
         ))
     }
 
+    /// A current Conversation member can still leave a Session or lose a
+    /// role. Fence an admitted decision to the observed Session generation
+    /// without depending on which historical codec policy is being read.
+    pub(crate) fn codec_member_fence(
+        self: &Arc<Self>,
+        directory: Arc<Directory>,
+        session_k: i64,
+        actor: &MemberView,
+        topology: u64,
+    ) -> impl Fn() -> bool + Send + Sync + 'static {
+        let views = self.clone();
+        let key = (directory.tenant_k, session_k);
+        let identity = actor.identity_id.clone();
+        let participant = actor.participant_id.clone();
+        let epoch = actor.membership_epoch;
+        move || {
+            directory.withdrawing.load(Ordering::Acquire) == 0
+                && !directory.propagation_failed.load(Ordering::Acquire)
+                && views.state.try_read().is_ok_and(|state| {
+                    state.sessions.get(&key).is_some_and(|live| {
+                        live.session.topology_revision == topology
+                            && !terminal(&live.session.state)
+                            && live.participants.get(&participant).is_some_and(|row| {
+                                row.state == "present"
+                                    && row.member.epoch == epoch
+                                    && row.member.identity == identity
+                            })
+                    })
+                })
+        }
+    }
+
     fn current(&self, key: Key, live: &Live) -> Result<SessionView, Refusal> {
         let mut session = live.session.clone();
         session.is_main = self

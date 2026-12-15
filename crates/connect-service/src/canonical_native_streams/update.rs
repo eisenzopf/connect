@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     canonical_media::streams::StreamInvocation, canonical_native::Reply,
-    canonical_native_quality::Invocation,
+    canonical_native_quality::Invocation, session_runtime::offer_journal::CodecSelection,
 };
 use connect_protocol::{native_gates::GateObservation, native_streams::CodecObservation};
 use connect_session_runtime::connection::OfferOutcome;
@@ -56,6 +56,11 @@ impl Target<'_> {
                 self.physical.binding.transport(),
             )?;
             invocation.selection_current()?;
+            let selected = crate::canonical_media::reconciliation::selected_streams(&plan)
+                .map_err(|_| Error::forbidden())?;
+            armed
+                .open
+                .bind_codec_selection(&wire.operation_id, CodecSelection::capture(selected)?)?;
             Update::Codecs(invocation)
         } else if connect_protocol::native_gates::is_gate(&wire.payload) {
             let plan = self
@@ -116,6 +121,7 @@ impl Runtime {
         let plan = &armed.prepared;
         let origin = plan.origin();
         let refresh = !matches!(&update, Update::Quality(_));
+        let mut confirmed = None;
         let pending = match update {
             // All returned errors precede this synchronous setter's mutation.
             Update::Quality(policy) => match native.configure_native_quality(&id, &signed, &policy)
@@ -150,14 +156,15 @@ impl Runtime {
                     _ = self.stop.cancelled() => None,
                 };
                 result.ok_or_else(Error::storage).and_then(|outcome| {
-                    invocation.remember_confirmed_selection();
                     let observed = CodecObservation {
                         connection_id: origin.connection_id().into(),
                         stream_revision: outcome.revision,
                         resources_changed: true,
                         codec_bindings: codec_bindings(&outcome.bindings)?,
                     };
-                    armed.open.codecs(store, plan, &observed)
+                    let pending = armed.open.codecs(store, plan, &observed)?;
+                    confirmed = invocation.pending_formats();
+                    Ok(pending)
                 })
             }
         };
@@ -167,8 +174,13 @@ impl Runtime {
             return armed.fail(self, OfferOutcome::Unknown).await;
         };
         let reply = armed.finish(self, receipt).await?;
-        if refresh {
-            self.refresh_native_quic_routes(&id);
+        if reply.record.state == OperationState::Completed {
+            if let Some(formats) = confirmed {
+                formats.publish();
+            }
+            if refresh {
+                self.refresh_native_quic_routes(&id);
+            }
         }
         Ok(reply)
     }

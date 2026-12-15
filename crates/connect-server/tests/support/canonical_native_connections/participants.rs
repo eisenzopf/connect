@@ -107,6 +107,35 @@ async fn quiet(peer: &mut CanonicalClient) {
     );
     assert_eq!(ack.original()["in_reply_to"], request);
 }
+// Observe committed lifecycle evidence only. The signed frames below are
+// checked separately against the original typed facts, including their epoch.
+fn observed_lifecycle(
+    db: &rusqlite::Connection,
+    conversation: &str,
+) -> Vec<connect_protocol::events::JournalData> {
+    use connect_protocol::events::JournalData::*;
+    let mut query = db
+        .prepare("SELECT body FROM durable_journal_facts WHERE subject_kind=8 ORDER BY seq")
+        .unwrap();
+    query
+        .query_map([], |row| row.get::<_, Vec<u8>>(0))
+        .unwrap()
+        .map(|row| {
+            let mut fact: Value = serde_json::from_slice(&row.unwrap()).unwrap();
+            serde_json::from_value(fact["data"].take()).unwrap()
+        })
+        .filter(|data| {
+            let session = match data {
+                SessionStarted(start) => &start.session,
+                SessionParticipantJoined(joined) => &joined.session,
+                SessionParticipantLeft(left) => &left.session,
+                _ => return false,
+            };
+            session.conversation_id == conversation && session.id == "native-session"
+        })
+        .collect()
+}
+
 #[tokio::test]
 async fn production_participant_presence_joins_once_across_connections_and_leaves_only_last_then_rejoins_same_session(
 ) {
@@ -128,17 +157,29 @@ async fn production_participant_presence_joins_once_across_connections_and_leave
             .await
             .unwrap()
             .cursor;
-        let db = rusqlite::Connection::open(&f.config.database).unwrap();
+        use connect_protocol::events::JournalData;
+        let db = rusqlite::Connection::open_with_flags(
+            &f.config.database,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let appearances = || {
+            observed_lifecycle(&db, &cid)
+                .into_iter()
+                .filter_map(|event| match event {
+                    JournalData::SessionParticipantJoined(j)
+                        if j.participant.identity_id == f.client.identity_id =>
+                    {
+                        Some(j)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
         let mut coverage = cover_accepted_peer(&f, &cid, Some(&mut peer)).await;
         let first = media(&mut source, &cid, "presence-first").await;
         quiet(&mut peer).await;
-        assert_eq!(
-            db.query_row("SELECT COUNT(*) FROM session_participant_facts WHERE participant_id=(SELECT participant_id FROM participants WHERE identity_id=?1 AND active=1)", [&f.client.identity_id], |r| {
-                r.get::<_, u64>(0)
-            })
-            .unwrap(),
-            0
-        );
+        assert_eq!(appearances().len(), 0);
         flow(&source, first, 1).await;
         let started = peer_event(&mut peer, "session.started", &cid).await;
         let joined = peer_event(&mut peer, "session.participant.joined", &cid).await;
@@ -152,21 +193,25 @@ async fn production_participant_presence_joins_once_across_connections_and_leave
             joined.original()["payload"]["via_connection"],
             "presence-first"
         );
-        let original:String=db.query_row("SELECT fact_json FROM session_participant_facts WHERE kind='session_participant_joined' AND participant_id=(SELECT participant_id FROM participants WHERE identity_id=?1 AND active=1)",[&f.client.identity_id],|r|r.get(0)).unwrap();
-        let original_id = serde_json::from_str::<Value>(&original).unwrap()["data"]["fact_id"]
-            .as_str()
-            .unwrap()
-            .to_owned();
+        let original = appearances().remove(0);
+        assert_eq!(original.participant.participant_id, pid);
+        assert_eq!(
+            original.participant.display_name,
+            participant["display_name"]
+        );
+        assert!(original.membership_epoch > 0);
+        assert_eq!(original.session.conversation_id, cid);
+        assert_eq!(original.session.id, joined.original()["sid"]);
+        assert_eq!(
+            chrono::DateTime::parse_from_rfc3339(participant["joined_at"].as_str().unwrap())
+                .unwrap()
+                .timestamp(),
+            original.participant.joined_at
+        );
         let second = media(&mut source, &cid, "presence-second").await;
         flow(&source, second, 101).await;
         quiet(&mut peer).await;
-        assert_eq!(
-            db.query_row("SELECT COUNT(*) FROM session_participant_facts WHERE participant_id=(SELECT participant_id FROM participants WHERE identity_id=?1 AND active=1)", [&f.client.identity_id], |r| {
-                r.get::<_, u64>(0)
-            })
-            .unwrap(),
-            1
-        );
+        assert_eq!(appearances().len(), 1);
         end_native_connection(
             &mut source,
             &cid,
@@ -178,13 +223,7 @@ async fn production_participant_presence_joins_once_across_connections_and_leave
         .await;
         wait_slots(&f, 1).await;
         quiet(&mut peer).await;
-        assert_eq!(
-            db.query_row("SELECT COUNT(*) FROM session_participant_facts WHERE participant_id=(SELECT participant_id FROM participants WHERE identity_id=?1 AND active=1)", [&f.client.identity_id], |r| {
-                r.get::<_, u64>(0)
-            })
-            .unwrap(),
-            1
-        );
+        assert_eq!(appearances().len(), 1);
         end_native_connection(
             &mut source,
             &cid,
@@ -226,21 +265,21 @@ async fn production_participant_presence_joins_once_across_connections_and_leave
         let receipt = source.session_command(leave.clone()).await.unwrap();
         let explicit = peer_event(&mut peer, "session.participant.left", &cid).await;
         assert_eq!(explicit.original()["payload"]["reason"], "explicit-leave");
+        let observed = observed_lifecycle(&db, &cid);
         assert_eq!(
-            db.query_row("SELECT COUNT(*) FROM session_started_facts", [], |r| r
-                .get::<_, u64>(0))
-                .unwrap(),
+            observed
+                .iter()
+                .filter(|data| matches!(data, JournalData::SessionStarted(_)))
+                .count(),
             1
         );
+        let current = appearances();
+        assert_eq!(current.len(), 2);
         assert_eq!(
-            db.query_row(
-                "SELECT fact_json FROM session_participant_facts WHERE fact_id=?1",
-                [&original_id],
-                |r| r.get::<_, String>(0)
-            )
-            .unwrap(),
-            original
+            serde_json::to_value(&current[0]).unwrap(),
+            serde_json::to_value(&original).unwrap()
         );
+        assert_ne!(current[1].fact_id, original.fact_id);
         let mut http = CanonicalHttpClient::open(canonical_http_config(&f))
             .await
             .unwrap();
@@ -314,6 +353,40 @@ async fn production_participant_presence_joins_once_across_connections_and_leave
             })
             .collect::<Vec<_>>();
         assert_eq!(data.len(), 4);
+        for (n, expected) in [(1, "all-connections-ended"), (3, "explicit-leave")] {
+            let JournalData::SessionParticipantLeft(departure) = &data[n].data else {
+                panic!("missing departure in resumed journal");
+            };
+            let JournalData::SessionParticipantJoined(join) = &data[n - 1].data else {
+                panic!("missing original appearance");
+            };
+            assert_eq!(departure.reason, expected);
+            assert_eq!(departure.membership_epoch, join.membership_epoch);
+            let live = if n == 1 { &left } else { &explicit };
+            // The signed envelope receives a fresh ID per delivery. Correlate
+            // the public appearance by its scope, ordering, time and cause.
+            let original_join = &current[(n - 1) / 2];
+            assert_eq!(join.fact_id, original_join.fact_id);
+            assert_eq!(join.membership_epoch, original_join.membership_epoch);
+            assert_eq!(live.original()["cid"], departure.session.conversation_id);
+            assert_eq!(live.original()["sid"], departure.session.id);
+            assert_eq!(
+                live.original()["payload"]["participant_id"],
+                departure.participant_id
+            );
+            assert_eq!(live.original()["payload"]["reason"], departure.reason);
+            assert_eq!(
+                chrono::DateTime::parse_from_rfc3339(
+                    live.original()["payload"]["left_at"].as_str().unwrap()
+                )
+                .unwrap()
+                .timestamp(),
+                departure.left_at
+            );
+            assert!(observed.iter().any(|fact| matches!(fact, JournalData::SessionParticipantLeft(prior)
+                if prior.fact_id == departure.fact_id && prior.membership_epoch == departure.membership_epoch
+                && prior.reason == departure.reason && prior.participant_id == pid)));
+        }
         if let Some(directory) = std::env::var_os("CONNECT_G6_PARTICIPANT_SAMPLES") {
             let directory = std::path::PathBuf::from(directory);
             std::fs::create_dir_all(&directory).unwrap();

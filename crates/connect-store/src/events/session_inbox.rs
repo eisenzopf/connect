@@ -3,22 +3,6 @@
 use super::*;
 use connect_protocol::membership::ContentKind;
 
-pub(super) fn high_watermark(c: &Connection) -> Result<i64> {
-    // Standalone Store installations have no Session host or journal.
-    let Some(owner) = crate::authority_facts::active_owner(c) else {
-        return Ok(0);
-    };
-    if owner.session_media.get().is_none() {
-        return Ok(0);
-    }
-    c.query_row(
-        "SELECT coalesce(max(seq),0) FROM durable_journal_facts",
-        [],
-        |r| r.get(0),
-    )
-    .map_err(|_| Error::storage())
-}
-
 pub(super) fn events(
     c: &Connection,
     actor: &Actor,
@@ -51,7 +35,7 @@ pub(super) fn events(
     // actual tenant, authenticated principal and captured appearance together.
     let mut q = c
         .prepare_cached(
-            "SELECT f.seq,f.subject_kind,f.body,f.occurred_ms,f.revision,d.projection
+            "SELECT f.seq,f.subject_kind,f.body,f.occurred_ms,f.revision,d.projection,f.seq + f.ordinary_anchor
          FROM identities i JOIN conversations c ON c.tenant_id=i.tenant_id
          JOIN durable_journal_deliveries d ON d.recipient_k=i.durable_principal_k
          JOIN durable_journal_facts f ON f.seq=d.seq AND f.tenant_k=i.durable_tenant_k
@@ -197,7 +181,8 @@ pub(super) fn events(
         bytes += serde_json::to_vec(&event)
             .map_err(|_| Error::storage())?
             .len();
-        result.push((seq, event));
+        let rank: i64 = row.get(6).map_err(|_| Error::storage())?;
+        result.push((rank, event));
         if result.len() > size || bytes > connect_protocol::MAX_PAGE_BYTES {
             break;
         }

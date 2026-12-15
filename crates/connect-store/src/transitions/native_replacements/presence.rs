@@ -312,7 +312,7 @@ fn require_claim(
 /// A start this process does not hold was written by its switch-over or by
 /// the telephone path.
 fn written_start(c: &Connection, record: &str) -> Result<Option<setup_memory::Step>> {
-    c.query_row(
+    let mut step = c.query_row(
         "SELECT s.attempt_id,s.effect_id,e.observation_json,s.observation_json FROM native_replacement_steps s JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=s.operation_record_id AND e.provider='native-replacement-start' AND e.state='confirmed' AND e.attempt=1 AND e.submission_generation=1 AND e.correlation_key=e.id AND e.idempotency_mode='none' WHERE s.operation_record_id=?1 AND s.phase='start' AND s.started=1 AND s.observation_json IS NOT NULL",
         [record],
         |r| {
@@ -326,5 +326,9 @@ fn written_start(c: &Connection, record: &str) -> Result<Option<setup_memory::St
         },
     )
     .optional()
-    .map_err(|_| Error::storage())
+    .map_err(|_| Error::storage())?;
+    if let Some(step) = &mut step {
+        step.expected = crate::protected_sdp::replacement::restore(c, record, &step.expected)?;
+    }
+    Ok(step)
 }

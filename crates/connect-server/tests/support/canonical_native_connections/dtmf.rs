@@ -180,6 +180,29 @@ async fn production_native_dtmf_signed_sdk_delivery_and_replay_preserve_original
         );
         assert_eq!(summary["local_submission_only"], true);
         assert!(summary.get("digits").is_none());
+        // Preserve actual signed carriage while checking the durable original,
+        // its status and the immutable journal for accidental copies.
+        {
+            let db = rusqlite::Connection::open(&s.f.config.database).unwrap();
+            let (intent, digest): (String, String) = db
+                .query_row(
+                    "SELECT intent_json,digest FROM operations WHERE record_id=?1",
+                    [&original.record_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(intent, r#"{"witness":"dtmf-signed-v1"}"#);
+            assert_eq!(digest.len(), 64);
+            assert!(!serde_json::to_string(&original).unwrap().contains("12aB#"));
+            let leaked: bool = db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM journal WHERE instr(data_json,?1)>0)",
+                    ["12aB#"],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(!leaked);
+        }
         let replay = s.clients[1]
             .send_native_dtmf(scope.clone(), "12aB#", 100, "info")
             .await

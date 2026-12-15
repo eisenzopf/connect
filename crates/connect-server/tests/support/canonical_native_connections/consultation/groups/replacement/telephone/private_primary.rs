@@ -337,7 +337,7 @@ pub(super) async fn exercise(
         })
         .unwrap();
     assert_eq!(
-        source_operation_count, 7,
+        source_operation_count, 6,
         "replayed private SIP input created a new logical operation"
     );
     assert_eq!(peer.unique(), 1);

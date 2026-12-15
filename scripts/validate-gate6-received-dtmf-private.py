@@ -69,7 +69,8 @@ def main():
                 conversations.add(frame['cid'])
                 assert frame['operation_id'] == record['operation_id']
                 assert frame['payload']['source'] == kind
-                assert frame['payload']['digits'] == result['source_observation']['digits'] == '5'
+                assert 'digits' not in result['source_observation'] and 'event' not in (result['source_observation'].get('rtp') or {})
+                assert frame['payload']['digits'] == '5'
                 assert frame['payload']['duration_ms'] == result['source_observation']['duration_ms'] == 237
                 assert frame['payload']['received_at'] == result['received_at']
                 recipient = next(r for r in recipients if r['connection_id'] == frame['connid'])

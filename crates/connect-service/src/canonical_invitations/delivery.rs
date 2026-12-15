@@ -3,6 +3,20 @@ use super::*;
 use rvoip_uctp::v2::Identifier;
 use std::sync::Weak;
 
+fn invitation_frame(source: &Source) -> Result<Envelope> {
+    let offer = &source.offer;
+    Envelope::from_value(json!({
+        "v":2, "type":"session.invite", "id":format!("env_{}", uuid::Uuid::new_v4().simple()),
+        "ts":chrono::Utc::now(), "cid":offer.conversation_id, "sid":offer.session_id,
+        "operation_id":source.invitation_id(),
+        "payload":{
+            "from":offer.issuer.participant, "to":[source.target_participant_id()],
+            "medium":offer.medium, "intent":offer.intent, "capabilities_offer":offer.capabilities_offer
+        }
+    }))
+    .map_err(|_| Error::storage())
+}
+
 struct Job {
     runtime: Weak<crate::canonical_runtime::Runtime>,
     id: String,
@@ -17,6 +31,54 @@ impl Drop for Job {
     }
 }
 impl Service {
+    /// Observe one committed invitation through the installed owner and
+    /// the same target, envelope and credential checks used for delivery.
+    #[cfg(feature = "test-support")]
+    pub fn canonical_invitation_slots_for_test(
+        &self,
+        session: &str,
+        record: &str,
+        credential: &str,
+    ) -> Result<Vec<serde_json::Value>> {
+        let actor = self.store.authenticate(credential)?;
+        let owner = self.delivery_index()?;
+        let batch = owner.batch(session, record).ok_or_else(Error::forbidden)?;
+        let visible = batch
+            .iter()
+            .filter(|source| source.target_identity_id() == actor.identity_id.as_str())
+            .map(|source| {
+                self.invitation_turn(source)?;
+                let frame = invitation_frame(source)?;
+                let _flight = owner.flight(
+                    &actor.identity_id,
+                    &frame,
+                    Visibility::Invite(source.clone()),
+                )?;
+                let read = owner
+                    .read(&actor.identity_id, &frame)
+                    .ok_or_else(Error::forbidden)?;
+                if !read.allows(&actor) {
+                    return Err(Error::forbidden());
+                }
+                Ok(json!({
+                    "identity_id":source.target_identity_id(),
+                    "target_participant_id":source.target_participant_id(),
+                    "target_membership_epoch":source.target.epoch,
+                    "from_identity_id":source.offer.issuer.identity,
+                    "conversation_id":source.offer.conversation_id,
+                    "session_id":source.offer.session_id,
+                    "invitation_id":source.invitation_id(),
+                    "operation_id":source.offer.operation,
+                    "payload":frame.original()["payload"],
+                }))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        if visible.is_empty() {
+            return Err(Error::forbidden());
+        }
+        Ok(visible)
+    }
+
     pub(crate) async fn queue_session_invitations(
         self: &Arc<Self>,
         session_id: String,
@@ -114,17 +176,7 @@ impl Service {
             .map_err(|_| Error::forbidden())?;
         // The route's delivery policy still verifies the actual credential
         // and checks each field against its own current, scoped source.
-        let offer = &source.offer;
-        let template = Envelope::from_value(json!({
-            "v":2, "type":"session.invite", "id":format!("env_{}", uuid::Uuid::new_v4().simple()),
-            "ts":chrono::Utc::now(), "cid":offer.conversation_id, "sid":offer.session_id,
-            "operation_id":source.invitation_id(),
-            "payload":{
-                "from":offer.issuer.participant, "to":[source.target_participant_id()],
-                "medium":offer.medium, "intent":offer.intent, "capabilities_offer":offer.capabilities_offer
-            }
-        }))
-        .map_err(|_| Error::storage())?;
+        let template = invitation_frame(&source)?;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         let mut pending = tokio::task::JoinSet::new();
         for route in routes {

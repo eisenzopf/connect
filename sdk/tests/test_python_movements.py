@@ -73,6 +73,66 @@ class TypedPythonMovements(PythonSdkFixture):
         self.assertEqual(self.calls(),[])
 
 
+    async def test_all_24_mutation_descriptors_enforce_command_and_continuation_provenance_before_io(self):
+        client = self.client()
+        tests = Path(__file__).resolve().parent
+        contract = json.loads((tests.parents[1]/'contracts/sdk-gate-6-api.json').read_text())
+        cases = json.loads((tests/'reference_cases.json').read_text())
+        saved = {v['command']:v for v in json.loads((tests/'saved_continuations.json').read_text())}
+        commands = [m['canonical_type'] for m in contract['methods'] if m['logical_operation_id_required']]
+        contexts = contract['saved_reference']['continuation']['commands']
+        self.assertEqual(len(commands), 24)
+        self.assertCountEqual(commands, cases['allowed'])
+        self.assertCountEqual(saved, contexts)
+        kinds = {c:getattr(client.operation_kinds, c.replace('.', '_')) for c in commands}
+
+        def reject(value, descriptor):
+            with self.subTest(command=descriptor.command, value=value):
+                with self.assertRaises(SdkError) as error:
+                    client.operations.restore(value, descriptor)
+                self.assertEqual(error.exception.kind, 'validation')
+
+        for command, kind in kinds.items():
+            allowed = cases['allowed'][command]
+            original = saved.get(command, {
+                'command':command, 'schema':contract['saved_reference']['schema'],
+                'operation_id':'original', 'scope':cases['scopes'][allowed[0]],
+            })
+            for name, scope in cases['scopes'].items():
+                value = {**original, 'scope':scope}
+                if name not in allowed:
+                    reject(value, kind)
+                    continue
+                operation = client.operations.restore(value, kind)
+                portable = json.loads(json.dumps(operation.reference_json()))
+                self.assertEqual(portable, value)
+                restarted = client.operations.restore(portable, kind)
+                self.assertEqual(client.operations.recover(restarted.reference).reference_json(), value)
+                with self.assertRaises(SdkError):
+                    client.operations.recover(replace(restarted.reference))
+            for other, descriptor in kinds.items():
+                if other != command:
+                    reject(original, descriptor)
+            reject(original, replace(kind))
+            reject({**original, 'operation_id':'x'*129}, kind)
+            reject({**original, 'scope':{**original['scope'], 'extra':'extra'}}, kind)
+            reject({**original, 'extra':True}, kind)
+            reject(list(original.values()), kind)
+            if command not in contexts:
+                reject({**original, 'continuation':saved['session.consult']['continuation']}, kind)
+                reject({**original, 'continuation':None}, kind)
+                continue
+            context = original['continuation']
+            for key in contexts[command]['required']:
+                reject({**original, 'continuation':{k:v for k,v in context.items() if k != key}}, kind)
+            for key in contexts[command]['optional']:
+                reduced = {k:v for k,v in context.items() if k != key}
+                client.operations.restore({**original, 'continuation':reduced}, kind)
+            for fields in cases['reject_continuation_fields'][command]:
+                reject({**original, 'continuation':{**context, **fields}}, kind)
+        self.assertEqual(self.calls(), [])
+        self.assertIsNone(client._helper._process)
+
     def session(self,client):
         return client.conversations.by_id('room').sessions.by_id('session')
 
@@ -181,7 +241,8 @@ class TypedPythonMovements(PythonSdkFixture):
                      replace(consultation(),with_participants=[]),replace(consultation(),expected_topology_revision=True)]
         for input in badconsults:
             with self.assertRaises(SdkError):await session.consult(input,mutation())
-        badhandoffs=[replace(handoff(),to=ParticipantId('from')),replace(handoff(),candidate=ConnectionId('controller')),
+        badhandoffs=[replace(handoff(),role=ConversationRole(ConversationRevision(2**53-1))),
+                     replace(handoff(),to=ParticipantId('from')),replace(handoff(),candidate=ConnectionId('controller')),
                      replace(handoff(),retain=ConnectionId('controller')),replace(handoff(),role=SessionRole('invented')),
                      replace(handoff(),outgoing='invented'),replace(handoff(),consultation=object())]
         for input in badhandoffs:
@@ -189,6 +250,20 @@ class TypedPythonMovements(PythonSdkFixture):
         for target in [{'endpoint':'endpoint','candidate':'candidate'},CandidateTarget(ConnectionId('controller')),CandidateTarget(ConnectionId('retained'))]:
             with self.assertRaises(SdkError):await connection.replace_device(MoveInput(ConnectionId('retained'),target,REVISION),mutation())
         self.assertIsNone(client._helper._process);self.assertEqual(self.calls(),[])
+
+    async def test_copied_consultation_cannot_bypass_recover_or_replace_the_retained_leg(self):
+        client = self.client()
+        session = self.session(client)
+        for known in (False, True):
+            parent = client.operations.restore(consult_saved(known), client.operation_kinds.session_consult)
+            with self.assertRaises(SdkError) as error:
+                replace(parent, reference=replace(parent.reference))
+            self.assertEqual(error.exception.kind, 'validation')
+            with self.assertRaises(SdkError):
+                await session.handoff(replace(handoff(), consultation=parent,
+                                              retain=ConnectionId('other')), mutation('handoff'))
+        self.assertIsNone(client._helper._process)
+        self.assertEqual(self.calls(), [])
 
     async def test_invalid_restored_contexts_and_nonconsult_return_refuse_locally(self):
         client=self.client()

@@ -295,6 +295,34 @@ impl Store {
         )
     }
 
+    /// Only a routed live codec aggregate can consume a signed cancellation
+    /// under the exact authenticated invocation. The Session owner still
+    /// checks current management and the original recipient set.
+    pub fn runtime_codec_cancel_member(
+        &self,
+        credential: &str,
+        claim: &PeerOperationClaim,
+        conversation: &str,
+        session: &str,
+        peer: Option<&PeerAuthorityGuard>,
+    ) -> Result<RuntimeSessionAdmission> {
+        RuntimeSessionAdmission::require_codec_cancel(claim, conversation, session)?;
+        if let Some(peer) = peer {
+            return self.held_runtime_session(
+                credential,
+                peer,
+                conversation,
+                session,
+                |command| matches!(command,crate::PeerCommand::Operation(held) if held==claim),
+            );
+        }
+        self.admit_session_http(
+            credential,
+            conversation,
+            HttpSession::Target("operation.cancel"),
+        )
+    }
+
     /// Admit only an HTTP decision's target lookup. The owner must still
     /// check the original grant before disclosing that it already settled.
     pub fn admit_settled_session_decision(
@@ -324,5 +352,32 @@ impl Store {
         }
         require_target_scope(claim, conversation, session)?;
         self.admit_session_http(credential, conversation, HttpSession::Target(scope))
+    }
+}
+
+impl RuntimeSessionAdmission {
+    pub(crate) fn require_codec_cancel(
+        claim: &PeerOperationClaim,
+        cid: &str,
+        sid: &str,
+    ) -> Result<()> {
+        let OperationAction::Cancel {
+            operation_id,
+            target_operation_id,
+            reason,
+        } = &claim.action
+        else {
+            return Err(Error::forbidden());
+        };
+        id(operation_id)?;
+        id(target_operation_id)?;
+        if operation_id == target_operation_id
+            || reason
+                .as_ref()
+                .is_some_and(|s| s.len() > 512 || s.chars().any(char::is_control))
+        {
+            return Err(Error::forbidden());
+        }
+        require_target_scope(claim, cid, sid)
     }
 }

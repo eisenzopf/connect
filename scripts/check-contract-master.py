@@ -149,7 +149,7 @@ def normalize(owner,name):
 def supplemental():
     return {
        'Conversation.receipts':('receipt',[(SDK+'application_reads.rs:76','OwnedReads::receipts'),
-           (SERVICE+'lib.rs:1184','Service::execute'),(STORE+'operations/reads.rs:17','Operation::MessageReceipts'),
+           (SERVICE+'lib.rs:1186','Service::execute'),(STORE+'operations/reads.rs:17','Operation::MessageReceipts'),
            (STORE+'recipient_receipts.rs:138','recipient_receipts::page')]),
        'AdministrativeClient.provision':('identity',[(CLIENT+'application/administration.rs:15','provision_with_cancel'),
            (SERVICE+'provisioning.rs:7','Service::execute_provisioning'),(STORE+'provisioning.rs:177','execute_provisioning_with_authority')]),
@@ -271,10 +271,10 @@ def graph():
                 'Source',x['note'],[x['ref']])
     for label,refs in [
         ('Node managed',['sdk/typescript/src/node_sdk.ts:924','sdk/typescript/src/sdk_helper.ts:102']),
-        ('Python managed',['sdk/python/connect_sdk/client.py:587','sdk/python/connect_sdk/_sdk_helper.py:131']),
+        ('Python managed',['sdk/python/connect_sdk/client.py:596','sdk/python/connect_sdk/_sdk_helper.py:131']),
         ('Managed IPC',['crates/connect-server/src/cli/sdk_stdio.rs:96',SDK+'helper/managed.rs:67',SDK+'helper/managed.rs:242',SDK+'helper.rs:255']),
-        ('Browser peer',['sdk/typescript/src/browser_sdk.ts:2154','sdk/typescript/src/browser_sdk.ts:2179','sdk/typescript/src/browser_sdk.ts:1200']),
-        ('Local wait and transport close',['sdk/python/connect_sdk/client.py:624','sdk/typescript/src/browser_sdk.ts:3744']),
+        ('Browser peer',['sdk/typescript/src/browser_sdk.ts:2156','sdk/typescript/src/browser_sdk.ts:2181','sdk/typescript/src/browser_sdk.ts:1200']),
+        ('Local wait and transport close',['sdk/python/connect_sdk/client.py:633','sdk/typescript/src/browser_sdk.ts:3747']),
         ('Explicit Python HTTP',['sdk/python/connect_sdk/sdk_http.py:103'])]:
         add('Adapter/'+label,'SDK transport',label,refs[0],[],['transport'],'Boundary',
             'Check transport-specific support before using the signed native path as evidence.',refs)
@@ -393,7 +393,7 @@ def graph():
             bound,flows,state=[],[],'Local'
         elif name=='__aenter__':
             note='Python context-manager entry has no independent wire command.'
-            refs=['sdk/python/connect_sdk/client.py:642']
+            refs=['sdk/python/connect_sdk/client.py:651']
             bound,flows,state=[],[],'Local'
         else:
             note='No verified counterpart in the Rust handle index.'
@@ -405,7 +405,7 @@ def graph():
         add('ICE/'+name,'SDK variant',name+'.restartIce',FROZEN+'#/webrtc_ice_restart',[],['repair'],'Boundary',
             'Browser adapter signals a restart. Historical result decoding in other bindings does not grant restart capability.',
             ['sdk/typescript/src/'+ref,'sdk/typescript/src/browser_webrtc_signaling.ts:252',
-             STORE+'transitions/native_streams/ice.rs:42',STORE+'transitions/native_streams/ice.rs:161'])
+             STORE+'transitions/native_streams/ice.rs:53',STORE+'transitions/native_streams/ice.rs:285'])
     # Frozen SDK specification properties. Link the review scope without
     # claiming that a referenced function enforces every field in an object.
     topics={'conversation_close':['conversation.close'],'message_history':['message.history'],
@@ -443,10 +443,10 @@ def graph():
                 refs=audit['actions'][9]['refs']
             elif group=='webrtc_ice_restart':
                 flows=['repair']
-                refs=['sdk/typescript/src/browser_sdk.ts:3769']
+                refs=['sdk/typescript/src/browser_sdk.ts:3772']
             elif group in ('saved_reference','operation_states','operation_semantics','operation_scope'):
                 bound=['operation.status','operation.cancel','operation.reconcile']
-                refs=[SDK+'operation.rs:242',SDK+'operation.rs:516',SDK+'decisions.rs:56']
+                refs=[SDK+'operation.rs:242',SDK+'operation.rs:518',SDK+'decisions.rs:56']
             elif group=='rules':
                 dest=rows.get('Rust/'+policy.get(k,''))
                 if dest:
@@ -608,11 +608,11 @@ def graph():
                         record(filename+':'+str(pos+1),item['methods'])
                 break
     for t,ref,targets in [
-        ('durable_journal_facts',DURABLE+'session_journal.rs:415',['invite','reply','change','handoff','consult']),
-        ('durable_journal_deliveries',DURABLE+'session_journal.rs:431',['invite','reply','change','handoff','consult']),
-        ('durable_operations',DURABLE+'operations.rs:531',['offer','control','select','replace']),
-        ('durable_operation_outcomes',DURABLE+'operations.rs:264',['offer','control','select','replace']),
-        ('durable_external_effects',DURABLE+'external_effects.rs:212',['offer','control','select','replace']),
+        ('durable_journal_facts',DURABLE+'session_journal.rs:660',['invite','reply','change','handoff','consult','decision']),
+        ('durable_journal_deliveries',DURABLE+'session_journal.rs:698',['invite','reply','change','handoff','consult']),
+        ('durable_operations',DURABLE+'operations.rs:578',['offer','control','select','replace']),
+        ('durable_operation_outcomes',DURABLE+'operations.rs:305',['offer','control','select','replace']),
+        ('durable_external_effects',DURABLE+'external_effects.rs:216',['offer','control','select','replace']),
         ('journal',STORE+'journal_append.rs:73',['member','room','message','handoff','consult','offer','control','select','replace']),
         ('journal',STORE+'transitions/rows.rs:543',['decision'])]:
         require(t in location(ref),'Lost SQL binding '+ref)
@@ -628,7 +628,7 @@ def graph():
             '. Candidate SQL sites only. A branch or shared helper can mention unrelated tables. Absence cannot prove disuse.',sorted(sites))
     findings=DOC/'connect-contract-gaps.json'
     gaps=read(findings)
-    require({g['id'] for g in gaps if g.get('source_corrected')}=={'ALIGN-031','ALIGN-032','ALIGN-040','ALIGN-044','ALIGN-047','ALIGN-053'},
+    require({g['id'] for g in gaps if g.get('source_corrected')}=={'ALIGN-001','ALIGN-003','ALIGN-007','ALIGN-009','ALIGN-031','ALIGN-032','ALIGN-038','ALIGN-039','ALIGN-040','ALIGN-044','ALIGN-047','ALIGN-048','ALIGN-053'},
             'Review finding dispositions and their evidence')
     for n,g in enumerate(gaps):
         require(g['id']==f'ALIGN-{n+1:03d}', 'Keep finding IDs stable')

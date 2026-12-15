@@ -97,7 +97,13 @@ fn status(
     replacer: &ServiceReplacer,
     binding: &StoreCredentialBinding,
     claim: &PeerOperationClaim,
-) -> Result<Option<RuntimeObservation>> {
+) -> Result<Option<(RuntimeObservation, Option<PeerOperationClaim>)>> {
+    let caller = Caller::of(binding.credential_id(), binding);
+    if caller.keys.is_none() {
+        return Ok(None);
+    }
+    let held = replacer.decision_target(&caller, claim)?;
+    let claim = held.as_ref().unwrap_or(claim);
     let operation = match &claim.action {
         OperationAction::Get { operation_id } => operation_id,
         OperationAction::Cancel {
@@ -109,12 +115,13 @@ fn status(
             ..
         } => target_operation_id,
     };
-    let caller = Caller::of(binding.credential_id(), binding);
-    if caller.keys.is_none() {
-        return Ok(None);
-    }
     let Some(observation) = replacer.classify_operation(&caller.key(operation)?)? else {
-        return Ok(None);
+        // A recorded decision never falls through to a different owner.
+        return if held.is_some() {
+            Err(Error::forbidden())
+        } else {
+            Ok(None)
+        };
     };
     // Neither runtime command supports manual reconciliation. In particular
     // a colliding legacy name cannot grant access to this runtime original.
@@ -136,7 +143,7 @@ fn status(
             )?;
         }
     }
-    Ok(Some(observation))
+    Ok(Some((observation, held)))
 }
 
 pub(super) fn admit(
@@ -181,7 +188,11 @@ pub(super) fn admit(
                 ..
             } => target_operation_id,
         };
-        if let Some(record) = runtime.session_operation(identity, operation) {
+        let observed = match runtime.codec_book.route(identity, operation)? {
+            Some(route) => Some(route.admission_record()?),
+            None => runtime.session_operation(identity, operation),
+        };
+        if let Some(record) = observed {
             return Ok((
                 store.admit_runtime_session_get(request, identity, &record, wait)?,
                 None,
@@ -231,7 +242,19 @@ pub(super) fn admit(
             None
         }
         (PeerCommand::Operation(claim), Some(replacer)) => {
-            if let Some(observation) = status(replacer, &binding()?, claim)? {
+            if let Some((observation, target)) = status(replacer, &binding()?, claim)? {
+                // Store authority belongs to the target. Grant::runtime_status
+                // still binds the unmodified signed decision request.
+                let scoped;
+                let request = if let Some(target) = target {
+                    scoped = PeerAuthorityRequest {
+                        command: PeerCommand::Operation(target),
+                        ..request.clone()
+                    };
+                    &scoped
+                } else {
+                    request
+                };
                 let proof = match &observation {
                     RuntimeObservation::SessionEnd(end) => {
                         store.admit_runtime_end_peer(request, wait, &end.scope)
@@ -309,9 +332,10 @@ impl crate::canonical_runtime::Runtime {
         let wait = AuthorityWait::new(Duration::from_secs(2));
         let _cancel = wait.cancel_on_drop();
         tokio::task::spawn_blocking(move || {
-            let Some(original) = status(&replacer, &binding, &claim)? else {
+            let Some((original, target)) = status(&replacer, &binding, &claim)? else {
                 return Ok(None);
             };
+            let claim = target.unwrap_or(claim);
             let until = binding
                 .principal()
                 .expires_at

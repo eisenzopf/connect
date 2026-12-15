@@ -104,6 +104,7 @@ pub(crate) struct Runtime {
     /// Entry points of runtime-owned `connection.replace`.
     pub(crate) replacer:
         crate::back_reference::Late<Arc<crate::session_runtime::replace_wiring::ServiceReplacer>>,
+    pub(crate) codec_book: crate::canonical_session_codecs::aggregate::Book,
     pub(crate) codec_origins: crate::canonical_session_codecs::origins::Index<
         crate::canonical_session_codecs::RequestOrigin,
     >,
@@ -394,6 +395,9 @@ impl Runtime {
             endpoints: store.endpoint_directory()?,
             durable,
             replace_rehold: Mutex::new(capacity),
+            codec_book: crate::canonical_session_codecs::aggregate::Book::restore(
+                &recovered.membership.codecs,
+            )?,
             membership_catalog: recovered.membership,
             end_holds: crate::session_runtime::ending::EndHolds::new(recovered.unresolved_ends),
             replacer: Default::default(),

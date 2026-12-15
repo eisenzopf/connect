@@ -595,7 +595,8 @@ fn sip_primary_private_dtmf_rechecks_independent_current_named_signal_permission
 #[test]
 fn sip_primary_received_private_dtmf_freezes_only_its_physical_partner_and_rechecks_on_write() {
     use connect_protocol::received_dtmf::{SourceKind, SourceObservation};
-    let s = Scene::new();
+    let mut s = Scene::new();
+    s.f.install_signal_writer();
     permissions(
         &s.f,
         &s.f.keys[2],

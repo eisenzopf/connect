@@ -92,6 +92,10 @@ fn read(c: &Connection, installation: &[u8; 16], effect: i64) -> Result<Option<E
     .map_err(storage)
 }
 
+/// An unresolved external effect always pins the issuing original.
+pub(crate) const OPEN_OPERATIONS: &str =
+    "SELECT op_k FROM durable_external_effects WHERE state IN (1,4)";
+
 pub(crate) fn seed(c: &Connection, keys: &mut Keys) -> Result<()> {
     keys.effect = c
         .query_row(

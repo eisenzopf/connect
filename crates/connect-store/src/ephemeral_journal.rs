@@ -11,6 +11,7 @@ use std::sync::{
 /// The handoff point is sampled before any Session worker is admitted.
 /// A prior installation can have history but cannot retain physical custody.
 pub(crate) struct SessionWriter {
+    pub(crate) sdp: Arc<crate::protected_sdp::Vault>,
     pub(crate) durable: std::sync::Weak<connect_durable::Durable>,
     pub(crate) previous: i64,
     admission: std::sync::OnceLock<Box<SessionAdmission>>,
@@ -90,18 +91,31 @@ impl Store {
         if !writer.journals_to(database) {
             return Err(Error::forbidden());
         }
+        // Initial inventory can remove authenticated objects abandoned by
+        // the prior runtime. Serialize that work, not just publication of
+        // the OnceLock, and recheck the binding after acquiring this lock.
+        let _activation = owner
+            .session_activation
+            .lock()
+            .map_err(|_| Error::storage())?;
+        if !owner.current() {
+            return Err(Error::forbidden());
+        }
         let bound = match owner.session_writer.get() {
             Some(bound) => bound,
             None => {
-                let previous = crate::events::high_watermark(&*self.connection()?)?;
+                let c = self.connection()?;
+                let previous = crate::events::high_watermark(&c)?;
+                let sdp = crate::protected_sdp::Vault::activate(self, writer.ids(), &c)?;
                 owner.session_writer.get_or_init(|| SessionWriter {
+                    sdp,
                     durable: Arc::downgrade(writer),
                     previous,
                     admission: Default::default(),
                 })
             }
         };
-        if !bound.durable.ptr_eq(&Arc::downgrade(writer)) {
+        if !owner.current() || !bound.durable.ptr_eq(&Arc::downgrade(writer)) {
             return Err(Error::forbidden());
         }
         Ok(())

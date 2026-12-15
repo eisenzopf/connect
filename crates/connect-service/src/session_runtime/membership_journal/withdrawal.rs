@@ -361,6 +361,7 @@ impl Writer {
                 .withdraw(directory, session_k, &intent, occurred_ms, policy)?;
             self.host.publish(&self.views, directory, session_k)?;
             if let Some(sid) = intent.session.as_ref() {
+                self.delivery.roster_departure(sid.as_str(), &intent.fact)?;
                 self.delivery.signal(sid.as_str());
             }
         }

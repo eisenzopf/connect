@@ -15,40 +15,13 @@ pub(super) fn fixture() -> (
     Arc<crate::NativeMediaOrigin>,
     Arc<InitialTelephoneMediaOrigin>,
 ) {
-    let (mut f, _, _, native) = parent_permissions_origin_extra(
-        true,
-        true,
-        false,
-        false,
-        true,
-        &["dtmf.send", "dtmf.receive"],
-    );
-    let identity = f.store.revalidate(&f.keys[1]).unwrap().identity_id;
-    let route_owner = f.store.revalidate(&f.admin).unwrap().identity_id;
-    f.keys[1] = f
-        .store
-        .issue(&identity, Scope::operator(), crate::now() + 600)
-        .unwrap()
-        .id;
-    let request = {
-        // The parent returns immutable origins, not idle Read guards. These
-        // ordinary Device/Endpoint/Session facts still require the real actor
-        // Identity and complete Conversation Write, bound to this SQL unit.
-        let writer = f.controlled_conversation_writer(1);
-        let c = f.store.connection_with_authority(&writer).unwrap();
-        c.execute("INSERT INTO devices(id,identity_id,tenant_id,kind,platform) VALUES('signal-phone-device',?1,'tnt_default','phone','isolated-fixture')", [&identity]).unwrap();
-        c.execute("INSERT INTO endpoints(id,identity_id,tenant_id,device_id,transport,address,capabilities_json,verification_state,verification_evidence,verified_at,secret_ref,route_owner_id) VALUES('signal-phone',?1,'tnt_default','signal-phone-device','telephone','+15555550111','[\"audio\"]','verified','controlled-fixture',?2,'signal-trunk',?3)",params![identity,crate::now(),route_owner]).unwrap();
-        let saved = crate::operations::receipts::receipt(&c, &route_owner, "invite")
-            .unwrap()
-            .unwrap();
-        let Operation::SessionControl { request } = saved.operation else {
-            panic!()
-        };
-        // The shared native fixture accepts every Participant in advance.
-        // This controlled SIP leg instead supplies its own observed answer.
-        c.execute("UPDATE session_participants SET state='invited' WHERE session_id='session' AND participant_id=?1", [&f.pids[1]]).unwrap();
-        request
-    };
+    let signal_fixture::Setup {
+        f,
+        native,
+        invite: request,
+        phone,
+        ..
+    } = signal_fixture::setup(true);
     let origin = f
         .store
         .prepare_initial_telephone(
@@ -56,7 +29,7 @@ pub(super) fn fixture() -> (
             request,
             &f.pids[1],
             crate::InitialTelephonePolicy {
-                endpoint_id: "signal-phone".into(),
+                endpoint_id: phone.expect("provisioned telephone"),
                 endpoint_credential_id: f.keys[1].clone(),
                 route_credential_id: f.admin.clone(),
                 route_reference: "signal-trunk".into(),
@@ -104,7 +77,7 @@ pub(super) fn fixture() -> (
             }),
         )
         .unwrap();
-    (f, native, phone)
+    (Arc::try_unwrap(f).ok().unwrap(), native, phone)
 }
 #[test]
 fn selected_initial_sip_pair_keeps_its_packet_epoch_when_its_receive_revision_is_recorded() {

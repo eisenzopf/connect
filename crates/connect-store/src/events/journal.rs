@@ -51,47 +51,50 @@ pub(super) fn page(
     c: &Connection,
     actor: &Actor,
     cid: &str,
-    epoch: u64,
+    lease: &Lease,
     after: Through,
-    maximum: Through,
+    maximum: Window,
     size: usize,
 ) -> Result<(Vec<JournalEvent>, Through, bool)> {
-    let mut legacy = ordinary(c, actor, cid, epoch, after.journal, maximum.journal, size)?
+    let epoch = lease.epoch;
+    let mut legacy = ordinary(c, actor, cid, epoch, maximum, size)?
         .into_iter()
         .peekable();
-    let mut sessions =
-        session_inbox::events(c, actor, cid, epoch, after.session, maximum.session, size)?
-            .into_iter()
-            .peekable();
+    let mut sessions = session_inbox::events(
+        c,
+        actor,
+        cid,
+        epoch,
+        maximum.session_after,
+        maximum.session_end,
+        size,
+    )?
+    .into_iter()
+    .peekable();
     let mut events = Vec::new();
     let mut bytes = 0;
     let mut through = after;
     loop {
-        // Merge just the heads, preserving causal order within each stream
-        // even when wall clocks move backwards. Never consume a hidden tail
-        // of the other stream when an event or byte limit stops the page.
+        // Only consume the smaller installation rank. Never advance
+        // across the other stream when a page or byte limit is reached.
         let session = match (legacy.peek(), sessions.peek()) {
-            (None, None) => return Ok((events, maximum, false)),
+            (None, None) => return Ok((events, maximum.end, false)),
             (Some(_), None) => false,
             (None, Some(_)) => true,
-            (Some((_, a)), Some((_, b))) => b.observed_at <= a.observed_at,
+            (Some((a, _)), Some((b, _))) if a == b => return Err(Error::storage()),
+            (Some((a, _)), Some((b, _))) => b < a,
         };
         if events.len() == size {
             return Ok((events, through, true));
         }
-        let mut next = through;
         let (sequence, mut event) = if session {
             sessions.next()
         } else {
             legacy.next()
         }
         .ok_or_else(Error::storage)?;
-        if session {
-            next.session = sequence;
-        } else {
-            next.journal = sequence;
-        }
-        event.cursor = position(c, actor, cid, epoch, next)?;
+        let next = order::next_rank(through, sequence, maximum.end)?;
+        event.cursor = position(c, actor, cid, epoch, &lease.ceiling, next)?;
         bytes += serde_json::to_vec(&event)
             .map_err(|_| Error::storage())?
             .len();
@@ -114,19 +117,30 @@ fn ordinary(
     actor: &Actor,
     cid: &str,
     epoch: u64,
-    after: i64,
-    maximum: i64,
+    window: Window,
     size: usize,
 ) -> Result<Vec<(i64, JournalEvent)>> {
-    let mut statement=c.prepare(&format!("SELECT sequence,id,kind,message_id,call_json,session_json,artifact_json,data_json,resource_revision,operation_record_id,observed_at,source_kind,source_id,recipient_participant_id,recipient_epoch,source_json FROM visible_journal WHERE recipient=?1 AND sequence>?2 AND conversation_id=?3 AND sequence<=?5 AND (source_owner IS NULL OR source_owner=?1 OR EXISTS(SELECT 1 FROM json_each(?4) WHERE value IN(source_owner,'*'))) AND {} ORDER BY sequence",audience::journal_scope(4))).map_err(|_|Error::storage())?;
+    if window.ordinary_after >= window.ordinary_end {
+        return Ok(Vec::new());
+    }
+    // Use the covering journal_prefix index for the last earlier Session.
+    // The seek counts hidden facts and cannot reorder a visible delivery.
+    let rank = if window.session_end == 0 {
+        "sequence"
+    } else {
+        "sequence + coalesce((SELECT seq FROM durable_journal_facts
+            WHERE ordinary_anchor < visible_journal.sequence
+            ORDER BY ordinary_anchor DESC,seq DESC LIMIT 1),0)"
+    };
+    let mut statement=c.prepare_cached(&format!("SELECT {rank},id,kind,message_id,call_json,session_json,artifact_json,data_json,resource_revision,operation_record_id,observed_at,source_kind,source_id,recipient_participant_id,recipient_epoch,source_json FROM visible_journal WHERE recipient=?1 AND sequence>?2 AND conversation_id=?3 AND sequence<=?5 AND (source_owner IS NULL OR source_owner=?1 OR EXISTS(SELECT 1 FROM json_each(?4) WHERE value IN(source_owner,'*'))) AND {} ORDER BY sequence",audience::journal_scope(4))).map_err(|_|Error::storage())?;
     let rows = statement
         .query_map(
             params![
                 actor.identity_id,
-                after,
+                window.ordinary_after,
                 cid,
                 serde_json::to_string(&actor.scope.recipients).map_err(|_| Error::storage())?,
-                maximum
+                window.ordinary_end
             ],
             |r| {
                 Ok(Row {

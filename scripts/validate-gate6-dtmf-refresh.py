@@ -45,7 +45,8 @@ def main():
             assert frame['type']=='dtmf.received' and frame['signature']['alg']==row['algorithm']
             assert frame['operation_id']==done['operation_id']!=old['operation_id']
             assert frame['payload']['source']==result['signal_source']==facts['kind']
-            assert frame['payload']['digits']==facts['digits']=='5' and frame['payload']['duration_ms']==facts['duration_ms']==237
+            assert 'digits' not in facts and 'event' not in (facts.get('rtp') or {})
+            assert frame['payload']['digits']=='5' and frame['payload']['duration_ms']==facts['duration_ms']==237
             assert frame['payload']['received_at']==result['received_at']==facts['received_at']
             assert datetime.datetime.fromisoformat(facts['received_at'].replace('Z','+00:00')).tzinfo
             assert target['credential_epoch']==1 and target['credential_id']==row['current_credential']

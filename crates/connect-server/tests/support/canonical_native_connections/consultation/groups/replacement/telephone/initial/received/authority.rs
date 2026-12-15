@@ -284,29 +284,18 @@ pub(in super::super) async fn exercise(
         .collect();
     set_credential_operations(f, &f.client.identity_id, &native_key, without_receive).await;
     let mut next = Box::pin(signal(&mut native[0].client, "recipient-recovery"));
-    peer.digit("8").await;
-    until(|| {
-        db.query_row(
-            "SELECT count(*) FROM received_dtmf_sources WHERE closed=1",
-            [],
-            |r| r.get::<_, u64>(0),
-        )
-        .unwrap()
-            == 6
-    })
-    .await;
+    let before_denial = count(&db);
+    let packet = peer.digit("8").await;
+    let ack = peer
+        .info_response(std::str::from_utf8(&packet).unwrap())
+        .await;
     assert!(
         tokio::time::timeout(Duration::from_millis(300), next.as_mut())
             .await
             .is_err()
     );
-    let denied_id:String=db.query_row("SELECT o.operation_id FROM operations o JOIN received_dtmf_sources s ON s.operation_record_id=o.record_id WHERE json_extract(s.observation_json,'$.digits')='8'",[],|r|r.get(0)).unwrap();
-    let denied = settled(&mut http, &denied_id, &scope).await;
-    assert_eq!(denied.state, OperationState::Failed);
-    assert_eq!(
-        denied.problem.as_ref().unwrap()["signal"]["recipients"],
-        json!([])
-    );
+    let after_denial = count(&db);
+    assert_eq!(after_denial, before_denial);
     set_credential_operations(f, &f.client.identity_id, &native_key, original_native).await;
     send_info(peer).await;
     let recovered = tokio::time::timeout(Duration::from_secs(5), next.as_mut())
@@ -321,11 +310,12 @@ pub(in super::super) async fn exercise(
     )
     .await;
     assert_eq!(final_status.state, OperationState::Completed);
-    assert_eq!(count(&db), 7);
+    assert_eq!(count(&db), 6);
     assert_eq!(peer.unique(), 1);
     assert_eq!(db.query_row("SELECT count(*) FROM initial_telephone_answers WHERE connected_at IS NOT NULL AND retired_at IS NULL",[],|r|r.get::<_,u64>(0)).unwrap(),1);
     assert!(!peer.methods.lock().unwrap().contains(&Method::Bye));
-    samples.push(json!({"phase":"recipient-denied","operation":denied}));
+    samples.push(json!({"phase":"recipient-denied","ack":ack,
+        "sources_before":before_denial,"sources_after":after_denial}));
     samples.push(json!({"phase":"recipient-recovered","operation":final_status,"frame":recovered.original()}));
     if let Some(path) = std::env::var_os("CONNECT_RECEIVED_DTMF_AUTHORITY_OBSERVATIONS") {
         use std::io::Write;

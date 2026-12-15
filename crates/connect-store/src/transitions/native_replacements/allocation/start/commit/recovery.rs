@@ -150,6 +150,10 @@ impl Store {
         ) in saved
         {
             let facts = Projection::facts(&observation)?;
+            let descriptor = {
+                let c = self.connection()?;
+                crate::protected_sdp::replacement::restore(&c, &record, &descriptor)?
+            };
             let p = Projection {
                 record,
                 runtime,

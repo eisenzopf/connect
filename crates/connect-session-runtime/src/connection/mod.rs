@@ -44,9 +44,11 @@ mod commands;
 mod control;
 mod flow;
 mod observations;
+mod signal;
 mod types;
 pub use control::{ControlEffect, ControlFacts, ControlIntent, ControlTurn};
 pub use flow::OfferAuthority;
+pub use signal::{SignalEffect, SignalFacts, SignalIntent};
 
 #[cfg(test)]
 mod properties;

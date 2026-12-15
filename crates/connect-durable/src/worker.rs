@@ -125,6 +125,10 @@ struct Published {
     period_close_failures: AtomicI64,
 }
 
+// The closure owns admission leases. It is called once, and stays alive
+// in the ready group until the commit or rollback callback returns.
+type SessionGuard = Box<dyn Fn() -> bool + Send>;
+
 /// One job's view of the write transaction. Only the writer modules issue
 /// its SQL.
 pub struct Tx<'c> {
@@ -147,20 +151,19 @@ pub struct Tx<'c> {
     pub(crate) pending_control_publications: usize,
     /// One bounded batch per job, including all of its deliveries.
     pub(crate) session_appended: bool,
-    session_guard: Option<Box<dyn FnOnce() -> bool + Send>>,
+    session_guard: Option<SessionGuard>,
     pub(crate) appended: Vec<i64>,
     pub(crate) bytes: usize,
     poisoned: Option<Error>,
 }
 
 impl Tx<'_> {
-    /// Require one nonblocking authority witness for this provisional batch.
-    /// It runs on the ordered writer after all jobs, immediately before the
-    /// outer COMMIT. The owner retains its admission fences through delivery
-    /// of the commit or rollback result. Do not perform I/O in the witness.
+    /// Register a single nonblocking authority check after provisional
+    /// work. Keep captured leases through COMMIT even on a dropped waiter.
+    /// No I/O or blocking lock acquisition is allowed inside this predicate.
     pub fn guard_session_commit(
         &mut self,
-        current: impl FnOnce() -> bool + Send + 'static,
+        current: impl Fn() -> bool + Send + 'static,
     ) -> Result<()> {
         if !self.session_appended || self.session_guard.is_some() {
             return self.poison(Error::Conflict("expected one guard after a Session append"));
@@ -279,6 +282,7 @@ pub(crate) struct State {
 
 /// The durable store: a handle to the worker. Share it behind an `Arc`.
 pub struct Durable {
+    retired: Arc<crate::replacement_expiry::Index>,
     pub(crate) journal_database: Option<std::path::PathBuf>,
     pub(crate) writer: u64,
     epoch: u64,
@@ -301,6 +305,16 @@ impl<R> Pending<R> {
 }
 
 impl Durable {
+    /// A committed expiry only identifies the original audience. It does
+    /// not authorize disclosure or allow a physical retry.
+    pub fn expired_replacement(
+        &self,
+        owner: PrincipalKey,
+        operation: &[u8],
+    ) -> Result<Option<Arc<crate::ExpiredReplacement>>> {
+        self.retired.lookup(owner, operation)
+    }
+
     pub(crate) fn mark_movement(&self) {
         self.published
             .movement_appended

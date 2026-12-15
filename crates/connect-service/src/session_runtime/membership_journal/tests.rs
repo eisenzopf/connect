@@ -52,8 +52,9 @@ pub(super) fn room() -> Arc<Directory> {
         .unwrap(),
     )
 }
-fn admission(directory: &Arc<Directory>, i: i64, initial: bool) -> Admission {
+pub(super) fn admission(directory: &Arc<Directory>, i: i64, initial: bool) -> Admission {
     Admission {
+        codec: None,
         closing: None,
         original_request: None,
         gateway_digest: None,
@@ -67,7 +68,7 @@ fn admission(directory: &Arc<Directory>, i: i64, initial: bool) -> Admission {
         pending: None,
     }
 }
-fn req(id: &str, expected_revision: Option<u64>, action: Action) -> Request {
+pub(super) fn req(id: &str, expected_revision: Option<u64>, action: Action) -> Request {
     Request {
         operation_id: id.into(),
         session_id: "call".into(),
@@ -85,7 +86,7 @@ fn invite(targets: &[&str]) -> Action {
         capabilities: json!({"audio":["opus"]}),
     }
 }
-fn accept() -> Action {
+pub(super) fn accept() -> Action {
     Action::Accept {
         capabilities: json!({"audio":["opus"]}),
     }
@@ -360,7 +361,7 @@ async fn losing_the_request_future_does_not_abandon_a_writer_or_dispatch_twice()
         let w = writer(&tmp.path().join("session.sqlite"));
         let d = room();
         first(&w, &d).await;
-        let (arrived, waiting) = oneshot::channel();
+        let (arrived, mut waiting) = tokio::sync::mpsc::unbounded_channel();
         let (release, blocked) = std::sync::mpsc::channel();
         let posts = Arc::new(AtomicUsize::new(0));
         let seen = posts.clone();
@@ -381,7 +382,7 @@ async fn losing_the_request_future_does_not_abandon_a_writer_or_dispatch_twice()
         ));
         tokio::select! {
             result = &mut call => panic!("writer returned before release: {result:?}"),
-            result = waiting => result.unwrap(),
+            result = waiting.recv() => result.unwrap(),
         }
         drop(call);
         assert_eq!(
@@ -854,3 +855,160 @@ async fn multi_page_recovery_folds_only_the_named_session_with_gaps_in_sequence(
 mod races;
 #[path = "tests/retained_original.rs"]
 mod retained_original;
+
+#[tokio::test]
+async fn codec_plan_commits_with_policy_and_recovers_its_separate_reference() {
+    use crate::canonical_session_codecs::aggregate::{
+        tests::{append_terminal_cancel, plan},
+        Book,
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("policy.sqlite");
+    let w = writer(&path);
+    let d = room();
+    first(&w, &d).await;
+    w.execute(
+        admission(&d, 2, false),
+        req("accept", Some(0), accept()),
+        || true,
+        |_, _| {},
+    )
+    .await
+    .unwrap();
+    let mut manager = admission(&d, 1, false);
+    let frozen = Arc::new(plan());
+    let reference = frozen.reference();
+    manager.codec = Some(frozen);
+    let request = req(
+        "policy",
+        Some(1),
+        Action::Renegotiate {
+            codec_preferences: vec!["opus".into()],
+        },
+    );
+    let rollback = w
+        .execute(
+            manager.clone(),
+            request.clone(),
+            || false,
+            |_, _| panic!("uncommitted policy"),
+        )
+        .await;
+    assert!(rollback.is_err());
+    let checked = reference.clone();
+    assert!(w
+        .journal
+        .read(move |r| r.session_original(9, 1, &checked.operation_id))
+        .await
+        .unwrap()
+        .value
+        .is_none());
+    let started = Instant::now();
+    let response = w
+        .execute(manager.clone(), request.clone(), || true, |_, _| {})
+        .await
+        .unwrap();
+    let Outcome::Applied {
+        seq,
+        revision,
+        cost,
+    } = response
+    else {
+        panic!("policy was not new")
+    };
+    eprintln!(
+        "one Session, two frozen codec targets, policy+admission {cost:?}, elapsed {:?}",
+        started.elapsed()
+    );
+    assert_eq!(cost.data_statements(), 2);
+    assert_eq!(revision, 2);
+    let observed = w.views.operation("id1", "policy").unwrap();
+    let reply = projection::control(&observed).unwrap();
+    assert_eq!(reply.codec_reconciliation, Some(reference.clone()));
+    assert_ne!(observed.record_id, reference.record_id);
+    assert_ne!(observed.operation_id, reference.operation_id);
+    manager.codec = None;
+    let replay = w
+        .execute(
+            manager.clone(),
+            request,
+            || true,
+            |_, _| panic!("replay cannot dispatch"),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(replay, Outcome::Replay { revision: 2 }));
+    let checked = reference.clone();
+    let saved = w
+        .journal
+        .read(move |r| r.session_original(9, 1, &checked.operation_id))
+        .await
+        .unwrap()
+        .value
+        .unwrap();
+    assert_eq!(saved.seq, seq + 1);
+    assert!(saved.fact.deliveries.is_empty());
+    let catalog = Catalog::load(&w.journal).await.unwrap();
+    let book = Book::restore(&catalog.codecs).unwrap();
+    book.finish_recovery(&w.journal).await.unwrap();
+    let original = book
+        .route("id1", &reference.operation_id)
+        .unwrap()
+        .unwrap()
+        .record()
+        .unwrap();
+    assert_eq!(original.record_id, reference.record_id);
+    assert_eq!(
+        original.result.as_ref().unwrap()["counts"]["unavailable"],
+        2
+    );
+    assert!(book
+        .route("id2", &reference.operation_id)
+        .unwrap()
+        .is_none());
+    let terminal = append_terminal_cancel(&w.journal, &plan(), saved.seq).await;
+    let again = Catalog::load(&w.journal).await.unwrap();
+    let restored = Book::restore(&again.codecs).unwrap();
+    assert_eq!(
+        restored
+            .route("id1", "withdraw")
+            .unwrap()
+            .unwrap()
+            .record()
+            .unwrap(),
+        terminal
+    );
+    // A queued cancel cannot use a proof captured before a newer topology.
+    let (_, current) = w.views.result(&d, 101, &manager.actor, "policy").unwrap();
+    let authorized = w.views.codec_member_fence(
+        d.clone(),
+        101,
+        &current.actor,
+        current.session.topology_revision,
+    );
+    assert!(authorized());
+    w.execute(
+        admission(&d, 2, false),
+        req(
+            "leave",
+            Some(2),
+            Action::Leave {
+                participant_id: "pid2".into(),
+            },
+        ),
+        || true,
+        |_, _| {},
+    )
+    .await
+    .unwrap();
+    assert!(!authorized());
+    assert_eq!(
+        restored
+            .route("id1", &reference.operation_id)
+            .unwrap()
+            .unwrap()
+            .record()
+            .unwrap(),
+        original
+    );
+}

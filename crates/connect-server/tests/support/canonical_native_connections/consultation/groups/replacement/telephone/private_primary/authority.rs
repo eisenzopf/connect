@@ -37,34 +37,6 @@ fn without(operations: &[String], denied: &str) -> Vec<String> {
     };
     operations.into_iter().filter(|p| p != denied).collect()
 }
-async fn response(peer: &PeerSip, packet: &str) -> String {
-    let sequence = packet
-        .lines()
-        .find_map(|l| l.strip_prefix("CSeq: "))
-        .unwrap()
-        .split_whitespace()
-        .next()
-        .unwrap()
-        .parse::<u32>()
-        .unwrap();
-    let until = tokio::time::Instant::now() + Duration::from_secs(3);
-    loop {
-        if let Some((_, status)) = peer
-            .info_responses
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|(s, _)| *s == sequence)
-        {
-            return status.clone();
-        }
-        assert!(
-            tokio::time::Instant::now() < until,
-            "exact SIP INFO received no correlated response"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-}
 async fn quiet(peers: &mut [Peer]) {
     let (a, b) = peers.split_at_mut(1);
     let (a, b) = tokio::join!(
@@ -128,7 +100,7 @@ async fn recovered(
     cid: &str,
 ) -> (Value, Value) {
     let (packet, _) = send_info(peer).await;
-    response(peer, &packet).await;
+    peer.info_response(&packet).await;
     let frame = tokio::time::timeout(Duration::from_secs(5), signal(&mut peers[1].client))
         .await
         .unwrap()
@@ -200,26 +172,10 @@ pub(in super::super) async fn exercise(
     #[cfg(feature = "test-support")]
     let after_edit_epochs = route_observation(f, &peers[1].id);
     let (blocked, address) = send_info(peer).await;
-    let receive_denied_ack = response(peer, &blocked).await;
-    let until = tokio::time::Instant::now() + Duration::from_secs(4);
-    let operation = loop {
-        if count(&db) == before + 1 {
-            break db.query_row("SELECT o.operation_id FROM operations o JOIN received_dtmf_sources s ON s.operation_record_id=o.record_id ORDER BY s.rowid DESC LIMIT 1",[],|r|r.get::<_,String>(0)).unwrap();
-        }
-        assert!(
-            tokio::time::Instant::now() < until,
-            "input with withdrawn native receive right was not durably settled"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    };
-    let denied = settled(http, &operation, cid).await;
-    assert_eq!(denied["state"], "failed");
-    assert_eq!(denied["problem"]["code"], "signal-no-recipients");
-    assert!(denied["problem"]["signal"]["recipients"]
-        .as_array()
-        .unwrap()
-        .is_empty());
+    let receive_denied_ack = peer.info_response(&blocked).await;
     quiet(peers).await;
+    let after_denial = count(&db);
+    assert_eq!(after_denial, before, "passive input created a schedule");
     // Media rights did not change when the independent signal receive grant did.
     let media_counts = super::sip_to_native(peer, peers).await;
     #[cfg(feature = "test-support")]
@@ -271,13 +227,15 @@ pub(in super::super) async fn exercise(
         .send_to(blocked.as_bytes(), address)
         .await
         .unwrap();
-    response(peer, &blocked).await;
+    peer.info_response(&blocked).await;
     quiet(peers).await;
-    assert_eq!(count(&db), before + 1);
-    assert_eq!(settled(http, &operation, cid).await, denied);
+    let after_duplicate = count(&db);
+    assert_eq!(
+        after_duplicate, before,
+        "old input revived after restoring rights"
+    );
     let (receive_recovered_frame, receive_recovered) = recovered(peer, peers, http, cid).await;
-    assert_ne!(receive_recovered_frame["operation_id"], operation);
-    assert_eq!(count(&db), before + 2);
+    assert_eq!(count(&db), before + 1);
 
     let source_key = phone
         .get("endpoint_credential_id")
@@ -288,11 +246,11 @@ pub(in super::super) async fn exercise(
     let narrowed = without(&source_operations, "dtmf.send");
     set_credential_operations(f, &source_identity, source_key, narrowed).await;
     let (refused, refused_address) = send_info(peer).await;
-    let source_denied_ack = response(peer, &refused).await;
+    let source_denied_ack = peer.info_response(&refused).await;
     quiet(peers).await;
     assert_eq!(
         count(&db),
-        before + 2,
+        before + 1,
         "withdrawn SIP source send right still admitted an input"
     );
     set_credential_operations(f, &source_identity, source_key, source_operations.clone()).await;
@@ -300,11 +258,11 @@ pub(in super::super) async fn exercise(
         .send_to(refused.as_bytes(), refused_address)
         .await
         .unwrap();
-    response(peer, &refused).await;
+    peer.info_response(&refused).await;
     quiet(peers).await;
     assert_eq!(
         count(&db),
-        before + 2,
+        before + 1,
         "old refused source input replayed after restoring permission"
     );
     let (source_recovered_frame, source_recovered) = recovered(peer, peers, http, cid).await;
@@ -312,7 +270,7 @@ pub(in super::super) async fn exercise(
         source_recovered_frame["operation_id"],
         receive_recovered_frame["operation_id"]
     );
-    assert_eq!(count(&db), before + 3);
+    assert_eq!(count(&db), before + 2);
 
     let info_before = peer.info.lock().unwrap().len();
     set_credential_operations(
@@ -402,5 +360,5 @@ pub(in super::super) async fn exercise(
         "withdrawn native send right still sent INFO"
     );
     set_credential_operations(f, &native_identity, &key, native_operations).await;
-    json!({"receive_denied":denied,"receive_denied_ack":receive_denied_ack,"receive_recovered_frame":receive_recovered_frame,"receive_recovered":receive_recovered,"source_denied_ack":source_denied_ack,"source_recovered_frame":source_recovered_frame,"source_recovered":source_recovered,"source_rows_before":before,"source_rows_after":count(&db),"refused_source_rows_added":0,"refused_native_info_added":0,"native_send_refusal":"forbidden","phone_receive_denied":phone_receive_denied,"phone_receive_replay":phone_receive_replay,"phone_receive_denied_info_added":receive_denied_info,"media_counts_with_receive_denied":media_counts,"media_marked_with_receive_denied":media_marked})
+    json!({"sources_after_denial":after_denial,"sources_after_duplicate":after_duplicate,"receive_denied_ack":receive_denied_ack,"receive_recovered_frame":receive_recovered_frame,"receive_recovered":receive_recovered,"source_denied_ack":source_denied_ack,"source_recovered_frame":source_recovered_frame,"source_recovered":source_recovered,"source_rows_before":before,"source_rows_after":count(&db),"refused_source_rows_added":0,"refused_native_info_added":0,"native_send_refusal":"forbidden","phone_receive_denied":phone_receive_denied,"phone_receive_replay":phone_receive_replay,"phone_receive_denied_info_added":receive_denied_info,"media_counts_with_receive_denied":media_counts,"media_marked_with_receive_denied":media_marked})
 }

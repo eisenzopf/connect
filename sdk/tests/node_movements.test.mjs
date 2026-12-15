@@ -1,4 +1,4 @@
-import {checkContinuations} from './check_continuations.mjs';
+import {checkContinuations,checkReferenceCommands} from './check_continuations.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,readFile,writeFile,rm} from 'node:fs/promises';
@@ -68,4 +68,30 @@ test('changed movement contexts, foreign topology, roles and binding observation
 test('portable saved continuations need an independent decoder before any request',()=>fixture({},async(client,dir)=>{
  checkContinuations(client);
  assert.deepEqual(await calls(dir),[]);
+}));
+
+test('Node all 24 mutation descriptors enforce command and continuation provenance without I/O',()=>fixture({},async(client,dir)=>{
+ checkReferenceCommands(client);
+ assert.deepEqual(await calls(dir),[]);
+}));
+
+test('Node binds the first observed consultation record across export, recovery, return and handoff',()=>fixture({},async(client,dir)=>{
+ const saved={schema:'connect-operation-reference/1',operation_id:'consult-original',command:'session.consult',
+  scope:{conversation_id:'room',session_id:'session',connection_id:'controller'},
+  continuation:{kind:'consultation',retained_connection_id:'retained'}};
+ const original=client.operations.restore(saved,client.operationKinds.session_consult);
+ const copied=Object.assign(Object.create(Object.getPrototypeOf(original)),{...original,reference:{...original.reference}});
+ assert.throws(()=>copied.returnToRetained({expectedTopologyRevision:3},{...opts,operationId:'foreign-return'}),error('validation','not-submitted'));
+ assert.equal((await original.status(opts)).recordId,'record-original');
+ const portable=original.referenceJson();
+ assert.equal(portable.continuation.record_id,'record-original');
+ assert.equal(saved.continuation.record_id,undefined);
+ const recovered=client.operations.recover(original.reference);
+ assert.deepEqual(recovered.referenceJson(),portable);
+ await original.returnToRetained({expectedTopologyRevision:3},{...opts,operationId:'return-original'});
+ await session(client).handoff({...handoff(),consultation:original},mutation);
+ const actions=(await calls(dir)).map(request=>request.request.action);
+ assert.deepEqual(actions.map(action=>action.type),['operation','consultation_return','session_handoff']);
+ assert.equal(actions[1].reference.continuation.record_id,'record-original');
+ assert.equal(actions[2].input.consultation.continuation.record_id,'record-original');
 }));

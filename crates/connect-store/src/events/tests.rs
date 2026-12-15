@@ -186,18 +186,45 @@ fn private_audiences_and_current_recipient_ceilings_are_filtered_before_page_lim
             crate::now() + 300,
         )
         .unwrap();
-    let denied = f
+    let query = |cursor| EventQuery {
+        after: Some(cursor),
+        limit: Some(1),
+        ..Default::default()
+    };
+    assert_eq!(
+        f.store
+            .conversation_events(&narrow.id, &f.cid, query(first.cursor.clone()))
+            .unwrap_err()
+            .code,
+        "forbidden",
+        "a scope change requires a new authorized snapshot"
+    );
+    let limited = f
         .store
-        .conversation_events(
-            &narrow.id,
-            &f.cid,
-            EventQuery {
-                after: Some(first.cursor),
-                limit: Some(1),
-                ..Default::default()
+        .issue(
+            &f.ids[1],
+            Scope {
+                operations: vec![
+                    "conversation.get".into(),
+                    "conversation.subscribe".into(),
+                    "history".into(),
+                ],
+                recipients: vec![f.ids[2].clone()],
             },
+            crate::now() + 300,
         )
         .unwrap();
+    let reset = f
+        .store
+        .conversation_events(&limited.id, &f.cid, query(first.cursor))
+        .unwrap();
+    assert!(reset.resync_required && reset.snapshot.is_some() && reset.lease.is_none());
+    f.send("also-visible", 1, "for bob only");
+    let denied = f
+        .store
+        .conversation_events(&limited.id, &f.cid, query(reset.cursor))
+        .unwrap();
+    assert!(!denied.resync_required);
     assert!(denied.events.is_empty());
     assert!(!denied.has_more);
     assert_ne!(page.cursor, denied.cursor); // AEAD nonces expose no sequence/count.
@@ -2100,3 +2127,46 @@ fn an_unchanged_topology_is_captured_once_and_a_commit_captures_it_again() {
 }
 
 mod publications;
+
+#[test]
+fn changed_ceiling_on_a_valid_lease_resyncs_but_wrong_credential_is_denied() {
+    let f = Fixture::new();
+    f.store.load_runtime_memberships().unwrap();
+    let first = f
+        .store
+        .conversation_events(&f.keys[1], &f.cid, EventQuery::default())
+        .unwrap();
+    let c = f.store.connection().unwrap();
+    let mut lease: Lease = cursor::open(&c, first.lease.as_deref().unwrap()).unwrap();
+    let mut pos: Position = cursor::open(&c, &first.cursor).unwrap();
+    lease.ceiling = "previous".into();
+    pos.ceiling = lease.ceiling.clone();
+    let request = |lease: &Lease| EventQuery {
+        after: Some(cursor::seal(&c, &pos).unwrap()),
+        lease: Some(cursor::seal(&c, lease).unwrap()),
+        ..Default::default()
+    };
+    let same = request(&lease);
+    let lease_only = EventQuery {
+        after: Some(first.cursor),
+        ..request(&lease)
+    };
+    lease.credential = f.keys[0].clone();
+    let changed = request(&lease);
+    drop(c);
+    for query in [same, lease_only] {
+        let reset = f
+            .store
+            .conversation_events(&f.keys[1], &f.cid, query)
+            .unwrap();
+        assert!(reset.resync_required && reset.lease.is_none());
+        assert!(reset.snapshot.is_some() && reset.events.is_empty());
+    }
+    assert_eq!(
+        f.store
+            .conversation_events(&f.keys[1], &f.cid, changed)
+            .unwrap_err()
+            .code,
+        "forbidden"
+    );
+}

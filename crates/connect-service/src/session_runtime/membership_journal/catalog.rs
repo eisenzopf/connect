@@ -1,8 +1,9 @@
 //! Startup discovers public and numeric Session addresses from the journal.
 //! Never restore live membership, issuer rights or media from this index.
 use super::*;
+use crate::canonical_session_codecs::aggregate::{Plan as CodecPlan, Snapshot as CodecSnapshot};
 use close_journal::{Ordered, Subject};
-use connect_durable::session_journal::Entry;
+use connect_durable::session_journal::{Entry, SUBJECT_CONVERSATION_CLOSE};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Address {
@@ -14,7 +15,9 @@ struct Address {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Catalog {
+    pub(crate) codecs: CodecSnapshot,
     pub(super) mains: projection::Mains,
+    pub(crate) decisions: crate::session_runtime::replace::decisions::Snapshot,
     subjects: HashMap<SessionKey, Address>,
     numeric: HashMap<(i64, i64), SessionKey>,
 }
@@ -39,25 +42,46 @@ impl Update {
 }
 
 impl Catalog {
-    pub(crate) async fn load(journal: &Durable) -> connect_durable::Result<Self> {
-        journal
-            .read(|read| Self::scan(read, None))
-            .await
-            .map(|done| done.value)
+    #[cfg(test)]
+    pub(crate) async fn load(journal: &Arc<Durable>) -> connect_durable::Result<Self> {
+        Self::load_installed(
+            journal,
+            connect_protocol::Limits::default().operation_receipts,
+        )
+        .await
     }
 
-    /// The caller must supply the installed discriminator and a bounded
-    /// allowance for the close reservations it can restore. This scan alone
-    /// cannot establish an authorized close or publish a receipt.
+    /// Scan every subject before any recovered owner is made visible. Until
+    /// the installation can supply the original directory at each cut, it
+    /// must not activate even an apparently complete close.
+    pub(crate) async fn load_installed(
+        journal: &Arc<Durable>,
+        receipt_capacity: u64,
+    ) -> connect_durable::Result<Self> {
+        let capacity = usize::try_from(receipt_capacity)
+            .map_err(|_| Storage::Invalid("Conversation close capacity"))?;
+        let (catalog, closes) = Self::load_registered(journal, capacity).await?;
+        if closes.requires_history() {
+            return Err(Storage::Invalid(
+                "missing historical Conversation directory",
+            ));
+        }
+        Ok(catalog)
+    }
+
+    /// A private scan is not authority to publish a close. Recovery must
+    /// verify each Session and supply the historical roster to Ordered::restore.
     pub(super) async fn load_registered(
         journal: &Arc<Durable>,
-        subject: Subject,
         capacity: usize,
     ) -> connect_durable::Result<(Self, Ordered)> {
+        let subject = Subject::register(SUBJECT_CONVERSATION_CLOSE)
+            .map_err(|_| Storage::Invalid("unregistered journal subject"))?;
         let mut closes = Ordered::new(subject, capacity, journal);
+        let ids = journal.ids().clone();
         journal
             .read(move |read| {
-                let catalog = Self::scan(read, Some(&mut closes))?;
+                let catalog = Self::scan(read, &ids, &mut closes)?;
                 Ok((catalog, closes))
             })
             .await
@@ -66,8 +90,10 @@ impl Catalog {
 
     fn scan(
         read: &connect_durable::Reads<'_>,
-        mut closes: Option<&mut Ordered>,
+        ids: &connect_durable::IdCodec,
+        closes: &mut Ordered,
     ) -> connect_durable::Result<Self> {
+        let mut pending = None;
         let mut next = 0i64;
         let mut catalog = Self::default();
 
@@ -80,13 +106,25 @@ impl Catalog {
                 }
                 next = entry.seq;
                 let f = &entry.fact;
+                if f.subject_kind == connect_durable::session_journal::SUBJECT_CODEC {
+                    catalog.codecs.restore(&entry, pending.take(), ids)?;
+                    continue;
+                }
+                if pending.is_some() {
+                    return Err(Storage::Invalid("missing codec aggregate"));
+                }
+                if f.subject_kind == connect_durable::session_journal::SUBJECT_EXPIRY {
+                    connect_durable::session_journal::verify_expiry(f)?;
+                    continue;
+                }
+                if f.subject_kind == crate::session_runtime::replace::decisions::SUBJECT {
+                    catalog.decisions.restore(&entry, read, ids)?;
+                    continue;
+                }
                 if f.subject_kind != SUBJECT_SESSION
                     && f.subject_kind != delivery::SUBJECT_LIFECYCLE
                 {
-                    closes
-                        .as_deref_mut()
-                        .ok_or(Storage::Invalid("unregistered journal subject"))?
-                        .conversation(entry)?;
+                    closes.conversation(entry)?;
                     continue;
                 }
                 if f.session_k != Some(f.subject_k)
@@ -103,20 +141,19 @@ impl Catalog {
                         .get(&subject)
                         .ok_or(Storage::Invalid("orphan Session fact"))?;
                     let address = catalog.subjects.get(key).ok_or(Storage::Storage)?;
-                    let change = address.update(key, &entry)?;
+                    let change = address.update(key, &entry, &mut pending)?;
                     if change.terminal() {
                         catalog
                             .mains
                             .observe(subject, address.conversation_k, false, true);
                     }
-                    if let Some(index) = closes.as_deref_mut() {
-                        index.session(key, &address.conversation, &entry, change)?;
-                    }
+                    closes.session(key, &address.conversation, &entry, change)?;
                     continue;
                 }
                 let b: Body = serde_json::from_slice(&f.body)
                     .map_err(|_| Storage::Invalid("Session opening"))?;
                 if catalog.numeric.contains_key(&subject)
+                    || b.codec.is_some()
                     || !b.initial
                     || b.terminal
                     || b.base_revision != 0
@@ -143,18 +180,18 @@ impl Catalog {
                 catalog
                     .mains
                     .observe(subject, scope.conversation_k, true, false);
-                if let Some(index) = closes.as_deref_mut() {
-                    index.session(&key, &scope.conversation, &entry, Update::Opening)?;
-                }
+                closes.session(&key, &scope.conversation, &entry, Update::Opening)?;
                 catalog.numeric.insert(subject, key.clone());
                 if catalog.subjects.insert(key, scope).is_some() {
                     return Err(Storage::Invalid("ambiguous public Session"));
                 }
             }
             if !more {
-                if let Some(index) = closes {
-                    index.scanned(next);
+                closes.scanned(next);
+                if pending.is_some() {
+                    return Err(Storage::Invalid("truncated codec aggregate"));
                 }
+                catalog.codecs.recover_children(read, ids)?;
                 return Ok(catalog);
             }
         }
@@ -162,7 +199,12 @@ impl Catalog {
 }
 
 impl Address {
-    fn update(&self, key: &SessionKey, entry: &Entry) -> connect_durable::Result<Update> {
+    fn update(
+        &self,
+        key: &SessionKey,
+        entry: &Entry,
+        pending: &mut Option<CodecPlan>,
+    ) -> connect_durable::Result<Update> {
         let f = &entry.fact;
         let invalid = Storage::Invalid("malformed Session catalog entry");
         if f.conversation_k != Some(self.conversation_k) {
@@ -193,6 +235,12 @@ impl Address {
                 || !matches!(&f.phase, Phase::Immediate { mutation_id, .. } if mutation_id == &body.request.operation_id)
             {
                 return Err(invalid);
+            }
+            if let Some(plan) = body.codec {
+                if !plan.matches(&body.request, &body.issuer.identity, f) {
+                    return Err(invalid);
+                }
+                *pending = Some(plan);
             }
             return Ok(Update::Command {
                 terminal: body.terminal,

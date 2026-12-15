@@ -20,6 +20,7 @@ struct Source {
     runtime: String,
     origin: Arc<NativeMediaOrigin>,
     wire: Intent,
+    witness: String,
     observation: SourceObservation,
     owner: Weak<crate::InstallationOwnership>,
     expires: i64,
@@ -142,11 +143,9 @@ fn historical(c: &Connection, store: &Store, source: &Source) -> Result<rows::Sa
     }
     let row = rows::by_record(c, &source.record)?;
     let exact:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_stream_operations n JOIN native_dtmf_sources d ON d.operation_record_id=n.operation_record_id JOIN operation_effects e ON e.id=n.effect_id AND e.operation_record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.parent_record_id=?2 AND n.effect_id=?3 AND n.attempt_runtime=?4 AND n.generation=?5 AND d.runtime_epoch=n.attempt_runtime AND d.sealed=1 AND d.observation_json=?6 AND e.provider='native-stream')",params![source.record,source.origin.offer_record_id(),source.effect,source.runtime,source.origin.generation(),serde_json::to_string(&source.observation).map_err(|_|Error::storage())?],|r|r.get(0)).map_err(|_|Error::storage())?;
-    let (digest, _) =
-        super::digest(&serde_json::to_value(&source.wire).map_err(|_| Error::storage())?)?;
     if !exact
         || row.record.command_type != "dtmf.send"
-        || row.digest != digest
+        || row.digest != source.witness
         || row.record.expires_at != Some(source.expires)
     {
         return Err(Error::forbidden());
@@ -376,16 +375,17 @@ impl Store {
     fn native_dtmf_history_sql(
         &self,
         source: &Source,
+        wake: &mut crate::NativeRecoveryWait,
     ) -> Result<(
         Arc<crate::AuthorityGuardSet>,
         crate::installation_ownership::ConnectionGuard<'_>,
     )> {
         let scopes = {
-            let c = self.try_connection()?;
+            let c = wake.signal_sql(self)?;
             admission::mutation_row_scopes(&historical(&c, self, source)?)?
         };
-        let held = self.try_acquire_authority(&scopes)?;
-        let c = self.try_connection()?;
+        let held = wake.signal_authority(self, &scopes)?;
+        let c = wake.signal_sql(self)?;
         c.bind_available_mutation_authority(self, &held)?;
         Ok((held, c))
     }
@@ -561,6 +561,9 @@ impl Store {
             runtime: lease.runtime.clone(),
             origin: source,
             wire,
+            // The exact attempt was matched to this immutable intent before
+            // freezing. Reuse that witness for each target and packet.
+            witness: row.digest,
             observation,
             owner: Arc::downgrade(&self.require_runtime_owner()?),
             expires: lease.expires_at(),
@@ -591,8 +594,16 @@ impl Store {
     }
     /// Fresh independent named signal admission. No initial invocation is held.
     pub fn try_native_dtmf_read(&self, target: &NativeDtmfTarget) -> Result<NativeDtmfRead> {
-        let media = self.try_native_signal_read(&target.origin, &target.source.origin)?;
-        let c = self.try_connection()?;
+        self.try_native_dtmf_read_waiting(target, &mut crate::NativeRecoveryWait::default())
+    }
+
+    pub fn try_native_dtmf_read_waiting(
+        &self,
+        target: &NativeDtmfTarget,
+        wake: &mut crate::NativeRecoveryWait,
+    ) -> Result<NativeDtmfRead> {
+        let media = self.try_native_signal_read(&target.origin, &target.source.origin, wake)?;
+        let c = wake.signal_sql(self)?;
         let (scopes, expires) =
             self.native_dtmf_pair_at(&c, &target.source.origin, &target.origin)?;
         if !self.authority_covers(media.interval(), &scopes) || !media.current() {
@@ -618,11 +629,24 @@ impl Store {
     /// Call after engine metadata preparation, before possible IO, under the
     /// same actual signal readers. Repeated acquisition is for the same frame.
     pub fn try_start_native_dtmf_write(&self, read: &NativeDtmfRead, frame: &str) -> Result<()> {
+        self.try_start_native_dtmf_write_waiting(
+            read,
+            frame,
+            &mut crate::NativeRecoveryWait::default(),
+        )
+    }
+
+    pub fn try_start_native_dtmf_write_waiting(
+        &self,
+        read: &NativeDtmfRead,
+        frame: &str,
+        wake: &mut crate::NativeRecoveryWait,
+    ) -> Result<()> {
         id(frame)?;
         if !read.current() {
             return Err(Error::forbidden());
         }
-        let mut c = self.try_connection()?;
+        let mut c = wake.signal_sql(self)?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
@@ -654,7 +678,20 @@ impl Store {
         target: &NativeDtmfTarget,
         disposition: Disposition,
     ) -> Result<()> {
-        let (held, mut c) = self.native_dtmf_history_sql(&target.source)?;
+        self.try_record_native_dtmf_outcome_waiting(
+            target,
+            disposition,
+            &mut crate::NativeRecoveryWait::default(),
+        )
+    }
+
+    pub fn try_record_native_dtmf_outcome_waiting(
+        &self,
+        target: &NativeDtmfTarget,
+        disposition: Disposition,
+        wake: &mut crate::NativeRecoveryWait,
+    ) -> Result<()> {
+        let (held, mut c) = self.native_dtmf_history_sql(&target.source, wake)?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
@@ -675,7 +712,15 @@ impl Store {
     /// Call only after all owned recipient jobs stopped and their local facts
     /// were durably recorded. This needs no renewed IO permission and performs no IO.
     pub fn finish_native_dtmf(&self, batch: &NativeDtmfBatch) -> Result<OperationRecord> {
-        let (held, mut c) = self.native_dtmf_history_sql(&batch.source)?;
+        self.finish_native_dtmf_waiting(batch, &mut crate::NativeRecoveryWait::default())
+    }
+
+    pub fn finish_native_dtmf_waiting(
+        &self,
+        batch: &NativeDtmfBatch,
+        wake: &mut crate::NativeRecoveryWait,
+    ) -> Result<OperationRecord> {
+        let (held, mut c) = self.native_dtmf_history_sql(&batch.source, wake)?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;

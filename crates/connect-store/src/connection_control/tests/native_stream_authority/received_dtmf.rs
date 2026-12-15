@@ -156,10 +156,18 @@ fn received_dtmf_reserves_one_actual_frame_before_local_submission_and_cannot_re
     export(&public);
     let result = public.result.unwrap();
     assert_eq!(result["signal_source"], "sip-info");
+    let mut expected = serde_json::to_value(b.observation()).unwrap();
     assert_eq!(
-        result["source_observation"],
-        serde_json::to_value(b.observation()).unwrap()
+        expected.as_object_mut().unwrap().remove("digits"),
+        Some(json!("5"))
     );
+    assert_ne!(expected["observation_id"], result["source_observation_id"]);
+    assert!(result["source_observation_id"]
+        .as_str()
+        .unwrap()
+        .starts_with("obs_"));
+    expected["observation_id"] = result["source_observation_id"].clone();
+    assert_eq!(result["source_observation"], expected);
     assert_eq!(result["recipients"][0]["frame_id"], "actual-signed-frame");
     for key in [
         "stream_revision",
@@ -243,19 +251,90 @@ fn received_dtmf_conflicting_physical_id_or_expired_input_cannot_reserve_another
     );
 }
 #[test]
-fn received_dtmf_empty_frozen_audience_is_a_truthful_no_submission_failure() {
-    let (f, _n, p) = sip_signal::fixture();
-    let ReceivedDtmfPreparation::New(b) = f
-        .store
-        .prepare_received_dtmf(crate::SipSignalOrigin::Initial(p), observed(), vec![])
-        .unwrap()
-    else {
-        panic!()
-    };
-    let r = f.store.finish_received_dtmf(&b).unwrap();
-    export(&r);
-    assert_eq!(r.state, OperationState::Failed);
-    assert_eq!(r.problem.unwrap()["signal"]["recipients"], json!([]));
+fn received_dtmf_empty_or_disqualified_audience_has_no_operation_or_recovery_work() {
+    for disqualified in [false, true] {
+        let (f, native, phone) = sip_signal::fixture();
+        let origin = crate::SipSignalOrigin::Initial(phone);
+        let candidates = || {
+            if disqualified {
+                vec![NativeDtmfRecipient {
+                    origin: native.clone(),
+                    registration_id: "withdrawn-receive".into(),
+                }]
+            } else {
+                vec![]
+            }
+        };
+        if disqualified {
+            // Withdraw only the target's named receive permission. The
+            // original SIP source and the target's media rights still exist.
+            let mut ops = f.store.revalidate(&f.keys[0]).unwrap().scope.operations;
+            assert!(ops.iter().any(|op| op == "dtmf.receive"));
+            ops.retain(|op| op != "dtmf.receive");
+            f.change_fixture()
+                .execute(
+                    "UPDATE credentials SET operations=?2 WHERE id=?1",
+                    params![f.keys[0], serde_json::to_string(&ops).unwrap()],
+                )
+                .unwrap();
+        }
+        let input = observed();
+        let before = f.store.connection().unwrap().total_changes();
+        for _ in 0..2 {
+            assert!(matches!(
+                f.store
+                    .prepare_received_dtmf(origin.clone(), input.clone(), candidates())
+                    .unwrap(),
+                ReceivedDtmfPreparation::NoAudience
+            ));
+        }
+        // Includes trigger work and writes rolled back before returning.
+        assert_eq!(f.store.connection().unwrap().total_changes(), before);
+        assert_eq!(f.count("received_dtmf_sources"), 0);
+        assert_eq!(f.count("received_dtmf_recipients"), 0);
+        let path = f.store.path.clone();
+        drop(f.signal_writer);
+        drop(f.store);
+        let successor = Store::open(&path, Limits::default()).unwrap();
+        let _writer = signal_writer(&successor);
+        assert_eq!(successor.recover_received_dtmf(1).unwrap(), 0);
+        // Reopening cannot revive an old physical source or elevate a
+        // previously passive observation to a schedule.
+        assert!(successor
+            .prepare_received_dtmf(origin, input, candidates())
+            .is_err());
+        assert_eq!(
+            successor
+                .connection()
+                .unwrap()
+                .query_row(
+                    "SELECT count(*) FROM operations WHERE command_type='dtmf.send'",
+                    [],
+                    |r| r.get::<_, u64>(0)
+                )
+                .unwrap(),
+            0
+        );
+    }
+}
+#[test]
+fn received_dtmf_empty_audience_does_not_bypass_source_authority() {
+    let (f, _native, phone) = sip_signal::fixture();
+    f.change_fixture()
+        .execute(
+            "UPDATE credentials SET operations=?2 WHERE id=?1",
+            params![f.keys[1], "[\"dtmf.receive\"]"],
+        )
+        .unwrap();
+    let before = f.store.connection().unwrap().total_changes();
+    assert_eq!(
+        f.store
+            .prepare_received_dtmf(crate::SipSignalOrigin::Initial(phone), observed(), vec![])
+            .unwrap_err()
+            .code,
+        "forbidden"
+    );
+    assert_eq!(f.store.connection().unwrap().total_changes(), before);
 }
 #[test]
 fn received_dtmf_cancel_waits_for_owned_read_and_prevents_new_physical_attempts() {
@@ -300,8 +379,11 @@ fn received_dtmf_successor_records_reserved_uncertainty_without_replaying_input(
         }
         let path = f.store.path.clone();
         let key = f.keys[1].clone();
+        drop(f.signal_writer);
         drop(f.store);
         let successor = Store::open(&path, Limits::default()).unwrap();
+        let _writer = signal_writer(&successor);
+        let _owner = signal_fixture::restore(&successor, &f.signal_history);
         assert_eq!(successor.recover_received_dtmf(1).unwrap(), 1);
         assert_eq!(successor.recover_received_dtmf(1).unwrap(), 0);
         assert!(successor.try_received_dtmf_read(&b.targets()[0]).is_err());

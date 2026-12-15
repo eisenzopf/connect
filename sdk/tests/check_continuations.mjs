@@ -34,3 +34,57 @@ export function checkContinuations(client) {
   assert.throws(()=>client.operations.recover({...op.reference,command:wrong}),{kind:'validation'});
  }
 }
+
+const contract=JSON.parse(readFileSync(new URL('../../contracts/sdk-gate-6-api.json',import.meta.url)));
+const cases=JSON.parse(readFileSync(new URL('./reference_cases.json',import.meta.url)));
+const commands=contract.methods.filter(method=>method.logical_operation_id_required).map(method=>method.canonical_type);
+const contexts=contract.saved_reference.continuation.commands;
+
+export function checkReferenceCommands(client) {
+ assert.equal(commands.length,24);
+ assert.deepEqual(commands.toSorted(),Object.keys(cases.allowed).sort());
+ assert.deepEqual(saved.map(v=>v.command).sort(),Object.keys(contexts).sort());
+ const descriptor=command=>client.operationKinds[command.replaceAll('.','_')];
+ for(const command of commands) {
+  const kind=descriptor(command);
+  const allowed=cases.allowed[command];
+  const original=saved.find(v=>v.command===command) ?? {
+   schema:contract.saved_reference.schema,command,operation_id:'original',scope:cases.scopes[allowed[0]],
+  };
+  const reject=(value,expected=kind)=>assert.throws(()=>client.operations.restore(value,expected),{kind:'validation'},command);
+  for(const [name,scope] of Object.entries(cases.scopes)) {
+   const value={...original,scope};
+   if(!allowed.includes(name)) {reject(value);continue;}
+   const operation=client.operations.restore(structuredClone(value),kind);
+   const portable=JSON.parse(JSON.stringify(operation.referenceJson()));
+   assert.deepEqual(portable,value);
+   const restarted=client.operations.restore(portable,kind);
+   const recovered=client.operations.recover(restarted.reference);
+   assert.deepEqual(JSON.parse(JSON.stringify(recovered.referenceJson())),value);
+   assert.throws(()=>client.operations.recover({...restarted.reference}),{kind:'validation'});
+  }
+  for(const other of commands)if(other!==command)reject(original,descriptor(other));
+  reject(original,{...kind});
+  reject({...original,operation_id:'x'.repeat(129)});
+  reject({...original,scope:{...original.scope,extra:'extra'}});
+  reject({...original,extra:true});
+  reject(Object.values(original));
+  if(!contexts[command]) {
+   reject({...original,continuation:saved[0].continuation});
+   reject({...original,continuation:null});
+   continue;
+  }
+  for(const key of contexts[command].required) {
+   const continuation={...original.continuation};
+   delete continuation[key];
+   reject({...original,continuation});
+  }
+  for(const key of contexts[command].optional) {
+   const continuation={...original.continuation};
+   delete continuation[key];
+   client.operations.restore({...original,continuation},kind);
+  }
+  for(const fields of cases.reject_continuation_fields[command])
+   reject({...original,continuation:{...original.continuation,...fields}});
+ }
+}

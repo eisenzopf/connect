@@ -6,7 +6,13 @@ use crate::ControlOrigin;
 
 impl PreparedControl {
     pub fn reference(&self) -> Result<ControlOrigin> {
-        let origin = self.origin();
+        self.origin().control_reference()
+    }
+}
+
+impl NativeMediaOrigin {
+    pub(super) fn control_reference(&self) -> Result<ControlOrigin> {
+        let origin = self;
         let active = origin.session_active().ok_or_else(Error::forbidden)?;
         let connection = &active.view.connection;
         let predecessor = match &origin.attempt {

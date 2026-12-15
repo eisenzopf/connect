@@ -186,7 +186,10 @@ async fn only_the_current_answer_advances_the_original_visible_child() {
                 },
                 ..query(id)
             };
-            held.respond(&cancel).unwrap();
+            let (_, committed) = held.prepare_cancel(&cancel).unwrap();
+            assert!(!child.stop.is_cancelled());
+            assert!((committed.valid)());
+            committed.publish();
             assert!(child.stop.is_cancelled());
             assert!(gate.answered(id, 2).is_err());
             let row = child

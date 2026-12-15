@@ -157,9 +157,17 @@ impl Store {
         &self,
         target: &NativeDtmfGatewayTarget,
     ) -> Result<NativeDtmfGatewayRead> {
-        let c = self.try_connection()?;
+        self.try_native_dtmf_gateway_read_waiting(target, &mut crate::NativeRecoveryWait::default())
+    }
+
+    pub fn try_native_dtmf_gateway_read_waiting(
+        &self,
+        target: &NativeDtmfGatewayTarget,
+        wake: &mut crate::NativeRecoveryWait,
+    ) -> Result<NativeDtmfGatewayRead> {
+        let c = wake.signal_sql(self)?;
         let scopes = target.origin.pair_scopes(self, &c, &target.source.origin)?;
-        let interval = self.try_acquire_authority(&scopes)?;
+        let interval = wake.signal_authority(self, &scopes)?;
         let pair = target.origin.pair_in(
             self,
             &c,
@@ -184,11 +192,24 @@ impl Store {
         read: &NativeDtmfGatewayRead,
         attempt: &str,
     ) -> Result<()> {
+        self.try_start_native_dtmf_gateway_write_waiting(
+            read,
+            attempt,
+            &mut crate::NativeRecoveryWait::default(),
+        )
+    }
+
+    pub fn try_start_native_dtmf_gateway_write_waiting(
+        &self,
+        read: &NativeDtmfGatewayRead,
+        attempt: &str,
+        wake: &mut crate::NativeRecoveryWait,
+    ) -> Result<()> {
         id(attempt)?;
         if !read.current() {
             return Err(Error::forbidden());
         }
-        let mut c = self.try_connection()?;
+        let mut c = wake.signal_sql(self)?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
@@ -221,7 +242,20 @@ impl Store {
         target: &NativeDtmfGatewayTarget,
         disposition: Disposition,
     ) -> Result<()> {
-        let (held, mut c) = self.native_dtmf_history_sql(&target.source)?;
+        self.try_record_native_dtmf_gateway_outcome_waiting(
+            target,
+            disposition,
+            &mut crate::NativeRecoveryWait::default(),
+        )
+    }
+
+    pub fn try_record_native_dtmf_gateway_outcome_waiting(
+        &self,
+        target: &NativeDtmfGatewayTarget,
+        disposition: Disposition,
+        wake: &mut crate::NativeRecoveryWait,
+    ) -> Result<()> {
+        let (held, mut c) = self.native_dtmf_history_sql(&target.source, wake)?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;

@@ -2,6 +2,8 @@
 pub(crate) mod admission;
 mod connection_revision;
 mod journal;
+mod order;
+use order::{Through, Window};
 mod publications;
 mod session_inbox;
 pub use publications::RuntimePublication;
@@ -44,26 +46,11 @@ struct Position {
     identity: String,
     conversation: String,
     epoch: u64,
+    #[serde(default)]
+    ceiling: String,
     through: Through,
 }
 
-/// The two allocators order independent streams. Neither sequence can be
-/// substituted for the other, even if both happened to mint the same value.
-#[derive(Clone, Copy, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Through {
-    journal: i64,
-    session: i64,
-}
-
-impl Through {
-    fn capture(c: &Connection) -> Result<Self> {
-        Ok(Self {
-            journal: high_watermark(c)?,
-            session: session_inbox::high_watermark(c)?,
-        })
-    }
-}
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Lease {
@@ -117,6 +104,7 @@ fn position(
     actor: &Actor,
     cid: &str,
     epoch: u64,
+    ceiling: &str,
     through: Through,
 ) -> Result<String> {
     cursor::seal(
@@ -126,6 +114,7 @@ fn position(
             identity: actor.identity_id.clone(),
             conversation: cid.into(),
             epoch,
+            ceiling: ceiling.into(),
             through,
         },
     )
@@ -354,7 +343,7 @@ impl Store {
                 &tx,
                 &actor,
                 cid,
-                epoch,
+                &lease,
                 after.ok_or_else(invalid)?,
                 maximum,
                 size,
@@ -362,7 +351,7 @@ impl Store {
             EventPage {
                 conversation_id: cid.into(),
                 events,
-                cursor: position(&tx, &actor, cid, epoch, through)?,
+                cursor: position(&tx, &actor, cid, epoch, &lease.ceiling, through)?,
                 has_more,
                 lease: Some(cursor::seal(&tx, &lease)?),
                 expires_at: Some(lease.expires_at),

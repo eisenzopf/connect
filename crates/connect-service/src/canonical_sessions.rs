@@ -131,7 +131,7 @@ impl Service {
         request: Request,
         authority: Option<StoreInvocationAuthority>,
         pending: Option<PendingInvitation>,
-        current: impl FnOnce() -> bool + Send + 'static,
+        current: impl Fn() -> bool + Send + 'static,
     ) -> Result<(OperationRecord, connect_store::PeerSessionProjection)> {
         let runtime = self.canonical_runtime.get().ok_or_else(Error::storage)?;
         let result = runtime
@@ -236,9 +236,17 @@ impl Service {
                 ..
             } => target_operation_id,
         };
-        let Some(record) = runtime.session_operation(identity, operation) else {
-            return Ok(None);
+        let route = runtime.codec_book.route(identity, operation)?;
+        let record = match &route {
+            Some(route) => route.record()?,
+            None => {
+                let Some(record) = runtime.session_operation(identity, operation) else {
+                    return Ok(None);
+                };
+                record
+            }
         };
+        let aggregate = route.is_some();
         let store = self.store.clone();
         let credential = credential.to_owned();
         let authority = authority.map(StoreInvocationAuthority::retained);
@@ -255,8 +263,10 @@ impl Service {
             let sid = record.session_id.as_deref().ok_or_else(Error::storage)?;
             if matches!(&query.action, OperationAction::Get { .. }) {
                 store.runtime_session_get_member(&credential, &query, cid, sid, peer)
+            } else if aggregate {
+                store.runtime_codec_cancel_member(&credential, &query, cid, sid, peer)
             } else if peer.is_some() {
-                // Signed Session status admission covers only operation.get.
+                // Signed policy commands themselves are already settled.
                 Err(Error::forbidden())
             } else {
                 store.admit_settled_session_decision(&credential, &query, cid, sid)
@@ -265,10 +275,55 @@ impl Service {
         .await
         .map_err(|_| Error::storage())??;
         let writer = runtime.membership_writer()?;
-        if !writer.views.allows_read(identity, operation, &proof.actor) {
+        let source = route
+            .as_ref()
+            .map_or(operation.as_str(), |route| route.policy());
+        if !writer.views.allows_read(identity, source, &proof.actor) {
             return Err(Error::forbidden());
         }
         let directory = writer.activate(runtime, proof.directory()).await?;
+        if let Some(route) = route {
+            let (policy, projection) = writer
+                .views
+                .result(
+                    &directory,
+                    route.subject(),
+                    &host::actor(&proof)?,
+                    route.policy(),
+                )
+                .map_err(host::refused)?;
+            let (cid, sid) = route.scope();
+            if !projection.present
+                || !proof.current()
+                || policy.conversation_id.as_deref() != Some(cid)
+                || policy.session_id.as_deref() != Some(sid)
+                || crate::session_runtime::membership_journal::projection::control(&policy)?
+                    .codec_reconciliation
+                    != Some(route.reference())
+            {
+                return Err(Error::forbidden());
+            }
+            let current = writer.views.codec_member_fence(
+                directory,
+                route.subject(),
+                &projection.actor,
+                projection.session.topology_revision,
+            );
+            return match &claim.action {
+                OperationAction::Get { .. } => {
+                    let observed = route.record()?;
+                    if !current() || !proof.current() {
+                        return Err(Error::forbidden());
+                    }
+                    Ok(Some(observed))
+                }
+                OperationAction::Cancel { .. } => route
+                    .cancel(runtime.clone(), claim.clone(), proof, Arc::new(current))
+                    .await
+                    .map(Some),
+                _ => Err(Error::forbidden()),
+            };
+        }
         let result = writer
             .views
             .authorized_operation(&directory, &host::actor(&proof)?, operation)
@@ -722,7 +777,7 @@ impl crate::canonical_runtime::Runtime {
         mut request: Request,
         authority: Option<StoreInvocationAuthority>,
         pending: Option<PendingInvitation>,
-        current: impl FnOnce() -> bool + Send + 'static,
+        current: impl Fn() -> bool + Send + 'static,
     ) -> Result<(OperationRecord, connect_store::PeerSessionProjection)> {
         request.normalize()?;
         let runtime = self;
@@ -785,11 +840,25 @@ impl crate::canonical_runtime::Runtime {
         writer.views.validate_media(&admission, &request)?;
         let operation = request.operation_id.clone();
         let check = proof.clone();
-        let held = proof.clone();
         let host = writer.host.clone();
         let stop = runtime.stop.clone();
-        let policy = matches!(request.action, Action::Renegotiate { .. })
-            .then(|| (Arc::downgrade(runtime), tokio::runtime::Handle::current()));
+        let policy = if matches!(request.action, Action::Renegotiate { .. })
+            && writer
+                .views
+                .operation(&proof.actor.identity_id, &operation)
+                .is_none()
+        {
+            let scheduled = runtime.reserve_codec_jobs(
+                proof.clone(),
+                &request,
+                session_k,
+                admission.occurred_ms,
+            )?;
+            admission.codec = scheduled.as_ref().map(|work| work.plan.clone());
+            scheduled.map(|work| (Arc::downgrade(runtime), work))
+        } else {
+            None
+        };
         let ending = matches!(request.action, Action::End { .. });
         let deadline = writer
             .clock
@@ -799,16 +868,18 @@ impl crate::canonical_runtime::Runtime {
         let apply = async move {
             let writer = owned.membership_writer()?;
             writer
-                .execute(
+                .execute_ordered(
                     admission,
                     request,
                     move || !stop.is_cancelled() && check.current() && current(),
-                    move |slot, decision| {
+                    move |slot, decision, seq| {
                         host.dispatch(slot, decision);
-                        if let Some((runtime, handle)) = policy {
+                        if let Some((runtime, scheduled)) = policy {
                             if let Some(runtime) = runtime.upgrade() {
-                                let _entered = handle.enter();
-                                runtime.issue_codec_jobs(held);
+                                if let Err(error) = runtime.issue_codec_jobs(scheduled, seq) {
+                                    tracing::error!(code=%error.code, "Codec aggregate publication failed");
+                                    runtime.stop.cancel();
+                                }
                             }
                         }
                     },

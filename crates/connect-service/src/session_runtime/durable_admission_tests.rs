@@ -108,3 +108,28 @@ fn restart_owns_a_lost_ack_without_reusing_the_previous_process_handle() {
         .unwrap();
     assert_eq!(f.world.operation_events(&f.start).len(), 2);
 }
+
+#[test]
+fn retired_replacement_returns_gone_without_readmitting_or_losing_conflict() {
+    use crate::session_runtime::{replace::ReplaceRefusal, replace_submit::refusal};
+    let f = fixture();
+    let request = record("retired-replacement", DIGEST);
+    let Accept::New(accepted) = f.sink.accept(&request).unwrap() else {
+        panic!("expected a new operation")
+    };
+    f.sink
+        .finish(&accepted, &Finish::Cancelled, &[note(&owner())])
+        .unwrap();
+    f._runtime.block_on(f.durable.close_period()).unwrap();
+    let report = f
+        ._runtime
+        .block_on(f.durable.purge_operations(i64::MAX, 16))
+        .unwrap();
+    assert_eq!(report.removed, 1);
+    assert_eq!(f.sink.accept(&request), Err(DurableError::Gone));
+    assert_eq!(refusal(ReplaceRefusal::Gone).code, "gone");
+    let changed = record("retired-replacement", OTHER);
+    assert_eq!(f.sink.accept(&changed), Ok(Accept::Conflict));
+    assert_eq!(f.durable.counters().live_operations, 0);
+    assert!(f.sink.lock().is_empty());
+}

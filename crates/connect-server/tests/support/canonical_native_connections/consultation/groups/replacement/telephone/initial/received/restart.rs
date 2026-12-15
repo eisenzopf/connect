@@ -1,6 +1,30 @@
 //! A successor retains uncertainty when no captured local fact survived shutdown.
 use super::*;
 use rvoip_uctp::v2::{payloads::OperationState, Scope as WireScope};
+
+fn assert_signal_rows(db: &rusqlite::Connection, expected: u64) {
+    let counts: (u64, u64, u64) = db
+        .query_row(
+            "SELECT (SELECT count(*) FROM operations WHERE command_type='dtmf.send'),
+                    (SELECT count(*) FROM received_dtmf_sources),
+                    (SELECT count(*) FROM received_dtmf_recipients)",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(counts, (expected, expected, expected));
+}
+
+pub(in super::super) async fn before_native_offer(peer: &PeerSip, db: &rusqlite::Connection) {
+    assert_signal_rows(db, 0);
+    let packet = peer.digit("8").await;
+    let status = peer
+        .info_response(std::str::from_utf8(&packet).unwrap())
+        .await;
+    assert_eq!(status, format!("{:?}", StatusCode::Ok));
+    assert_signal_rows(db, 0);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn production_initial_sip_received_restart_preserves_attempted_output_as_unknown_without_redelivery(
 ) {
@@ -24,6 +48,9 @@ pub(in super::super) async fn exercise(
     algorithm: &str,
 ) {
     let db = rusqlite::Connection::open(&f.config.database).unwrap();
+    // Registration and actual duplex traffic have now completed. Neither
+    // may turn the earlier passive tone into an outbound operation.
+    assert_signal_rows(&db, 0);
     db.execute_batch("CREATE TRIGGER stop_received_restart_fact BEFORE UPDATE OF disposition ON received_dtmf_recipients BEGIN SELECT RAISE(ABORT,'controlled received restart cutoff'); END;").unwrap();
     let key = f
         .server
@@ -55,6 +82,8 @@ pub(in super::super) async fn exercise(
     })
     .await
     .unwrap();
+    assert_eq!(frame.original()["payload"]["digits"], "5");
+    assert_eq!(frame.original()["payload"]["duration_ms"], 237);
     let operation = frame.scope(WireScope::Operation).unwrap().to_owned();
     let before = http.operation_get(&operation, scope.clone()).await.unwrap();
     assert_eq!(before.state, OperationState::Preparing);
@@ -70,6 +99,7 @@ pub(in super::super) async fn exercise(
     drop(http);
     f.server.shutdown().await.unwrap();
     assert!(peer.methods.lock().unwrap().contains(&Method::Bye));
+    assert_signal_rows(&db, 1);
     assert_eq!(db.query_row("SELECT count(*) FROM received_dtmf_recipients WHERE disposition IS NULL AND attempted=1",[],|r|r.get::<_,u64>(0)).unwrap(),1);
     // No original callback can settle after this barrier. The successor must
     // recover only the attempted-frame reservation, never replay physical IO.
@@ -139,6 +169,7 @@ pub(in super::super) async fn exercise(
     );
     drop(next);
     drop(observer);
+    assert_signal_rows(&db, 1);
     assert_eq!(
         db.query_row(
             "SELECT count(*) FROM received_dtmf_sources WHERE closed=1",

@@ -1,9 +1,11 @@
 //! Bind the original classified by the owner to this invocation only.
 use super::*;
+use crate::session_runtime::replace::decisions::Fence;
 use crate::session_runtime::{
     offer_journal, replace::observation::RuntimeObservation, replace_submit::Caller,
 };
 use connect_store::{PeerAuthorityGuard, PeerOperationClaim, RuntimeOperationGuard};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Permission<'a> {
@@ -82,17 +84,30 @@ impl Service {
         if !current() {
             return Err(Error::forbidden());
         }
-        let get = matches!(claim.action, OperationAction::Get { .. });
+        let fence = || -> Result<Fence> {
+            match (grant, http_guard.as_ref()) {
+                (Some(held), None) => {
+                    let grant = Arc::clone(held);
+                    Ok(Arc::new(move || grant.proof.current()))
+                }
+                (None, Some(guard)) => Ok(Arc::new(guard.commit_guard())),
+                _ => Err(Error::forbidden()),
+            }
+        };
         let response = match (observation, permitted) {
             (
                 Some(RuntimeObservation::Replacement(original)),
                 Some(Permission::Replacement(id)),
             ) => {
-                let record = self.replace_operation(caller, claim, id, original)?;
+                let answer = self
+                    .replace_operation(caller, claim, id, original, fence)
+                    .await;
+                // Gone and changed-intent responses disclose a prior
+                // command just as a completed receipt does.
                 if !current() {
                     return Err(Error::forbidden());
                 }
-                self.replacement_observation(record, original, get)?
+                return answer.map(Some);
             }
             (Some(RuntimeObservation::SessionEnd(original)), Some(Permission::SessionEnd(id))) => {
                 OperationObservation {
@@ -104,28 +119,48 @@ impl Service {
                 }
             }
             (Some(RuntimeObservation::Offer(original)), Some(Permission::Offer(id))) => {
-                offer_response(caller, claim, id, original)?
+                authorize_offer(caller, claim, id, original)?;
+                let owner = self
+                    .canonical_runtime
+                    .get()
+                    .and_then(|r| r.replacer.get())
+                    .ok_or_else(Error::forbidden)?;
+                if let Some(saved) = owner.recorded_decision(caller, claim, id)? {
+                    response(saved)
+                } else if matches!(claim.action, OperationAction::Cancel { .. }) {
+                    let (target, signal) = original.prepare_cancel(claim)?;
+                    if target.record_id != id {
+                        return Err(Error::forbidden());
+                    }
+                    response(
+                        owner
+                            .decide(caller, claim, target, fence()?, signal)
+                            .await?,
+                    )
+                } else {
+                    let record = original.respond(claim)?;
+                    if record.record_id != id {
+                        return Err(Error::forbidden());
+                    }
+                    response(record)
+                }
             }
             _ => return Err(Error::forbidden()),
         };
         if !current() {
             return Err(Error::forbidden());
         }
-        // Offer cancellation wakes the exact worker. Replays and decisions
-        // about already-terminal offers do not advance the journal.
-        if !get && matches!(permitted, Some(Permission::Replacement(_))) {
-            self.notify_changed();
-        }
+        // Decision publication wakes only the captured target worker.
         Ok(Some(response))
     }
 }
 
-fn offer_response(
+fn authorize_offer(
     caller: &Caller,
     claim: &PeerOperationClaim,
     permitted: &str,
     observation: &offer_journal::Observation,
-) -> Result<OperationObservation> {
+) -> Result<()> {
     let scope = &observation.scope;
     let allowed = match claim.action {
         OperationAction::Get { .. } => caller.may_read_operation,
@@ -143,29 +178,30 @@ fn offer_response(
     {
         return Err(Error::forbidden());
     }
-    let record = observation.respond(claim)?;
-    if record.record_id != permitted {
-        return Err(Error::forbidden());
-    }
-    Ok(OperationObservation {
+    Ok(())
+}
+
+fn response(record: OperationRecord) -> OperationObservation {
+    OperationObservation {
         record,
         session_prepared: None,
         intent: None,
         phase: None,
         bridge: None,
-    })
+    }
 }
 
 impl Service {
     /// Both transports carry the exact observation their current grant
     /// authorized. A live original may progress while the grant is acquired.
-    pub(super) fn replace_operation(
+    pub(super) async fn replace_operation(
         &self,
         caller: &crate::session_runtime::replace_submit::Caller,
         claim: &connect_store::PeerOperationClaim,
         permitted_record: &str,
         observation: &crate::session_runtime::replace::observation::ReplacementObservation,
-    ) -> Result<OperationRecord> {
+        fence: impl FnOnce() -> Result<Fence>,
+    ) -> Result<OperationObservation> {
         use crate::session_runtime::replace_submit as submit;
         let (target, cancel) = match &claim.action {
             OperationAction::Get { operation_id } => (operation_id, None),
@@ -181,6 +217,13 @@ impl Service {
             .get()
             .and_then(|r| r.replacer.get())
             .ok_or_else(Error::forbidden)?;
+        caller.require_current_replace()?;
+        if observation.scope.record != permitted_record {
+            return Err(Error::forbidden());
+        }
+        if let Some(saved) = replacer.recorded_decision(caller, claim, permitted_record)? {
+            return Ok(response(saved));
+        }
         let key = caller.key(target)?;
         let scope = &observation.scope;
         caller.authorize_status(
@@ -192,11 +235,14 @@ impl Service {
                 expected_revision: None,
             },
         )?;
-        let record =
-            replacer.observed_record(observation, &key, permitted_record, cancel.is_some())?;
-        Ok(match cancel {
-            Some(cancel) => submit::cancel_reply(cancel, &record, chrono::Utc::now().timestamp())?,
-            None => record,
-        })
+        if cancel.is_some() {
+            let (target, signal) = replacer.prepare_cancel(observation, &key, permitted_record)?;
+            let record = replacer
+                .decide(caller, claim, target, fence()?, signal)
+                .await?;
+            return Ok(response(record));
+        }
+        let record = replacer.observed_record(observation, &key, permitted_record, false)?;
+        self.replacement_observation(record, observation, true)
     }
 }

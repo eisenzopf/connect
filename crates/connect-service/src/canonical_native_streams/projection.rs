@@ -88,12 +88,82 @@ pub(crate) fn captured_projection(
 ) -> Option<Vec<connect_protocol::native_streams::CodecBinding>> {
     let native = runtime.connection_native_adapter(id).ok()?;
     let controller = native.media_controller(id).ok()?;
-    if controller.revision() != revision {
-        return None;
-    }
-    let bindings = controller.active_bindings();
-    if controller.revision() != revision {
+    controller_projection(&controller, revision)
+}
+
+fn controller_projection(
+    controller: &rvoip_core::staged_streams::StreamController,
+    revision: u64,
+) -> Option<Vec<connect_protocol::native_streams::CodecBinding>> {
+    // Retirement can clear the active ports without advancing the revision.
+    // Capture liveness, revision and bindings under the same Core lock.
+    let (current, bindings) = controller.try_subscription_metadata().ok()?;
+    if current != revision {
         return None;
     }
     codec_bindings(&bindings).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::controller_projection;
+    use rvoip_core::{
+        identity::{AuthenticationMethod, IdentityAssurance},
+        ids::{ConnectionId, ConversationId, SessionId},
+        staged_streams::{
+            ControlResult, PortPreparation, StagedMediaAdapter, StreamControlError,
+            StreamController, StreamHandleAllocator,
+        },
+        AuthenticatedPrincipal,
+    };
+    use std::sync::Arc;
+
+    struct NoMedia;
+
+    #[async_trait::async_trait]
+    impl StagedMediaAdapter for NoMedia {
+        async fn prepare(
+            &self,
+            _: Vec<PortPreparation>,
+            _: tokio::time::Instant,
+            _: tokio_util::sync::CancellationToken,
+        ) -> ControlResult<()> {
+            Err(StreamControlError::Unsupported)
+        }
+    }
+
+    #[tokio::test]
+    async fn selection_projection_distinguishes_empty_from_retired_at_the_same_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            connect_store::Store::initialize(&dir.path().join("state.sqlite3"), Default::default())
+                .unwrap();
+        let controller = StreamController::new(
+            ConversationId::from_string("room"),
+            SessionId::from_string("call"),
+            ConnectionId::from_string("receiver"),
+            AuthenticatedPrincipal {
+                subject: "observer".into(),
+                tenant: Some("tenant".into()),
+                issuer: Some("issuer".into()),
+                scopes: Vec::new(),
+                expires_at: Some(chrono::Utc::now() + chrono::Duration::minutes(5)),
+                method: AuthenticationMethod::Bearer,
+                assurance: IdentityAssurance::Anonymous,
+            },
+            crate::canonical_media::Policy::new(Arc::new(store), 8),
+            Arc::new(NoMedia),
+            Arc::new(StreamHandleAllocator::default()),
+            2,
+        )
+        .unwrap();
+        let revision = controller.revision();
+        assert!(controller_projection(&controller, revision)
+            .unwrap()
+            .is_empty());
+        assert!(controller_projection(&controller, revision + 1).is_none());
+        controller.retire();
+        assert_eq!(controller.revision(), revision);
+        assert!(controller_projection(&controller, revision).is_none());
+    }
 }

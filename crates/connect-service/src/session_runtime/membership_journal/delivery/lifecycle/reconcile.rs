@@ -23,29 +23,40 @@ struct Accepted {
     display_name: String,
 }
 
-impl Accepted {
-    fn from_member(directory: &Directory, member: &Member, role: &str) -> Self {
-        Self {
-            epoch: member.epoch,
-            role: role.into(),
-            // Only an unnamed profile falls back to the public identity.
-            display_name: directory
-                .display_names
-                .get(&member.participant)
-                .filter(|name| !name.trim().is_empty())
-                .unwrap_or(&member.identity)
-                .clone(),
+impl Directory {
+    /// Only the current directory can supply a name for a new appearance.
+    /// A historical appearance keeps the label in its committed body.
+    pub(super) fn joined_label(&self, member: &Member) -> Result<&str, Refusal> {
+        let current = self.member(&member.participant)?;
+        if !current.same_appearance(member) {
+            return Err(Refusal::StaleEpoch);
         }
+        Ok(self
+            .display_names
+            .get(&current.participant)
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or(&current.identity))
     }
 }
 
-struct Snapshot {
+impl Accepted {
+    fn from_member(directory: &Directory, member: &Member, role: &str) -> Result<Self, Refusal> {
+        Ok(Self {
+            epoch: member.epoch,
+            role: role.into(),
+            display_name: directory.joined_label(member)?.to_owned(),
+        })
+    }
+}
+
+pub(super) struct Snapshot {
     members: Vec<Member>,
     accepted: BTreeMap<String, Accepted>,
     actor: i64,
     timer: Option<GraceTimer>,
     flows: Vec<Arc<Flow>>,
     previous: BTreeMap<String, u64>,
+    departures: BTreeMap<String, (u64, Departure)>,
     held: BTreeSet<String>,
     started: bool,
     generation: u64,
@@ -87,7 +98,60 @@ fn capabilities(flows: &[Arc<Flow>]) -> Value {
 }
 
 impl Snapshot {
-    fn changes(&self, view: &SessionSnapshot, at: i64) -> Result<Vec<Published>, Refusal> {
+    fn cause(&self, pid: &str, epoch: u64) -> Option<Departure> {
+        self.departures
+            .get(pid)
+            .filter(|(recorded, _)| *recorded == epoch)
+            .map(|(_, cause)| *cause)
+    }
+
+    fn left(
+        view: &SessionSnapshot,
+        pid: &str,
+        epoch: u64,
+        now: i64,
+        cause: Departure,
+    ) -> JournalData {
+        JournalData::SessionParticipantLeft(SessionParticipantLeft {
+            fact_id: format!("spf_{}", uuid::Uuid::new_v4().simple()),
+            session: view.clone(),
+            participant_id: pid.into(),
+            membership_epoch: epoch,
+            left_at: now,
+            reason: cause.reason().into(),
+        })
+    }
+
+    fn expired(&self, view: &SessionSnapshot, live: &Live, now: i64) -> Vec<Published> {
+        let mut losses = Vec::new();
+        for (pid, epoch) in &live.joined {
+            let reason = live
+                .departures
+                .get(pid)
+                .filter(|(recorded, _)| recorded == epoch)
+                .map_or(Departure::Disconnected, |(_, cause)| *cause);
+            losses.push(Published {
+                members: self
+                    .members
+                    .iter()
+                    .filter(|m| self.accepted.contains_key(&m.participant))
+                    .cloned()
+                    .collect(),
+                terminal: false,
+                loss_deadline_ms: None,
+                retention: None,
+                lineage: Vec::new(),
+                data: Self::left(view, pid, *epoch, now / 1000, reason),
+            });
+        }
+        losses
+    }
+
+    pub(super) fn changes(
+        &self,
+        view: &SessionSnapshot,
+        at: i64,
+    ) -> Result<Vec<Published>, Refusal> {
         let members = self
             .members
             .iter()
@@ -117,25 +181,36 @@ impl Snapshot {
             .map(|f| (&f.connection.participant_id, f))
             .collect::<BTreeMap<_, _>>();
         for (id, epoch) in &self.previous {
-            if by_participant.get(id).is_some_and(|f| f.epoch == *epoch) || self.held.contains(id) {
+            let cause = self.cause(id, *epoch);
+            // An explicit roster command closes the old appearance even
+            // if that PID re-entered before the coalesced worker ran.
+            if cause.is_none_or(|c| c == Departure::Ended) && self.held.contains(id) {
                 continue;
             }
-            push(JournalData::SessionParticipantLeft(
-                SessionParticipantLeft {
-                    fact_id: format!("spf_{}", uuid::Uuid::new_v4().simple()),
-                    session: view.clone(),
-                    participant_id: id.clone(),
-                    membership_epoch: *epoch,
-                    left_at: now,
-                    reason: "disconnected".into(),
-                },
+            if cause.is_none()
+                && (by_participant.get(id).is_some_and(|f| f.epoch == *epoch)
+                    || (self.timer.is_some()
+                        && self.accepted.get(id).is_some_and(|m| m.epoch == *epoch)))
+            {
+                continue;
+            }
+            push(Self::left(
+                view,
+                id,
+                *epoch,
+                now,
+                cause.unwrap_or(Departure::Disconnected),
             ));
         }
         for m in &members {
             let Some(flow) = by_participant.get(&m.participant) else {
                 continue;
             };
-            if self.previous.get(&m.participant) == Some(&m.epoch) {
+            if self.previous.get(&m.participant) == Some(&m.epoch)
+                && self
+                    .cause(&m.participant, m.epoch)
+                    .is_none_or(|c| c == Departure::Ended && self.held.contains(&m.participant))
+            {
                 continue;
             }
             let participant = SessionJoinedParticipant {
@@ -199,7 +274,7 @@ impl Snapshot {
 }
 
 impl Writer {
-    fn observe(
+    pub(super) fn observe(
         &self,
         events: &Events,
         directory: &Directory,
@@ -208,7 +283,7 @@ impl Writer {
         now: i64,
     ) -> Result<Option<Snapshot>, Refusal> {
         let sid = &view.id;
-        let Some(mut state) = self.runtime.read_membership(slot, |m| {
+        self.runtime.read_membership_with_session(slot, |m, s| {
             if m.phase() != RosterPhase::Accepted {
                 return Ok(None);
             }
@@ -235,13 +310,13 @@ impl Writer {
                 if p.state == PresenceState::Accepted {
                     accepted.insert(
                         member.participant.clone(),
-                        Accepted::from_member(directory, member, p.role.as_str()),
+                        Accepted::from_member(directory, member, p.role.as_str())?,
                     );
                 }
                 members.push(member.clone());
             }
             members.sort_by(|a, b| a.participant.cmp(&b.participant));
-            Ok(Some(Snapshot {
+            let mut state = Snapshot {
                 held: BTreeSet::new(),
                 members,
                 actor: actor.ok_or(Refusal::WrongScope)?,
@@ -249,60 +324,63 @@ impl Writer {
                 timer: m.grace_timer().cloned(),
                 flows: Vec::new(),
                 previous: BTreeMap::new(),
+                departures: BTreeMap::new(),
                 started: false,
                 generation: 0,
-            }))
-        })??
-        else {
-            return Ok(None);
-        };
-        self.runtime
-            .read(slot, |s| {
-                let mut queue = events.lock();
-                let live = queue.sessions.get_mut(sid).ok_or(Refusal::Unavailable)?;
-                live.flows.retain(|runtime, f| {
-                    let (Ok(id), Ok(p)) = (
-                        ConnectionId::new(runtime),
-                        ParticipantId::new(&f.connection.participant_id),
-                    ) else {
-                        return false;
-                    };
-                    f.expires > now / 1000
-                        && state
-                            .accepted
-                            .get(p.as_str())
-                            .is_some_and(|current| current.epoch == f.epoch)
-                        && s.public_devices(&p) > 0
-                        && s.attachment(&id).is_some_and(|a| {
-                            a.generation == f.generation
-                                && a.membership_epoch == f.epoch
-                                && a.participant == p
-                        })
-                });
-                state.flows.extend(live.flows.values().cloned());
-                state
-                    .flows
-                    .sort_by(|a, b| a.connection.connid.cmp(&b.connection.connid));
-                // A pending replacement can preserve an appearance, but cannot
-                // manufacture a first flow or satisfy Session activation.
-                for (pid, epoch) in &live.joined {
-                    if state.accepted.contains_key(pid)
-                        && state
-                            .members
-                            .iter()
-                            .any(|m| m.participant == *pid && m.epoch == *epoch)
-                        && ParticipantId::new(pid).is_ok_and(|id| s.has_public_appearance(&id))
-                    {
-                        state.held.insert(pid.clone());
-                    }
+            };
+            let mut queue = events.lock();
+            let live = queue.sessions.get_mut(sid).ok_or(Refusal::Unavailable)?;
+            live.flows.retain(|runtime, f| {
+                let (Ok(id), Ok(p)) = (
+                    ConnectionId::new(runtime),
+                    ParticipantId::new(&f.connection.participant_id),
+                ) else {
+                    return false;
+                };
+                f.expires > now / 1000
+                    && state
+                        .accepted
+                        .get(p.as_str())
+                        .is_some_and(|current| current.epoch == f.epoch)
+                    && s.public_devices(&p) > 0
+                    && s.attachment(&id).is_some_and(|a| {
+                        a.generation == f.generation
+                            && a.membership_epoch == f.epoch
+                            && a.participant == p
+                    })
+            });
+            state.flows.extend(live.flows.values().cloned());
+            state
+                .flows
+                .sort_by(|a, b| a.connection.connid.cmp(&b.connection.connid));
+            // A pending replacement can preserve an appearance, but cannot
+            // manufacture a first flow or satisfy Session activation.
+            for (pid, epoch) in &live.joined {
+                if state.accepted.contains_key(pid)
+                    && state
+                        .members
+                        .iter()
+                        .any(|m| m.participant == *pid && m.epoch == *epoch)
+                    && (live
+                        .ending
+                        .values()
+                        .any(|f| f.connection.participant_id == *pid && f.epoch == *epoch)
+                        || ParticipantId::new(pid).is_ok_and(|id| {
+                            s.has_public_appearance(&id)
+                                && !state.flows.iter().any(|f| {
+                                    f.connection.participant_id == *pid && f.epoch == *epoch
+                                })
+                        }))
+                {
+                    state.held.insert(pid.clone());
                 }
-                state.previous = live.joined.clone();
-                state.started = live.started;
-                state.generation = live.generation;
-                Ok::<_, Refusal>(())
-            })
-            .map_err(|_| Refusal::Unavailable)??;
-        Ok(Some(state))
+            }
+            state.previous = live.joined.clone();
+            state.departures = live.departures.clone();
+            state.started = live.started;
+            state.generation = live.generation;
+            Ok(Some(state))
+        })?
     }
 
     pub(crate) async fn reconcile_session(
@@ -498,6 +576,15 @@ impl Writer {
         let original =
             OriginalId::new("reconnect-grace-expired").map_err(|_| Refusal::WrongScope)?;
         let now = chrono::Utc::now().timestamp_millis();
+        // Grace expiry has now passed the YAML timer and pending-offer
+        // checks and every physical owner has joined. A reconnect before
+        // that point keeps the same appearance. A roster command may have
+        // already closed it with a stronger cause in the earlier batch.
+        let (generation, mut final_events) = {
+            let q = events.lock();
+            let live = q.sessions.get(&sid).ok_or(Refusal::WrongScope)?;
+            (live.generation, snapshot.expired(&view, live, now))
+        };
         view.updated_at = now / 1000;
         view.revision += 1;
         view.topology_revision += 1;
@@ -525,15 +612,21 @@ impl Writer {
                 ended_at: now / 1000,
             }),
         };
-        self.append_observations(
-            directory,
-            slot,
-            snapshot.generation,
-            snapshot.actor,
-            now,
-            vec![terminal],
-        )
-        .await?;
+        final_events.push(terminal);
+        let maximum = MAX_FACTS
+            .min(MAX_DELIVERIES / snapshot.members.len().max(1))
+            .max(1);
+        for batch in final_events.chunks(maximum) {
+            self.append_observations(
+                directory,
+                slot,
+                generation,
+                snapshot.actor,
+                now,
+                batch.to_vec(),
+            )
+            .await?;
+        }
         let decision = self
             .runtime
             .turn(slot, tick(self.clock), |s| {
@@ -566,8 +659,7 @@ impl Writer {
 }
 
 #[cfg(test)]
-#[test]
-fn joined_label_is_frozen_per_appearance_across_rename_and_replay() {
+fn example_appearance() -> (Snapshot, SessionSnapshot) {
     let member = Member {
         identity: "id1".into(),
         principal: 1,
@@ -576,7 +668,7 @@ fn joined_label_is_frozen_per_appearance_across_rename_and_replay() {
         role: "participant".into(),
         kind: connect_protocol::provisioning::IdentityKind::Human,
     };
-    let mut snapshot = Snapshot {
+    let snapshot = Snapshot {
         members: vec![member],
         accepted: BTreeMap::from([(
             "pid1".into(),
@@ -603,6 +695,7 @@ fn joined_label_is_frozen_per_appearance_across_rename_and_replay() {
             },
         })],
         previous: BTreeMap::new(),
+        departures: BTreeMap::new(),
         held: BTreeSet::new(),
         started: true,
         generation: 1,
@@ -622,6 +715,13 @@ fn joined_label_is_frozen_per_appearance_across_rename_and_replay() {
         updated_at: 2,
         ended_reason: None,
     };
+    (snapshot, view)
+}
+
+#[cfg(test)]
+#[test]
+fn joined_label_is_frozen_per_appearance_across_rename_and_replay() {
+    let (mut snapshot, view) = example_appearance();
     Arc::get_mut(&mut snapshot.flows[0]).unwrap().epoch = 6;
     assert!(snapshot.changes(&view, 3000).unwrap().is_empty());
     Arc::get_mut(&mut snapshot.flows[0]).unwrap().epoch = 7;
@@ -641,6 +741,138 @@ fn joined_label_is_frozen_per_appearance_across_rename_and_replay() {
     assert_eq!(departed.len(), 1);
     let left = crate::canonical_session_lifecycle::participant_payload(&departed[0].data).unwrap();
     assert_eq!(left["reason"], "disconnected");
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn a_last_detach_cannot_split_the_roster_timer_from_the_flow_snapshot() {
+    use crate::session_runtime::membership_journal::tests::{
+        accept, admission, first, req, room, slot, writer,
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let w = writer(&tmp.path().join("detach.sqlite"));
+    w.delivery.prepare();
+    let d = room();
+    first(&w, &d).await;
+    w.execute(
+        admission(&d, 2, false),
+        req("accept", Some(0), accept()),
+        || true,
+        |_, _| {},
+    )
+    .await
+    .unwrap();
+    let slot = slot(&w);
+    let runtime = &*w.runtime;
+    let connection = ConnectionId::new("ready").unwrap();
+    let pid = ParticipantId::new("pid1").unwrap();
+    runtime
+        .turn(slot, tick(w.clock), |s| {
+            let generation = s.attach_member(connection.clone(), &pid).unwrap();
+            assert!(s.member_public_flow(&connection, generation).unwrap());
+        })
+        .unwrap();
+    let events = w.delivery.events.get().unwrap();
+    events
+        .lock()
+        .sessions
+        .get_mut("call")
+        .unwrap()
+        .joined
+        .insert("pid1".into(), 1);
+    let gate = std::sync::Barrier::new(2);
+    let now = tick(w.clock);
+    std::thread::scope(|scope| {
+        runtime
+            .read_membership_with_session(slot, |m, s| {
+                assert!(m.grace_timer().is_none());
+                scope.spawn(|| {
+                    gate.wait();
+                    runtime
+                        .turn(slot, now, |s| {
+                            let _ = s.detach_device(&connection);
+                        })
+                        .unwrap();
+                });
+                gate.wait();
+                assert_eq!(s.public_devices(&pid), 1);
+            })
+            .unwrap();
+    });
+    // Even before the separate adapter notification, the owner sees
+    // the zero-device count and the newly armed timer together.
+    let view = w.views.session("call").unwrap();
+    let observed = w.observe(events, &d, slot, &view, 5000).unwrap().unwrap();
+    assert!(observed.flows.is_empty());
+    assert!(observed.timer.is_some());
+    assert!(observed.changes(&view, 5000).unwrap().is_empty());
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn loss_waits_for_validated_grace_expiry_and_a_reconnect_keeps_the_appearance() {
+    use crate::session_runtime::membership_journal::tests::{
+        accept, admission, first, req, room, slot, writer,
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let w = writer(&tmp.path().join("grace.sqlite"));
+    let d = room();
+    first(&w, &d).await;
+    w.execute(
+        admission(&d, 2, false),
+        req("accept", Some(0), accept()),
+        || true,
+        |_, _| {},
+    )
+    .await
+    .unwrap();
+    let slot = slot(&w);
+    w.runtime
+        .turn(slot, tick(w.clock), |s| s.recover_public_loss(None))
+        .unwrap()
+        .unwrap();
+    let (mut snapshot, view) = example_appearance();
+    snapshot.previous.insert("pid1".into(), 7);
+    let flow = snapshot.flows.pop().unwrap();
+    snapshot.held.insert("pid1".into());
+    assert!(snapshot.changes(&view, 4000).unwrap().is_empty());
+    snapshot.held.clear();
+    snapshot.timer = w
+        .runtime
+        .read_membership(slot, |m| m.grace_timer().cloned())
+        .unwrap();
+    assert!(snapshot.timer.is_some());
+    assert!(snapshot.changes(&view, 5000).unwrap().is_empty());
+    let mut live = Live::default();
+    live.joined = snapshot.previous.clone();
+    let losses = snapshot.expired(&view, &live, 6000);
+    assert_eq!(losses.len(), 1);
+    let JournalData::SessionParticipantLeft(left) = &losses[0].data else {
+        panic!("loss")
+    };
+    assert_eq!((left.reason.as_str(), left.left_at), ("disconnected", 6));
+
+    snapshot.timer = None;
+    snapshot.flows.push(flow);
+    assert!(snapshot.changes(&view, 6000).unwrap().is_empty());
+    // A committed roster boundary remains visible even when a new flow
+    // for the same PID and membership epoch coalesces into this wake.
+    snapshot
+        .departures
+        .insert("pid1".into(), (6, Departure::Kicked));
+    assert!(snapshot.changes(&view, 7000).unwrap().is_empty());
+    snapshot
+        .departures
+        .insert("pid1".into(), (7, Departure::Transfer));
+    let reopened = snapshot.changes(&view, 7000).unwrap();
+    assert_eq!(reopened.len(), 2);
+    assert!(
+        matches!(&reopened[0].data, JournalData::SessionParticipantLeft(v) if v.reason == "transferred-out")
+    );
+    assert!(matches!(
+        &reopened[1].data,
+        JournalData::SessionParticipantJoined(_)
+    ));
 }
 
 #[cfg(test)]
@@ -694,7 +926,7 @@ async fn joined_label_comes_from_the_authorized_generation() {
     let d = Directory::test_provisioned(&tenant, &source).unwrap();
     for (id, expected) in [(&identity_id, "Public label"), (&w.owner, w.owner.as_str())] {
         let member = d.member(id).unwrap();
-        let projected = Accepted::from_member(&d, member, &member.role);
+        let projected = Accepted::from_member(&d, member, &member.role).unwrap();
         assert_eq!(projected.display_name, expected);
         assert_eq!(projected.epoch, member.epoch);
     }

@@ -1586,11 +1586,8 @@ impl Store {
         let ready: serde_json::Value =
             serde_json::from_str(&p.observation).map_err(|_| Error::storage())?;
         let readiness = Some(ready["readiness"].to_string());
-        let mut offer = intent.offer.clone();
-        offer
-            .as_object_mut()
-            .ok_or_else(invalid)?
-            .remove("replacement_preparation");
+        let offer =
+            crate::protected_sdp::replacement::destination(&tx, &target.identity_id, &intent)?;
         let recipients: Vec<String> =
             serde_json::from_str(&p.facts.resources).map_err(|_| Error::storage())?;
         if !crate::conversations::capacity(&tx, 1 + 2 * recipients.len() as u64, 0, self)? {

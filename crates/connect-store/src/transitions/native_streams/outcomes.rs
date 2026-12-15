@@ -246,18 +246,21 @@ impl Store {
         &self,
         lease: &NativeStreamLease,
         wait: Option<&crate::AuthorityWait>,
+        mut wake: Option<&mut crate::NativeRecoveryWait>,
     ) -> Result<std::sync::Arc<crate::AuthorityGuardSet>> {
         let scopes = {
-            let c = match wait {
-                Some(wait) => self.try_connection_with_wait(wait),
-                None => self.try_connection(),
+            let c = match (wait, wake.as_deref_mut()) {
+                (Some(wait), _) => self.try_connection_with_wait(wait),
+                (_, Some(wake)) => wake.signal_sql(self),
+                _ => self.try_connection(),
             }?;
             let row = exact(&c, self, lease)?;
             admission::mutation_row_scopes(&row)?
         };
-        match wait {
-            Some(wait) => self.acquire_authority(&scopes, wait),
-            None => self.try_acquire_authority(&scopes),
+        match (wait, wake) {
+            (Some(wait), _) => self.acquire_authority(&scopes, wait),
+            (_, Some(wake)) => wake.signal_authority(self, &scopes),
+            _ => self.try_acquire_authority(&scopes),
         }
     }
     fn require_native_stream_outcome_authority(
@@ -280,7 +283,7 @@ impl Store {
         lease: &NativeStreamLease,
     ) -> Result<OperationRecord> {
         let owner = self.require_runtime_owner()?;
-        let authority = self.native_stream_outcome_authority(lease, None)?;
+        let authority = self.native_stream_outcome_authority(lease, None, None)?;
         let mut c = self.try_connection()?;
         c.bind_available_mutation_authority(self, &authority)?;
         let tx = c
@@ -360,7 +363,7 @@ impl Store {
     ) -> Result<OperationRecord> {
         let lease = &receipt.lease;
         let owner = self.require_runtime_owner()?;
-        let authority = self.native_stream_outcome_authority(lease, wait)?;
+        let authority = self.native_stream_outcome_authority(lease, wait, None)?;
         // Release an admitted writer immediately if SQL is busy. Holding the
         // writer while waiting for SQL would also hold up the other receivers.
         let mut c = self.try_connection()?;
@@ -552,11 +555,22 @@ impl Store {
         &self,
         receipt: &NativeStreamNoEffect,
     ) -> Result<OperationRecord> {
+        self.record_native_stream_without_effect_waiting(
+            receipt,
+            &mut crate::NativeRecoveryWait::default(),
+        )
+    }
+
+    pub fn record_native_stream_without_effect_waiting(
+        &self,
+        receipt: &NativeStreamNoEffect,
+        wake: &mut crate::NativeRecoveryWait,
+    ) -> Result<OperationRecord> {
         let lease = &receipt.lease;
         let problem = &receipt.problem;
         let owner = self.require_runtime_owner()?;
-        let authority = self.native_stream_outcome_authority(lease, None)?;
-        let mut c = self.try_connection()?;
+        let authority = self.native_stream_outcome_authority(lease, None, Some(wake))?;
+        let mut c = wake.signal_sql(self)?;
         c.bind_available_mutation_authority(self, &authority)?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)

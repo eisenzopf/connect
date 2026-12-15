@@ -44,7 +44,7 @@ def main():
         assert all(a != b for a, b in zip([row['connection'], row['core'], row['call']], row['public']))
         assert phone['connection_id'] != native['connection_id'] != remote
         assert all(p['connection_id'] != row['public'][0] for p in private)
-        assert row['distinct_sip_calls'] == 2 and row['source_operation_count'] == 6
+        assert row['distinct_sip_calls'] == 2 and row['source_operation_count'] == 5
         assert all(n > 10 for n in row['baseline'])
         assert row['private_counts'][0] == 0 and row['private_counts'][1] > 10
         assert row['public_sibling_private_counts'] == [0, 0]
@@ -58,12 +58,10 @@ def main():
         assert completed['state'] == 'completed' and completed['record_id'] == row['record']
         assert len(completed['effects']) == 1 and completed['effects'][0]['attempt'] == 1
         authority = row['authority']
-        denied = authority['receive_denied']
-        operation.validate(denied)
-        assert denied['state'] == 'failed' and denied['problem']['code'] == 'signal-no-recipients'
-        assert denied['problem']['signal']['recipients'] == []
+        assert 'receive_denied' not in authority
         assert authority['receive_denied_ack'] and authority['source_denied_ack']
-        assert authority['source_rows_before'] == 2 and authority['source_rows_after'] == 5
+        assert authority['source_rows_before'] == authority['sources_after_denial'] == 2
+        assert authority['sources_after_duplicate'] == 2 and authority['source_rows_after'] == 4
         assert authority['refused_source_rows_added'] == authority['refused_native_info_added'] == 0
         assert authority['native_send_refusal'] == 'forbidden'
         assert authority['phone_receive_denied']['state'] == authority['phone_receive_replay']['state'] == 'failed'

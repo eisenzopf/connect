@@ -1054,13 +1054,14 @@ impl Store {
         &self,
         target: &NativeMediaOrigin,
         source: &NativeMediaOrigin,
+        wake: &mut crate::NativeRecoveryWait,
     ) -> Result<NativeSignalRead> {
         let scopes = {
-            let c = self.try_connection()?;
+            let c = wake.signal_sql(self)?;
             self.native_dtmf_pair_at(&c, source, target)?.0
         };
-        let held = self.try_acquire_authority(&scopes)?;
-        let c = self.try_connection()?;
+        let held = wake.signal_authority(self, &scopes)?;
+        let c = wake.signal_sql(self)?;
         let (scopes, expires_at) = self.native_dtmf_pair_at(&c, source, target)?;
         let (target_view, source_view, _, _) =
             views_for(self, &c, target, Some(source), ReadPurpose::Signal)?;

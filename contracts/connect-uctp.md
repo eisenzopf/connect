@@ -172,15 +172,15 @@ the handler: permission denial is 403 `auth/forbidden`, exhausted capacity is
 the same logical operation ID after recovery. This does not qualify availability
 propagation from every authentication backend or cryptographic resolver.
 
-The installed canonical handler maps current credential refusal to
-401 `auth/authentication_failed`, resource denial to 403 `auth/forbidden`, invalid
-input/cursor to 400 `validation/invalid_request`, an uninstalled feature to
-501 `unsupported/unsupported_feature`, logical/revision conflicts to
-409 `conflict/operation_conflict`, storage failure to
-503 `storage/storage_unavailable`, and capacity refusal to
-429 `capacity/capacity_exceeded`. Other application refusals use the bounded
-400 `state/operation_rejected`. Replies retain request correlation and scope;
-raw Store error text, credentials and private payloads are never echoed.
+The handler reports 401 `auth/authentication_failed` for credential refusal,
+403 `auth/forbidden` for resource denial, 400 `validation/invalid_request` for
+invalid input or cursor, 501 `unsupported/unsupported_feature` for missing features,
+409 `conflict/operation_conflict` for intent or revision conflicts and
+410 `state/operation_gone` after replacement result retirement for authorized exact replay,
+status or a new cancellation. Saved decisions keep their own IDs. Storage failure returns
+503 `storage/storage_unavailable`, capacity refusal 429 `capacity/capacity_exceeded`
+and other refusals 400 `state/operation_rejected`. Replies preserve correlation
+and scope. They never echo Store errors, credentials or private payloads.
 
 The schema-34 canonical receipt continuation adds `message.read` through the
 ordinary original-recipient receipt engine. `by_participant` is a checked assertion;

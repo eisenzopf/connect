@@ -235,6 +235,8 @@ pub(crate) enum DurableError {
     Refused,
     /// The write may have committed; retry the same call.
     Unknown,
+    /// An authorized, identical original outlived its full receipt.
+    Gone,
     /// The record is final or unknown to the sink.
     NotOpen,
 }

@@ -249,6 +249,17 @@ pub(super) async fn exercise(
         assert_eq!(result["recipients"].as_array().unwrap().len(), 1);
         assert_eq!(result["recipients"][0]["frame_id"], frame.id());
         assert_eq!(result["source_observation"]["duration_ms"], 237);
+        let observation = &result["source_observation"];
+        assert!(observation.get("digits").is_none());
+        assert!(observation["rtp"].get("event").is_none());
+        assert!(observation["observation_id"]
+            .as_str()
+            .unwrap()
+            .starts_with("obs_"));
+        assert_eq!(
+            observation["observation_id"],
+            result["source_observation_id"]
+        );
         if kind == "rfc4733" {
             let r = &result["source_observation"]["rtp"];
             assert_eq!(r["payload_type"], 101);

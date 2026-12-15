@@ -235,6 +235,21 @@ impl RuntimeOperationGuard {
         )
     }
 
+    /// Keep the admitted resources pinned until the worker has observed the
+    /// commit or rollback, even if the HTTP caller disappears mid-flight.
+    pub fn commit_guard(&self) -> impl Fn() -> bool + Send + Sync + 'static {
+        let owner = self.owner.clone();
+        let membership = self.membership.clone();
+        let until = self.until;
+        let resources = self._resources.clone();
+        move || {
+            let _held = &resources;
+            owner.current()
+                && crate::now() < until
+                && membership.as_ref().is_none_or(Generation::current)
+        }
+    }
+
     pub fn offer_record(&self) -> Option<&str> {
         (self.kind == RecordKind::Offer).then_some(&self.record)
     }

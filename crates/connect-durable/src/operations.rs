@@ -1,5 +1,5 @@
-//! The only writer of `durable_operations`, `durable_operation_outcomes` and
-//! `durable_operation_purges`. Results only.
+//! Writes operation results and their separate outcome payloads. Explicit
+//! retirement preserves the original identity in the append-only journal.
 //!
 //! An operation is one row: Accepted at accept (one INSERT carrying tenant,
 //! owner, binary operation ID, command code, digest and terminal reserve),
@@ -45,12 +45,9 @@
 //! or a whole failed group) restores the writer's counter. Purge
 //! ([`crate::Durable::purge_operations`]) removes only finished rows
 //! (Succeeded, Cancelled, Failed other than `Interrupted`), in any key order,
-//! and adds the number of rows each transaction actually deleted (SQLite's
-//! `changes()`) to `purged_total` in the one-row ledger, with the highest key
-//! assigned. Only purge writes that row, never admission. The live count is
-//! `max(max(op_k), high_op_k) - purged_total`: O(1) at open and exact after
-//! every commit. Purge also adds each tenant's deleted rows to
-//! `durable_tenant_purges`, so per-tenant counts can be rebuilt.
+//! and appends a private digest tombstone for each retired original in one
+//! batch. Recovery restores the highest key and live counts from the unpurged
+//! rows and those facts. The old aggregate purge tables are never updated.
 use crate::check::{self, now_ms, storage};
 use crate::codes::{CapacityKind, Command, FailureCode, OperationState};
 use crate::keys::{Keys, OpKey, PrincipalKey, SessionKey};
@@ -59,7 +56,6 @@ use crate::{Error, OperationSource, Result};
 #[path = "operation_types.rs"]
 mod types;
 use rusqlite::{params, Connection, OptionalExtension, Row};
-use std::collections::HashMap;
 pub use types::{
     Accept, AcceptIntent, Accepted, Close, OperationLink, OperationRecord, Outcome, PurgeReport,
     Status,
@@ -194,19 +190,53 @@ pub(crate) fn seed(c: &Connection, keys: &mut Keys, tally: &mut Tally) -> Result
         )
         .map_err(storage)?;
     keys.shared_operations = shared;
-    let ledger: Option<(i64, i64)> = c
-        .query_row(
-            "SELECT high_op_k,purged_total FROM durable_operation_purges WHERE ledger=1",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()
-        .map_err(storage)?;
-    let (high, purged) = ledger.unwrap_or((0, 0));
-    keys.op = max.max(high);
-    keys.operation_tail_removed = high > max;
-    tally.purged_total = purged;
+    keys.op = max;
+    keys.operation_tail_removed = false;
+    tally.purged_total = 0;
     Ok(())
+}
+
+pub(crate) fn restore_names(
+    c: &Connection,
+    names: &mut crate::originals::Originals,
+    closed: i64,
+    shared: bool,
+) -> Result<std::collections::HashMap<i64, i64>> {
+    let mut current = std::collections::HashMap::new();
+    let mut query = c
+        .prepare(if shared {
+            concat!(
+                "SELECT b.tenant_k,b.owner_k,b.operation_id,b.op_k,EXISTS (SELECT 1 FROM ",
+                crate::provisioning::public_owner!("b.owner_k"),
+                " p LEFT JOIN main.operations o ON o.tenant_id=p.tenant_id AND o.owner_id=p.owner_id
+                 AND o.operation_id=CAST(b.operation_id AS TEXT)
+             WHERE p.tenant_k=b.tenant_k AND o.operation_id IS NULL) FROM durable_operations b"
+            )
+        } else {
+            "SELECT tenant_k,owner_k,operation_id,op_k,1 FROM durable_operations"
+        })
+        .map_err(storage)?;
+    let mut rows = query.query([]).map_err(storage)?;
+    while let Some(row) = rows.next().map_err(storage)? {
+        let name = crate::originals::Name::new(
+            row.get(0).map_err(storage)?,
+            row.get(1).map_err(storage)?,
+            row.get_ref(2)
+                .map_err(storage)?
+                .as_blob()
+                .map_err(|_| Error::Storage)?,
+        );
+        if !row.get::<_, bool>(4).map_err(storage)? {
+            return Err(Error::Conflict("ambiguous legacy operation owner"));
+        }
+        if row.get::<_, i64>(3).map_err(storage)? > closed {
+            *current
+                .entry(row.get::<_, i64>(0).map_err(storage)?)
+                .or_default() += 1;
+        }
+        names.restore(name, crate::originals::Owner::Operation)?;
+    }
+    Ok(current)
 }
 
 fn check_reserve(command: Command, reserve: Option<u16>) -> Result<()> {
@@ -222,6 +252,17 @@ fn check_reserve(command: Command, reserve: Option<u16>) -> Result<()> {
     }
 }
 
+// Only the physical movement writer can run outside the ordered worker.
+// It cannot consult a provisional in-memory name before the Store commits.
+macro_rules! external_movement_available {
+    () => {
+        "NOT EXISTS (SELECT 1 FROM durable_operations n
+         WHERE n.owner_k=b.actor_k AND n.tenant_k=b.tenant_k
+         AND n.operation_id=CAST(b.mutation_id AS BLOB))"
+    };
+}
+pub(crate) use external_movement_available;
+
 // The Store still owns unswitched commands. Its unique key uses public
 // tenant and principal names and a TEXT operation ID. Resolve the bound
 // numeric keys in the same INSERT, never the caller's asserted source.
@@ -230,10 +271,10 @@ macro_rules! append {
     ($column:literal,$value:literal,$shared:expr) => {
         if $shared {
             append!($column, $value, "SELECT ", concat!(
-                " WHERE NOT EXISTS(SELECT 1 FROM ",
+                " WHERE EXISTS(SELECT 1 FROM ",
                 crate::provisioning::public_owner!("?2"),
-                " p JOIN main.operations o ON o.tenant_id=p.tenant_id AND o.owner_id=p.owner_id
-                  WHERE o.operation_id=CAST(?3 AS TEXT))"
+                " p LEFT JOIN main.operations o ON o.tenant_id=p.tenant_id AND o.owner_id=p.owner_id
+                  AND o.operation_id=CAST(?3 AS TEXT) WHERE p.tenant_k=?1 AND o.operation_id IS NULL)"
             ))
         } else {
             append!($column, $value, "VALUES(", ")")
@@ -332,6 +373,11 @@ impl Tx<'_> {
         check::key_bytes(intent.operation_id, "operation_id")?;
         check::assigned(intent.owner.key, self.keys.principal, "owner key")?;
         check_reserve(intent.command, intent.terminal_reserve)?;
+        let name =
+            crate::originals::Name::new(intent.owner.tenant, intent.owner.key, intent.operation_id);
+        self.live
+            .originals
+            .check_operation(name, intent.command, intent.digest)?;
         if let Some(session) = intent.session {
             crate::blocks::reserved(
                 self.keys,
@@ -404,6 +450,7 @@ impl Tx<'_> {
                     return self.poison(e);
                 }
             }
+            self.claim_original(name, crate::originals::Owner::Operation)?;
             self.keys.operation_tail_removed = false;
             self.keys.op = op;
             self.tenant_add(intent.owner.tenant, 1, 0);
@@ -663,95 +710,81 @@ pub(crate) fn mark_committing(tx: &mut Tx<'_>, accepted: &mut Accepted) -> Resul
     Ok(())
 }
 
-/// One purge batch over `op_k` in `[low, high]`: removes finished rows whose
-/// finish is at or before `finished_before`, their outcomes, and adds what it
-/// actually deleted to the ledger and to each tenant's purge row. When it
-/// removes rows: the DELETE, the outcomes DELETE, the ledger upsert and one
-/// upsert per tenant touched. One statement when it removes none.
+/// Explicit offline maintenance of legacy results, never an admission
+/// path. Removing sensitive outcomes and reserving their names are atomic.
+/// Binary IDs use a disjoint representation in the private fact.
 pub(crate) fn purge_batch(
     tx: &mut Tx<'_>,
     low: i64,
     high: i64,
     finished_before: i64,
 ) -> Result<i64> {
+    use crate::session_journal::{Fact, Phase, SUBJECT_EXPIRY};
     static DELETE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let delete = DELETE.get_or_init(|| {
         format!(
-            "DELETE FROM durable_operations WHERE op_k BETWEEN ?1 AND ?2 AND state IN (3,4,5)
-         AND (code IS NULL OR code<>1) AND finished_at<=?3
-         AND (command<5 OR command>8 OR command=6 OR NOT ({})) RETURNING tenant_k",
+            "DELETE FROM durable_operations WHERE op_k BETWEEN ?1 AND ?2 AND state BETWEEN 3 AND 5
+           AND code IS NOT 1 AND finished_at<=?3
+           AND op_k NOT IN ({}) AND NOT EXISTS ({})
+           AND (command<5 OR command>8 OR command=6 OR NOT ({}))
+           RETURNING tenant_k,owner_k,operation_id,digest,command,op_k,
+           EXISTS(SELECT 1 FROM durable_operation_outcomes x WHERE x.op_k=durable_operations.op_k),
+           conversation_id,session_id,connection_id,actor_participant_id,actor_epoch,
+           initiator_identity,retained_identity,retained_connection_id,candidate_connection_id",
+            crate::external_effects::OPEN_OPERATIONS,
+            crate::session_journal::PINNED_OPERATIONS,
             crate::session_invitees::retained("durable_operations.op_k")
         )
     });
-    let tenants: Vec<i64> = tx
-        .sql
-        .prepare_cached(delete)
-        .map_err(storage)?
-        .query_map(params![low, high, finished_before], |r| r.get(0))
-        .map_err(storage)?
-        .collect::<rusqlite::Result<_>>()
-        .map_err(storage)?;
-    // changes(): the rows this statement actually deleted.
-    let removed = i64::try_from(tx.sql.changes()).map_err(|_| Error::Storage)?;
-    if removed != i64::try_from(tenants.len()).map_err(|_| Error::Storage)? {
+    let at = now_ms();
+    let mut outcomes = false;
+    let mut retired = Vec::new();
+    {
+        let mut statement = tx.sql.prepare_cached(delete).map_err(storage)?;
+        let mut rows = statement
+            .query(params![low, high, finished_before])
+            .map_err(storage)?;
+        while let Some(row) = rows.next().map_err(storage)? {
+            let id: Vec<u8> = row.get(2).map_err(storage)?;
+            let mutation_id = crate::session_journal::expiry_key(&id)?;
+            let command: Command = row.get(4).map_err(storage)?;
+            retired.push(Fact {
+                tenant_k: row.get(0).map_err(storage)?,
+                actor_k: row.get(1).map_err(storage)?,
+                conversation_k: None,
+                session_k: None,
+                subject_kind: SUBJECT_EXPIRY,
+                subject_k: row.get(5).map_err(storage)?,
+                revision: None,
+                occurred_ms: at,
+                phase: Phase::Immediate {
+                    mutation_id,
+                    digest: row.get(3).map_err(storage)?,
+                },
+                body: tx.live.originals.retired.body(row, command, &id)?,
+                deliveries: vec![],
+            });
+            outcomes |= row.get::<_, bool>(6).map_err(storage)?;
+        }
+    }
+    let removed = i64::try_from(retired.len()).map_err(|_| Error::Storage)?;
+    if tx.sql.changes() != retired.len() as u64 {
         return tx.poison(Error::Storage);
     }
     if removed == 0 {
         return Ok(0);
     }
-    tx.sql
-        .prepare_cached("DELETE FROM durable_operation_outcomes WHERE op_k BETWEEN ?1 AND ?2 AND op_k NOT IN (SELECT op_k FROM durable_operations WHERE op_k BETWEEN ?1 AND ?2)")
-        .map_err(storage)?
-        .execute(params![low, high])
-        .map_err(storage)?;
-    // If this batch could have removed the last key, the next append
-    // supplies it explicitly. No read is needed to distinguish a hole.
-    tx.keys.operation_tail_removed |= high >= tx.keys.op;
-    let total = tx.tally.purged_total + removed;
-    tx.sql
-        .prepare_cached("INSERT INTO durable_operation_purges(ledger,high_op_k,purged_total,purged_at) VALUES(1,?1,?2,?3) ON CONFLICT(ledger) DO UPDATE SET high_op_k=excluded.high_op_k,purged_total=excluded.purged_total,purged_at=excluded.purged_at")
-        .map_err(storage)?
-        .execute(params![tx.keys.op, total, now_ms()])
-        .map_err(storage)?;
-    tx.tally.purged_total = total;
-    let mut per_tenant: HashMap<i64, i64> = HashMap::new();
-    for tenant in tenants {
-        *per_tenant.entry(tenant).or_default() += 1;
+    if outcomes {
+        tx.sql.prepare_cached("DELETE FROM durable_operation_outcomes WHERE op_k BETWEEN ?1 AND ?2 AND op_k NOT IN (SELECT op_k FROM durable_operations WHERE op_k BETWEEN ?1 AND ?2)")
+            .map_err(storage)?.execute(params![low,high]).map_err(storage)?;
     }
-    let mut per_tenant: Vec<(i64, i64)> = per_tenant.into_iter().collect();
-    per_tenant.sort_unstable();
-    for (tenant, count) in per_tenant {
-        tx.sql
-            .prepare_cached("INSERT INTO durable_tenant_purges(tenant_k,operations) VALUES(?1,?2) ON CONFLICT(tenant_k) DO UPDATE SET operations=operations+excluded.operations")
-            .map_err(storage)?
-            .execute(params![tenant, count])
-            .map_err(storage)?;
-        tx.tenant_purged(tenant, count);
+    tx.append_expiries(&retired)?;
+    tx.keys.operation_tail_removed |= high >= tx.keys.op;
+    tx.tally.purged_total += removed;
+    for fact in retired {
+        tx.tenant_purged(fact.tenant_k, 1);
     }
     Ok(removed)
-}
-
-/// Each tenant's purged operation rows (`durable_tenant_purges`), for the
-/// per-tenant rebuild at open.
-pub(crate) fn tenant_purges(c: &Connection) -> Result<Vec<(i64, i64)>> {
-    c.prepare("SELECT tenant_k,operations FROM durable_tenant_purges")
-        .map_err(storage)?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-        .map_err(storage)?
-        .collect::<rusqlite::Result<_>>()
-        .map_err(storage)
-}
-
-/// Operation rows per tenant with `op_k` in `(after, through]`: the period
-/// scan behind the per-tenant totals (written at a period close, and
-/// rebuilt at open for the current period).
-pub(crate) fn tenant_accepts(c: &Connection, after: i64, through: i64) -> Result<Vec<(i64, i64)>> {
-    c.prepare_cached("SELECT tenant_k,count(*) FROM durable_operations WHERE op_k>?1 AND op_k<=?2 GROUP BY tenant_k")
-        .map_err(storage)?
-        .query_map(params![after, through], |r| Ok((r.get(0)?, r.get(1)?)))
-        .map_err(storage)?
-        .collect::<rusqlite::Result<_>>()
-        .map_err(storage)
 }
 
 impl crate::Durable {
@@ -778,7 +811,9 @@ impl crate::Durable {
         let mut report = PurgeReport::default();
         let mut low = 1;
         while low <= high {
-            let top = (low + batch - 1).min(high);
+            let top = low
+                .saturating_add(batch.min(crate::session_journal::MAX_FACTS as i64) - 1)
+                .min(high);
             let done = self
                 .write_solo(move |tx| purge_batch(tx, low, top, finished_before))
                 .await?;

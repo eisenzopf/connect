@@ -121,12 +121,22 @@ impl Runtime {
         slot: SlotRef,
         read: impl FnOnce(&SessionMembership) -> T,
     ) -> Result<T, Refusal> {
+        self.read_membership_with_session(slot, |membership, _| read(membership))
+    }
+
+    /// Read the current roster and its physical appearance in the same
+    /// owner turn. A last detach cannot separate a flow from its grace timer.
+    pub fn read_membership_with_session<T>(
+        &self,
+        slot: SlotRef,
+        read: impl FnOnce(&SessionMembership, &Session) -> T,
+    ) -> Result<T, Refusal> {
         self.read(slot, |session| {
             if session.closing_epochs.is_some() {
                 return Err(Refusal::Unavailable);
             }
             let owner = session.roster.as_ref().ok_or(Refusal::Unavailable)?;
-            Ok(read(owner.current()?))
+            Ok(read(owner.current()?, session))
         })
         .map_err(|_| Refusal::Unavailable)?
     }
@@ -182,7 +192,7 @@ impl Runtime {
         &self,
         stamp: &MembershipStamp,
         now: u64,
-    ) -> Result<impl FnOnce(u64, bool) -> Result<(), Refusal> + Send + 'static, Refusal> {
+    ) -> Result<impl Fn(u64, bool) -> Result<(), Refusal> + Send + 'static, Refusal> {
         self.membership_turn(stamp.slot(), now, |owner, session| {
             owner.reserve_commit(session, stamp)
         })?;

@@ -283,10 +283,10 @@ export declare class SdkOperation<T> {
     private readonly client;
     readonly reference: SdkOperationReference<T>;
     private readonly kind;
-    private readonly saved;
     private readonly decode;
     private observe;
     constructor(client: OperationOwner, reference: SdkOperationReference<T>, kind: SdkOperationKind<T>, saved: Json, decode: (value: Json) => T);
+    private get saved();
     returnToRetained(this: SdkOperation<SdkConsultationResult>, input: {
         readonly expectedTopologyRevision: SdkRevision<"topology">;
     }, options: SdkMutationOptions): Promise<SdkOperation<SdkSession>>;

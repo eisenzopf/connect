@@ -202,6 +202,7 @@ impl Writer {
                     .and_then(|_| host.publish(&views, &dir, k));
                 host.dispatch(slot, decision);
                 if publish.is_ok() {
+                    delivery.transfer_departure(&movement.effect)?;
                     delivery.signal(&movement.effect.session);
                 }
                 publish

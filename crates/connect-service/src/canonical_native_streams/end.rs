@@ -12,7 +12,7 @@ use tokio::sync::oneshot;
 enum Observation {
     NotDispatched,
     Uncertain,
-    Released(ConnectionFact),
+    Released(ConnectionFact, Option<oneshot::Receiver<()>>),
 }
 
 type Return = (Armed, Observation);
@@ -37,6 +37,7 @@ pub(crate) trait Claim: Send {
 struct Handoff {
     pending: Option<Pending>,
     sent: bool,
+    appearance: Option<crate::session_runtime::membership_journal::delivery::EndClaim>,
 }
 
 impl Drop for Handoff {
@@ -79,15 +80,28 @@ impl Claim for Handoff {
             runtime,
             connect_session_runtime::connection::ControlEffect::FenceAndJoin,
         )?;
+        self.appearance = runtime
+            .session_owner
+            .get()
+            .and_then(|s| s.membership.get())
+            .and_then(|w| w.delivery.begin_end(pending.armed.prepared.origin()));
         self.sent = true;
         Ok(())
     }
     fn released(mut self: Box<Self>, fact: ConnectionFact) {
         if self.sent {
             if let Some(pending) = self.pending.take() {
+                let appearance = self.appearance.take().and_then(|claim| {
+                    pending
+                        .armed
+                        .open
+                        .verify_end(&pending.armed.prepared, &fact)
+                        .ok()?;
+                    claim.confirmed()
+                });
                 let _ = pending
                     .sender
-                    .send((pending.armed, Observation::Released(fact)));
+                    .send((pending.armed, Observation::Released(fact, appearance)));
             }
         }
     }
@@ -120,6 +134,7 @@ impl Mailbox {
         let claim = Box::new(Handoff {
             pending: Some(request),
             sent: false,
+            appearance: None,
         });
         let mut inbox = self.lock();
         if inbox.closed || inbox.request.is_some() {
@@ -172,7 +187,21 @@ impl Runtime {
         }
         let (armed, answer) = receive.await.map_err(|_| Error::storage())?;
         match answer {
-            Observation::Released(fact) => {
+            Observation::Released(fact, appearance) => {
+                // The custodian must be free to detach. Only the command
+                // waits here. A successful final End must not outlive an
+                // unrecorded departure in the event of a process restart.
+                if let Some(done) = appearance {
+                    let recorded = tokio::select! {
+                        biased;
+                        result = done => result.is_ok(),
+                        _ = self.stop.cancelled() => false,
+                        _ = tokio::time::sleep_until(armed.deadline()) => false,
+                    };
+                    if !recorded {
+                        return armed.fail(self, OfferOutcome::Unknown).await;
+                    }
+                }
                 let receipt = armed
                     .open
                     .ended(self.media.store.clone(), &armed.prepared, &fact);

@@ -4,7 +4,7 @@ use crate::{AuthorityMode, AuthorityScope};
 pub(super) struct Prepared {
     pub epoch: u64,
     pub size: usize,
-    pub maximum: Through,
+    pub maximum: Window,
     pub after: Option<Through>,
     pub lease: Lease,
     pub needs_resync: bool,
@@ -25,7 +25,8 @@ pub(super) fn prepare(
     {
         return Err(invalid());
     }
-    let maximum = Through::capture(c)?;
+    let ceiling = scope(actor)?;
+    let mut ceiling_changed = false;
     let after = query
         .after
         .as_deref()
@@ -38,19 +39,11 @@ pub(super) fn prepare(
             {
                 return Err(Error::forbidden());
             }
-            if p.through.journal < 0 || p.through.session < 0 {
-                return Err(invalid());
-            }
+            ceiling_changed = p.ceiling != ceiling;
             Ok(p.through)
         })
         .transpose()?;
-    let floor: i64 = c
-        .query_row(
-            "SELECT floor FROM journal_retention WHERE singleton=1",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(|_| Error::storage())?;
+    let maximum = Window::capture(c, after)?;
     let mut expired = false;
     let mut lease = if let Some(value) = &query.lease {
         let lease: Lease = cursor::open(c, value)?;
@@ -59,10 +52,12 @@ pub(super) fn prepare(
             || lease.credential != actor.credential_id
             || lease.conversation != cid
             || lease.epoch != epoch
-            || lease.ceiling != scope(&actor)?
         {
             return Err(Error::forbidden());
         }
+        // A valid lease from this exact credential and membership cannot
+        // extend a previous ceiling. Issue a fresh authorized snapshot.
+        ceiling_changed |= lease.ceiling != ceiling;
         expired = lease.runtime != store.link_epoch || lease.expires_at <= crate::now();
         lease
     } else {
@@ -72,7 +67,7 @@ pub(super) fn prepare(
             credential: actor.credential_id.clone(),
             conversation: cid.into(),
             epoch,
-            ceiling: scope(&actor)?,
+            ceiling,
             runtime: store.link_epoch.clone(),
             expires_at: actor.expires_at.min(
                 crate::now() + i64::from(query.lease_seconds.unwrap_or(SNAPSHOT_LEASE_SECONDS)),
@@ -80,10 +75,7 @@ pub(super) fn prepare(
         }
     };
     lease.expires_at = lease.expires_at.min(actor.expires_at);
-    let needs_resync = expired
-        || after.is_some_and(|p| {
-            p.journal < floor || p.journal > maximum.journal || p.session > maximum.session
-        });
+    let needs_resync = expired || maximum.lost || ceiling_changed;
     Ok(Prepared {
         epoch,
         size,
@@ -224,7 +216,7 @@ pub(crate) fn event_scopes(
             c,
             actor,
             cid,
-            plan.epoch,
+            &plan.lease,
             plan.after.ok_or_else(invalid)?,
             plan.maximum,
             plan.size,

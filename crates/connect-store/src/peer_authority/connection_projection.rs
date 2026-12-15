@@ -292,7 +292,13 @@ pub(crate) fn current_projection(
     if appearance.identity != actor.identity_id {
         return Err(Error::forbidden());
     }
-    let offer: Value = serde_json::from_str(&row.offer).map_err(|_| Error::storage())?;
+    let mut offer: Value = serde_json::from_str(&row.offer).map_err(|_| Error::storage())?;
+    if offer.pointer("/substrate_setup/sdp").is_some() {
+        let mut original = intent.clone();
+        original.offer = offer;
+        crate::protected_sdp::restore_offer(c, &actor.identity_id, &mut original)?;
+        offer = original.offer;
+    }
     if offer != intent.offer || row.transport != intent.endpoint_transport()?.as_str() {
         return Err(Error::forbidden());
     }

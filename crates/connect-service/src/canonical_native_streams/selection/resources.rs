@@ -71,7 +71,7 @@ impl Selection<'_> {
             .activate_with_held(current.clone())
             .await
             .map_err(refused)?;
-        current.remember_confirmed_selection();
+        self.formats = current.pending_formats();
         Ok(outcome)
     }
 }

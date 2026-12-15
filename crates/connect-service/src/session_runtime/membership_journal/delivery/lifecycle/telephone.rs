@@ -106,7 +106,7 @@ impl RuntimeSessionMedia for SessionRuntime {
                 if live.terminal {
                     return Err(Error::forbidden());
                 }
-                live.flows.insert(
+                live.record_flow(
                     flow.runtime_connection_id,
                     Arc::new(Flow {
                         physical: flow.generation,

@@ -1,0 +1,551 @@
+//! Private operation.cancel decisions for runtime-owned offers, controls and
+//! replacements. The target remains authoritative for its own physical outcome.
+//! Current admission of that exact target is required on every read and retry.
+use super::{DurableKeys, DurableSink, OperationKey, ReplaceCarriers, ReplaceMedia, Replacer};
+use crate::session_runtime::{
+    durable_binding::DurableBinding,
+    replace_submit::{cancel_reply, Caller},
+};
+use connect_durable::{
+    session_journal::{Entry, Fact, Phase},
+    Durable, Error as Storage,
+};
+use connect_protocol::{
+    transitions::{id, OperationAction, OperationRecord, OperationState},
+    Error, Result,
+};
+use connect_store::PeerOperationClaim;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashMap,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
+
+pub(crate) const SUBJECT: i64 = connect_durable::session_journal::SUBJECT_DECISION;
+pub(crate) type Fence = Arc<dyn Fn() -> bool + Send + Sync>;
+/// A decision observes one exact worker. Check its revision at the same
+/// final boundary as authority. Signal it only after publishing the receipt.
+pub(crate) struct Signal {
+    pub(in crate::session_runtime) valid: Fence,
+    apply: Box<dyn FnOnce() + Send>,
+}
+
+impl Signal {
+    pub(in crate::session_runtime) fn new(
+        valid: impl Fn() -> bool + Send + Sync + 'static,
+        apply: impl FnOnce() + Send + 'static,
+    ) -> Self {
+        Self {
+            valid: Arc::new(valid),
+            apply: Box::new(apply),
+        }
+    }
+
+    pub(in crate::session_runtime) fn settled() -> Self {
+        Self::new(|| true, || {})
+    }
+
+    pub(in crate::session_runtime) fn publish(self) {
+        (self.apply)()
+    }
+}
+
+// Keep the target reference and observed state. No credential, private reason,
+// media payload, result or live owner is captured in a decision.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Evidence {
+    version: u8,
+    tenant: String,
+    owner: String,
+    operation: String,
+    target: String,
+    target_record: String,
+    target_k: i64,
+    conversation: String,
+    session: String,
+    state: OperationState,
+    requested: bool,
+    digest: [u8; 32],
+    at: i64,
+}
+
+impl Evidence {
+    fn require_target(&self, permitted: &str) -> Result<()> {
+        if self.target_record != permitted {
+            return Err(Error::forbidden());
+        }
+        Ok(())
+    }
+
+    fn replay(
+        &self,
+        caller: &Caller,
+        claim: &PeerOperationClaim,
+        permitted: &str,
+    ) -> Result<OperationRecord> {
+        self.require_target(permitted)?;
+        match &claim.action {
+            OperationAction::Get { .. } if caller.may_read_operation => {
+                if claim.connection_id.is_some()
+                    || claim
+                        .conversation_id
+                        .as_ref()
+                        .is_some_and(|v| v != &self.conversation)
+                    || claim
+                        .session_id
+                        .as_ref()
+                        .is_some_and(|v| v != &self.session)
+                {
+                    return Err(Error::forbidden());
+                }
+            }
+            OperationAction::Cancel {
+                target_operation_id,
+                ..
+            } if caller.may_cancel_operation => {
+                if target_operation_id != &self.target || digest(claim)? != self.digest {
+                    return Err(conflict());
+                }
+            }
+            _ => return Err(Error::forbidden()),
+        }
+        self.record()
+    }
+
+    fn record(&self) -> Result<OperationRecord> {
+        crate::session_runtime::replace_submit::decision_record(
+            &self.operation,
+            &self.target,
+            &self.target_record,
+            self.state,
+            self.requested,
+            Some(self.conversation.clone()),
+            Some(self.session.clone()),
+            self.at,
+        )
+    }
+
+    fn fact(&self, keys: DurableKeys) -> connect_durable::Result<Fact> {
+        Ok(Fact {
+            tenant_k: keys.tenant,
+            actor_k: keys.principal,
+            // Pin the precise target while the decision depends on its
+            // original authority, including after independent retention.
+            conversation_k: None,
+            session_k: None,
+            subject_kind: SUBJECT,
+            subject_k: self.target_k,
+            revision: Some(1),
+            occurred_ms: self.at.checked_mul(1000).ok_or(Storage::Storage)?,
+            phase: Phase::Immediate {
+                mutation_id: self.operation.clone(),
+                digest: self.digest,
+            },
+            body: serde_json::to_vec(self).map_err(|_| Storage::Storage)?,
+            deliveries: Vec::new(),
+        })
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct Snapshot(Arc<HashMap<OperationKey, Arc<Evidence>>>);
+
+impl Snapshot {
+    pub(crate) fn restore(
+        &mut self,
+        entry: &Entry,
+        read: &connect_durable::Reads<'_>,
+        ids: &connect_durable::IdCodec,
+    ) -> connect_durable::Result<()> {
+        use connect_durable::{Command, Status};
+        let invalid = Storage::Invalid("runtime cancellation decision");
+        let fact = &entry.fact;
+        let saved: Evidence = serde_json::from_slice(&fact.body).map_err(|_| invalid.clone())?;
+        let keys = DurableKeys {
+            tenant: fact.tenant_k,
+            principal: fact.actor_k,
+        };
+        if entry.seq <= 0
+            || saved.version != 1
+            || saved.operation == saved.target
+            || (saved.requested
+                && !matches!(
+                    saved.state,
+                    OperationState::Accepted
+                        | OperationState::Preparing
+                        | OperationState::Committing
+                ))
+            || [
+                &saved.tenant,
+                &saved.owner,
+                &saved.operation,
+                &saved.target,
+                &saved.target_record,
+                &saved.conversation,
+                &saved.session,
+            ]
+            .iter()
+            .any(|s| id(s).is_err())
+            || saved.record().is_err()
+            || saved.fact(keys)? != *fact
+        {
+            return Err(invalid);
+        }
+        // Never let public strings in a private payload select their own
+        // principal. This lookup happens once, before serving any requests.
+        let tenant = read
+            .tenant_by_id(&saved.tenant)?
+            .filter(|k| k.get() == keys.tenant)
+            .ok_or_else(|| invalid.clone())?;
+        let actor = read
+            .principal_by_id(tenant, &saved.owner)?
+            .filter(|k| k.get() == keys.principal)
+            .ok_or_else(|| invalid.clone())?;
+        let target = read
+            .operation(actor, saved.target.as_bytes())?
+            .ok_or_else(|| invalid.clone())?;
+        let scope = target.source.as_deref().ok_or_else(|| invalid.clone())?;
+        let initiator = if target.command == Command::ConnectionReplace {
+            &scope
+                .replacement()
+                .ok_or_else(|| invalid.clone())?
+                .initiator_identity
+        } else {
+            &crate::session_runtime::offer_journal::source(&target)?
+                .1
+                .initiator_identity
+        };
+        // A live observation can precede the current target. A terminal
+        // observation cannot be reversed. An interrupted attempt can be
+        // re-admitted at a higher revision under the same logical ID.
+        let consistent = match saved.state {
+            OperationState::Completed => target.status()? == Status::Succeeded,
+            OperationState::Cancelled => target.status()? == Status::Cancelled,
+            OperationState::Failed => {
+                target.accepted_revision > 1
+                    || matches!(
+                        target.status()?,
+                        Status::Failed(_) | Status::Expired | Status::Interrupted
+                    )
+            }
+            _ => true,
+        };
+        if !consistent
+            || initiator != &saved.owner
+            || target.op.get() != saved.target_k
+            || ids.encode(target.op) != saved.target_record
+            || scope.conversation_id != saved.conversation
+            || scope.session_id != saved.session
+            || target.owner != actor
+            || target.operation_id != saved.target.as_bytes()
+        {
+            return Err(invalid);
+        }
+        let key = OperationKey {
+            tenant: saved.tenant.clone(),
+            owner: saved.owner.clone(),
+            operation: saved.operation.clone(),
+            keys,
+        };
+        if self.0.contains_key(&key) {
+            return Err(invalid);
+        }
+        Arc::make_mut(&mut self.0).insert(key, Arc::new(saved));
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Index {
+    recovered: Snapshot,
+    settled: HashMap<OperationKey, Arc<Evidence>>,
+    pending: HashMap<OperationKey, String>,
+    limit: u64,
+}
+
+impl Index {
+    fn saved(&self, key: &OperationKey) -> Option<&Arc<Evidence>> {
+        self.settled.get(key).or_else(|| self.recovered.0.get(key))
+    }
+
+    // An intervening admission or settlement can win after the initial
+    // lookup. The grant for another record can reveal neither a changed
+    // intent nor the fact that the saved cancellation is still in flight.
+    fn reserve(
+        &mut self,
+        key: &OperationKey,
+        proposed: &Evidence,
+    ) -> Result<Option<OperationRecord>> {
+        if let Some(saved) = self.saved(key) {
+            saved.require_target(&proposed.target_record)?;
+            if saved.digest != proposed.digest {
+                return Err(conflict());
+            }
+            return saved.record().map(Some);
+        }
+        if let Some(record) = self.pending.get(key) {
+            return Err(if record == &proposed.target_record {
+                busy()
+            } else {
+                Error::forbidden()
+            });
+        }
+        if (self.recovered.0.len() + self.settled.len() + self.pending.len()) as u64 >= self.limit {
+            return Err(Error::new(
+                "capacity-exceeded",
+                "Cancellation receipts full",
+            ));
+        }
+        self.pending
+            .insert(key.clone(), proposed.target_record.clone());
+        Ok(None)
+    }
+}
+
+impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
+    pub(in crate::session_runtime) fn install_decisions(&self, recovered: Snapshot, limit: u64) {
+        *self.decisions.lock().unwrap_or_else(|e| e.into_inner()) = Index {
+            recovered,
+            limit,
+            ..Index::default()
+        };
+    }
+}
+
+fn busy() -> Error {
+    Error::new("authority-busy", "Cancellation decision in progress")
+}
+
+fn conflict() -> Error {
+    Error::new(
+        "conflict",
+        "Cancellation intent disagrees with the original",
+    )
+}
+
+pub(crate) fn digest(claim: &PeerOperationClaim) -> Result<[u8; 32]> {
+    let OperationAction::Cancel {
+        target_operation_id,
+        reason,
+        ..
+    } = &claim.action
+    else {
+        return Err(Error::forbidden());
+    };
+    let normalized = serde_json::json!({
+        "type": "operation.cancel", "cid": claim.conversation_id, "sid": claim.session_id,
+        "connid": claim.connection_id, "operation_id": target_operation_id, "reason": reason,
+    });
+    let body = serde_jcs::to_vec(&normalized).map_err(|_| Error::storage())?;
+    Ok(Sha256::digest(body).into())
+}
+
+impl<M: ReplaceMedia> Replacer<DurableBinding, M> {
+    fn decision(&self, key: &OperationKey) -> Result<Option<Arc<Evidence>>> {
+        let index = self
+            .carriers
+            .decisions
+            .lock()
+            .map_err(|_| Error::storage())?;
+        // Before a target is authorized, an uncommitted decision must be
+        // indistinguishable from an absent one.
+        Ok(index.saved(key).cloned())
+    }
+
+    /// A Get of a decision is a read of its original target authority. The
+    /// signed command retained by the service remains the original Get.
+    pub(crate) fn decision_target(
+        &self,
+        caller: &Caller,
+        claim: &PeerOperationClaim,
+    ) -> Result<Option<PeerOperationClaim>> {
+        let OperationAction::Get { operation_id } = &claim.action else {
+            return Ok(None);
+        };
+        if !caller.may_read_operation {
+            return Err(Error::forbidden());
+        }
+        let Some(saved) = self.decision(&caller.key(operation_id)?)? else {
+            return Ok(None);
+        };
+        if claim.connection_id.is_some()
+            || claim
+                .conversation_id
+                .as_ref()
+                .is_some_and(|v| v != &saved.conversation)
+            || claim
+                .session_id
+                .as_ref()
+                .is_some_and(|v| v != &saved.session)
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(Some(PeerOperationClaim {
+            action: OperationAction::Get {
+                operation_id: saved.target.clone(),
+            },
+            conversation_id: Some(saved.conversation.clone()),
+            session_id: Some(saved.session.clone()),
+            connection_id: None,
+        }))
+    }
+
+    /// Only the grant for the same authorized target record can disclose the
+    /// earlier decision. Do not consult the target's *new* state on replay.
+    pub(crate) fn recorded_decision(
+        &self,
+        caller: &Caller,
+        claim: &PeerOperationClaim,
+        permitted: &str,
+    ) -> Result<Option<OperationRecord>> {
+        let operation = match &claim.action {
+            OperationAction::Get { operation_id }
+            | OperationAction::Cancel { operation_id, .. } => operation_id,
+            _ => return Ok(None),
+        };
+        let Some(saved) = self.decision(&caller.key(operation)?)? else {
+            return Ok(None);
+        };
+        saved.replay(caller, claim, permitted).map(Some)
+    }
+
+    /// Retain publication independently of the transport. A cancelled client
+    /// future cannot suppress a committed signal or create a second one.
+    pub(crate) async fn decide(
+        &self,
+        caller: &Caller,
+        claim: &PeerOperationClaim,
+        target: OperationRecord,
+        current: Fence,
+        signal: Signal,
+    ) -> Result<OperationRecord> {
+        let OperationAction::Cancel {
+            operation_id,
+            target_operation_id,
+            ..
+        } = &claim.action
+        else {
+            return Err(Error::forbidden());
+        };
+        if !caller.may_cancel_operation
+            || target.operation_id != *target_operation_id
+            || target.operation_id == *operation_id
+        {
+            return Err(Error::forbidden());
+        }
+        let key = caller.key(operation_id)?;
+        let now = chrono::Utc::now().timestamp();
+        let record = cancel_reply(operation_id, &target, now)?;
+        let evidence = Arc::new(Evidence {
+            version: 1,
+            tenant: key.tenant.clone(),
+            owner: key.owner.clone(),
+            operation: operation_id.clone(),
+            target: target.operation_id,
+            target_k: self
+                .carriers
+                .sink
+                .durable()
+                .ids()
+                .decode::<connect_durable::OpKey>(&target.record_id)
+                .map_err(|_| Error::storage())?
+                .get(),
+            target_record: target.record_id,
+            conversation: target.conversation_id.ok_or_else(Error::forbidden)?,
+            session: target.session_id.ok_or_else(Error::forbidden)?,
+            state: target.state,
+            requested: target.cancel_requested,
+            digest: digest(claim)?,
+            at: now,
+        });
+        let fact = evidence.fact(key.keys).map_err(|_| Error::storage())?;
+        let ledger = self.carriers.decisions.clone();
+        {
+            let mut index = ledger.lock().map_err(|_| Error::storage())?;
+            if let Some(record) = index.reserve(&key, &evidence)? {
+                return Ok(record);
+            }
+        }
+        let db = self.carriers.sink.durable().clone();
+        tokio::spawn(async move {
+            let valid = signal.valid.clone();
+            let stale = Arc::new(AtomicBool::new(false));
+            let changed = stale.clone();
+            let fence: Fence = Arc::new(move || {
+                if !current() {
+                    return false;
+                }
+                if !valid() {
+                    changed.store(true, Ordering::Release);
+                    return false;
+                }
+                true
+            });
+            let committed = append(&db, fact, evidence.target.clone(), fence).await;
+            let mut index = ledger.lock().map_err(|_| Error::storage())?;
+            // Unresolved commits stay fenced until verified restart.
+            if !matches!(committed, Err(Storage::Storage | Storage::Closed)) {
+                index.pending.remove(&key);
+            }
+            match committed {
+                Ok(_) => {
+                    index.settled.insert(key, evidence);
+                    drop(index);
+                    signal.publish();
+                    Ok(record)
+                }
+                Err(Storage::Conflict(_)) => Err(conflict()),
+                Err(Storage::Forbidden(_)) if stale.load(Ordering::Acquire) => Err(busy()),
+                Err(Storage::Forbidden(_)) => Err(Error::forbidden()),
+                Err(Storage::Busy) => Err(busy()),
+                Err(_) => Err(Error::storage()),
+            }
+        })
+        .await
+        .map_err(|_| Error::storage())?
+    }
+}
+
+async fn append(
+    db: &Arc<Durable>,
+    fact: Fact,
+    target: String,
+    current: Fence,
+) -> connect_durable::Result<connect_durable::Cost> {
+    let expected = Arc::new(fact);
+    let proposed = expected.clone();
+    let done = db
+        .write_retained(move |tx| {
+            tx.require_operation_target(proposed.tenant_k, proposed.actor_k, target.as_bytes())?;
+            tx.append_session_facts(std::slice::from_ref(proposed.as_ref()))?;
+            tx.guard_session_commit(move || current())
+        })
+        .await;
+    match done {
+        Ok(done) => Ok(done.cost),
+        Err(Storage::Storage | Storage::Closed) => {
+            // Only exact immutable evidence can resolve a lost acknowledgement.
+            db.read(move |read| {
+                let Phase::Immediate { mutation_id, .. } = &expected.phase else {
+                    return Err(Storage::Storage);
+                };
+                match read.session_original(expected.tenant_k, expected.actor_k, mutation_id)? {
+                    Some(found) if found.fact == *expected => Ok(()),
+                    Some(_) => Err(Storage::Conflict("crossed cancellation receipt")),
+                    None => Err(Storage::Busy),
+                }
+            })
+            .await
+            .map(|done| done.cost)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(test)]
+mod tests;

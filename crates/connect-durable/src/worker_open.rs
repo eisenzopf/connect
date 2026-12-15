@@ -233,6 +233,11 @@ impl Durable {
         }
         let ids = IdCodec::new(&config.id_secret)?;
         let installation = config.installation_id;
+        let retired = Arc::new(crate::replacement_expiry::Index::new(
+            &config.id_secret,
+            &installation,
+        )?);
+        let worker_retired = retired.clone();
         let (sender, mut receiver) = mpsc::channel::<Job>(config.queue);
         let (ready, opened) = std::sync::mpsc::sync_channel(1);
         let path = path.to_owned();
@@ -247,11 +252,37 @@ impl Durable {
                 let opened =
                     open_connection(&path, &config, lease.is_some()).and_then(|connection| {
                         let before = meter::snapshot();
-                        let (keys, tally, periods) = seed(&connection)?;
+                        let (mut keys, mut tally, periods) = seed(&connection)?;
                         let cost = meter::since(before);
                         let before = meter::snapshot();
-                        let (tenants, period) =
-                            journal::rebuild_tenants(&connection, &tally, &keys, &periods)?;
+                        let mut originals = crate::originals::Originals::new(worker_retired);
+                        let accepted = operations::restore_names(
+                            &connection,
+                            &mut originals,
+                            tally.closed_op_k,
+                            keys.shared_operations,
+                        )?;
+                        let restored = crate::session_journal::restore_names(
+                            &connection,
+                            0,
+                            keys.shared_operations,
+                            &mut originals,
+                        )?;
+                        if restored.high > keys.op {
+                            keys.op = restored.high;
+                            keys.operation_tail_removed = true;
+                        }
+                        tally.purged_total = restored.count;
+                        if tally.purged_total > keys.op {
+                            return Err(Error::Invalid("inconsistent receipt retention"));
+                        }
+                        let (tenants, period) = journal::rebuild_tenants(
+                            &connection,
+                            &tally,
+                            accepted,
+                            restored.tenants,
+                            &periods,
+                        )?;
                         let rebuild = meter::since(before);
                         let checkpoint = if config.checkpoint_every > 0 {
                             Some(checkpointer(&path, &config, shared.clone())?)
@@ -260,19 +291,23 @@ impl Durable {
                         };
                         Ok((
                             connection,
-                            (keys, tally, periods, (tenants, period)),
+                            (keys, tally, periods, (tenants, period, originals)),
                             (cost, rebuild),
                             checkpoint,
                         ))
                     });
-                let (connection, (keys, tally, periods, (tenants, period)), cost, checkpoint) =
-                    match opened {
-                        Ok(opened) => opened,
-                        Err(error) => {
-                            let _ = ready.send(Err(error));
-                            return;
-                        }
-                    };
+                let (
+                    connection,
+                    (keys, tally, periods, (tenants, period, originals)),
+                    cost,
+                    checkpoint,
+                ) = match opened {
+                    Ok(opened) => opened,
+                    Err(error) => {
+                        let _ = ready.send(Err(error));
+                        return;
+                    }
+                };
                 let mut state = State {
                     fenced: false,
                     signals: Default::default(),
@@ -283,7 +318,11 @@ impl Durable {
                     epoch,
                     keys,
                     tally,
-                    live: Live { tenants, period },
+                    live: Live {
+                        tenants,
+                        period,
+                        originals,
+                    },
                     published: shared,
                     outcome_waiters: HashMap::new(),
                     journal_waiters: HashMap::new(),
@@ -308,6 +347,7 @@ impl Durable {
             epoch: owner_epoch,
             installation,
             ids,
+            retired,
             open_cost,
             tenant_rebuild_cost,
             published,

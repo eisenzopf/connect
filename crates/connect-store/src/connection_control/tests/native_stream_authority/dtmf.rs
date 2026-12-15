@@ -6,6 +6,10 @@ fn fixture(granted: bool, completed: bool) -> (Fixture, PeerAuthorityRequest) {
     let extra = if granted { &["dtmf.send"][..] } else { &[] };
     let (f, mut request, _, _) =
         parent_permissions_origin_extra(true, completed, false, false, true, extra);
+    configure_dtmf(&mut request);
+    (f, request)
+}
+fn configure_dtmf(request: &mut PeerAuthorityRequest) {
     let PeerCommand::NativeStream(wire) = &mut request.command else {
         panic!()
     };
@@ -14,7 +18,6 @@ fn fixture(granted: bool, completed: bool) -> (Fixture, PeerAuthorityRequest) {
     wire.expected_revision = None;
     wire.payload =
         json!({"digits":"12aB*#", "duration_ms":100, "method":"info", "future":{"keep":true}});
-    (f, request)
 }
 fn accept(
     f: &Fixture,
@@ -174,7 +177,25 @@ fn native_dtmf_preserves_exact_intent_and_replay_never_creates_another_attempt()
     let PeerCommand::NativeStream(wire) = &request.command else {
         panic!()
     };
-    assert_eq!(original, serde_json::to_value(wire).unwrap());
+    assert_eq!(original, json!({"witness":"dtmf-signed-v1"}));
+    let (tenant, owner, digest): (String, String, String) = f
+        .store
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT tenant_id,owner_id,digest FROM operations WHERE record_id=?1",
+            [&accepted.record_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    let canonical = serde_jcs::to_vec(&("signed", tenant, owner, wire)).unwrap();
+    let expected = f
+        .signal_writer
+        .as_ref()
+        .unwrap()
+        .ids()
+        .signal_witness(&canonical);
+    assert_eq!(digest, hex::encode(expected));
     for (field, value) in [
         ("digits", json!("12AB*#")),
         ("duration_ms", json!(101)),
@@ -292,14 +313,32 @@ fn native_dtmf_cancellation_preserves_the_actual_attempt_cutoff_and_reserved_ide
 
 #[test]
 fn native_dtmf_successor_recovers_original_uncertainty_without_automatic_resubmission() {
-    let (f, request) = fixture(true, true);
+    let signal_fixture::Setup { f, mut request, .. } = signal_fixture::setup(false);
+    let f = std::sync::Arc::try_unwrap(f).ok().unwrap();
+    let PeerCommand::NativeConnectionOffer(offer) = &request.command else {
+        panic!()
+    };
+    request.command = PeerCommand::NativeStream(Intent {
+        operation_id: "native-dtmf".into(),
+        conversation_id: offer.conversation_id.clone(),
+        session_id: offer.session_id.clone(),
+        connection_id: offer.connection_id.clone(),
+        expected_revision: None,
+        by_participant: None,
+        command: Command::Dtmf,
+        payload: json!({}),
+    });
+    configure_dtmf(&mut request);
     let lease = begin(&f, &request);
     let started = status(&f);
     let old_epoch = f.store.runtime_epoch().to_owned();
     let path = f.store.path.clone();
     let credential = f.keys[0].clone();
+    drop(f.signal_writer);
     drop(f.store);
     let successor = Store::open(&path, Limits::default()).unwrap();
+    let _writer = signal_writer(&successor);
+    let _owner = signal_fixture::restore(&successor, &f.signal_history);
     assert_ne!(old_epoch, successor.runtime_epoch());
     assert_eq!(successor.recover_native_streams(256).unwrap(), 1);
     assert_eq!(successor.recover_native_streams(256).unwrap(), 0);
@@ -331,6 +370,27 @@ fn native_dtmf_successor_recovers_original_uncertainty_without_automatic_resubmi
     assert!(successor
         .validate_native_stream_attempt(&credential, &proof, &lease)
         .is_err());
+    drop(proof);
+    // A reopened writer must verify the original content, even after
+    // recovery has closed the attempt and only its witness is available.
+    let mut changed = request.clone();
+    let PeerCommand::NativeStream(wire) = &mut changed.command else {
+        panic!()
+    };
+    wire.payload["digits"] = json!("12AB*#");
+    let before = successor.connection().unwrap().total_changes();
+    let proof = successor
+        .admit_peer_authority(&changed, &AuthorityWait::new(Duration::from_secs(1)))
+        .unwrap();
+    assert_eq!(
+        successor
+            .accept_native_stream_with_peer(&credential, &proof)
+            .unwrap_err()
+            .code,
+        "conflict"
+    );
+    drop(proof);
+    assert_eq!(successor.connection().unwrap().total_changes(), before);
 }
 
 #[test]
@@ -440,7 +500,7 @@ fn native_dtmf_source_schema_rejects_malformed_sequences_even_without_rust_valid
     let PeerCommand::NativeStream(wire) = &request.command else {
         panic!()
     };
-    let mut c = f.store.connection().unwrap();
+    let mut c = f.change_fixture();
     for payload in [
         json!({"digits":"1x", "duration_ms":100, "method":"info"}),
         json!({"digits":"1\u{0}x", "duration_ms":100, "method":"info"}),
@@ -458,20 +518,17 @@ fn native_dtmf_source_schema_rejects_malformed_sequences_even_without_rust_valid
         let mut forged = wire.clone();
         forged.operation_id = "forged-dtmf".into();
         forged.payload = payload;
+        // Whole-sequence validation runs on the live material. SQL must
+        // reject even a well-formed sequence at its first write boundary.
+        assert_eq!(forged.validate().is_ok(), valid);
         let tx = c.transaction().unwrap();
-        tx.execute("INSERT INTO operations(record_id,tenant_id,owner_id,operation_id,digest,command_type,conversation_id,session_id,connection_id,expected_revision,intent_json,state,created_at,updated_at,expires_at) SELECT 'forged-dtmf-record',tenant_id,owner_id,'forged-dtmf',digest,command_type,conversation_id,session_id,connection_id,expected_revision,?2,'accepted',created_at,updated_at,expires_at FROM operations WHERE record_id=?1", params![original.record_id,serde_json::to_string(&forged).unwrap()]).unwrap();
-        let inserted = tx.execute("INSERT INTO native_stream_operations(operation_record_id,parent_record_id,credential_id,key_id,device_id,participant_id,membership_epoch,generation,resources_json,source_expires_at) SELECT 'forged-dtmf-record',parent_record_id,credential_id,key_id,device_id,participant_id,membership_epoch,generation,resources_json,source_expires_at FROM native_stream_operations WHERE operation_record_id=?1", [&original.record_id]);
-        if valid {
-            assert_eq!(inserted.unwrap(), 1);
-        } else {
-            let error = inserted.unwrap_err();
-            assert!(
-                error
-                    .to_string()
-                    .contains("native stream source binding mismatch"),
-                "{error}"
-            );
-        }
+        let denied = tx.execute("INSERT INTO operations(record_id,tenant_id,owner_id,operation_id,digest,command_type,conversation_id,session_id,connection_id,expected_revision,intent_json,state,created_at,updated_at,expires_at) SELECT 'forged-dtmf-record',tenant_id,owner_id,'forged-dtmf',digest,command_type,conversation_id,session_id,connection_id,expected_revision,?2,'accepted',created_at,updated_at,expires_at FROM operations WHERE record_id=?1", params![original.record_id,serde_json::to_string(&forged).unwrap()]).unwrap_err();
+        assert!(
+            denied
+                .to_string()
+                .contains("signal intent must contain only protected evidence"),
+            "{denied}"
+        );
         tx.rollback().unwrap();
     }
 }

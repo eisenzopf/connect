@@ -257,8 +257,16 @@ async fn operation_grant_keeps_one_exact_read_and_never_turns_eviction_into_acce
             session: SessionId::new("ses").unwrap(),
         })
         .unwrap();
-    assert!(!r.replacer.cancel_record(other, &o("observe"), record));
-    assert!(!r.replacer.cancel_record(r.slot, &o("observe"), "foreign"));
+    let revision = r.carriers.lock()[&o("observe")]
+        .acceptance()
+        .unwrap()
+        .accepted_revision;
+    assert!(!r
+        .replacer
+        .cancel_record(other, &o("observe"), record, revision));
+    assert!(!r
+        .replacer
+        .cancel_record(r.slot, &o("observe"), "foreign", revision));
     assert!(r
         .replacer
         .observed_record(&live, &key, "foreign", true)
@@ -301,5 +309,40 @@ async fn operation_grant_keeps_one_exact_read_and_never_turns_eviction_into_acce
         .is_err());
     assert_eq!(r.sink.reads.load(Ordering::Relaxed), 1);
     assert_eq!(r.sink.writes().finishes, 1);
+    r.stop.cancel();
+}
+
+#[tokio::test]
+async fn cancellation_guard_never_waits_or_signals_a_readmitted_replacement() {
+    let r = rig();
+    let (request, _) = with_command("cancel-guard");
+    let key = request.key.clone();
+    let original = o("cancel-guard");
+    r.replacer.submit(r.slot, &grant(), request).unwrap();
+    prepared(&r, "cancel-guard").await;
+    let replacer = Arc::new(r.replacer);
+    let live = replacer.observe_operation(&key).unwrap().unwrap();
+    let (_, signal) = replacer
+        .prepare_cancel(&live, &key, &live.scope.record)
+        .unwrap();
+    assert!((signal.valid)());
+
+    // Simulate a shard turn or a publication in progress.
+    replacer
+        .owner()
+        .read(r.slot, |_| signal.assert_busy_while_held())
+        .unwrap();
+    {
+        let mut index = r.carriers.lock();
+        signal.assert_busy_while_held();
+        let entry = index.get_mut(&original).unwrap();
+        // The same slot and durable ID can survive an interrupted retry.
+        entry.accepted.as_mut().unwrap().accepted_revision += 1;
+    }
+    assert!(!(signal.valid)());
+    signal.publish();
+    assert_eq!(replacer.status(r.slot, &original), ReplaceStatus::Preparing);
+    assert!(!r.carriers.lock()[&original].cancel_requested);
+    assert_eq!(r.sink.reads.load(Ordering::Relaxed), 0);
     r.stop.cancel();
 }

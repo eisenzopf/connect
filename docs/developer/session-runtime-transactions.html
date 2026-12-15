@@ -1175,12 +1175,12 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Service::queue_session_invitations",
      "path": "crates/connect-service/src/canonical_invitations/delivery.rs",
-     "line": 22
+     "line": 84
     },
     {
      "symbol": "Service::run_session_invitation",
      "path": "crates/connect-service/src/canonical_invitations/delivery.rs",
-     "line": 98
+     "line": 160
     },
     {
      "symbol": "crate::Service::queue_session_initialization",
@@ -1854,8 +1854,8 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     },
     {
      "symbol": "Runtime::issue_codec_jobs",
-     "path": "crates/connect-service/src/canonical_session_codecs/runtime.rs",
-     "line": 14
+     "path": "crates/connect-service/src/canonical_session_codecs/aggregate/coordinator.rs",
+     "line": 239
     },
     {
      "symbol": "Service::execute_canonical_http",
@@ -2337,7 +2337,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Runtime::session_update",
      "path": "crates/connect-service/src/canonical_native_streams/update.rs",
-     "line": 87
+     "line": 92
     }
    ],
    "server": [
@@ -2458,7 +2458,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Runtime::session_end",
      "path": "crates/connect-service/src/canonical_native_streams/end.rs",
-     "line": 149
+     "line": 164
     }
    ],
    "server": [
@@ -2691,7 +2691,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Runtime::session_selection",
      "path": "crates/connect-service/src/canonical_native_streams/selection.rs",
-     "line": 45
+     "line": 46
     }
    ],
    "server": [
@@ -2767,7 +2767,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Runtime::session_selection",
      "path": "crates/connect-service/src/canonical_native_streams/selection.rs",
-     "line": 45
+     "line": 46
     }
    ],
    "server": [
@@ -3303,12 +3303,12 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Runtime::native_dtmf",
      "path": "crates/connect-service/src/canonical_native_dtmf.rs",
-     "line": 255
+     "line": 269
     },
     {
      "symbol": "Runtime::dtmf_worker",
      "path": "crates/connect-service/src/canonical_native_dtmf.rs",
-     "line": 277
+     "line": 291
     }
    ],
    "server": [
@@ -3359,12 +3359,12 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Runtime::deliver_native_dtmf",
      "path": "crates/connect-service/src/canonical_native_dtmf.rs",
-     "line": 613
+     "line": 608
     },
     {
      "symbol": "Runtime::deliver_received_dtmf",
      "path": "crates/connect-service/src/canonical_received_dtmf.rs",
-     "line": 175
+     "line": 177
     },
     {
      "symbol": "CanonicalHandler::next_delivery_body",
@@ -4761,7 +4761,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Connection::replace_device",
      "path": "crates/connect-client/src/sdk/movements.rs",
-     "line": 662
+     "line": 665
     },
     {
      "symbol": "CanonicalClient::transition",
@@ -4858,17 +4858,17 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Operation::status",
      "path": "crates/connect-client/src/sdk/operation.rs",
-     "line": 516
+     "line": 518
     },
     {
      "symbol": "Operation::wait",
      "path": "crates/connect-client/src/sdk/operation.rs",
-     "line": 519
+     "line": 521
     },
     {
      "symbol": "Operation::wait_until_ready",
      "path": "crates/connect-client/src/sdk/operation.rs",
-     "line": 545
+     "line": 547
     },
     {
      "symbol": "CanonicalClient::operation_get",
@@ -4895,7 +4895,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Service::runtime_operation",
      "path": "crates/connect-service/src/canonical_operations/runtime.rs",
-     "line": 46
+     "line": 48
     },
     {
      "symbol": "Service::execute_canonical_http",
@@ -4964,7 +4964,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Service::runtime_operation",
      "path": "crates/connect-service/src/canonical_operations/runtime.rs",
-     "line": 46
+     "line": 48
     },
     {
      "symbol": "Service::execute_canonical_http",
@@ -5052,7 +5052,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Service::runtime_operation",
      "path": "crates/connect-service/src/canonical_operations/runtime.rs",
-     "line": 46
+     "line": 48
     },
     {
      "symbol": "Service::execute_canonical_http",
@@ -5111,7 +5111,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Operation::status",
      "path": "crates/connect-client/src/sdk/operation.rs",
-     "line": 516
+     "line": 518
     },
     {
      "symbol": "CanonicalClient::operation_get",
@@ -5212,12 +5212,12 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Service::execute_with_expiry",
      "path": "crates/connect-service/src/lib.rs",
-     "line": 1191
+     "line": 1193
     },
     {
      "symbol": "Service::publish_session_observation",
      "path": "crates/connect-service/src/lib.rs",
-     "line": 1335
+     "line": 1337
     }
    ],
    "chart": [],

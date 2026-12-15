@@ -118,10 +118,17 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
                         self.release_terminal(original);
                         DurableOutcome::Refused
                     }
-                    Err(DurableError::Refused | DurableError::NotOpen) => {
+                    Err(
+                        error
+                        @ (DurableError::Refused | DurableError::NotOpen | DurableError::Gone),
+                    ) => {
                         self.capacity().release(original);
                         if let Some(entry) = self.lock().get_mut(original) {
-                            entry.settle_accept(Some(ReplaceRefusal::Stopped));
+                            entry.settle_accept(Some(if error == DurableError::Gone {
+                                ReplaceRefusal::Gone
+                            } else {
+                                ReplaceRefusal::Stopped
+                            }));
                         }
                         self.release_terminal(original);
                         DurableOutcome::Refused

@@ -1520,7 +1520,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 128,
-            "pattern": "^[A-Za-z0-9._~-]+$"
+            "pattern": "^obs_[0-9a-f]{64}$"
           },
           "received_at": {
             "type": "string",
@@ -1676,11 +1676,6 @@
             "minimum": 0,
             "maximum": 9007199254740991
           },
-          "event": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 15
-          },
           "start_observed": {
             "type": "boolean"
           }
@@ -1693,14 +1688,13 @@
           "extended_timestamp",
           "last_segment_timestamp",
           "duration_samples",
-          "event",
           "start_observed"
         ]
       },
       "Ledger_ReceivedDtmfObservation": {
         "type": "object",
         "additionalProperties": false,
-        "description": "Actual physical receive facts, independent of native signing. RFC4733 duration_ms is the receiver summary rounded up from observed samples divided by clock rate; incomplete or fractional timing is retained without fabricating a forwardable tone. Rust additionally checks event/digit and sample/duration consistency.",
+        "description": "Verified SIP receive timing. The opaque observation ID binds the original adapter observation. Only live signal frames carry digits. The corresponding RTP event number is omitted. RFC4733 duration_ms is the observed sample duration rounded up to milliseconds, including incomplete or fractional observations.",
         "properties": {
           "kind": {
             "enum": [
@@ -1712,15 +1706,11 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 128,
-            "pattern": "^[A-Za-z0-9._~-]+$"
+            "pattern": "^obs_[0-9a-f]{64}$"
           },
           "received_at": {
             "type": "string",
             "format": "date-time"
-          },
-          "digits": {
-            "type": "string",
-            "pattern": "^[0-9A-Da-d*#]$"
           },
           "duration_ms": {
             "type": "integer",
@@ -1742,7 +1732,6 @@
           "kind",
           "observation_id",
           "received_at",
-          "digits",
           "duration_ms",
           "rtp"
         ],

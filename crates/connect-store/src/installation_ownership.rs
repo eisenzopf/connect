@@ -95,6 +95,7 @@ pub struct InstallationOwnership {
     pub(crate) session_grace_seconds: std::sync::atomic::AtomicU32,
     pub(crate) session_media: OnceLock<Weak<dyn crate::RuntimeSessionMedia>>,
     pub(crate) session_offers: crate::peer_authority::SessionOffers,
+    pub(crate) session_activation: Mutex<()>,
     pub(crate) session_writer: OnceLock<crate::ephemeral_journal::SessionWriter>,
     #[cfg(test)]
     physical_checks: std::sync::atomic::AtomicU64,
@@ -193,6 +194,7 @@ impl InstallationOwnership {
             session_grace_seconds: std::sync::atomic::AtomicU32::new(30),
             session_media: Default::default(),
             session_offers: Default::default(),
+            session_activation: Default::default(),
             session_writer: Default::default(),
             session_directories: Default::default(),
             credential_generations: Default::default(),
@@ -920,7 +922,7 @@ impl Store {
     ) {
         if !(matches!(
             state,
-            "ready" | "committing" | "completed" | "failed" | "cancelled"
+            "ready" | "committing" | "completed" | "failed" | "cancelled" | "unknown"
         ) || (state == "preparing" && progress))
         {
             return;

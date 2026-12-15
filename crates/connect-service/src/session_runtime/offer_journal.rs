@@ -9,6 +9,7 @@ mod attempt;
 #[cfg(feature = "test-support")]
 pub(crate) mod catalog_probe;
 mod control;
+pub(crate) use control::CodecSelection;
 mod delivery;
 mod finish;
 mod live;

@@ -94,6 +94,13 @@ pub(crate) struct Grant {
     sources: BTreeMap<ConnectionId, StreamSource>,
     pub proposal: Mutex<Option<Envelope>>,
 }
+pub(crate) fn selected_streams(plan: &NativeOfferPlan) -> Result<Vec<Value>, DispatchError> {
+    plan.selected().iter().map(|s|Ok(json!({
+            "id":s.requested.logical_id.as_str(),"kind":kind(s.requested.medium),
+            "direction":direction(s.requested.direction),"codec":crate::peer_authority::native_stream_codec(&s.format)?
+        }))).collect::<Result<Vec<_>,DispatchError>>()
+}
+
 impl Grant {
     pub fn media(&self) -> &NativeOfferPlan {
         &self.media
@@ -131,10 +138,7 @@ impl Grant {
             .current(owner)
     }
     pub fn descriptor(&self) -> Result<Value, DispatchError> {
-        let streams=self.media().selected().iter().map(|s|Ok(json!({
-            "id":s.requested.logical_id.as_str(),"kind":kind(s.requested.medium),
-            "direction":direction(s.requested.direction),"codec":crate::peer_authority::native_stream_codec(&s.format)?
-        }))).collect::<Result<Vec<_>,DispatchError>>()?;
+        let streams = selected_streams(self.media())?;
         let sources = self
             .sources
             .values()

@@ -253,6 +253,17 @@ mod tests {
             progress: false,
         };
         assert!(exact_template(&operation_hint(&change).unwrap(), &change));
+        change.state = "unknown".into();
+        let unresolved = operation_hint(&change).unwrap();
+        assert!(exact_template(&unresolved, &change));
+        assert!(unresolved.original()["payload"].get("result").is_none());
+        assert_eq!(unresolved.original()["payload"]["state"], "unknown");
+        let mut invalid = unresolved.original().clone();
+        invalid["payload"]["result"] = serde_json::json!({"private": true});
+        assert!(Envelope::from_value(invalid).is_err());
+        // A completed result is valid on the wire but is never a wake hint.
+        // Exercise the template check separately from UCTP shape validation.
+        change.state = "completed".into();
         change.conversation_id = Some("room".into());
         change.session_id = Some("session".into());
         let frame = operation_hint(&change).unwrap();

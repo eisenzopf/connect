@@ -30,6 +30,7 @@ pub(crate) struct Running {
 
 fn rejected(error: durable::Error) -> Error {
     match error {
+        durable::Error::Gone => Error::new("gone", "The original operation result expired"),
         durable::Error::Conflict(_) => Error::new("conflict", "Original offer conflicts"),
         durable::Error::Busy => Error::new("authority-busy", "Offer writer is busy"),
         durable::Error::Forbidden(_) => Error::forbidden(),

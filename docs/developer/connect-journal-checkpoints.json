@@ -12,10 +12,10 @@
     "contracts/connect-events.md:11",
     "crates/connect-durable/migrations/013_session_journal.sql:4",
     "crates/connect-durable/migrations/013_session_journal.sql:40",
-    "crates/connect-durable/src/session_journal.rs:209",
-    "crates/connect-durable/src/session_journal.rs:275",
-    "crates/connect-durable/src/session_journal.rs:415",
-    "crates/connect-durable/src/session_journal.rs:431"
+    "crates/connect-durable/src/session_journal.rs:386",
+    "crates/connect-durable/src/session_journal.rs:452",
+    "crates/connect-durable/src/session_journal.rs:659",
+    "crates/connect-durable/src/session_journal.rs:698"
   ],
   "flows": {
     "invite": {
@@ -111,7 +111,7 @@
         "orchestration/connect.yaml:5872",
         "contracts/native-codec-profile.md:31",
         "contracts/connect-operations.md:74",
-        "contracts/openapi-canonical-http.json:263"
+        "contracts/openapi-canonical-http.json:280"
       ],
       "variants": [
         {
@@ -157,7 +157,7 @@
         "orchestration/connect.yaml:5356",
         "orchestration/connect.yaml:5537",
         "contracts/connect-records.md:3",
-        "crates/connect-service/src/session_runtime/membership_journal.rs:545"
+        "crates/connect-service/src/session_runtime/membership_journal.rs:575"
       ],
       "variants": [
         {
@@ -222,7 +222,7 @@
         "orchestration/connect.yaml:2810",
         "orchestration/connect.yaml:8840",
         "orchestration/connect.yaml:8873",
-        "crates/connect-service/src/session_runtime/offer_journal.rs:230"
+        "crates/connect-service/src/session_runtime/offer_journal.rs:231"
       ],
       "variants": [
         {

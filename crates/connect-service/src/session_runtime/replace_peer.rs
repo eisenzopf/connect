@@ -5,19 +5,16 @@ use crate::session_runtime::durable_sink::ReplacementAuthority;
 use connect_protocol::{Error, Result};
 use connect_store::{RuntimeReplacement, RuntimeTarget};
 
-fn resources(
+pub(super) fn resources(
     key: &OperationKey,
-    accepted: &AcceptedRef,
+    record: &str,
     conversation: Option<&str>,
     session: Option<&str>,
     connection: Option<&str>,
     authority: Option<&ReplacementAuthority>,
 ) -> Result<RuntimeReplacement> {
     let source = authority.ok_or_else(Error::forbidden)?;
-    if &accepted.key != key
-        || accepted.record_id.is_empty()
-        || connection != Some(source.source_connection_id.as_str())
-    {
+    if record.is_empty() || connection != Some(source.source_connection_id.as_str()) {
         return Err(Error::forbidden());
     }
     Ok(RuntimeReplacement {
@@ -25,7 +22,7 @@ fn resources(
         owner: key.owner.clone(),
         durable_keys: (key.keys.tenant, key.keys.principal),
         operation: key.operation.clone(),
-        record: accepted.record_id.clone(),
+        record: record.to_owned(),
         conversation: conversation.ok_or_else(Error::forbidden)?.to_owned(),
         session: session.ok_or_else(Error::forbidden)?.to_owned(),
         source: source.source_connection_id.clone(),
@@ -40,9 +37,12 @@ fn resources(
 }
 
 pub(super) fn recovered(key: &OperationKey, saved: &DurableRecord) -> Result<RuntimeReplacement> {
+    if &saved.accepted.key != key {
+        return Err(Error::forbidden());
+    }
     resources(
         key,
-        &saved.accepted,
+        &saved.accepted.record_id,
         saved.conversation_id.as_deref(),
         saved.session_id.as_deref(),
         saved.connection_id.as_deref(),
@@ -55,9 +55,12 @@ pub(super) fn accepted(key: &OperationKey, live: &Live) -> Result<RuntimeReplace
         .accepted
         .as_ref()
         .ok_or_else(|| Error::new("authority-busy", "Replacement admission is pending"))?;
+    if &accepted.key != key {
+        return Err(Error::forbidden());
+    }
     resources(
         key,
-        accepted,
+        &accepted.record_id,
         Some(&live.record.conversation),
         Some(&live.record.session),
         live.record.connection.as_deref(),

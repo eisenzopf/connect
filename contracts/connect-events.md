@@ -18,10 +18,10 @@ and unrelated subjects can leave gaps. Never merge by observed time, use a pair
 of independent journal positions or disclose the number of private events.
 
 Persist the last processed cursor. Reauthenticate on reconnect and deduplicate
-redelivery by event ID. Seal cursors to installation, identity and authorized
-scope. Below the retained floor or beyond the restored high watermark, require
-explicit resync with a snapshot reference. Never return a misleading empty page.
-Use fresh request IDs and current grants on every page and replay.
+redelivery by event ID. Seal cursors to the installation, identity, Conversation,
+membership epoch and operation and recipient ceilings. Require an authorized snapshot
+resync on a changed ceiling, unknown order, position below the retained floor or beyond
+the restored high watermark. Use fresh request IDs and current grants on every replay.
 
 ## Session start
 

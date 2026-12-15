@@ -21,6 +21,12 @@ fn the_backup_reader_and_writer_refuse_incomplete_or_foreign_schema_before_chang
         ("missing-facts", "DROP TABLE durable_journal_facts"),
         ("missing-deliveries", "DROP TABLE durable_journal_deliveries"),
         ("missing-terminal", "DROP INDEX journal_terminal"),
+        ("missing-prefix", "DROP INDEX journal_prefix"),
+        ("missing-position", "DROP INDEX journal_position"),
+        ("missing-order-version", "DELETE FROM durable_schema WHERE version=14"),
+        ("missing-retirement-version", "DELETE FROM durable_schema WHERE version=15"),
+        ("extra-global-ledger", "CREATE TABLE durable_operation_purges(ledger INTEGER PRIMARY KEY)"),
+        ("extra-tenant-ledger", "CREATE TABLE durable_tenant_purges(tenant_k INTEGER PRIMARY KEY)"),
         ("wrong-settlement", "DROP INDEX journal_settled; CREATE INDEX journal_settled ON durable_journal_facts(attempt_seq)"),
         ("extra-facts", "DELETE FROM durable_schema WHERE version=13"),
         (
@@ -161,7 +167,79 @@ async fn a_v5_installation_with_replacements_is_refused_before_migration() {
                     .query_row("SELECT max(version) FROM durable_schema", [], |row| row
                         .get::<_, i64>(0))
                     .expect("version"),
-                13
+                15
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn v13_and_v14_retire_empty_ledgers_without_losing_operation_ownership() {
+    for version in [13, 14] {
+        let path = db("retire-ledgers");
+        let durable = open(&path);
+        let fx = fixture(&durable).await;
+        let first = accept(&durable, fx, "keep").await.op();
+        durable.close();
+        let expected = installation_fingerprint(&path).unwrap().unwrap();
+        let raw = Connection::open(&path).unwrap();
+        if version == 13 {
+            fixture_before_installation_order(&raw);
+        } else {
+            fixture_before_ledger_retirement(&raw);
+        }
+        raw.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+            .unwrap();
+        drop(raw);
+        assert_eq!(installation_fingerprint(&path).unwrap(), Some(expected));
+        for _ in 0..2 {
+            let reopened = open(&path);
+            assert!(matches!(
+                reopened.write(move |tx| tx.accept(intent(fx, b"keep"))).await.unwrap().value,
+                connect_durable::Accept::Replay(record) if record.op == first
+            ));
+            reopened.close();
+            assert_eq!(installation_fingerprint(&path).unwrap(), Some(expected));
+            assert_no_legacy_purges(&path);
+        }
+    }
+}
+
+#[test]
+fn legacy_purge_rows_or_missing_ledgers_refuse_backup_and_upgrade_without_changes() {
+    for version in [13, 14] {
+        for mutation in [
+            "INSERT INTO durable_operation_purges VALUES(1,42,3,1000)",
+            "INSERT INTO durable_operation_purges VALUES(2,1,1,1000)",
+            "INSERT INTO durable_tenant_purges VALUES(1,3)",
+            "DROP TABLE durable_operation_purges",
+            "DROP TABLE durable_tenant_purges",
+        ] {
+            let path = db("reject-ledgers");
+            open(&path).close();
+            let raw = Connection::open(&path).unwrap();
+            if version == 13 {
+                fixture_before_installation_order(&raw);
+            } else {
+                fixture_before_ledger_retirement(&raw);
+            }
+            raw.execute_batch(mutation).unwrap();
+            raw.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+                .unwrap();
+            drop(raw);
+            let before = std::fs::read(&path).unwrap();
+            assert!(
+                installation_fingerprint(&path).is_err(),
+                "backup accepted v{version} {mutation}"
+            );
+            assert!(
+                Durable::open(&path, metered()).is_err(),
+                "writer accepted v{version} {mutation}"
+            );
+            assert_eq!(
+                std::fs::read(&path).unwrap(),
+                before,
+                "rewrote v{version} {mutation}"
             );
         }
     }

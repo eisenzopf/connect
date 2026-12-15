@@ -27,7 +27,8 @@ def main():
         summary=after['result'];result.validate(summary)
         assert summary['signal_source']==frame['payload']['source']=='sip-info'
         assert summary['received_at']==frame['payload']['received_at']
-        assert summary['source_observation']['digits']==frame['payload']['digits']=='5'
+        assert 'digits' not in summary['source_observation'] and 'event' not in (summary['source_observation'].get('rtp') or {})
+        assert frame['payload']['digits']=='5'
         assert summary['source_observation']['duration_ms']==frame['payload']['duration_ms']==237
         assert len(summary['recipients'])==1
         assert summary['recipients'][0]['disposition']=='local_submitted'

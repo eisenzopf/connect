@@ -478,8 +478,10 @@ fn dtmf_successor_recovers_reserved_frames_as_unknown_and_unstarted_recipients_w
     let path = s.f.store.path.clone();
     let credential = s.f.keys[0].clone();
     let epoch = s.f.store.runtime_epoch().to_owned();
+    drop(s.f.signal_writer);
     drop(s.f.store);
     let successor = Store::open(&path, Limits::default()).unwrap();
+    let _writer = signal_writer(&successor);
     assert_ne!(successor.runtime_epoch(), epoch);
     successor.recover_native_streams(256).unwrap();
     assert_eq!(successor.recover_native_dtmf(1).unwrap(), 1);

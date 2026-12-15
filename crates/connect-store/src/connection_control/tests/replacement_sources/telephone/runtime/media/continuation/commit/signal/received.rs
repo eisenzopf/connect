@@ -15,7 +15,8 @@ struct Signal {
     reader: String,
 }
 fn fixture() -> Signal {
-    let (f, phone, sources, route) = established();
+    let (mut f, phone, sources, route) = established();
+    f.install_signal_writer();
     permissions(&f, &route, &["sip_dial", "dtmf.send"]);
     permissions(
         &f,
@@ -304,6 +305,7 @@ fn established_received_dtmf_successor_preserves_reserved_unknown_and_never_repl
         }
         let path = s.f.store.path.clone();
         let reader = s.reader.clone();
+        drop(s.f.signal_writer);
         drop(s.f.store);
         let successor = Store::open(&path, connect_protocol::Limits::default()).unwrap();
         assert_eq!(successor.recover_received_dtmf(1).unwrap(), 1);

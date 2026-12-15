@@ -1,7 +1,7 @@
 //! Original signed signal custody; queued work retains metadata, not readers.
 use rvoip_core::staged_streams::MediaActivation;
 mod gateways;
-use crate::canonical_native_streams::CapturedStreamOutcome;
+pub(crate) mod wait;
 use crate::{
     canonical_media::Connection,
     canonical_runtime::{Physical, Runtime},
@@ -12,6 +12,7 @@ use connect_protocol::{
     transitions::OperationState,
     Error, Result,
 };
+use connect_session_runtime::connection::{SignalEffect, SignalFacts, SignalIntent};
 use connect_store::{
     NativeDtmfBatch, NativeDtmfRead, NativeDtmfRecipient, NativeStreamLease, PeerAuthorityGuard,
 };
@@ -44,7 +45,8 @@ impl Drop for Listener {
     fn drop(&mut self) {
         if let Some(host) = self.host.upgrade() {
             let origin = &self.entry.origin;
-            host.dtmf_listeners.remove(origin.session_id(), origin.runtime_connection_id(), self);
+            host.dtmf_listeners
+                .remove(origin.session_id(), origin.runtime_connection_id(), self);
         }
     }
 }
@@ -61,6 +63,7 @@ fn reply(record: connect_protocol::transitions::OperationRecord) -> crate::canon
     }
 }
 struct Capture {
+    model: crate::RuntimeModel,
     store: Arc<connect_store::Store>,
     source: Arc<Connection>,
     authorized: Arc<AuthorizedEnvelope>,
@@ -76,14 +79,21 @@ impl NativeDtmfPolicy for Capture {
         request: &AuthorizedEnvelope,
     ) -> std::result::Result<AuthorityLease, DispatchError> {
         let p = proof(request).map_err(|_| DispatchError::Authority)?;
-        if !std::ptr::eq(request, self.authorized.as_ref())
-            || !p.current()
-            || observed.connection().as_str() != self.source.origin.runtime_connection_id()
-            || Some(observed.operation_id()) != request.envelope().scope(Scope::Operation)
-            || observed.participant().as_str() != self.source.origin.participant_id()
-            || observed.membership_epoch() != self.source.origin.membership_epoch()
-            || observed.disclosure().is_none()
-        {
+        let facts = SignalFacts {
+            current_binding: std::ptr::eq(request, self.authorized.as_ref())
+                && observed.connection().as_str() == self.source.origin.runtime_connection_id()
+                && Some(observed.operation_id()) == request.envelope().scope(Scope::Operation)
+                && observed.participant().as_str() == self.source.origin.participant_id()
+                && observed.membership_epoch() == self.source.origin.membership_epoch(),
+            signal_scope: p.current()
+                && p.metadata.actor.permits("dtmf.send")
+                && observed.disclosure().is_some()
+                && !request.invocation_cancellation().is_cancelled(),
+        };
+        if !matches!(
+            self.model.signal(SignalIntent::Observation, facts),
+            Ok(SignalEffect::Attributed)
+        ) {
             return Err(DispatchError::Authority);
         }
         let a = self.authorized.clone();
@@ -107,8 +117,8 @@ impl NativeDtmfSink for Capture {
         if !current.current() {
             return Err(DispatchError::Authority);
         }
-        // A failed SQL freeze has accepted no observation and started no IO.
-        // Reuse only these original registrations on bounded source retries.
+        // Freeze only the original registrations. An ambiguous commit
+        // belongs to recovery and cannot cause a second source capture.
         let candidates = self
             .candidates
             .iter()
@@ -160,34 +170,38 @@ impl NativeDtmfSink for Capture {
     }
 }
 impl Runtime {
-    async fn prepare_original_dtmf_route(
+    // Core metadata has no release notification. A busy producer may refuse
+    // before dispatch, never recapture a potentially accepted observation.
+    fn dtmf_preflight<T>(
+        &self,
+        request: &AuthorizedEnvelope,
+        deadline: Instant,
+        attempt: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        if self.stop.is_cancelled()
+            || request.invocation_cancellation().is_cancelled()
+            || Instant::now() >= deadline
+        {
+            return Err(Error::forbidden());
+        }
+        attempt()
+    }
+
+    fn prepare_original_dtmf_route(
         &self,
         observed: &NativeDtmfObservation,
         recipient: ConnectionId,
         deadline: Instant,
     ) -> std::result::Result<DtmfRoute, DtmfWriteError> {
-        loop {
-            if self.stop.is_cancelled() {
-                return Err(DtmfWriteError::Refused);
-            }
-            if Instant::now() >= deadline {
-                return Err(DtmfWriteError::DeadlineBeforeWrite);
-            }
-            match observed.prepare_core_route(&self.core, recipient.clone()) {
-                Err(DtmfWriteError::NotReady) => {
-                    // Only the same immutable source/recipient metadata is
-                    // recaptured. No route, writer job, permission reader or
-                    // physical effect exists yet. Actual IO is invoked once.
-                    tokio::select! {biased;
-                        _ = self.stop.cancelled() => return Err(DtmfWriteError::Refused),
-                        _ = tokio::time::sleep_until(deadline) => return Err(DtmfWriteError::DeadlineBeforeWrite),
-                        _ = tokio::time::sleep(Duration::from_millis(5)) => {},
-                    }
-                }
-                result => return result,
-            }
+        if self.stop.is_cancelled() {
+            return Err(DtmfWriteError::Refused);
         }
+        if Instant::now() >= deadline {
+            return Err(DtmfWriteError::DeadlineBeforeWrite);
+        }
+        observed.prepare_core_route(&self.core, recipient)
     }
+
     pub(crate) fn enable_native_dtmf(
         self: &Arc<Self>,
         id: &ConnectionId,
@@ -314,10 +328,29 @@ impl Runtime {
             let actual = native
                 .physical_source(&id)
                 .map_err(|_| Error::forbidden())?;
-            if !Arc::ptr_eq(&actual, &physical.binding) {
+            let source = self.media.entry(&id).map_err(|_| Error::forbidden())?;
+            let owner = &source.origin;
+            let connection = &projected.connection.connection;
+            let admitted = proof(&a)?;
+            let facts = SignalFacts {
+                current_binding: Arc::ptr_eq(&actual, &physical.binding)
+                    && !physical.lifetime.is_cancelled()
+                    && owner.offer_record_id() == projected.parent_record_id
+                    && owner.generation() == connection.generation
+                    && owner.connection_id() == connection.connection_id
+                    && owner.membership_epoch() == connection.membership_epoch
+                    && owner.participant_id() == connection.participant_id,
+                signal_scope: a.envelope().kind() == "dtmf.send"
+                    && admitted.current()
+                    && admitted.metadata.actor.permits("dtmf.send")
+                    && !a.invocation_cancellation().is_cancelled(),
+            };
+            if !matches!(
+                self.model.signal(SignalIntent::Send, facts),
+                Ok(SignalEffect::Submit)
+            ) {
                 return Err(Error::forbidden());
             }
-            let source = self.media.entry(&id).map_err(|_| Error::forbidden())?;
             Ok((id, source))
         })();
         let (id, source) = match preflight {
@@ -356,11 +389,10 @@ impl Runtime {
                 }
             };
         let signal_expires_at = lease.expires_at();
-        let remaining =
-            Duration::from_secs((signal_expires_at - chrono::Utc::now().timestamp()).max(0) as u64);
-        let preparation_deadline = Instant::now() + remaining.min(Duration::from_secs(2));
+        let preparation_deadline =
+            wait::expiry(signal_expires_at).min(Instant::now() + Duration::from_secs(2));
         let prepared = 'prepared: {
-            let capture = async {
+            let capture = (|| {
                 let listeners = self
                     .dtmf_listeners
                     .candidates(source.origin.session_id())
@@ -376,105 +408,71 @@ impl Runtime {
                     })
                     .map(|v| (v.id.clone(), v))
                     .collect::<BTreeMap<_, _>>();
-                let original_candidates = listeners
-                    .values()
-                    .map(|target| NativeDtmfRecipient {
-                        origin: target.entry.origin.clone(),
-                        registration_id: target.id.clone(),
-                    })
-                    .collect::<Vec<_>>();
-                let candidates = self
-                    .native_preflight(&a, preparation_deadline, || {
-                        let candidates = original_candidates
-                            .iter()
-                            .map(|target| NativeDtmfRecipient {
-                                origin: target.origin.clone(),
-                                registration_id: target.registration_id.clone(),
-                            })
-                            .collect();
-                        store
-                            .select_native_dtmf_recipients_with_peer(
-                                &lease,
-                                &source.origin,
-                                candidates,
-                                proof(&a)?,
-                            )
-                            .map_err(|error| {
-                                if matches!(
-                                    error.code.as_str(),
-                                    "authority-busy" | "storage-unavailable"
-                                ) {
-                                    Error::new(
-                                        "authority-busy",
-                                        "Native signal recipient selection is busy",
-                                    )
-                                } else {
-                                    error
-                                }
-                            })
-                    })
-                    .await?;
-                let gateway_legs = self
-                    .native_preflight(&a, preparation_deadline, || {
-                        let mut legs = self
-                            .media
-                            .initial_dtmf_targets(&source.origin)
+                let candidates = self.dtmf_preflight(&a, preparation_deadline, || {
+                    let candidates = listeners
+                        .values()
+                        .map(|target| NativeDtmfRecipient {
+                            origin: target.entry.origin.clone(),
+                            registration_id: target.id.clone(),
+                        })
+                        .collect();
+                    store.select_native_dtmf_recipients_with_peer(
+                        &lease,
+                        &source.origin,
+                        candidates,
+                        proof(&a)?,
+                    )
+                })?;
+                let gateway_legs = self.dtmf_preflight(&a, preparation_deadline, || {
+                    let mut legs = self
+                        .media
+                        .initial_dtmf_targets(&source.origin)
+                        .map_err(|_| {
+                            Error::new("authority-busy", "Gateway registration metadata is busy")
+                        })?
+                        .into_iter()
+                        .map(crate::canonical_sip_signal::SipLeg::Initial)
+                        .collect::<Vec<_>>();
+                    legs.extend(
+                        self.media
+                            .established_dtmf_targets(&source.origin)
                             .map_err(|_| {
-                                Error::new(
-                                    "authority-busy",
-                                    "Gateway registration metadata is busy",
-                                )
+                                Error::new("authority-busy", "Established gateway metadata is busy")
                             })?
                             .into_iter()
-                            .map(crate::canonical_sip_signal::SipLeg::Initial)
-                            .collect::<Vec<_>>();
-                        legs.extend(
-                            self.media
-                                .established_dtmf_targets(&source.origin)
-                                .map_err(|_| {
-                                    Error::new(
-                                        "authority-busy",
-                                        "Established gateway metadata is busy",
-                                    )
-                                })?
-                                .into_iter()
-                                .map(crate::canonical_sip_signal::SipLeg::Established),
-                        );
-                        let mut registrations = BTreeMap::new();
-                        for leg in legs {
-                            let id = leg.registration().ok_or_else(Error::forbidden)?.to_owned();
-                            if registrations.insert(id, leg).is_some() {
-                                return Err(Error::forbidden());
-                            }
+                            .map(crate::canonical_sip_signal::SipLeg::Established),
+                    );
+                    let mut registrations = BTreeMap::new();
+                    for leg in legs {
+                        let id = leg.registration().ok_or_else(Error::forbidden)?.to_owned();
+                        if registrations.insert(id, leg).is_some() {
+                            return Err(Error::forbidden());
                         }
-                        Ok(registrations)
-                    })
-                    .await?;
-                let gateways = self
-                    .native_preflight(&a, preparation_deadline, || {
-                        let candidates = gateway_legs
-                            .iter()
-                            .map(|(id, leg)| {
-                                Ok(connect_store::NativeDtmfGatewayRecipient {
-                                    origin: leg.origin().map_err(|_| Error::forbidden())?,
-                                    registration_id: id.clone(),
-                                })
+                    }
+                    Ok(registrations)
+                })?;
+                let gateways = self.dtmf_preflight(&a, preparation_deadline, || {
+                    let candidates = gateway_legs
+                        .iter()
+                        .map(|(id, leg)| {
+                            Ok(connect_store::NativeDtmfGatewayRecipient {
+                                origin: leg.origin().map_err(|_| Error::forbidden())?,
+                                registration_id: id.clone(),
                             })
-                            .collect::<Result<Vec<_>>>()?;
-                        store.select_native_dtmf_gateways_with_peer(
-                            &lease,
-                            source.origin.clone(),
-                            candidates,
-                            proof(&a)?,
-                        )
-                    })
-                    .await?;
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                    store.select_native_dtmf_gateways_with_peer(
+                        &lease,
+                        source.origin.clone(),
+                        candidates,
+                        proof(&a)?,
+                    )
+                })?;
                 if candidates.is_empty() && gateways.is_empty() {
                     return Err(Error::new("not-recipient", "No current signal recipient"));
                 }
                 Ok((listeners, candidates, gateway_legs, gateways))
-            }
-            .await;
+            })();
             let (listeners, candidates, gateway_legs, gateways) = match capture {
                 Ok(v) => v,
                 Err(e) => {
@@ -482,6 +480,7 @@ impl Runtime {
                 }
             };
             let capture = Capture {
+                model: self.model,
                 store: store.clone(),
                 source: source.clone(),
                 authorized: a.clone(),
@@ -490,30 +489,26 @@ impl Runtime {
                 gateways,
                 batch: Mutex::new(None),
             };
-            let observed = match self
-                .native_preflight(&a, preparation_deadline, || {
-                    native
-                        .receive_managed_native_dtmf(&self.core, &id, &a, &capture, &capture)
-                        .map_err(|error| {
-                            tracing::debug!(
-                                ?error,
-                                stage = "source-capture",
-                                "Native DTMF source capture deferred or refused"
-                            );
-                            match error {
-                                rvoip_uctp::v2::native_negotiation::NativeOfferError::NotReady
-                                | rvoip_uctp::v2::native_negotiation::NativeOfferError::Dispatch(
-                                    DispatchError::StorageUnavailable,
-                                ) => Error::new(
-                                    "authority-busy",
-                                    "Native signal source capture is busy",
-                                ),
-                                _ => Error::forbidden(),
+            let observed = match self.dtmf_preflight(&a, preparation_deadline, || {
+                native
+                    .receive_managed_native_dtmf(&self.core, &id, &a, &capture, &capture)
+                    .map_err(|error| {
+                        tracing::debug!(
+                            ?error,
+                            stage = "source-capture",
+                            "Native DTMF source capture refused"
+                        );
+                        match error {
+                            rvoip_uctp::v2::native_negotiation::NativeOfferError::NotReady
+                            | rvoip_uctp::v2::native_negotiation::NativeOfferError::Dispatch(
+                                DispatchError::StorageUnavailable,
+                            ) => {
+                                Error::new("authority-busy", "Native signal source capture is busy")
                             }
-                        })
-                })
-                .await
-            {
+                            _ => Error::forbidden(),
+                        }
+                    })
+            }) {
                 Ok(v) => v,
                 Err(e) => {
                     tracing::debug!(code=%e.code, "Native DTMF source capture refused");
@@ -535,9 +530,13 @@ impl Runtime {
                 drop(a);
                 drop(physical);
                 drop(credential);
-                CapturedStreamOutcome::NoEffect(receipt)
-                    .settle(store, &self.stop)
-                    .await;
+                if let Err(error) = wait::record(&self.stop, signal_expires_at, |wake| {
+                    store.record_native_stream_without_effect_waiting(&receipt, wake)
+                })
+                .await
+                {
+                    tracing::debug!(code=%error.code, "Native DTMF refusal awaits recovery");
+                }
                 return;
             }
         };
@@ -598,16 +597,12 @@ impl Runtime {
         if !recorded {
             return;
         }
-        loop {
-            match store.finish_native_dtmf(&batch) {
-                Ok(_) => return,
-                Err(e) if matches!(e.code.as_str(), "storage-unavailable" | "authority-busy") => (),
-                Err(e) => {
-                    tracing::debug!(code=%e.code,"Native DTMF settlement awaits runtime recovery");
-                    return;
-                }
-            }
-            tokio::select! {_=self.stop.cancelled()=>return,_=tokio::time::sleep(Duration::from_millis(10))=>{}}
+        if let Err(error) = wait::record(&self.stop, signal_expires_at, |wake| {
+            store.finish_native_dtmf_waiting(&batch, wake)
+        })
+        .await
+        {
+            tracing::debug!(code=%error.code, "Native DTMF settlement awaits recovery");
         }
     }
     async fn deliver_native_dtmf(
@@ -621,8 +616,10 @@ impl Runtime {
     ) -> bool {
         let store = &self.media.store;
         let target = &batch.targets()[index];
+        let deadline = wait::expiry(signal_expires_at).min(Instant::now() + Duration::from_secs(2));
         let policy = Arc::new(Policy {
             runtime: Arc::downgrade(&self).into(),
+            deadline,
             source: source.clone(),
             target: listener,
             observed: observed.clone(),
@@ -632,19 +629,11 @@ impl Runtime {
             touched: Arc::new(AtomicBool::new(false)),
         });
         let cancel = self.stop.child_token();
-        let remaining = chrono::DateTime::from_timestamp(signal_expires_at, 0)
-            .map(|expiry| expiry - chrono::Utc::now())
-            .and_then(|remaining| remaining.to_std().ok())
-            .unwrap_or(Duration::ZERO);
-        let deadline = Instant::now() + remaining.min(Duration::from_secs(2));
-        let result = match self
-            .prepare_original_dtmf_route(
-                &observed,
-                ConnectionId::from_string(target.origin().runtime_connection_id()),
-                deadline,
-            )
-            .await
-        {
+        let result = match self.prepare_original_dtmf_route(
+            &observed,
+            ConnectionId::from_string(target.origin().runtime_connection_id()),
+            deadline,
+        ) {
             Ok(route) => {
                 self.core
                     .route_dtmf(&route, policy.clone(), cancel.clone(), deadline)
@@ -680,18 +669,11 @@ impl Runtime {
             }
             Err(_) => SubmissionDisposition::NotStarted,
         };
-        loop {
-            match store.try_record_native_dtmf_outcome(target, disposition) {
-                Ok(()) => break,
-                Err(e) if matches!(e.code.as_str(), "storage-unavailable" | "authority-busy") => (),
-                Err(e) => {
-                    tracing::debug!(code=%e.code,"Native DTMF outcome awaits runtime recovery");
-                    return false;
-                }
-            }
-            tokio::select! {_=self.stop.cancelled()=>return false,_=tokio::time::sleep(Duration::from_millis(10))=>{}}
-        }
-        true
+        wait::record(&self.stop, signal_expires_at, |wake| {
+            store.try_record_native_dtmf_outcome_waiting(target, disposition, wake)
+        })
+        .await
+        .is_ok()
     }
 }
 #[derive(Default)]
@@ -739,6 +721,7 @@ impl DtmfIoFence for Touch {
     }
 }
 struct Policy {
+    deadline: Instant,
     runtime: crate::back_reference::BackRef<Runtime>,
     source: Arc<Connection>,
     target: Arc<Listener>,
@@ -834,32 +817,12 @@ impl Policy {
             // Actual IO still composes this original/current scene fence with the
             // subsequently acquired exact fresh source/recipient Store interval.
             let disclosure = self.observed.disclosure().ok_or(DtmfWriteError::Refused)?;
-            let fence = loop {
-                if self
-                    .flight
-                    .state
-                    .lock()
-                    .map_err(|_| DtmfWriteError::Refused)?
-                    .0
-                    || runtime.stop.is_cancelled()
-                    || self.target.physical.is_cancelled()
-                {
-                    return Err(DtmfWriteError::Refused);
-                }
-                match runtime.core.native_dtmf_audience_fence(disclosure, actual) {
-                Ok(fence) => break fence,
-                Err(
-                    rvoip_core::orchestrator::participant_control::ParticipantControlError::Media(
-                        rvoip_core::staged_streams::StreamControlError::NotReady,
-                    ),
-                ) => tokio::time::sleep(Duration::from_millis(5)).await,
-                Err(error) => {
-                    tracing::debug!(?error, stage = "audience", "Native DTMF admission refused");
-                    return Err(DtmfWriteError::Refused);
-                }
-            }
-            };
+            let fence = runtime
+                .core
+                .native_dtmf_audience_fence(disclosure, actual)
+                .map_err(|_| DtmfWriteError::Refused)?;
             'reservation: loop {
+                let mut wake = connect_store::NativeRecoveryWait::default();
                 let read = loop {
                     if self
                         .flight
@@ -868,19 +831,21 @@ impl Policy {
                         .map_err(|_| DtmfWriteError::Refused)?
                         .0
                         || runtime.stop.is_cancelled()
+                        || Instant::now() >= self.deadline
                         || self.target.physical.is_cancelled()
                     {
                         return Err(DtmfWriteError::Refused);
                     }
-                    match runtime.media.store.try_native_dtmf_read(target) {
+                    match runtime
+                        .media
+                        .store
+                        .try_native_dtmf_read_waiting(target, &mut wake)
+                    {
                         Ok(v) => break Arc::new(v),
-                        Err(e)
-                            if matches!(
-                                e.code.as_str(),
-                                "authority-busy" | "storage-unavailable"
-                            ) =>
-                        {
-                            tokio::time::sleep(Duration::from_millis(5)).await
+                        Err(e) if e.code == "authority-busy" => {
+                            if !wait::released(&mut wake, &runtime.stop, self.deadline).await {
+                                return Err(DtmfWriteError::Refused);
+                            }
                         }
                         Err(error) => {
                             tracing::debug!(code=%error.code,stage="fresh-signal-read","Native DTMF admission refused");
@@ -965,10 +930,11 @@ impl Policy {
                     if flight.0 || !read.current() {
                         return Err(DtmfWriteError::Refused);
                     }
-                    let result = runtime
-                        .media
-                        .store
-                        .try_start_native_dtmf_write(&read, frame.id());
+                    let result = runtime.media.store.try_start_native_dtmf_write_waiting(
+                        &read,
+                        frame.id(),
+                        &mut wake,
+                    );
                     if result.is_ok() {
                         flight.1 += 1;
                     }
@@ -976,20 +942,15 @@ impl Policy {
                 };
                 match reserved {
                     Ok(()) => (),
-                    Err(error)
-                        if matches!(
-                            error.code.as_str(),
-                            "authority-busy" | "storage-unavailable"
-                        ) =>
-                    {
-                        tracing::debug!(code=%error.code,stage="frame-reservation","Native DTMF reservation deferred before IO");
-                        // The signed frame is unchanged and no write lease was issued.
-                        // Release all actual readers/owners before the bounded wait;
-                        // the next pass must reacquire complete current authority.
+                    Err(error) if error.code == "authority-busy" => {
+                        // No write lease was issued. Release every reader and
+                        // owner, then reacquire current rights after the wake.
                         drop(source_owner);
                         drop(target_owner);
                         drop(read);
-                        tokio::time::sleep(Duration::from_millis(5)).await;
+                        if !wait::released(&mut wake, &runtime.stop, self.deadline).await {
+                            return Err(DtmfWriteError::Refused);
+                        }
                         continue 'reservation;
                     }
                     Err(error) => {

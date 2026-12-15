@@ -67,7 +67,24 @@ impl Active {
         })
     }
 
-    pub(super) fn respond(&self, claim: &PeerOperationClaim) -> Result<OperationRecord> {
+    pub(super) fn still_observed(&self, expected: OperationState, revision: u64) -> bool {
+        // A contended worker invalidates this preview. The writer rolls back
+        // and reports busy rather than waiting with earlier guards approved.
+        self.state.try_lock().is_ok_and(|current| {
+            current.state == expected
+                && current.revision == revision
+                && (!self.released.load(std::sync::atomic::Ordering::Acquire)
+                    || current.state.terminal()
+                    || (current.state == OperationState::Unknown
+                        && self.open.committed.get().is_some()))
+        })
+    }
+
+    pub(super) fn respond(
+        &self,
+        claim: &PeerOperationClaim,
+        publish: bool,
+    ) -> Result<OperationRecord> {
         let mut current = self.state.lock().map_err(|_| Error::storage())?;
         // Unknown is deliberately nonterminal to reconciliation. It is still
         // an immutable committed observation after this exact worker exits.
@@ -88,12 +105,17 @@ impl Active {
         let late = matches!(claim.action, OperationAction::Cancel { .. })
             && current.state == OperationState::Committing
             && self.scope.command != connect_store::RuntimeConnectionCommand::Offer;
+        // A preview stages a request against this exact worker. It must
+        // remain invisible until the decision fact commits.
+        let mut reply = current.clone();
         if cancel || late {
-            current.cancel_requested = true;
+            reply.cancel_requested = true;
+            if publish {
+                current.cancel_requested = true;
+            }
         }
-        let reply = current.clone();
         drop(current);
-        if cancel {
+        if publish && cancel {
             self.stop.cancel();
         }
         Ok(reply)
@@ -127,13 +149,18 @@ impl Drop for Registered {
 }
 
 impl Registered {
+    #[cfg(test)]
+    pub(super) fn hold_state(&self) -> std::sync::MutexGuard<'_, OperationRecord> {
+        self.inner.state.lock().unwrap()
+    }
+
     pub(crate) fn status(&self, query: &PeerOperationClaim) -> Result<OperationRecord> {
         self.inner.scope.operation(query)?;
         if !matches!(&query.action,OperationAction::Get{operation_id} if *operation_id==self.key.operation)
         {
             return Err(Error::forbidden());
         }
-        self.inner.respond(query)
+        self.inner.respond(query, false)
     }
 
     pub(crate) fn committing(&self) -> Result<()> {

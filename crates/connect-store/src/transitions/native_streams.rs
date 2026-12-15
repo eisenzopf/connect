@@ -2,6 +2,7 @@
 //! here; an engine attempt is marked uncertain before the runtime may touch it.
 mod data;
 pub(crate) mod dtmf;
+pub(in crate::transitions) mod witness;
 pub use dtmf::{NativeDtmfBatch, NativeDtmfRead, NativeDtmfRecipient, NativeDtmfTarget};
 pub use dtmf::{NativeDtmfGatewayRead, NativeDtmfGatewayRecipient, NativeDtmfGatewayTarget};
 mod ice;
@@ -161,7 +162,7 @@ pub(crate) fn retained_scopes(
     let mut scopes = admission::row_scopes(&row)?;
     if let Some(store) = recover_due {
         if recovery_disposition(c, &row, store)?.is_some() {
-            let (hash, _) = digest(&serde_json::to_value(wire).map_err(|_| Error::storage())?)?;
+            let (hash, _) = stored_intent(store, &row.tenant, &row.owner, wire)?;
             if row.digest != hash {
                 return Err(conflict());
             }
@@ -315,6 +316,38 @@ pub(super) fn cancel(
         Ok("cancelled_before_commit")
     }
 }
+fn stored_intent(
+    store: &Store,
+    tenant: &str,
+    principal: &str,
+    wire: &Intent,
+) -> Result<(String, String)> {
+    if wire.command == Command::Dtmf {
+        let writer = witness::writer(store)?;
+        return Ok((
+            witness::signed(writer.ids(), tenant, principal, wire)?,
+            witness::SIGNED.to_owned(),
+        ));
+    }
+    digest(&serde_json::to_value(wire).map_err(|_| Error::storage())?)
+}
+
+fn check_original(
+    store: &Store,
+    c: &Connection,
+    actor: &Actor,
+    proof: &PeerAuthorityGuard,
+    wire: &Intent,
+    row: &rows::Saved,
+) -> Result<()> {
+    authority::read(c, actor, row)?;
+    let (hash, _) = stored_intent(store, &row.tenant, &row.owner, wire)?;
+    if !row.native_stream || row.digest != hash {
+        return Err(conflict());
+    }
+    admission::require_row(store, Store::peer_scopes(proof), row)
+}
+
 fn checked_row(
     c: &Connection,
     store: &Store,
@@ -331,12 +364,7 @@ fn checked_row(
         &wire.operation_id,
     )?
     .ok_or_else(Error::forbidden)?;
-    authority::read(c, &actor, &row)?;
-    let (hash, _) = digest(&serde_json::to_value(wire).map_err(|_| Error::storage())?)?;
-    if !row.native_stream || row.digest != hash {
-        return Err(conflict());
-    }
-    admission::require_row(store, Store::peer_scopes(proof), &row)?;
+    check_original(store, c, &actor, proof, wire, &row)?;
     Ok(row)
 }
 impl Store {
@@ -380,17 +408,16 @@ impl Store {
         self.require_peer_source(c, proof, credential)?;
         let actor = actor_from_connection(c, credential)?;
         let wire = intent(proof)?;
-        if rows::find(
+        let Some(row) = rows::find(
             c,
             &authority::tenant(c, &actor)?,
             &actor.identity_id,
             &wire.operation_id,
         )?
-        .is_none()
-        {
+        else {
             return Ok(None);
-        }
-        let row = checked_row(c, self, credential, proof)?;
+        };
+        check_original(self, c, &actor, proof, wire, &row)?;
         Ok(Some(rows::view(c, &actor, row)?))
     }
     /// Retain exact stream intent in the common operation namespace before
@@ -425,7 +452,6 @@ impl Store {
         wait_managed: bool,
     ) -> Result<Option<OperationRecord>> {
         let wire = intent(proof)?;
-        let (hash, json) = digest(&serde_json::to_value(wire).map_err(|_| Error::storage())?)?;
         let authority = Self::peer_scopes(proof);
         let mut c = self.connection_with_authority(authority)?;
         let tx = c
@@ -434,10 +460,14 @@ impl Store {
         self.require_peer_source(&tx, proof, credential)?;
         let actor = actor_from_connection(&tx, credential)?;
         let tenant = authority::tenant(&tx, &actor)?;
-        if rows::find(&tx, &tenant, &actor.identity_id, &wire.operation_id)?.is_some() {
-            let row = checked_row(&tx, self, credential, proof)?;
-            recover_one(&tx, &row, self, authority)?;
-            let result = rows::view(&tx, &actor, rows::by_record(&tx, &row.record.record_id)?)?;
+        if let Some(row) = rows::find(&tx, &tenant, &actor.identity_id, &wire.operation_id)? {
+            check_original(self, &tx, &actor, proof, wire, &row)?;
+            let current = if recover_one(&tx, &row, self, authority)? {
+                rows::by_record(&tx, &row.record.record_id)?
+            } else {
+                row
+            };
+            let result = rows::view(&tx, &actor, current)?;
             self.require_peer_source(&tx, proof, credential)?;
             tx.commit().map_err(|_| Error::storage())?;
             return Ok(Some(result));
@@ -481,7 +511,23 @@ impl Store {
                 "Native stream journal capacity exhausted",
             ));
         }
+        let (hash, mut json) = stored_intent(self, &tenant, &actor.identity_id, wire)?;
         let record = format!("opr_{}", uuid::Uuid::new_v4());
+        let proposal = if wire.is_ice_restart() {
+            let (retained, candidate) = ice::prepare(
+                &tx,
+                wire,
+                &record,
+                &source,
+                &tenant,
+                &actor.identity_id,
+                &hash,
+            )?;
+            json = retained;
+            Some(candidate)
+        } else {
+            None
+        };
         crate::operations::namespace::insert!(
             tx,
             "digest,command_type,conversation_id,session_id,connection_id,expected_revision,intent_json,state,created_at,updated_at,expires_at",
@@ -490,8 +536,8 @@ impl Store {
         )?;
         let connection = &source.connection.connection;
         tx.execute("INSERT INTO native_stream_operations(operation_record_id,parent_record_id,credential_id,key_id,device_id,participant_id,membership_epoch,generation,resources_json,source_expires_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",params![record,source.parent_record_id,credential,proof.request.key_id,proof.key.device_id,connection.participant_id,connection.membership_epoch,connection.generation,resources,source_expiry]).map_err(|_|Error::storage())?;
-        if wire.is_ice_restart() {
-            ice::accept(&tx, wire, &record, &source)?;
+        if let Some(candidate) = proposal {
+            ice::accept(&tx, wire, &record, &source, candidate)?;
         }
         tx.execute("INSERT INTO operation_members(operation_record_id,participant_id,identity_id,membership_epoch) VALUES(?1,?2,?3,?4)",params![record,connection.participant_id,actor.identity_id,connection.membership_epoch]).map_err(|_|Error::storage())?;
         if wire.command == Command::Data {

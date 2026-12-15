@@ -291,6 +291,24 @@ impl SessionMembership {
         self.presence.get(participant)
     }
 
+    /// Resolve the Session role of this accepted appearance only. This
+    /// works against either the live roster or a historical replay prefix.
+    pub fn appearance_role(&self, member: &SessionMember) -> Result<&Role, Refusal> {
+        let presence = self
+            .presence(&member.participant)
+            .ok_or(Refusal::WrongScope)?;
+        if presence.identity != member.identity {
+            return Err(Refusal::WrongScope);
+        }
+        if presence.epoch != member.epoch {
+            return Err(Refusal::StaleEpoch);
+        }
+        if presence.state != PresenceState::Accepted {
+            return Err(Refusal::WrongState);
+        }
+        Ok(&presence.role)
+    }
+
     pub fn presences(&self) -> impl Iterator<Item = (&ParticipantId, &Presence)> {
         self.presence.iter()
     }

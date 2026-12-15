@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, TypeAlias, TypeVar, cast
 
-from .client import Client, Operation, OperationKind, _bad, _id, _invalid, _mutation, _natural, _object, _revision
+from .client import Client, Operation, OperationKind, _bad, _id, _invalid, _mutation, _natural, _object, _require_issued, _revision
 from .sdk_connections import Connection
 from .sdk_sessions import Session, _nonempty, session_handle
 from .sdk_types import (
@@ -153,6 +153,7 @@ async def consult(session: Session, input: ConsultInput, options: MutationOption
 
 async def return_to_retained(operation: ConsultationOperation, expected: TopologyRevision, options: MutationOptions) -> Operation[Session]:
     mutation=_mutation(options)
+    _require_issued(operation.reference)
     if operation.reference.command != "session.consult" or options.operation_id == operation.reference.operation_id:
         return _invalid()
     original=_context(operation.reference._saved);client=operation._client
@@ -185,7 +186,7 @@ async def handoff(session: Session, input: HandoffInput, options: MutationOption
             or input.candidate is not None and (not identifier(input.candidate) or input.candidate in (input.via,input.retain))):
         return _invalid()
     if type(input.role) is SessionRole and input.role.scope == "session":role={"scope":"session"}
-    elif type(input.role) is ConversationRole and input.role.scope == "conversation" and _natural(input.role.expected_conversation_revision) and input.role.expected_conversation_revision < 2**64-1:
+    elif type(input.role) is ConversationRole and input.role.scope == "conversation" and _natural(input.role.expected_conversation_revision) and input.role.expected_conversation_revision < 2**53-1:
         role={"scope":"conversation","expected_conversation_revision":input.role.expected_conversation_revision}
     else:return _invalid()
     captured={"via":input.via,"retain":input.retain,"from_participant":input.from_participant,"to":input.to,"outgoing":input.outgoing,
@@ -193,6 +194,7 @@ async def handoff(session: Session, input: HandoffInput, options: MutationOption
     if input.consultation is not None:
         if not isinstance(input.consultation,Operation):return _invalid()
         ref=input.consultation.reference
+        _require_issued(ref)
         if (ref._kind is not session._client.operation_kinds.session_consult or ref.scope.conversation_id != session.conversation_id
                 or ref.scope.session_id != session.id or ref.operation_id == options.operation_id
                 or _context(ref._saved)["retained_connection_id"] != input.retain

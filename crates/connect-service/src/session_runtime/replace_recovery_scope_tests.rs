@@ -30,6 +30,7 @@ fn other_owner(world: &TestStore) -> TestStore {
     };
     let conversation_k = store.conversation_key(&conversation.id).unwrap().unwrap();
     TestStore {
+        session_view: Default::default(),
         store,
         owner,
         key,

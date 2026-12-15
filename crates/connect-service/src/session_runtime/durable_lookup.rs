@@ -7,12 +7,27 @@ use crate::session_runtime::replace::observation::{
 use connect_protocol::{Error, Result};
 
 impl Lookup for DurableBinding {
+    fn expired(&self, key: &OperationKey) -> Result<Option<ReplacementObservation>> {
+        self.durable
+            .expired_replacement(owner_key(key), key.operation.as_bytes())
+            .map_err(|e| match e {
+                durable::Error::Forbidden(_) => Error::forbidden(),
+                _ => Error::storage(),
+            })?
+            .map(|witness| {
+                ReplacementObservation::expired(key, &self.record_id(witness.op), &witness)
+            })
+            .transpose()
+    }
+
     fn lookup(&self, key: &OperationKey) -> Result<Option<RuntimeObservation>> {
         if let Some(live) = self.offers.observe(key)? {
             return Ok(Some(RuntimeObservation::Offer(live)));
         }
         let Some(row) = self.read_operation(key).map_err(|_| Error::storage())? else {
-            return Ok(None);
+            // The ordered read may have crossed an explicit maintenance
+            // commit since classification first checked the expiry index.
+            return Ok(self.expired(key)?.map(RuntimeObservation::Replacement));
         };
         if row.owner != owner_key(key) || row.operation_id != key.operation.as_bytes() {
             return Err(Error::forbidden());

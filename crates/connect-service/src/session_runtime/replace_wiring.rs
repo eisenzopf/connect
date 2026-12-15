@@ -106,7 +106,11 @@ pub(crate) fn open_and_recover(
                                 .await
                                 .map_err(|_| durable::Error::Storage)?;
                         }
-                        let membership = super::membership_journal::Catalog::load(&durable).await?;
+                        let membership = super::membership_journal::Catalog::load_installed(
+                            &durable,
+                            store.limits().operation_receipts,
+                        )
+                        .await?;
                         let mut recovered =
                             recover_unfinished(&durable, store.clone(), now_ms()).await?;
                         recovered.membership = Arc::new(membership);
@@ -178,6 +182,7 @@ pub(crate) fn start_owner(
     let replace = ReplaceCarriers::new(sink, media.clone(), fresh, budgets, runtime);
     let _ = reports.0.set(Arc::downgrade(&replace));
     replace.install_capacity(rehold);
+    replace.install_decisions(catalog.decisions.clone(), limits.operation_receipts);
     let carriers = Arc::new(RoutedCarriers {
         replace: replace.clone(),
         shadow: Arc::new(ShadowCarriers::default()),

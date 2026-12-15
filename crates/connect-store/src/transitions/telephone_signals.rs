@@ -341,9 +341,22 @@ impl Store {
         origin: &SipSignalOrigin,
         direction: TelephoneSignalDirection,
     ) -> Result<SipSignalRead> {
-        let c = self.try_connection()?;
+        self.try_sip_signal_read_waiting(
+            origin,
+            direction,
+            &mut crate::NativeRecoveryWait::default(),
+        )
+    }
+
+    pub(crate) fn try_sip_signal_read_waiting(
+        &self,
+        origin: &SipSignalOrigin,
+        direction: TelephoneSignalDirection,
+        wake: &mut crate::NativeRecoveryWait,
+    ) -> Result<SipSignalRead> {
+        let c = wake.signal_sql(self)?;
         let scopes = origin.scopes(self, &c)?;
-        let interval = self.try_acquire_authority(&scopes)?;
+        let interval = wake.signal_authority(self, &scopes)?;
         origin.read_in(self, &c, direction, interval, crate::now() + 30)
     }
     pub fn try_sip_native_signal_read(
@@ -352,9 +365,24 @@ impl Store {
         native: Arc<NativeMediaOrigin>,
         direction: TelephoneSignalDirection,
     ) -> Result<SipNativeSignalRead> {
-        let c = self.try_connection()?;
+        self.try_sip_native_signal_read_waiting(
+            origin,
+            native,
+            direction,
+            &mut crate::NativeRecoveryWait::default(),
+        )
+    }
+
+    pub(crate) fn try_sip_native_signal_read_waiting(
+        &self,
+        origin: &SipSignalOrigin,
+        native: Arc<NativeMediaOrigin>,
+        direction: TelephoneSignalDirection,
+        wake: &mut crate::NativeRecoveryWait,
+    ) -> Result<SipNativeSignalRead> {
+        let c = wake.signal_sql(self)?;
         let scopes = origin.pair_scopes(self, &c, &native)?;
-        let interval = self.try_acquire_authority(&scopes)?;
+        let interval = wake.signal_authority(self, &scopes)?;
         origin.pair_in(self, &c, native, direction, interval, crate::now() + 30)
     }
 }

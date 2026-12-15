@@ -54,9 +54,26 @@ pub(crate) fn by_record(c: &Connection, record: &str) -> Result<Saved> {
         (None, None) => None,
         _ => return Err(Error::storage()),
     };
+    let mut operation: Operation = serde_json::from_str(&intent).map_err(|_| Error::storage())?;
+    if let Operation::ConnectionPrepare { request } = &mut operation {
+        if request
+            .intent
+            .offer
+            .pointer("/substrate_setup/sdp")
+            .is_some()
+        {
+            let issuer: String = crate::authority_facts::one(
+                c,
+                "SELECT owner_id FROM operations WHERE record_id=?1",
+                params![record],
+                |row| row.get(0),
+            )?;
+            crate::protected_sdp::restore_offer(c, &issuer, &mut request.intent)?;
+        }
+    }
     Ok(Saved {
         digest,
-        operation: serde_json::from_str(&intent).map_err(|_| Error::storage())?,
+        operation,
         resources: serde_json::from_str(&resources).map_err(|_| Error::storage())?,
         result: outcome,
         task_id,
@@ -210,6 +227,17 @@ pub(super) fn save(
     let mut intent = crate::artifact_links::canonical_intent(
         serde_json::to_value(operation).map_err(|_| Error::storage())?,
     );
+    if let Operation::ConnectionPrepare { request } = operation {
+        if request
+            .intent
+            .offer
+            .pointer("/substrate_setup/sdp")
+            .is_some()
+        {
+            intent["request"]["intent"]["offer"] =
+                crate::protected_sdp::stored_offer(c, &actor.identity_id, &request.intent)?;
+        }
+    }
     // A proof of possession is not replay execution intent. Retain its digest,
     // rather than another plaintext copy of the one-time pairing challenge.
     if matches!(operation, Operation::ContactPairingComplete { .. }) {

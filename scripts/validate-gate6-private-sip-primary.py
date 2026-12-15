@@ -39,18 +39,16 @@ def main():
             assert phone['record_id'] == row['prior_move']['record_id']
             assert all(row['prior_move'][key] is True for key in ('controller_revoked', 'source_credential_refused', 'preparation_expired', 'lifetime_current'))
             assert 'endpoint_credential_id' not in phone
-        assert row['calls'] == 1 and row['source_operation_count'] == 7
+        assert row['calls'] == 1 and row['source_operation_count'] == 6
         assert row['private_sip_to_native_marked'][0] == 0
         assert row['private_sip_to_native_marked'][1] > 10 and row['private_native_to_sip_marked'] > 10
         assert row['native_private_info_count'] == 1
         assert len(row['private_frames']) == len(row['private_statuses']) == 2
         authority = row['authority']
-        denied = authority['receive_denied']
-        status.validate(denied)
-        assert denied['state'] == 'failed' and denied['problem']['code'] == 'signal-no-recipients'
-        assert denied['problem']['signal']['recipients'] == []
+        assert 'receive_denied' not in authority
         assert authority['receive_denied_ack'] and authority['source_denied_ack']
-        assert authority['source_rows_before'] == 3 and authority['source_rows_after'] == 6
+        assert authority['source_rows_before'] == authority['sources_after_denial'] == 3
+        assert authority['sources_after_duplicate'] == 3 and authority['source_rows_after'] == 5
         assert authority['refused_source_rows_added'] == authority['refused_native_info_added'] == 0
         assert authority['native_send_refusal'] == 'forbidden'
         assert authority['phone_receive_denied']['state'] == authority['phone_receive_replay']['state'] == 'failed'
@@ -65,7 +63,6 @@ def main():
             assert frame['connid'] == native['connection_id'] and frame['payload']['source'] == 'sip-info'
             assert saved['result']['recipients'][0]['connection_id'] == native['connection_id']
             assert len(saved['result']['recipients']) == 1
-            assert frame['operation_id'] != denied['operation_id']
         frames = [row['baseline_frame'], *row['private_frames'], *recovery_frames, row['restored_frame']]
         statuses = [row['baseline'], *row['private_statuses'], *recovery_statuses, row['restored']]
         assert len({s['operation_id'] for s in statuses}) == 6

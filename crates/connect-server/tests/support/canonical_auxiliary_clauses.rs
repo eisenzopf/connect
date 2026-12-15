@@ -1048,12 +1048,7 @@ async fn production_auxiliary_invitation_sources_preserve_current_target_slots()
             .operation_get(&request.operation_id, scope(Some(&room.id), None))
             .await
             .unwrap();
-        let sources = f
-            .server
-            .store
-            .session_invitation_sources(record.record_id.as_ref().unwrap().as_str())
-            .unwrap();
-        assert_eq!(sources.len(), 1);
+        let original_record = record.record_id.as_ref().unwrap().as_str();
         let config = canonical_native_connections::party_with_scope(
             &f,
             &f.peer.identity_id,
@@ -1061,39 +1056,37 @@ async fn production_auxiliary_invitation_sources_preserve_current_target_slots()
             vec!["data".into()],
             Scope::collaboration(vec!["*".into()]),
         );
-        let credential = f
-            .server
-            .store
-            .authenticate(&config.credential)
-            .unwrap()
-            .credential_id;
-        let read = f
-            .server
-            .store
-            .try_session_invitation_read(&sources[0], &credential)
-            .unwrap();
-        let original = read.metadata().clone();
-        assert_eq!(read.identity_id(), f.peer.identity_id);
-        assert_eq!(original.from_identity_id, f.client.identity_id);
-        assert_eq!(original.target_participant_id, peer_id);
-        assert_eq!(original.target_membership_epoch, 1);
-        drop(read);
+        let credential = config.credential.clone();
+        let sid = request.session_id.clone();
+        let slots = |record: &str| {
+            f.server
+                .service
+                .canonical_invitation_slots_for_test(&sid, record, &credential)
+        };
+        let sources = slots(original_record).unwrap();
+        assert_eq!(sources.len(), 1);
+        let original = &sources[0];
+        assert_eq!(original["identity_id"], f.peer.identity_id);
+        assert_eq!(original["from_identity_id"], f.client.identity_id);
+        assert_eq!(original["target_participant_id"], peer_id);
+        assert_eq!(original["target_membership_epoch"], 1);
+        assert_eq!(original["operation_id"], request.operation_id);
+        assert_eq!(original["session_id"], sid);
+        assert_eq!(original["conversation_id"], room.id);
+        assert_eq!(
+            f.server
+                .service
+                .canonical_invitation_slots_for_test(&sid, original_record, &f.client.credential)
+                .unwrap_err()
+                .code,
+            "forbidden"
+        );
         assert_eq!(
             writer.session_command(request.clone()).await.unwrap(),
             first
         );
-        let replay = f
-            .server
-            .store
-            .session_invitation_sources(record.record_id.as_ref().unwrap().as_str())
-            .unwrap();
-        let read = f
-            .server
-            .store
-            .try_session_invitation_read(&replay[0], &credential)
-            .unwrap();
-        assert_eq!(read.metadata(), &original);
-        drop(read);
+        let replay = slots(original_record).unwrap();
+        assert_eq!(replay, sources);
         let mut peer = CanonicalClient::open(config).await.unwrap();
         peer.session_command(Request {
             operation_id: "invitation-source-accept".into(),
@@ -1107,14 +1100,7 @@ async fn production_auxiliary_invitation_sources_preserve_current_target_slots()
         })
         .await
         .unwrap();
-        assert_eq!(
-            f.server
-                .store
-                .try_session_invitation_read(&sources[0], &credential)
-                .unwrap_err()
-                .code,
-            "forbidden"
-        );
+        assert_eq!(slots(original_record).unwrap_err().code, "forbidden");
         peer.session_command(Request {
             operation_id: "invitation-source-leave".into(),
             conversation_id: room.id.clone(),
@@ -1138,28 +1124,15 @@ async fn production_auxiliary_invitation_sources_preserve_current_target_slots()
             .operation_get(&next.operation_id, scope(Some(&room.id), None))
             .await
             .unwrap();
-        let fresh = f
-            .server
-            .store
-            .session_invitation_sources(record.record_id.as_ref().unwrap().as_str())
-            .unwrap();
+        let fresh = slots(record.record_id.as_ref().unwrap().as_str()).unwrap();
         assert_eq!(fresh.len(), 1);
-        let read = f
-            .server
-            .store
-            .try_session_invitation_read(&fresh[0], &credential)
-            .unwrap();
-        assert_ne!(read.metadata().invitation_id, original.invitation_id);
-        assert_eq!(read.metadata().session_id, original.session_id);
-        drop(read);
+        assert_ne!(fresh[0]["invitation_id"], original["invitation_id"]);
+        assert_eq!(fresh[0]["session_id"], original["session_id"]);
         assert_eq!(
-            f.server
-                .store
-                .try_session_invitation_read(&sources[0], &credential)
-                .unwrap_err()
-                .code,
-            "forbidden"
+            fresh[0]["target_participant_id"],
+            original["target_participant_id"]
         );
+        assert_eq!(slots(original_record).unwrap_err().code, "forbidden");
         peer.close();
         writer.close();
         f.server.shutdown().await.unwrap();

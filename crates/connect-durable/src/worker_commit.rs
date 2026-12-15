@@ -8,7 +8,7 @@ use tokio::sync::mpsc;
 
 /// A job that ran and is waiting for its transaction to commit.
 struct Ready {
-    session_guard: Option<Box<dyn FnOnce() -> bool + Send>>,
+    session_guard: Option<super::SessionGuard>,
     charges: crate::transition_capacity::Charges,
     offer_changes: Vec<crate::offer_dispatch::Change>,
     issuance: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
@@ -50,6 +50,7 @@ impl State {
                 // Neither the connection nor its sequence allocator is a
                 // valid recovery source. Fail accepted writes exactly once
                 // and discard pending reads before retiring this worker.
+                self.live.originals.retired.suspend();
                 self.signals.fence();
                 receiver.close();
                 while let Some(job) = next.take().or_else(|| receiver.blocking_recv()) {
@@ -114,9 +115,17 @@ impl State {
                 .published
                 .movement_appended
                 .swap(false, std::sync::atomic::Ordering::AcqRel)
-                && crate::session_journal::seed(db, &mut self.keys).is_err()
+                && crate::session_journal::restore_names(
+                    db,
+                    self.keys.session_seq,
+                    self.keys.shared_operations,
+                    &mut self.live.originals,
+                )
+                .and_then(|_| crate::session_journal::seed(db, &mut self.keys))
+                .is_err()
             {
                 self.fenced = true;
+                self.live.originals.retired.suspend();
                 let _ = Self::execute(db, "ROLLBACK");
                 for run in jobs {
                     Self::fail_unrun(run)
@@ -245,6 +254,7 @@ impl State {
                 // rolled back cleanly, SQLite aborted it, or ROLLBACK failed.
                 if !Self::rollback_proven(db, false) {
                     self.fenced = true;
+                    self.live.originals.retired.suspend();
                     self.signals.fence();
                 }
                 if let Some(reply) = indeterminate {
@@ -266,9 +276,13 @@ impl State {
             } else {
                 ready
                     .iter_mut()
-                    .position(|job| job.session_guard.take().is_some_and(|current| !current()))
+                    .position(|job| job.session_guard.as_mut().is_some_and(|guard| !guard()))
             };
             let attempted = !aborted && denied.is_none();
+            let retiring = attempted && self.tally.purged_total != bounds.1.purged_total;
+            if retiring {
+                self.live.originals.retired.suspend();
+            }
             let committed = attempted && Self::execute(db, "COMMIT").is_ok();
             #[cfg(test)]
             let committed = committed && !tests::LOSE_COMMIT_ACK.replace(false);
@@ -278,8 +292,12 @@ impl State {
                     crate::offer_dispatch::Signals::rollback(suspended);
                     (self.keys, self.tally) = bounds;
                     self.live.undo(undo_all);
+                    if retiring {
+                        self.live.originals.retired.rolled_back();
+                    }
                 } else {
                     self.fenced = true;
+                    self.live.originals.retired.suspend();
                     self.signals.fence();
                     for job in &mut ready {
                         job.charges.uncertain();
@@ -310,6 +328,9 @@ impl State {
                 continue;
             }
             let commit_cost = meter::since(commit_at);
+            if retiring {
+                self.live.originals.retired.committed(&undo_all);
+            }
             for job in &mut ready {
                 if let Some(journal) = &self.transition {
                     job.charges.committed(journal, &job.finished);
@@ -635,6 +656,120 @@ mod tests {
             Err(Error::Closed)
         ));
         d.close();
+    }
+
+    #[tokio::test]
+    async fn expired_replacement_lost_purge_ack_blocks_held_receipts_until_verified_reopen() {
+        use crate::{
+            Accept, AcceptIntent, Command, OperationAuthority, OperationSource, Outcome,
+            ReplacementAuthority, ReplacementTransport,
+        };
+        let config = Config {
+            installation_id: [1; 16],
+            id_secret: [2; 32],
+            checkpoint_every: 0,
+            ..Config::default()
+        };
+        let scratch = std::env::temp_dir().join(format!(
+            "connect-retire-{}-{}",
+            std::process::id(),
+            config.owner_epoch
+        ));
+        std::fs::create_dir(&scratch).unwrap();
+        let path = scratch.join("state.sqlite");
+        let db = Durable::open(&path, config.clone()).unwrap();
+        let (owner, handle) = db
+            .write(|tx| {
+                let tenant = tx.provision_tenant("tenant")?;
+                let owner = tx.provision_principal(tenant, "caller")?;
+                let source = OperationSource {
+                    conversation_id: "room".into(),
+                    session_id: "session".into(),
+                    connection_id: Some("old".into()),
+                    expected_revision: Some(1),
+                    authority: Some(OperationAuthority::Replacement(ReplacementAuthority {
+                        transport: Some(ReplacementTransport::Native),
+                        actor_participant_id: "actor".into(),
+                        actor_epoch: 2,
+                        initiator_identity: "caller".into(),
+                        retained_identity: "peer".into(),
+                        source_connection_id: "old".into(),
+                        retained_connection_id: "retained".into(),
+                        candidate_connection_id: None,
+                        video: None,
+                    })),
+                };
+                let intent = AcceptIntent {
+                    owner,
+                    operation_id: b"move",
+                    command: Command::ConnectionReplace,
+                    digest: &[7; 32],
+                    session: None,
+                    terminal_reserve: Some(2),
+                    expires_at: None,
+                    journal: None,
+                };
+                let Accept::New(handle) = tx.accept_with_source(intent, Some(&source))? else {
+                    panic!("fresh replacement");
+                };
+                Ok((owner, handle))
+            })
+            .await
+            .unwrap()
+            .value;
+        let held = db
+            .write(move |tx| tx.finish(handle, Outcome::Succeeded(Some(b"private"))))
+            .await
+            .unwrap()
+            .value;
+        db.close_period().await.unwrap();
+        assert!(db.expired_replacement(owner, b"move").unwrap().is_none());
+        // Inspect the same reply fence while WAL is committing. No active
+        // lookup can approve the held receipt on the provisional state.
+        let during = Arc::new(AtomicBool::new(false));
+        let observed = during.clone();
+        db.other(move |state| {
+            let retired = state.live.originals.retired.clone();
+            state.connection.commit_hook(Some(move || {
+                observed.store(
+                    matches!(retired.lookup(owner, b"move"), Err(Error::Closed)),
+                    Ordering::Release,
+                );
+                false
+            }));
+            LOSE_COMMIT_ACK.set(true);
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert!(matches!(
+            db.purge_operation_range(1, 1, i64::MAX).await,
+            Err(Error::Storage)
+        ));
+        assert!(during.load(Ordering::Acquire));
+        assert!(matches!(
+            db.expired_replacement(owner, &held.operation_id),
+            Err(Error::Closed)
+        ));
+        db.close();
+        let reopened = Durable::open(
+            &path,
+            Config {
+                owner_epoch: Config::default().owner_epoch,
+                ..config
+            },
+        )
+        .unwrap();
+        let witness = reopened
+            .expired_replacement(owner, &held.operation_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(witness.op, held.op);
+        assert_eq!(witness.digest, held.digest);
+        assert_eq!(witness.source.replacement().unwrap().actor_epoch, 2);
+        assert_eq!(reopened.counters().live_operations, 0);
+        reopened.close();
+        std::fs::remove_dir_all(scratch).unwrap();
     }
 
     #[tokio::test]

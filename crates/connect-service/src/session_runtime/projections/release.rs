@@ -66,7 +66,7 @@ impl SessionRuntime {
                     return (None, Vec::new());
                 }
             }
-            let effects = session.detach(runtime);
+            let effects = session.detach_device(runtime);
             let complete = session
                 .attachment(runtime)
                 .is_some_and(|a| a.state == AttachmentState::Retired && a.generation != generation);

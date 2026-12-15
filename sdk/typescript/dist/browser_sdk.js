@@ -973,7 +973,9 @@ export class BrowserOperation {
         };
         fields(input, ["expectedTopologyRevision"], invalidReturn);
         const expectedTopologyRevision = input.expectedTopologyRevision;
-        if (this.reference.command !== "session.consult" ||
+        if (referenceKinds.get(this.reference)?.kind !==
+            browserOperationKinds.session_consult ||
+            this.reference.command !== "session.consult" ||
             context?.kind !== "consultation" ||
             !identifier(options.operationId) ||
             options.operationId === this.reference.operationId ||
@@ -2013,11 +2015,13 @@ export class BrowserSession {
             if (input.consultation !== undefined) {
                 if (!(input.consultation instanceof BrowserOperation))
                     bad();
-                const parent = this.client.operations.restore(input.consultation.referenceJson(), browserOperationKinds.session_consult), saved = parent.reference;
+                const parent = this.client.operations.recover(input.consultation.reference), saved = parent.reference;
                 if (saved.scope.conversationId !== this.conversationId ||
                     saved.scope.sessionId !== this.id ||
                     saved.operationId === key.operationId ||
-                    saved.continuation?.kind !== "consultation")
+                    saved.continuation?.kind !== "consultation" ||
+                    saved.continuation.retained_connection_id !==
+                        intent.context.retained_connection_id)
                     bad();
                 const record = saved.continuation.kind === "consultation"
                     ? (saved.continuation.record_id ??

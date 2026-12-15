@@ -15,7 +15,7 @@ struct Receipt<P> {
     /// A positive sequence proves COMMIT was possible. Keep the exact
     /// owner refusal if precommit was attempted but denied.
     precommit: Arc<OnceLock<Result<i64, Refusal>>>,
-    fact: Arc<Fact>,
+    facts: Arc<Vec<Fact>>,
     publish: Option<P>,
     reply: Option<oneshot::Sender<ResultReply>>,
 }
@@ -68,7 +68,7 @@ impl<P: FnOnce(SlotRef, Decision, i64) -> Result<(), Refusal> + Send + 'static> 
             self.finish(MembershipWrite::Unknown, Err(Refusal::Unavailable));
             return;
         }
-        let revision = self.fact.revision.unwrap_or_default() as u64;
+        let revision = self.facts[0].revision.unwrap_or_default() as u64;
         self.finish(
             MembershipWrite::Committed,
             Ok(Outcome::Applied {
@@ -119,21 +119,27 @@ impl<P: FnOnce(SlotRef, Decision, i64) -> Result<(), Refusal> + Send + 'static> 
             self.finish(MembershipWrite::Unknown, Err(Refusal::Unavailable));
             return;
         };
-        let expected = self.fact.clone();
+        let expected = self.facts.clone();
         let observed = journal
             .read(move |read| {
-                let Phase::Immediate { mutation_id, .. } = &expected.phase else {
-                    return Err(Storage::Storage);
-                };
-                let Some(entry) =
-                    read.session_original(expected.tenant_k, expected.actor_k, mutation_id)?
-                else {
-                    return Ok(false);
-                };
-                // Includes canonical body, digest, scope, occurrence and every
-                // recipient epoch. Readers order a fact's deliveries by key.
-                if entry.seq != seq || entry.fact != *expected {
-                    return Err(Storage::Storage);
+                for (offset, fact) in expected.iter().enumerate() {
+                    let mutation_id = match &fact.phase {
+                        Phase::Immediate { mutation_id, .. }
+                        | Phase::Admission { mutation_id, .. } => mutation_id,
+                        _ => return Err(Storage::Storage),
+                    };
+                    let Some(entry) =
+                        read.session_original(fact.tenant_k, fact.actor_k, mutation_id)?
+                    else {
+                        return if offset == 0 {
+                            Ok(false)
+                        } else {
+                            Err(Storage::Storage)
+                        };
+                    };
+                    if Some(entry.seq) != seq.checked_add(offset as i64) || entry.fact != *fact {
+                        return Err(Storage::Storage);
+                    }
                 }
                 Ok(true)
             })
@@ -153,13 +159,16 @@ pub(super) async fn submit(
     slot: SlotRef,
     stamp: MembershipStamp,
     mut fact: Fact,
-    current: impl FnOnce() -> bool + Send + 'static,
+    aggregate: Option<Fact>,
+    current: impl Fn() -> bool + Send + 'static,
     publish: impl FnOnce(SlotRef, Decision, i64) -> Result<(), Refusal> + Send + 'static,
 ) -> ResultReply {
     let (reply, wait) = oneshot::channel();
     fact.deliveries
         .sort_unstable_by_key(|delivery| delivery.recipient_k);
-    let fact = Arc::new(fact);
+    let mut batch = vec![fact];
+    batch.extend(aggregate);
+    let facts = Arc::new(batch);
     let precommit = Arc::new(OnceLock::new());
     let clock = writer.clock;
     let owner = writer.runtime.clone();
@@ -169,7 +178,7 @@ pub(super) async fn submit(
         stamp: stamp.clone(),
         slot,
         precommit: precommit.clone(),
-        fact: fact.clone(),
+        facts: facts.clone(),
         publish: Some(publish),
         reply: Some(reply),
     };
@@ -179,7 +188,7 @@ pub(super) async fn submit(
         .journal
         .try_write_observed(
             move |tx| {
-                let appended = tx.append_session_facts(std::slice::from_ref(fact.as_ref()))?;
+                let appended = tx.append_session_facts(&facts)?;
                 let seq = appended.first().copied().ok_or(Storage::Storage)?;
                 // Reserve before the final group boundary. Waiting for the
                 // Session shard or a later job cannot age a positive check.
@@ -224,7 +233,7 @@ pub(super) async fn lost_result(
         } else {
             OnceLock::new()
         }),
-        fact: Arc::new(fact),
+        facts: Arc::new(vec![fact]),
         publish: Some(move |slot, decision, _seq| {
             publish(slot, decision);
             Ok(())

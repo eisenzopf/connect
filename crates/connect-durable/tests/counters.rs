@@ -351,7 +351,7 @@ async fn counts_match_count_star_under_random_sequences() {
     let fx = fixture_again(&durable).await;
     let (high, max): (i64, Option<i64>) = c
         .query_row(
-            "SELECT (SELECT high_op_k FROM durable_operation_purges),(SELECT max(op_k) FROM durable_operations)",
+            "SELECT (SELECT max(subject_k) FROM durable_journal_facts WHERE subject_kind=10),(SELECT max(op_k) FROM durable_operations)",
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
@@ -377,17 +377,17 @@ async fn purge_writes_its_ledger_only_when_it_removes_rows_and_never_per_admissi
             .await
             .expect("finish");
     }
-    assert_eq!(count(&path, "durable_operation_purges"), 0);
+    assert_no_legacy_purges(&path);
     // The rows are in the open period: nothing may be purged yet.
     let report = durable.purge_operations(now_ms(), 8).await.expect("purge");
     assert_eq!(report.removed, 0);
-    assert_eq!(count(&path, "durable_operation_purges"), 0);
-    assert_eq!(count(&path, "durable_tenant_purges"), 0);
+    assert_no_legacy_purges(&path);
     durable.close_period().await.expect("close");
     let report = durable.purge_operations(now_ms(), 8).await.expect("purge");
     assert_eq!(report.removed, 20);
-    assert_eq!(count(&path, "durable_operation_purges"), 1);
-    assert_eq!(count(&path, "durable_tenant_purges"), 1);
+    assert_no_legacy_purges(&path);
+    assert_eq!(count(&path, "durable_journal_facts"), 20);
+    assert_eq!(count(&path, "durable_journal_deliveries"), 0);
     assert_counts(&durable, &path, "purged").await;
 }
 
@@ -563,8 +563,8 @@ async fn per_tenant_counts_are_rebuilt_from_closed_periods_and_the_current_one()
         "tenant_rebuild statements={} vm_steps={}",
         cost.statements, cost.vm_steps
     );
-    // Totals rows, the current period's operation and delivery scans, and
-    // the purge rows: four statements regardless of the closed history.
+    // Recover operation and journal ownership once. Reuse both scans for
+    // tenant counts, plus closed totals and current-period deliveries.
     assert_eq!(cost.statements, 4, "{cost:?}");
     // Counter-test: a totals row edited behind the writer's back shows up as
     // a mismatch with the recount, so the rebuild really reads them.
@@ -687,10 +687,12 @@ async fn rebuilding_the_counters_at_open_does_not_grow_with_the_rows() {
         );
         costs.push(cost);
     }
-    // Two independent provisioning key bounds share a statement. The
-    // Session fact frontier, ledgers and catalog remain constant in size.
+    // The provisioning bounds share one statement. The Session frontier
+    // and catalog remain bounded. Removing the redundant purge ledger
+    // eliminates one query. The separate owner replay scans are not part
+    // of this frontier cost.
     assert_eq!(costs[0].statements, costs[1].statements, "{costs:?}");
-    assert_eq!(costs[0].statements, 9, "{costs:?}");
+    assert_eq!(costs[0].statements, 8, "{costs:?}");
     // A scan would grow 40-fold; b-tree edge reads grow by at most a level.
     assert!(costs[1].vm_steps <= costs[0].vm_steps + 20, "{costs:?}");
 }

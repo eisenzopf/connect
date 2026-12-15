@@ -26,6 +26,9 @@ pub(super) fn setup_step(
             },
         ));
     }
+    let expected = crate::protected_sdp::replacement::expected(
+        c, record, phase, attempt, effect, expected, false,
+    )?;
     crate::authority_facts::one(
         c,
         "SELECT /*rows of operation ?1*/ EXISTS(SELECT 1 FROM native_replacement_steps s JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=s.operation_record_id WHERE s.operation_record_id=?1 AND s.phase=?2 AND s.attempt_id=?3 AND s.effect_id=?4 AND s.started=1 AND e.provider='native-replacement-'||?2 AND e.correlation_key=e.id AND e.idempotency_mode='none' AND e.attempt=1 AND e.submission_generation=1 AND e.observation_json=?5 AND CASE WHEN ?6 IS NULL THEN e.state IN ('submitting','confirmed') ELSE e.state='confirmed' AND s.observation_json=?6 END)",
@@ -43,7 +46,16 @@ pub(crate) fn write_confirmed_setup(
 ) -> Result<()> {
     for (phase, step) in steps {
         let observation = step.observation.as_deref().ok_or_else(Error::forbidden)?;
-        c.execute("INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state,attempt,submission_generation,observation_json) VALUES(?1,?2,'native-replacement-'||?3,?1,'none','confirmed',1,1,?4)",params![step.effect,record,phase,step.expected]).map_err(|_|Error::storage())?;
+        let expected = crate::protected_sdp::replacement::expected(
+            c,
+            record,
+            phase,
+            &step.attempt,
+            &step.effect,
+            &step.expected,
+            true,
+        )?;
+        c.execute("INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state,attempt,submission_generation,observation_json) VALUES(?1,?2,'native-replacement-'||?3,?1,'none','confirmed',1,1,?4)",params![step.effect,record,phase,expected]).map_err(|_|Error::storage())?;
         c.execute("INSERT INTO native_replacement_steps(operation_record_id,phase,attempt_id,effect_id,started,observation_json) VALUES(?1,?2,?3,?4,1,?5)",params![record,phase,step.attempt,step.effect,observation]).map_err(|_|Error::storage())?;
     }
     Ok(())

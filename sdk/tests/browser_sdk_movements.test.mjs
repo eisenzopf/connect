@@ -1,4 +1,4 @@
-import {checkContinuations} from './check_continuations.mjs';
+import {checkContinuations,checkReferenceCommands} from './check_continuations.mjs';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {BrowserSdkClient,browserOperationKinds,sdkId,sdkRevision} from '../typescript/dist/browser.js';
@@ -93,5 +93,28 @@ test('target policy reference is an exact bounded signed intent and cannot manuf
 test('portable saved continuations need an independent decoder before any request',()=>scenario(async({client,f})=>{
  const before=f.sent.length;
  checkContinuations(client);
+ assert.equal(f.sent.length,before);
+}));
+
+test('Browser all 24 mutation descriptors enforce command and continuation provenance without I/O',()=>scenario(async({client,f})=>{
+ const before=f.sent.length;
+ checkReferenceCommands(client);
+ assert.equal(f.sent.length,before);
+}));
+
+test('Browser refuses a copied consultation or changed retained leg before handoff or parent lookup',()=>scenario(async({client,session,f})=>{
+ const before=f.sent.length;
+ for(const known of [false,true]) {
+  const original=client.operations.restore(parent(known),browserOperationKinds.session_consult);
+  const copied=Object.assign(Object.create(Object.getPrototypeOf(original)),{
+   reference:{...original.reference}, referenceJson:()=>original.referenceJson(),
+  });
+  const other=client.operations.restore(parent(known,{continuation:{...parent(known).continuation,retained_connection_id:'other'}}),browserOperationKinds.session_consult);
+  await assert.rejects(()=>copied.returnToRetained({expectedTopologyRevision:rev(3)},{...opts,operationId:id('return-original')}),
+   keyError('validation','not-submitted','return-original','session.consult.return'));
+  for(const consultation of [copied,other])
+   await assert.rejects(()=>session.handoff({...handoffInput(),consultation},{...opts,operationId:id('handoff-original')}),
+    keyError('validation','not-submitted','handoff-original','session.handoff'));
+ }
  assert.equal(f.sent.length,before);
 }));

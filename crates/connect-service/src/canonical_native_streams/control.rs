@@ -73,6 +73,7 @@ pub(super) fn query(id: &str) -> PeerOperationClaim {
 
 fn rejected(error: durable::Error) -> Error {
     match error {
+        durable::Error::Gone => Error::new("gone", "The original operation result expired"),
         durable::Error::Conflict(_) => {
             Error::new("conflict", "Operation ID already names a different control")
         }

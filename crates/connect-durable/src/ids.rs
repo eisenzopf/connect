@@ -37,6 +37,15 @@ impl std::fmt::Debug for IdCodec {
 }
 
 impl IdCodec {
+    /// Domain-separated material for the installation's protected SDP
+    /// objects. Neither the root secret nor an object key enters SQLite.
+    pub fn sdp_material(&self, purpose: &[u8]) -> [u8; 32] {
+        let mut mac = self.mac.clone();
+        mac.update(b"connect:private:sdp:v1\0");
+        mac.update(purpose);
+        mac.finalize().into_bytes().into()
+    }
+
     /// The codec for this installation's 32-byte secret. An all-zero secret
     /// is refused: it would make IDs predictable.
     pub fn new(secret: &[u8; 32]) -> Result<Self> {
@@ -46,6 +55,25 @@ impl IdCodec {
         let mac = <Hmac<Sha256> as Mac>::new_from_slice(secret)
             .map_err(|_| Error::Invalid("installation secret"))?;
         Ok(Self { mac })
+    }
+
+    /// Non-public equality witness for a canonical DTMF intent or adapter ID.
+    /// The domain never overlaps the fixed-size ID permutation or video IDs.
+    /// The caller serializes the exact scope and request with a purpose tag.
+    pub fn signal_witness(&self, canonical: &[u8]) -> [u8; 32] {
+        let mut mac = self.mac.clone();
+        mac.update(b"connect:signal:dtmf:v1\0");
+        mac.update(canonical);
+        mac.finalize().into_bytes().into()
+    }
+
+    /// A confirmed codec child remains independently verifiable after the
+    /// physical operation ages out. This witness never grants dispatch.
+    pub fn codec_witness(&self, canonical: &[u8]) -> [u8; 32] {
+        let mut mac = self.mac.clone();
+        mac.update(b"connect:session:codec:applied:v1\0");
+        mac.update(canonical);
+        mac.finalize().into_bytes().into()
     }
 
     /// Server setup IDs for one immutable WebRTC replacement. The same
@@ -129,5 +157,23 @@ impl IdCodec {
             .filter(|k| *k > 0)
             .ok_or(Error::Invalid("external ID"))?;
         Ok(K::from_raw(key))
+    }
+}
+
+#[cfg(test)]
+mod custody {
+    use super::IdCodec;
+
+    #[test]
+    fn protected_description_references_survive_reopen_but_not_reinitialization() {
+        let original = IdCodec::new(&[17; 32]).expect("installation");
+        let reopened = IdCodec::new(&[17; 32]).expect("same installation");
+        let reset = IdCodec::new(&[73; 32]).expect("new installation");
+        for purpose in [b"reference".as_slice(), b"cipher"] {
+            assert!(original.sdp_material(purpose) == reopened.sdp_material(purpose));
+            assert!(original.sdp_material(purpose) != reset.sdp_material(purpose));
+            assert!(original.sdp_material(purpose) != original.signal_witness(purpose));
+        }
+        assert!(original.sdp_material(b"reference") != original.sdp_material(b"cipher"));
     }
 }

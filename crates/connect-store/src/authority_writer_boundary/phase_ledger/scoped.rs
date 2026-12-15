@@ -598,10 +598,23 @@ fn plan_facts(store: &Store, c: &Connection, p: &Plan<'_>) -> Result<Facts> {
     let Witness::Ready(captured) = &p.witness else {
         return Err(Error::forbidden());
     };
-    let setup = crate::transitions::native_replacements::setup_steps::setup_for_switch_over(
+    let mut setup = crate::transitions::native_replacements::setup_steps::setup_for_switch_over(
         store,
         &p.key.record,
     )?;
+    // Derive the same sealed values independently from the held originals.
+    // A projection plan cannot replace or repair missing setup evidence.
+    for (phase, step) in &mut setup {
+        step.expected = crate::protected_sdp::replacement::expected(
+            c,
+            &p.key.record,
+            phase,
+            &step.attempt,
+            &step.effect,
+            &step.expected,
+            false,
+        )?;
+    }
     // The current operation, and in the same read the commit's rows: when
     // held in memory the plan writes them, so none may exist yet; else the
     // rows must already record the exact capture.

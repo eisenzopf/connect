@@ -104,6 +104,8 @@ fn cancelled_waiter_preserves_the_exact_issuer_and_one_commit() {
         durable::Status::Accepted
     );
     assert_eq!(world.operation_events(&before).len(), 2);
+    world.release_view();
     Arc::try_unwrap(db).ok().unwrap().close();
+    foreign.release_view();
     Arc::try_unwrap(second).ok().unwrap().close();
 }

@@ -72,6 +72,10 @@ impl Ordered {
         self.through = through;
     }
 
+    pub(in crate::session_runtime::membership_journal) fn requires_history(&self) -> bool {
+        !self.groups.is_empty()
+    }
+
     pub(in crate::session_runtime::membership_journal) fn conversation(
         &mut self,
         entry: Entry,
@@ -95,15 +99,28 @@ impl Ordered {
             Phase::Immediate { .. } | Phase::Admission { .. } => {
                 let reservation: Reservation =
                     serde_json::from_slice(&fact.body).map_err(|_| invalid())?;
+                let immediate = matches!(fact.phase, Phase::Immediate { .. });
+                if room.first.is_some()
+                    || reservation.children.is_empty() != immediate
+                    || reservation.recipients.is_empty()
+                    || (immediate && fact.deliveries != reservation.deliveries())
+                    || (!immediate && !fact.deliveries.is_empty())
+                {
+                    return Err(invalid());
+                }
+                let required = reservation.children.len() + 1;
+                self.available = self
+                    .available
+                    .checked_sub(required)
+                    .ok_or(Storage::Invalid("Conversation close capacity"))?;
                 let owned: Vec<_> = room
                     .sessions
                     .iter()
                     .filter(|(_, s)| !s.terminal)
+                    .take(required)
                     .map(|(id, s)| (id.clone(), s.generation))
                     .collect();
-                if room.first.is_some()
-                    || owned.is_empty() != matches!(fact.phase, Phase::Immediate { .. })
-                    || reservation.children.len() != owned.len()
+                if reservation.children.len() != owned.len()
                     || room
                         .identity
                         .as_ref()
@@ -114,10 +131,6 @@ impl Ordered {
                 {
                     return Err(invalid());
                 }
-                self.available = self
-                    .available
-                    .checked_sub(owned.len() + 1)
-                    .ok_or(Storage::Invalid("Conversation close capacity"))?;
                 room.first = Some(entry.seq);
                 self.groups.insert(
                     entry.seq,

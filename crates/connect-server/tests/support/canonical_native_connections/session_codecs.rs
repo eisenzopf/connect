@@ -1,6 +1,89 @@
 //! Actual initial and live Session codec policy, signed peer confirmation,
 //! retained explicit routes, independent decoding and immutable replay.
 use super::*;
+use std::{collections::BTreeMap, sync::Arc};
+use tokio::sync::watch;
+
+// Register before either offer. The retained notification only schedules
+// the next public read, never supplies authority or the operation result.
+struct Changes(watch::Sender<BTreeMap<String, String>>);
+
+impl connect_store::StoreChangeSignal for Changes {
+    fn changed(&self, change: &connect_store::StoreChange) {
+        if let connect_store::StoreChange::Operation(row) = change {
+            if matches!(
+                row.state.as_str(),
+                "completed" | "failed" | "unknown" | "cancelled"
+            ) {
+                self.0.send_modify(|seen| {
+                    seen.insert(row.operation_id.clone(), row.state.clone());
+                });
+            }
+        }
+    }
+}
+
+impl Changes {
+    async fn observed(&self, operation: &str) {
+        let mut seen = self.0.subscribe();
+        tokio::time::timeout(
+            Duration::from_secs(12),
+            seen.wait_for(|events| events.contains_key(operation)),
+        )
+        .await
+        .expect("committed operation hint")
+        .unwrap();
+    }
+}
+
+async fn current_session(client: &mut CanonicalClient, cid: &str) -> (Value, Vec<Value>) {
+    let mut next = None;
+    let mut appearances = Vec::new();
+    let mut session = None;
+    loop {
+        let page = client
+            .conversation_snapshot(
+                cid,
+                serde_json::from_value(json!({"limit":100,"page":next})).unwrap(),
+            )
+            .await
+            .unwrap();
+        for item in page.items {
+            let data = &item["data"];
+            if item["kind"] == "session" && data["id"] == "native-session" {
+                assert!(session.replace(data.clone()).is_none());
+            }
+            if item["kind"] == "session_participant" && data["session_id"] == "native-session" {
+                appearances.push(data.clone());
+            }
+        }
+        if !page.has_more {
+            break;
+        }
+        next = Some(page.next_page.expect("snapshot continuation"));
+    }
+    (session.expect("current Session"), appearances)
+}
+
+async fn get_original(f: &Fixture, credential: &str, cid: &str, id: &str) {
+    let mut config = canonical_http_config(f);
+    config.credential = credential.into();
+    let mut client = CanonicalHttpClient::open(config).await.unwrap();
+    let original = client
+        .operation_get(
+            id,
+            CommandScope {
+                conversation_id: Some(cid.into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(original.state).unwrap(),
+        json!("completed")
+    );
+}
 #[path = "session_codecs/handshakes.rs"]
 mod handshakes;
 use handshakes::{collect_original_handshakes, OriginalHandshake};
@@ -28,6 +111,9 @@ async fn production_session_codec_bad_confirmation_retains_partial_unknown_and_n
 async fn scenario(algorithm: &str, mode: &str) {
     let f = Fixture::with_native_stream_scope(algorithm, 12).await;
     ready_endpoint(&f).await;
+    let changes = Arc::new(Changes(watch::channel(BTreeMap::new()).0));
+    let signal: Arc<dyn connect_store::StoreChangeSignal> = changes.clone();
+    f.server.store.register_store_changes(&signal).unwrap();
     let config = party_with_streams(&f, &f.peer.identity_id, 105, true);
     let mut target = CanonicalClient::open(f.client.clone()).await.unwrap();
     let mut source = CanonicalClient::open(config.clone()).await.unwrap();
@@ -80,8 +166,10 @@ async fn scenario(algorithm: &str, mode: &str) {
     };
     let t=negotiate_media(&mut target,&cid,"policy-target-offer","policy-target",json!([{"id":"policy-monitor","kind":"audio","direction":"sendrecv","codec_preferences":preferences}]),caps.clone()).await;
     let s=negotiate_media(&mut source,&cid,"policy-source-offer","policy-source",json!([{"id":"policy-voice","kind":"audio","direction":"sendrecv","codec_preferences":preferences}]),caps).await;
-    wait_native_operation(&f, &f.client.credential, &cid, "policy-target-offer").await;
-    wait_native_operation(&f, &config.credential, &cid, "policy-source-offer").await;
+    changes.observed("policy-target-offer").await;
+    changes.observed("policy-source-offer").await;
+    get_original(&f, &f.client.credential, &cid, "policy-target-offer").await;
+    get_original(&f, &config.credential, &cid, "policy-source-offer").await;
     let target_codec = if mode == "latest" { "pcmu" } else { "pcma" };
     let source_codec = if matches!(
         mode,
@@ -143,32 +231,24 @@ async fn scenario(algorithm: &str, mode: &str) {
         clients[1].session_command(first.clone()).await.unwrap(),
         original
     );
-    let c = rusqlite::Connection::open(&f.config.database).unwrap();
-    let (current,mut revision):(String,u64)=c.query_row("SELECT sc.codec_preferences_json,s.topology_revision FROM session_control sc JOIN sessions s ON s.id=sc.session_id WHERE s.id='native-session'",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
-    let mut query = c.prepare("SELECT offer_json FROM connection_offers WHERE connection_id IN ('policy-target','policy-source')").unwrap();
-    let retained = query
-        .query_map([], |r| r.get::<_, String>(0))
-        .unwrap()
-        .map(Result::unwrap)
-        .collect::<Vec<_>>();
-    assert_eq!(retained.len(), 2);
-    for payload in retained {
-        assert_eq!(
-            serde_json::from_str::<Value>(&payload).unwrap()["streams_offered"][0]
-                ["codec_preferences"],
-            preferences
-        );
-    }
-    drop(query);
+    let (view, _) = current_session(&mut clients[1], &cid).await;
+    let current = view["codec_preferences"].clone();
+    let mut revision = view["topology_revision"].as_u64().unwrap();
     assert_eq!(
-        serde_json::from_str::<Value>(&current).unwrap(),
+        f.server
+            .store
+            .original_codec_preferences_for_test(&cid, "native-session", &preferences)
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        current,
         if mode == "latest" {
             json!(["g.711-mu"])
         } else {
             json!(["g.711-a"])
         }
     );
-    drop(c);
     if mode == "latest" {
         let participant = t.original()["payload"]["by_participant"]
             .as_str()
@@ -201,10 +281,13 @@ async fn scenario(algorithm: &str, mode: &str) {
             old_role
         );
         revision += 2;
-        let db = rusqlite::Connection::open(&f.config.database).unwrap();
-        let role:String=db.query_row("SELECT role FROM session_participants WHERE session_id='native-session' AND participant_id=?1",[&participant],|r|r.get(0)).unwrap();
-        assert_eq!(role, "agent");
-        drop(db);
+        let (current, appearances) = current_session(&mut clients[1], &cid).await;
+        assert_eq!(current["topology_revision"], revision);
+        let actor = appearances
+            .iter()
+            .find(|row| row["participant_id"] == participant)
+            .unwrap();
+        assert_eq!(actor["role"], "agent");
         let actor = f.server.store.authenticate(&f.client.credential).unwrap();
         let next = f
             .server
@@ -227,9 +310,15 @@ async fn scenario(algorithm: &str, mode: &str) {
     } else {
         "pcma"
     };
-    if mode == "recording-recovery" {
-        rusqlite::Connection::open(&f.config.database).unwrap().execute_batch("CREATE TRIGGER reject_live_codec_recording BEFORE UPDATE OF state ON session_codec_targets WHEN NEW.state='updated' BEGIN SELECT RAISE(ABORT,'isolated recording failure'); END;").unwrap();
-    }
+    let probe = f
+        .server
+        .service
+        .observe_codec_batch_for_test(
+            &f.client.identity_id,
+            "live-session-codec-switch",
+            mode == "recording-recovery",
+        )
+        .unwrap();
     let live = Request {
         operation_id: "live-session-codec-switch".into(),
         expected_revision: Some(revision),
@@ -345,16 +434,33 @@ async fn scenario(algorithm: &str, mode: &str) {
         std::panic::resume_unwind(payload);
     }
     if mode == "bad-confirmation" {
-        let partial = tokio::time::timeout(Duration::from_secs(12), async {
-            loop {
-                let db = rusqlite::Connection::open(&f.config.database).unwrap();
-                let facts:(u64,u64,u64) = db.query_row("SELECT (SELECT COUNT(*) FROM session_codec_targets WHERE state='updated'),(SELECT COUNT(*) FROM session_codec_targets WHERE state='unknown'),(SELECT COUNT(*) FROM operation_effects e JOIN operations o ON o.record_id=e.operation_record_id WHERE o.operation_id LIKE 'scodec_child_%')", [], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
-                drop(db);
-                if facts.0 == 1 && facts.1 == 1 { break facts; }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        }).await.unwrap();
-        assert_eq!(partial, (1, 1, 2));
+        changes.observed(&reference.operation_id).await;
+        assert_eq!(probe.dispatches(), 2);
+        let mut partial = Vec::new();
+        for offer in &offers {
+            let index = usize::from(offer["connid"] == "policy-target");
+            let row = clients[index]
+                .operation_get(
+                    offer["operation_id"].as_str().unwrap(),
+                    CommandScope {
+                        conversation_id: Some(cid.clone()),
+                        session_id: Some("native-session".into()),
+                        connection_id: Some(offer["connid"].as_str().unwrap().to_owned()),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            partial.push(
+                serde_json::to_value(row.state)
+                    .unwrap()
+                    .as_str()
+                    .unwrap()
+                    .to_owned(),
+            );
+        }
+        partial.sort();
+        assert_eq!(partial, ["completed", "unknown"]);
         let observed = clients[1]
             .operation_get(
                 &reference.operation_id,
@@ -380,11 +486,7 @@ async fn scenario(algorithm: &str, mode: &str) {
         );
         assert_eq!(clients[1].session_command(live).await.unwrap(), decision);
         assert_eq!(clients[1].session_command(first).await.unwrap(), original);
-        tokio::time::sleep(Duration::from_millis(250)).await;
-        let db = rusqlite::Connection::open(&f.config.database).unwrap();
-        let effects:u64=db.query_row("SELECT COUNT(*) FROM operation_effects e JOIN operations o ON o.record_id=e.operation_record_id WHERE o.operation_id LIKE 'scodec_child_%'", [], |r|r.get(0)).unwrap();
-        assert_eq!(effects, 2);
-        drop(db);
+        assert_eq!(probe.dispatches(), 2);
         for client in clients {
             client.close();
         }
@@ -392,10 +494,10 @@ async fn scenario(algorithm: &str, mode: &str) {
         return;
     }
     if mode == "recording-recovery" {
-        tokio::time::sleep(Duration::from_millis(250)).await;
-        let db = rusqlite::Connection::open(&f.config.database).unwrap();
-        let (pending, effects):(u64,u64) = db.query_row("SELECT (SELECT COUNT(*) FROM session_codec_targets WHERE state='preparing'),(SELECT COUNT(*) FROM operation_effects e JOIN operations o ON o.record_id=e.operation_record_id WHERE o.operation_id LIKE 'scodec_child_%')", [], |r|Ok((r.get(0)?,r.get(1)?))).unwrap();
-        assert_eq!((pending, effects), (2, 2));
+        tokio::time::timeout(Duration::from_secs(8), probe.rolled_back())
+            .await
+            .expect("verified aggregate rollback");
+        assert_eq!(probe.dispatches(), 2);
         let observed = clients[1]
             .operation_get(
                 &reference.operation_id,
@@ -414,31 +516,28 @@ async fn scenario(algorithm: &str, mode: &str) {
         assert!(observed.result.is_none());
         let (left, right) = clients.split_at_mut(1);
         codecs::decoded_audio(&left[0], &mut right[0], handles[0], 0, handles[1], 0, 33300).await;
-        db.execute_batch("DROP TRIGGER reject_live_codec_recording")
-            .unwrap();
+        probe.release();
     }
-    let settled = tokio::time::timeout(Duration::from_secs(8), async {
-        loop {
-            let result = clients[1]
-                .operation_get(
-                    &reference.operation_id,
-                    CommandScope {
-                        conversation_id: Some(cid.clone()),
-                        session_id: Some("native-session".into()),
-                        ..Default::default()
-                    },
-                )
-                .await
-                .unwrap();
-            if serde_json::to_value(result.state).unwrap() == json!("completed") {
-                break result;
-            }
-            assert!(result.problem.is_none(), "{result:?}");
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await
-    .unwrap();
+    changes.observed(&reference.operation_id).await;
+    let settled = clients[1]
+        .operation_get(
+            &reference.operation_id,
+            CommandScope {
+                conversation_id: Some(cid.clone()),
+                session_id: Some("native-session".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&settled.state).unwrap(),
+        json!("completed")
+    );
+    assert_eq!(
+        settled.record_id.as_ref().map(|v| v.as_str()),
+        Some(reference.record_id.as_str())
+    );
     write_worker_sample(
         algorithm,
         mode,
@@ -483,28 +582,27 @@ async fn scenario(algorithm: &str, mode: &str) {
         33600,
     )
     .await;
-    let c = rusqlite::Connection::open(&f.config.database).unwrap();
-    let actual: String = c
-        .query_row(
-            "SELECT codec_preferences_json FROM session_control WHERE session_id='native-session'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let (actual, _) = current_session(&mut clients[1], &cid).await;
     assert_eq!(
-        serde_json::from_str::<Value>(&actual).unwrap(),
+        actual["codec_preferences"],
         json!([if desired == "pcma" {
             "g.711-a"
         } else {
             "g.711-mu"
         }])
     );
-    let effects:u64 = c.query_row("SELECT COUNT(*) FROM operation_effects e JOIN operations o ON o.record_id=e.operation_record_id WHERE o.operation_id LIKE 'scodec_child_%'", [], |r|r.get(0)).unwrap();
     assert_eq!(
-        effects, 2,
-        "one admitted attempt per Connection, including no-change"
+        f.server
+            .store
+            .original_codec_preferences_for_test(&cid, "native-session", &preferences)
+            .unwrap(),
+        2
     );
-    drop(c);
+    assert_eq!(
+        probe.dispatches() as u64,
+        changed,
+        "one physical attempt per changed target"
+    );
     if let Some(path) = std::env::var_os("CONNECT_G6_SESSION_CODECS_SAMPLES")
         .filter(|_| matches!(mode, "preferred" | "latest" | "accepted-fallback"))
     {
@@ -514,7 +612,7 @@ async fn scenario(algorithm: &str, mode: &str) {
             .append(true)
             .open(path)
             .unwrap();
-        writeln!(file,"{}",json!({"algorithm":algorithm,"mode":mode,"target":t.original(),"source":s.original(),"offered_preferences":preferences,"current_preferences":serde_json::from_str::<Value>(&current).unwrap()})).unwrap();
+        writeln!(file,"{}",json!({"algorithm":algorithm,"mode":mode,"target":t.original(),"source":s.original(),"offered_preferences":preferences,"current_preferences":current})).unwrap();
     }
     for client in clients {
         client.close();

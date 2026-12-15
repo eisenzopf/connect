@@ -498,11 +498,50 @@ async fn initial_selected_signal_case(
     }
     assert_eq!(peer.unique(), 1);
     assert_eq!(db.query_row("SELECT count(*) FROM initial_telephone_answers WHERE accepted=1 AND connected_at IS NOT NULL AND retired_at IS NULL",[],|r|r.get::<_,u64>(0)).unwrap(),1);
-    assert_eq!(db.query_row("SELECT state FROM session_participants WHERE session_id='native-session' AND participant_id=?1",[&target],|r|r.get::<_,String>(0)).unwrap(),"present");
+    // The Session host owns appearances. Bind its live Session and the
+    // original target epoch to the observed, connected public answer.
+    let actor = f.server.store.authenticate(&f.client.credential).unwrap();
+    let session = f
+        .server
+        .store
+        .session_view(&actor.credential_id, &room.id, &request.session_id)
+        .unwrap();
+    assert!(matches!(
+        session.state.as_str(),
+        "accepted" | "ready" | "active"
+    ));
+    let appearance = f
+        .server
+        .store
+        .membership_snapshot(&actor.credential_id, &room.id)
+        .unwrap()
+        .participants
+        .into_iter()
+        .find(|member| member.active && member.participant_id == target)
+        .unwrap();
+    assert_eq!(appearance.identity_id, f.peer.identity_id);
+    let connected: (String, u64) = db
+        .query_row(
+            "SELECT json_extract(connected_json,'$.participant_id'),
+                    json_extract(connected_json,'$.membership_epoch')
+             FROM initial_telephone_answers
+             WHERE accepted=1 AND acceptance_kind='public-session'
+               AND connected_at IS NOT NULL AND retired_at IS NULL",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        connected,
+        (appearance.participant_id, appearance.membership_epoch)
+    );
     client.session_command(request.clone()).await.unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(peer.unique(), 1);
     assert!(peer.methods.lock().unwrap().contains(&Method::Ack));
+    if signal == Some("received-outcome-restart") {
+        received::restart::before_native_offer(&peer, &db).await;
+    }
     // The same canonical Core now admits an actual signed native endpoint and
     // routes marked PCMU through the guarded initial telephone controller.
     ready_endpoint(&f).await;

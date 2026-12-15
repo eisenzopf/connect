@@ -10,6 +10,7 @@ pub const MAX_FACTS: usize = 256;
 pub const MAX_DELIVERIES: usize = 4096;
 pub const FORMAT_VERSION: i64 = 1;
 const DDL: &str = include_str!("../migrations/013_session_journal.sql");
+const ORDER_DDL: &str = include_str!("../migrations/014_installation_order.sql");
 
 /// A batch reference is a zero-based position in this call. It can only
 /// point backwards to an Admission in the same scope. Reads always resolve
@@ -78,11 +79,13 @@ pub struct Entry {
 }
 
 pub(crate) fn seed(c: &Connection, keys: &mut crate::keys::Keys) -> Result<()> {
-    keys.session_seq = c
+    (keys.session_seq, keys.shared_journal) = c
         .query_row(
-            "SELECT coalesce(max(seq),0) FROM durable_journal_facts",
+            "SELECT coalesce(max(seq),0),
+                    EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name='journal')
+             FROM durable_journal_facts",
             [],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .map_err(storage)?;
     if keys.session_seq < 0 {
@@ -91,17 +94,187 @@ pub(crate) fn seed(c: &Connection, keys: &mut crate::keys::Keys) -> Result<()> {
     Ok(())
 }
 
+/// Explicit Conversation close. The subject key is the Conversation, never
+/// one of its owned Sessions (7) or a Session lifecycle observation (8).
+pub const SUBJECT_CONVERSATION_CLOSE: i64 = 6;
+
+/// Decision evidence keeps the target operation key until a complete
+/// current-authority replay can be reconstructed independently.
+pub const SUBJECT_DECISION: i64 = 9;
+pub(crate) const PINNED_OPERATIONS: &str =
+    "SELECT 1 FROM durable_journal_facts WHERE tenant_k=durable_operations.tenant_k
+      AND subject_kind=9 AND subject_k=durable_operations.op_k";
+
+/// Private retirement of a legacy result, indexed by its original identity.
+pub const SUBJECT_EXPIRY: i64 = 10;
+
+/// Private Session codec reconciliation, linked to the immutable policy.
+pub const SUBJECT_CODEC: i64 = 11;
+
+#[derive(Default)]
+pub(crate) struct Retention {
+    pub high: i64,
+    pub count: i64,
+    pub tenants: std::collections::HashMap<i64, i64>,
+}
+
+// Public mutation IDs forbid control characters. Use a disjoint, canonical
+// representation for legacy binary keys in the STRICT TEXT journal column.
+// Keep the printable case byte-for-byte for Store and Session collision checks.
+pub(crate) fn expiry_key(id: &[u8]) -> Result<String> {
+    use std::fmt::Write;
+    check::key_bytes(id, "expiry key")?;
+    if let Ok(text) = std::str::from_utf8(id) {
+        if check::id(text, "expiry key").is_ok() {
+            return Ok(text.to_owned());
+        }
+    }
+    let mut encoded = String::from("\x01");
+    for byte in id {
+        write!(&mut encoded, "{byte:02x}").map_err(|_| Error::Storage)?;
+    }
+    Ok(encoded)
+}
+
+fn expiry_name(tenant: i64, actor: i64, key: &str) -> Result<crate::originals::Name> {
+    use crate::originals::Name;
+    let Some(hex) = key.strip_prefix('\x01') else {
+        mutation(key)?;
+        return Ok(Name::new(tenant, actor, key.as_bytes()));
+    };
+    let invalid = || Error::Invalid("binary expiry key");
+    if !hex.is_ascii() || hex.len() % 2 != 0 || hex.len() > 2 * check::MAX_KEY_BYTES {
+        return Err(invalid());
+    }
+    let bytes = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).map_err(|_| invalid()))
+        .collect::<Result<Vec<_>>>()?;
+    if expiry_key(&bytes)? != key {
+        return Err(invalid());
+    }
+    Ok(Name::new(tenant, actor, &bytes))
+}
+
+use crate::replacement_expiry::command as expiry_command;
+
+pub fn verify_expiry(fact: &Fact) -> Result<()> {
+    if fact.subject_kind != SUBJECT_EXPIRY
+        || fact.session_k.is_some()
+        || fact.conversation_k.is_some()
+        || fact.revision.is_some()
+        || !fact.deliveries.is_empty()
+        || !matches!(fact.phase, Phase::Immediate { .. })
+    {
+        return Err(Error::Invalid("expiry scope"));
+    }
+    expiry_command(&fact.body)?;
+    fact.validate()
+}
+
+/// Reject ambiguous old installations before allowing a live lookup.
+/// No result body or authority is rebuilt from an operation name.
+pub(crate) fn restore_names(
+    c: &Connection,
+    after: i64,
+    shared: bool,
+    names: &mut crate::originals::Originals,
+) -> Result<Retention> {
+    use crate::originals::{Name, Owner};
+    let mut retained = Retention::default();
+    let mut sql=String::from("SELECT b.tenant_k,b.actor_k,b.mutation_id,b.subject_kind,b.subject_k,
+        CASE WHEN b.subject_kind=?2 THEN b.body END,b.digest,b.kind,b.format_version,
+        CASE WHEN b.subject_kind=?2 THEN b.conversation_k IS NULL AND b.session_k IS NULL AND b.revision IS NULL
+        AND b.original_seq=b.seq AND b.attempt_seq IS NULL AND b.terminal=1
+        AND NOT EXISTS(SELECT 1 FROM durable_journal_deliveries d WHERE d.seq=b.seq) END,");
+    sql.push_str(if shared {
+        crate::provisioning::STORE_DISJOINT
+    } else {
+        "1"
+    });
+    sql.push_str(" FROM durable_journal_facts b WHERE b.seq>?1 AND b.mutation_id IS NOT NULL");
+    let mut query = c.prepare(&sql).map_err(storage)?;
+    let mut rows = query
+        .query(params![after, SUBJECT_EXPIRY])
+        .map_err(storage)?;
+    while let Some(row) = rows.next().map_err(storage)? {
+        if !row.get::<_, bool>(10).map_err(storage)? {
+            return Err(Error::Conflict("ambiguous Store operation owner"));
+        }
+        let id = row
+            .get_ref(2)
+            .map_err(storage)?
+            .as_str()
+            .map_err(|_| Error::Storage)?;
+        let expiry = row.get::<_, i64>(3).map_err(storage)? == SUBJECT_EXPIRY;
+        let (tenant, actor) = (row.get(0).map_err(storage)?, row.get(1).map_err(storage)?);
+        let name = if expiry {
+            expiry_name(tenant, actor, id)?
+        } else {
+            mutation(id)?;
+            Name::new(tenant, actor, id.as_bytes())
+        };
+        let owner = if expiry {
+            let op: i64 = row.get(4).map_err(storage)?;
+            if op <= 0
+                || row.get::<_, i64>(7).map_err(storage)? != 1
+                || row.get::<_, i64>(8).map_err(storage)? != FORMAT_VERSION
+                || !row.get::<_, bool>(9).map_err(storage)?
+            {
+                return Err(Error::Invalid("invalid expiry record"));
+            }
+            let body = row
+                .get_ref(5)
+                .map_err(storage)?
+                .as_blob()
+                .map_err(|_| Error::Storage)?;
+            let command = expiry_command(body)?;
+            let digest = row.get(6).map_err(storage)?;
+            if let Some(witness) = names.retired.verify(name, op, digest, body)? {
+                names.retired.restore(name, witness);
+            }
+            retained.count += 1;
+            *retained
+                .tenants
+                .entry(row.get::<_, i64>(0).map_err(storage)?)
+                .or_default() += 1;
+            retained.high = retained.high.max(op);
+            Owner::Expired(Box::new((command, digest)))
+        } else {
+            Owner::Journal
+        };
+        names.restore(name, owner)?;
+    }
+    Ok(retained)
+}
+
 /// Reject missing or modified indexes as well as torn tables. A named
 /// non-unique replacement must never silently defeat replay protection.
-pub(crate) fn verify_schema(c: &Connection) -> Result<()> {
+pub(crate) fn verify_schema(c: &Connection, version: i64) -> Result<()> {
     fn normalized(sql: &str) -> String {
-        sql.split_whitespace().collect::<Vec<_>>().join(" ")
+        sql.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .replace(" ,", ",")
     }
-    let ddl = DDL
-        .lines()
-        .filter(|s| !s.trim_start().starts_with("--"))
-        .collect::<Vec<_>>()
-        .join("\n");
+    fn statements(sql: &str) -> String {
+        sql.lines()
+            .filter(|s| !s.trim_start().starts_with("--"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+    let mut ddl = statements(DDL);
+    if version >= 14 {
+        // SQLite records ADD COLUMN in the existing CREATE TABLE text.
+        let order = statements(ORDER_DDL);
+        let (alter, indexes) = order.split_once(';').ok_or(Error::Storage)?;
+        let column = alter
+            .trim()
+            .strip_prefix("ALTER TABLE durable_journal_facts ADD COLUMN ")
+            .ok_or(Error::Storage)?;
+        ddl = ddl.replacen(") STRICT", &format!(", {column}) STRICT"), 1);
+        ddl.push_str(indexes);
+    }
     let expected: HashSet<_> = ddl
         .split(';')
         .map(normalized)
@@ -147,7 +320,11 @@ impl Fact {
         if let Phase::Immediate { mutation_id, .. } | Phase::Admission { mutation_id, .. } =
             &self.phase
         {
-            mutation(mutation_id)?;
+            if self.subject_kind == SUBJECT_EXPIRY {
+                expiry_name(self.tenant_k, self.actor_k, mutation_id)?;
+            } else {
+                mutation(mutation_id)?;
+            }
         }
         if self.deliveries.len() > MAX_DELIVERIES {
             return Err(Error::Invalid("Session audience size"));
@@ -277,7 +454,7 @@ const COLUMNS: &str = "(seq,tenant_k,conversation_k,session_k,subject_kind,subje
 // Earlier rows of this batch are checked separately in Rust. No terminal
 // may abandon an unresolved attempt, including multiple simultaneous ones.
 const LINKED: &str = "
- SELECT * FROM b WHERE b.original_seq > ? OR (
+b.original_seq > ? OR (
     EXISTS (SELECT 1 FROM durable_journal_facts o
             WHERE o.seq=b.original_seq AND o.original_seq=o.seq AND o.kind=2
               AND o.tenant_k=b.tenant_k AND o.actor_k=b.actor_k
@@ -330,6 +507,9 @@ impl Tx<'_> {
         if std::mem::replace(&mut self.session_appended, true) {
             return self.poison(Error::Conflict("one Session journal batch per job"));
         }
+        if facts.iter().any(|f| f.subject_kind == SUBJECT_EXPIRY) {
+            return self.poison(Error::Invalid("reserved expiry subject"));
+        }
         match self.append_session_batch(facts) {
             Ok(sequences) => Ok(sequences),
             Err(error) => self.poison(error),
@@ -337,7 +517,59 @@ impl Tx<'_> {
     }
 
     fn append_session_batch(&mut self, facts: &[Fact]) -> Result<Vec<i64>> {
-        let (sequences, bytes) = append(self.sql, self.keys.session_seq, facts)?;
+        if facts.is_empty() || facts.len() > MAX_FACTS {
+            return Err(Error::Invalid("Session batch size"));
+        }
+        for f in facts {
+            if let Phase::Immediate { mutation_id, .. } | Phase::Admission { mutation_id, .. } =
+                &f.phase
+            {
+                mutation(mutation_id)?;
+                let name =
+                    crate::originals::Name::new(f.tenant_k, f.actor_k, mutation_id.as_bytes());
+                self.claim_original(name, crate::originals::Owner::Journal)?;
+            }
+        }
+        self.write_batch(facts)
+    }
+
+    pub(crate) fn append_expiries(&mut self, facts: &[Fact]) -> Result<()> {
+        if std::mem::replace(&mut self.session_appended, true) {
+            return self.poison(Error::Conflict("one expiry batch per job"));
+        }
+        for f in facts {
+            verify_expiry(f)?;
+            let Phase::Immediate {
+                mutation_id,
+                digest,
+            } = &f.phase
+            else {
+                return Err(Error::Storage);
+            };
+            let name = expiry_name(f.tenant_k, f.actor_k, mutation_id)?;
+            let witness =
+                self.live
+                    .originals
+                    .retired
+                    .verify(name, f.subject_k, *digest, &f.body)?;
+            self.expire_original(name, expiry_command(&f.body)?, *digest, witness)?;
+        }
+        // An explicit maintenance range is one atomic transaction. Keep
+        // each immutable INSERT within the fact and SQLite parameter limits.
+        for batch in facts.chunks(MAX_FACTS) {
+            self.write_batch(batch)?;
+        }
+        Ok(())
+    }
+
+    fn write_batch(&mut self, facts: &[Fact]) -> Result<Vec<i64>> {
+        let (sequences, bytes) = append(
+            self.sql,
+            self.keys.session_seq,
+            facts,
+            self.keys.shared_operations,
+            self.keys.shared_journal,
+        )?;
         self.bytes += bytes;
         self.keys.session_seq = *sequences.last().ok_or(Error::Storage)?;
         Ok(sequences)
@@ -369,12 +601,24 @@ impl crate::Durable {
         let mut keys = crate::keys::Keys::default();
         seed(tx, &mut keys)?;
         self.mark_movement();
-        let (seq, _) = append(tx, keys.session_seq, std::slice::from_ref(fact))?;
+        let (seq, _) = append(
+            tx,
+            keys.session_seq,
+            std::slice::from_ref(fact),
+            true,
+            keys.shared_journal,
+        )?;
         seq.into_iter().next().ok_or(Error::Storage)
     }
 }
 
-fn append(sqlite: &Connection, high: i64, facts: &[Fact]) -> Result<(Vec<i64>, usize)> {
+fn append(
+    sqlite: &Connection,
+    high: i64,
+    facts: &[Fact],
+    shared_operations: bool,
+    shared_journal: bool,
+) -> Result<(Vec<i64>, usize)> {
     if facts.is_empty() || facts.len() > MAX_FACTS {
         return Err(Error::Invalid("Session batch size"));
     }
@@ -412,13 +656,36 @@ fn append(sqlite: &Connection, high: i64, facts: &[Fact]) -> Result<(Vec<i64>, u
         rows.push(row);
     }
     let values = vec!["(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"; rows.len()].join(",");
-    let mut sql = format!("INSERT INTO durable_journal_facts {COLUMNS} ");
-    if linked {
+    let check_name = shared_operations && rows.iter().any(|row| row.mutation.is_some());
+    let mut sql = format!("INSERT INTO durable_journal_facts {COLUMNS}");
+    if shared_journal || linked || check_name {
+        // Sample the allocator once inside this INSERT. The same SQLite
+        // writer fence orders ordinary events even in a mixed transaction.
+        // AUTOINCREMENT retains the prefix after pruning and conflict gaps.
+        if shared_journal {
+            sql.pop();
+            sql.push_str(",ordinary_anchor)");
+        }
+        let materialize = if linked { "MATERIALIZED " } else { "" };
         sql.push_str(&format!(
-            "WITH b{COLUMNS} AS MATERIALIZED (VALUES {values}){LINKED}"
+            " WITH b{COLUMNS} AS {materialize}(VALUES {values}) SELECT b.*"
         ));
+        if shared_journal {
+            sql.push_str(
+                ",coalesce((SELECT seq FROM main.sqlite_sequence WHERE name='journal'),0)",
+            );
+        }
+        sql.push_str(" FROM b");
+        if linked {
+            sql.push_str(&format!(" WHERE ({LINKED})"));
+        }
+        if check_name {
+            sql.push_str(if linked { " AND (" } else { " WHERE (" });
+            sql.push_str(crate::provisioning::STORE_DISJOINT);
+            sql.push(')');
+        }
     } else {
-        sql.push_str("VALUES ");
+        sql.push_str(" VALUES ");
         sql.push_str(&values);
     }
     let fields = rows

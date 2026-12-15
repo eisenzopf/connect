@@ -1,7 +1,7 @@
 //! A public Session owns the only subscription attempt. The adapter
 //! performs the actual selection. Retrying settlement never re-enters it.
 use super::*;
-use crate::canonical_media::streams::StreamInvocation;
+use crate::canonical_media::streams::{PendingFormats, StreamInvocation};
 use crate::canonical_native::Reply;
 use connect_protocol::native_streams::SelectionObservation;
 use connect_session_runtime::connection::OfferOutcome;
@@ -38,6 +38,7 @@ struct Selection<'a> {
     id: ConnectionId,
     deadline: Instant,
     attempted: bool,
+    formats: Option<PendingFormats>,
     disclosure: Disclosure,
 }
 
@@ -62,6 +63,7 @@ impl Runtime {
             armed,
             id,
             attempted: false,
+            formats: None,
             disclosure: Disclosure::Original,
             deadline,
         };
@@ -105,6 +107,9 @@ impl Selection<'_> {
         };
         let (reply, _) = self.armed.settle_held(self.runtime, pending, None).await?;
         if reply.record.state == OperationState::Completed {
+            if let Some(formats) = self.formats.take() {
+                formats.publish();
+            }
             self.runtime.refresh_native_quic_routes(&self.id);
         }
         #[cfg(feature = "test-support")]
@@ -167,7 +172,7 @@ impl Selection<'_> {
             )
             .await
             .map_err(refused)?;
-        invocation.remember_confirmed_selection();
+        self.formats = invocation.pending_formats();
         Ok(result)
     }
 }

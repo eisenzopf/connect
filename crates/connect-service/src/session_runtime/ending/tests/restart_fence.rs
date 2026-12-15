@@ -160,6 +160,7 @@ async fn end_dispatch_recovers_its_fence_before_admission_across_two_restarts() 
         assert_ne!(store_epoch, store.runtime_epoch());
         store_epoch = store.runtime_epoch().to_owned();
         let world = TestStore {
+            session_view: Default::default(),
             store,
             owner: saved.owner.clone(),
             key: saved.credential.clone(),

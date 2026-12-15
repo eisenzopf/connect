@@ -44,7 +44,7 @@
 use crate::check::{self, now_ms, storage, to_i64};
 use crate::codes::{EventKind, KeyKind, ResourceKind, SourceKind};
 use crate::keys::{ConversationKey, Keys, OpKey, PrincipalKey, TenantKey};
-use crate::operations::{self, OperationLink};
+use crate::operations::OperationLink;
 use crate::worker::{Reads, State, Tally, Tx};
 use crate::{blocks, Error, Result};
 use rusqlite::types::Value;
@@ -302,7 +302,8 @@ pub(crate) fn seed(
 pub(crate) fn rebuild_tenants(
     c: &Connection,
     tally: &Tally,
-    keys: &Keys,
+    accepts: HashMap<i64, i64>,
+    expired: HashMap<i64, i64>,
     periods: &[Period],
 ) -> Result<(HashMap<i64, TenantCounts>, HashMap<i64, TenantCounts>)> {
     let mut counts: HashMap<i64, TenantCounts> = HashMap::new();
@@ -333,7 +334,7 @@ pub(crate) fn rebuild_tenants(
             entry.deliveries += deliveries;
         }
     }
-    for (tenant, accepted) in operations::tenant_accepts(c, tally.closed_op_k, keys.op)? {
+    for (tenant, accepted) in accepts {
         counts.entry(tenant).or_default().operations += accepted;
         current.entry(tenant).or_default().operations += accepted;
     }
@@ -341,7 +342,7 @@ pub(crate) fn rebuild_tenants(
         counts.entry(tenant).or_default().deliveries += deliveries;
         current.entry(tenant).or_default().deliveries += deliveries;
     }
-    for (tenant, purged) in operations::tenant_purges(c)? {
+    for (tenant, purged) in expired {
         counts.entry(tenant).or_default().operations -= purged;
     }
     counts.retain(|_, v| *v != TenantCounts::default());

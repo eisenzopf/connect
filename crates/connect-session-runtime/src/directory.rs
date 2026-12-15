@@ -245,6 +245,28 @@ impl Runtime {
         Ok(f(session))
     }
 
+    /// A final write guard must not wait behind another Session turn.
+    /// Only a live receipt on this exact slot can witness the check.
+    /// The predicate runs under the shard lock and must not block.
+    pub fn try_check_receipt(
+        &self,
+        slot: SlotRef,
+        original: &OriginalId,
+        check: impl FnOnce(&crate::ReceiptState) -> bool,
+    ) -> bool {
+        let Some(shard) = self.shards.get(slot.shard()) else {
+            return false;
+        };
+        let Ok(shard) = shard.try_lock() else {
+            return false;
+        };
+        shard
+            .slab
+            .get(slot.index, slot.generation)
+            .and_then(|session| session.receipt(original))
+            .is_some_and(|receipt| check(&receipt.state))
+    }
+
     /// End and remove a Session. Its handle becomes stale immediately.
     pub fn close(&self, slot: SlotRef) -> Result<Vec<Effect>, RuntimeError> {
         self.close_with_deadline(slot).map(|(effects, _)| effects)

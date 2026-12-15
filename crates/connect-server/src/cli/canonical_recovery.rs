@@ -297,6 +297,10 @@ pub fn backup(server_path: &Path, operator_path: &Path, output: &Path) -> Result
     Store::authorize_recovery(&server.database, &operator.credential)?;
     let stage = Stage::new(output)?;
     let snapshot = Store::backup_database(&server.database, &stage.0.join("state.sqlite3"))?;
+    connect_service::protected_sdp_for_backup(
+        &server.database,
+        Some(&stage.0.join("state.sqlite3")),
+    )?;
     let captured_at = chrono::Utc::now();
     let mut assets = Assets {
         root: &stage.0,
@@ -398,6 +402,10 @@ pub fn restore(backup: &Path, directory: &Path) -> Result<()> {
         std::fs::File::open(Store::blob_directory_for(&stage.0.join("state.sqlite3")))?
             .sync_all()?;
     }
+    connect_service::protected_sdp_for_backup(
+        &backup.join("state.sqlite3"),
+        Some(&stage.0.join("state.sqlite3")),
+    )?;
     verify_installation(&stage.0, &manifest.files)?;
     // Rehash copied configuration to catch source replacement during restore.
     for (name, expected) in &manifest.files {

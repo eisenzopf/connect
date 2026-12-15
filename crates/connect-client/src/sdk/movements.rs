@@ -610,7 +610,10 @@ impl Session {
                 return Err(invalid());
             }
             let record = match &reference.continuation {
-                Some(Continuation::Consultation { record_id, .. }) => record_id.clone(),
+                Some(Continuation::Consultation {
+                    record_id,
+                    retained_connection_id,
+                }) if retained_connection_id == &input.retain => record_id.clone(),
                 _ => return Err(invalid()),
             };
             let record = if let Some(record) = record {

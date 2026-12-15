@@ -143,9 +143,12 @@ explicitly. Closing it writes each
 tenant's totals for the period once, records the period's bounds and opens
 the next period's tables. `durable.drop_period(p)` drops the oldest closed
 period's tables whole. `durable.purge_operations(..)` and
-`purge_operation_range(..)` remove finished operations of closed periods and
-add what they actually deleted (`changes()`) to the purge ledger and each
-tenant's purge row.
+`purge_operation_range(..)` retire eligible finished operations of closed periods.
+One transaction removes the old results and appends private expiry facts in
+groups of at most 256. The writer retains each scoped ID, command and digest
+in memory and restores the same evidence at open. Exact retries return
+`Gone` and changed intents conflict. Decisions keep their original targets.
+An installation with historical purges that lack this evidence fails closed.
 
 ## Counters
 

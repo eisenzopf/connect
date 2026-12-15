@@ -14,6 +14,12 @@ pub(crate) enum RuntimeObservation {
 }
 
 pub(crate) trait Lookup: DurableSink {
+    /// Check the committed private retirement index before any retained
+    /// live receipt. Maintenance never turns this into a SQLite read.
+    fn expired(&self, _key: &OperationKey) -> Result<Option<ReplacementObservation>> {
+        Ok(None)
+    }
+
     /// No live replacement. Check other owners before asking the journal.
     fn lookup(&self, key: &OperationKey) -> Result<Option<RuntimeObservation>>;
 }
@@ -39,8 +45,10 @@ enum ReplaySource {
         SlotRef,
         OriginalId,
         crate::session_runtime::replace_submit::Named,
+        u64, // Re-admission of an interrupted target advances this revision.
     ),
     Stored(Box<DurableRecord>),
+    Expired,
 }
 
 impl<S: Lookup, M: ReplaceMedia> Replacer<S, M> {
@@ -52,6 +60,9 @@ impl<S: Lookup, M: ReplaceMedia> Replacer<S, M> {
         key: &OperationKey,
     ) -> Result<Option<RuntimeObservation>> {
         let id = key.replacement_id().ok_or_else(Error::forbidden)?;
+        if let Some(expired) = self.carriers.sink.expired(key)? {
+            return Ok(Some(RuntimeObservation::Replacement(expired)));
+        }
         {
             let live = self.carriers.lock();
             if let Some(entry) = live.get(&id) {
@@ -68,6 +79,12 @@ impl<S: Lookup, M: ReplaceMedia> Replacer<S, M> {
                     Some(saved) => recovered(key, saved)?,
                     None => accepted(key, entry)?,
                 };
+                let revision = entry
+                    .accepted
+                    .as_ref()
+                    .or_else(|| entry.replayed.as_ref().map(|r| &r.accepted))
+                    .ok_or_else(Error::forbidden)?
+                    .accepted_revision;
                 return Ok(Some(RuntimeObservation::Replacement(
                     ReplacementObservation {
                         scope,
@@ -80,7 +97,7 @@ impl<S: Lookup, M: ReplaceMedia> Replacer<S, M> {
                             })
                             .and_then(|authority| authority.video.clone()),
                         digest: entry.record.digest.clone(),
-                        source: ReplaySource::Live(entry.slot, id, entry.named.clone()),
+                        source: ReplaySource::Live(entry.slot, id, entry.named.clone(), revision),
                     },
                 )));
             }
@@ -133,7 +150,7 @@ impl<S: Lookup, M: ReplaceMedia> Replacer<S, M> {
     }
 }
 
-impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
+impl<S: Lookup, M: ReplaceMedia> Replacer<S, M> {
     pub(crate) fn replay_record(
         &self,
         replay: &ReplacementObservation,
@@ -152,6 +169,54 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         self.observed_record(replay, key, permitted, false)
     }
 
+    /// Stage the request without changing a live Session. The publication
+    /// closure cannot address a replacement that reuses the same slot.
+    pub(crate) fn prepare_cancel(
+        self: &Arc<Self>,
+        replay: &ReplacementObservation,
+        key: &OperationKey,
+        permitted: &str,
+    ) -> Result<(
+        connect_protocol::transitions::OperationRecord,
+        super::decisions::Signal,
+    )> {
+        use connect_protocol::transitions::OperationState as State;
+        let mut target = self.observed_record(replay, key, permitted, false)?;
+        let ReplaySource::Live(slot, id, _, revision) = &replay.source else {
+            return Ok((target, decisions::Signal::settled()));
+        };
+        if target.state.terminal() || target.state == State::Unknown {
+            return Ok((target, decisions::Signal::settled()));
+        }
+        let (slot, id, record, revision) = (*slot, id.clone(), permitted.to_owned(), *revision);
+        let (observed, checked_id, checked_record) = (self.clone(), id.clone(), record.clone());
+        let state = target.state;
+        let pending = target.cancel_requested;
+        let request = matches!(state, State::Accepted | State::Preparing) && !pending;
+        target.cancel_requested |= request;
+        let owner = self.clone();
+        let signal = decisions::Signal::new(
+            move || {
+                observed.still_observed(
+                    slot,
+                    &checked_id,
+                    &checked_record,
+                    revision,
+                    state,
+                    pending,
+                )
+            },
+            move || {
+                if request {
+                    // A cut or retirement since the write fence can no longer
+                    // be stopped. It governs the target's eventual outcome.
+                    owner.cancel_record(slot, &id, &record, revision);
+                }
+            },
+        );
+        Ok((target, signal))
+    }
+
     pub(crate) fn observed_record(
         &self,
         replay: &ReplacementObservation,
@@ -163,8 +228,8 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         replay.check(key, permitted)?;
         let scope = &replay.scope;
         let record = match &replay.source {
-            ReplaySource::Live(slot, id, named) => {
-                if cancel && !self.cancel_record(*slot, id, permitted) {
+            ReplaySource::Live(slot, id, named, revision) => {
+                if cancel && !self.cancel_record(*slot, id, permitted, *revision) {
                     // A closed Session can still have a committed receipt.
                     // Confirm that receipt without addressing a reused slot.
                     let (view, status) =
@@ -187,7 +252,17 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                 }
             }
             ReplaySource::Stored(record) => submit::stored_record(&scope.operation, record),
+            ReplaySource::Expired => return Err(submit::refusal(ReplaceRefusal::Gone)),
         };
+        // Classification can precede a maintenance commit while the
+        // caller obtains a grant. A cached terminal observation cannot
+        // disclose payload after the ordered writer retires the receipt.
+        if record.state.terminal() {
+            if let Some(retired) = self.carriers.sink.expired(key)? {
+                retired.check(key, permitted)?;
+                return Err(submit::refusal(ReplaceRefusal::Gone));
+            }
+        }
         (record.record_id == permitted)
             .then_some(record)
             .ok_or_else(Error::forbidden)
@@ -195,6 +270,27 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
 }
 
 impl ReplacementObservation {
+    pub(crate) fn expired(
+        key: &OperationKey,
+        record: &str,
+        witness: &connect_durable::ExpiredReplacement,
+    ) -> Result<Self> {
+        let source = &witness.source;
+        Ok(Self {
+            scope: super::peer::resources(
+                key,
+                record,
+                Some(&source.conversation_id),
+                Some(&source.session_id),
+                source.connection_id.as_deref(),
+                source.replacement(),
+            )?,
+            video: None,
+            digest: hex::encode(witness.digest),
+            source: ReplaySource::Expired,
+        })
+    }
+
     pub(crate) fn stored(key: &OperationKey, record: DurableRecord) -> Result<Self> {
         Ok(Self {
             scope: recovered(key, &record)?,

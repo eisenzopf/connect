@@ -141,7 +141,7 @@
     {
       "area": "Operation status",
       "sources": [
-        "crates/connect-client/src/sdk/operation.rs:548"
+        "crates/connect-client/src/sdk/operation.rs:550"
       ],
       "edit": "Rust now arms a keyed wait before the first Get. Verify same-revision progress, refusal, reconnect, expiry, cancellation and queue saturation on a signed physical route."
     },
@@ -150,8 +150,8 @@
       "sources": [
         "crates/connect-service/src/canonical_native.rs:355",
         "crates/connect-service/src/canonical_native_lifecycle.rs:191",
-        "crates/connect-service/src/canonical_native_dtmf.rs:184",
-        "crates/connect-service/src/canonical_native_dtmf.rs:610"
+        "crates/connect-service/src/canonical_native_dtmf.rs:197",
+        "crates/connect-service/src/canonical_native_dtmf.rs:605"
       ],
       "edit": "Replace 5 and 10 ms retries with affected-grant, route-ready and writer-available signals. Bind the physical generation and retire on cancellation. A captured tone outcome may retry recording on recovery, never physical execution."
     },
@@ -210,7 +210,7 @@
         "sdk/typescript/src/operation_watch.ts:40",
         "sdk/typescript/src/operation_watch.ts:126",
         "sdk/typescript/src/browser_sdk.ts:1510",
-        "sdk/typescript/src/browser_sdk.ts:2709"
+        "sdk/typescript/src/browser_sdk.ts:2711"
       ],
       "edit": "Browser status and pre-cut video readiness now use registered notices, decoder events, disconnects and actual deadlines. Verify zero idle probes and bounded cancellation."
     },
@@ -317,7 +317,7 @@
     },
     "replace": {
       "owner": "Use connect-session-runtime Session, MoveRequest and CutAttempt with the existing connect-service Replacer. Index each original by tenant, principal and operation ID and bind the incumbent, retained leg, candidate and their generations.",
-      "edit": "Keep signed and HTTP connection.replace on Service::canonical_transition_held and submit_replace. Carry Replacer::submit through Session::begin_cut. Change DurableBinding::commit_finish to consume one correlated cut witness and project the result, attempt disposition and addressed events together.",
+      "edit": "Keep signed and HTTP connection.replace on Service::canonical_transition_held and submit_replace. Carry Replacer::submit through Session::begin_cut. Change DurableBinding::commit_finish to consume one correlated cut witness and project the result, attempt disposition and addressed events together. Keep the healthy authorized incumbent active through a device or transport switch. Require current-generation duplex media and any configured confirmation before atomic publication. A timeout, a denied candidate or a signalling answer alone cannot retire the incumbent. Only the successor may send after publication.",
       "retire": "Retire finish_in writes to durable_operations, durable_external_effects and durable_operation_outcomes and the extra Store journal projection. Rebuild capacity and reservation release from the original cut facts. Preserve the incumbent receive drain only where still authorized.",
       "positive": "replace_one_cut_two_readers submits one prepared replacement and compares signed and HTTP status. Measure one physical cut, one successor sender, no incumbent send after publication and exactly one release per reservation.",
       "negative": "replace_stale_candidate_refuses_cut changes the candidate generation after preparation. The previous sender must remain live, with no successor publication and no release of another original's capacity.",

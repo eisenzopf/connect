@@ -45,6 +45,25 @@ fn opened(creator: &str, invited: &[&str]) -> (SessionMembership, Session, Decis
     (m, s, d)
 }
 
+#[test]
+fn appearance_role_requires_the_accepted_identity_and_original_epoch() {
+    let (roster, _session, _) = opened("alice", &["bob"]);
+    let original = SessionMember {
+        participant: p("alice"),
+        identity: grant("alice", 1).identity,
+        epoch: 1,
+    };
+    assert_eq!(roster.appearance_role(&original), Ok(&Role::participant()));
+    let mut stale = original.clone();
+    stale.epoch += 1;
+    assert_eq!(roster.appearance_role(&stale), Err(Refusal::StaleEpoch));
+    let mut crossed = original;
+    crossed.identity = grant("bob", 1).identity;
+    assert_eq!(roster.appearance_role(&crossed), Err(Refusal::WrongScope));
+    crossed.participant = p("bob");
+    assert_eq!(roster.appearance_role(&crossed), Err(Refusal::WrongState));
+}
+
 fn revocation(who: &str, epoch: u64) -> Revocation {
     Revocation {
         original: orig("rm").id,

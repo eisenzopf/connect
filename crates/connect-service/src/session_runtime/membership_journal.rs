@@ -69,6 +69,9 @@ pub(crate) struct Directory {
     // Live profile data is private to this generation. Only the joined
     // observation freezes a label, never each command's whole audience.
     display_names: HashMap<String, String>,
+    // The activation pins the exact provisioning epoch used to resolve names.
+    // A standalone, unprovisioned shard has no Store witness.
+    provisioning: Option<connect_store::RuntimeSessionDirectory>,
     conversation_revision: u64,
     closed: bool,
     pub conversation_k: i64,
@@ -136,6 +139,7 @@ impl Directory {
             tenant_label: tenant.as_str().to_owned(),
             history: HashMap::new(),
             display_names: HashMap::new(),
+            provisioning: None,
             conversation_revision: revision,
             closed: false,
             owner: Arc::new(Mutex::new(owner)),
@@ -204,6 +208,7 @@ impl Directory {
 /// An authenticated issuer, deadline and generation guard travel together.
 #[derive(Clone)]
 pub(crate) struct Admission {
+    pub(crate) codec: Option<Arc<crate::canonical_session_codecs::aggregate::Plan>>,
     // Never deserialized. Only the local owner of an admitted explicit close
     // can attach this exact in-process child reservation.
     closing: Option<connect_session_runtime::membership::close::Ticket>,
@@ -222,6 +227,8 @@ pub(crate) struct Admission {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Body {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    codec: Option<crate::canonical_session_codecs::aggregate::Plan>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reconnect_grace_ms: Option<u64>,
     tenant: String,
@@ -461,8 +468,21 @@ impl Writer {
         &self,
         admission: Admission,
         request: Request,
-        current: impl FnOnce() -> bool + Send + 'static,
+        current: impl Fn() -> bool + Send + 'static,
         publish: impl FnOnce(SlotRef, Decision) + Send + 'static,
+    ) -> Result<Outcome, Refusal> {
+        self.execute_ordered(admission, request, current, move |slot, decision, _| {
+            publish(slot, decision)
+        })
+        .await
+    }
+
+    pub(crate) async fn execute_ordered(
+        &self,
+        admission: Admission,
+        request: Request,
+        current: impl Fn() -> bool + Send + 'static,
+        publish: impl FnOnce(SlotRef, Decision, i64) + Send + 'static,
     ) -> Result<Outcome, Refusal> {
         let deadline = admission.deadline;
         let directory = admission.directory.clone();
@@ -485,7 +505,7 @@ impl Writer {
             .await?;
         let retained = admission.clone();
         let admitted = directory.clone();
-        let current =
+        let mut current =
             move || current() && admitted.generation.load(MemoryOrder::Acquire) == generation;
         let stage = match self
             .turn()
@@ -513,12 +533,22 @@ impl Writer {
                 Ok(Outcome::Replay { revision })
             }
             Stage::Append(slot, stamp, fact, body, intent) => {
-                let proposal = self
+                let (proposal, aggregate) = self
                     .views
                     .stage(&retained, &body.request, &intent)
                     .and_then(|proposal| {
                         check_policy(&proposal, &body.request, &intent)?;
-                        Ok(proposal)
+                        let aggregate = body
+                            .codec
+                            .as_ref()
+                            .map(|plan| {
+                                if !plan.matches(&body.request, &body.issuer.identity, &fact) {
+                                    return Err(Refusal::WrongScope);
+                                }
+                                plan.admission().map_err(|_| Refusal::Unavailable)
+                            })
+                            .transpose()?;
+                        Ok((proposal, aggregate))
                     })
                     .inspect_err(|_| {
                         let _ = self.runtime.finish_membership(
@@ -543,15 +573,22 @@ impl Writer {
                     },
                 )?;
                 if host.installed() && matches!(body.request.action, Action::End { .. }) {
-                    host.join_end(slot, &stamp, &retained, &body.request)
-                        .await
-                        .inspect_err(|_| {
-                            let _ = self.runtime.finish_membership(
-                                &stamp,
-                                tick(self.clock),
-                                MembershipWrite::RolledBack,
-                            );
-                        })?;
+                    host.join_end(
+                        slot,
+                        &stamp,
+                        &retained,
+                        &body.request,
+                        self.clock,
+                        &mut current,
+                    )
+                    .await
+                    .inspect_err(|_| {
+                        let _ = self.runtime.finish_membership(
+                            &stamp,
+                            tick(self.clock),
+                            MembershipWrite::RolledBack,
+                        );
+                    })?;
                 }
                 let confirmed = stamp.clone();
                 receipt::submit(
@@ -559,6 +596,7 @@ impl Writer {
                     slot,
                     stamp,
                     fact,
+                    aggregate,
                     current,
                     move |slot, decision, seq| {
                         held.committed(&decision.releases);
@@ -575,7 +613,11 @@ impl Writer {
                         }
                         drop(in_flight);
                         drop(host.publication());
-                        publish(slot, decision);
+                        if result.is_ok() {
+                            publish(slot, decision, seq);
+                        } else {
+                            host.dispatch(slot, decision);
+                        }
                         if body.terminal && result.is_ok() {
                             host.retire_if_complete(slot);
                         }
@@ -723,6 +765,7 @@ impl Turn {
                 shared.push(reader.clone());
             }
             let data = Box::new(Body {
+                codec: admission.codec.as_deref().cloned(),
                 shared,
                 reconnect_grace_ms: admission.initial.then_some(self.limits.reconnect_grace_ms),
                 original_request: admission.original_request.clone(),

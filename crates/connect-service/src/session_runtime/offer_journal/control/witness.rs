@@ -137,6 +137,16 @@ impl Open {
         {
             return Err(Error::forbidden());
         }
+        if let Applied::Codecs(observed) = &outcome {
+            if !self
+                .attempt
+                .codec
+                .get()
+                .is_some_and(|selection| selection.matches(observed))
+            {
+                return Err(Error::forbidden());
+            }
+        }
         Ok(Witness {
             attempt: Arc::downgrade(&self.attempt),
             binding: binding.clone(),
@@ -173,8 +183,12 @@ impl Open {
                         .is_some_and(|p| Arc::ptr_eq(p, &witness.binding));
                     turn.applied(issued && original, witness.effect == turn.effect(), binding)
                 }
-                // An explicit adapter refusal comes from a synchronous
-                // setter, a codec with effect_possible=false, or a
+                Answer::CodecRefused(proof) => turn.refused(
+                    issued && proof.belongs_to(attempt),
+                    turn.effect() == ControlEffect::PrepareParameters,
+                ),
+                // A generic codec refusal is insufficient after dispatch.
+                // Other paths have a synchronous setter or a
                 // reconciliation report of NoEffect. A generic failure
                 // or a late cancellation never proves a rollback.
                 Answer::Failed(_) | Answer::Cancelled => {
@@ -185,10 +199,8 @@ impl Open {
                             matches!(turn.effect(), PublishQuality | RecordCapabilityCatalog)
                         }
                         Answer::Failed(Code::Refused) => {
-                            matches!(
-                                turn.effect(),
-                                PublishQuality | RecordCapabilityCatalog | PrepareParameters
-                            ) || self.request.command().ok() == Some(Command::StreamReconcile)
+                            matches!(turn.effect(), PublishQuality | RecordCapabilityCatalog)
+                                || self.request.command().ok() == Some(Command::StreamReconcile)
                         }
                         _ => false,
                     };
@@ -203,7 +215,7 @@ impl Open {
         {
             // Only an unclaimed control may be refused without a turn.
             return Err(invalid);
-        } else if matches!(answer, Answer::Control(_)) {
+        } else if matches!(answer, Answer::Control(_) | Answer::CodecRefused(_)) {
             return Err(invalid);
         }
         (attempt.answer.get_or_init(|| answer.clone()) == answer)

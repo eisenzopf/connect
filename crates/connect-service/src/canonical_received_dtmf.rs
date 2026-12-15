@@ -1,6 +1,6 @@
 //! Actual managed SIP receive custody. Queues contain no permission readers.
 use crate::{
-    canonical_native_dtmf::{Flight, Listener, Touch},
+    canonical_native_dtmf::{wait, Flight, Listener, Touch},
     canonical_runtime::Runtime,
     canonical_sip_signal::SipLeg,
 };
@@ -24,9 +24,6 @@ use std::{
     time::Duration,
 };
 use tokio::time::Instant;
-fn busy(e: &Error) -> bool {
-    matches!(e.code.as_str(), "storage-unavailable" | "authority-busy")
-}
 fn observation(observed: &ReceivedDtmfObservation) -> Result<SourceObservation> {
     let input = observed.input();
     let kind = match input.kind() {
@@ -126,14 +123,22 @@ impl Runtime {
                     registration_id: v.id.clone(),
                 })
                 .collect();
-            match self
-                .media
-                .store
-                .prepare_received_dtmf(source.clone(), facts.clone(), candidates)
-            {
+            let mut wake = connect_store::NativeRecoveryWait::default();
+            match self.media.store.prepare_received_dtmf_waiting(
+                source.clone(),
+                facts.clone(),
+                candidates,
+                &mut wake,
+            ) {
                 Ok(ReceivedDtmfPreparation::New(batch)) => break batch,
-                Ok(ReceivedDtmfPreparation::Replay(_)) => return Ok(()),
-                Err(e) if busy(&e) => tokio::time::sleep(Duration::from_millis(5)).await,
+                Ok(ReceivedDtmfPreparation::NoAudience | ReceivedDtmfPreparation::Replay(_)) => {
+                    return Ok(())
+                }
+                Err(e) if e.code == "authority-busy" => {
+                    if !wait::released(&mut wake, &self.stop, deadline).await {
+                        return Err(e);
+                    }
+                }
                 Err(e) => return Err(e),
             }
         };
@@ -163,14 +168,11 @@ impl Runtime {
                 "Received signal outcomes await runtime recovery",
             ));
         }
-        loop {
-            match self.media.store.finish_received_dtmf(&batch) {
-                Ok(_) => return Ok(()),
-                Err(e) if busy(&e) => (),
-                Err(e) => return Err(e),
-            }
-            tokio::select! {biased;_=self.stop.cancelled()=>return Err(Error::forbidden()),_=tokio::time::sleep(Duration::from_millis(10))=>{}}
-        }
+        wait::record(&self.stop, batch.expires_at(), |wake| {
+            self.media.store.finish_received_dtmf_waiting(&batch, wake)
+        })
+        .await
+        .map(|_| ())
     }
     async fn deliver_received_dtmf(
         self: Arc<Self>,
@@ -179,8 +181,11 @@ impl Runtime {
         target: ReceivedDtmfTarget,
         listener: Arc<Listener>,
     ) -> bool {
+        let deadline =
+            wait::expiry(target.expires_at()).min(Instant::now() + Duration::from_secs(2));
         let policy = Arc::new(Policy {
             runtime: Arc::downgrade(&self).into(),
+            deadline,
             leg: leg.clone(),
             target: target.clone(),
             listener,
@@ -188,37 +193,24 @@ impl Runtime {
             flight: Arc::new(Flight::default()),
             touched: Arc::new(AtomicBool::new(false)),
         });
-        let remaining = (chrono::DateTime::from_timestamp(target.expires_at(), 0)
-            .unwrap_or_else(chrono::Utc::now)
-            - chrono::Utc::now())
-        .to_std()
-        .unwrap_or(Duration::ZERO);
-        let deadline = Instant::now() + remaining.min(Duration::from_secs(2));
         let cancel = self.stop.child_token();
         let result = async {
             if !target.observation().forwardable() {
                 return Err(DtmfWriteError::Refused);
             }
-            let route = loop {
-                if self.stop.is_cancelled() || leg.cancelled() || Instant::now() >= deadline {
-                    return Err(DtmfWriteError::Refused);
-                }
-                let method = match target.observation().kind {
-                    SourceKind::SipInfo => DtmfMethod::Info,
-                    SourceKind::SipRfc4733 => DtmfMethod::Rfc4733,
-                };
-                match observed.prepare_route(
-                    &self.core,
-                    ConnectionId::from_string(target.origin().runtime_connection_id()),
-                    target.operation_id().into(),
-                    method,
-                ) {
-                    Err(DtmfWriteError::NotReady) => {
-                        tokio::time::sleep(Duration::from_millis(5)).await
-                    }
-                    result => break result?,
-                }
+            if self.stop.is_cancelled() || leg.cancelled() || Instant::now() >= deadline {
+                return Err(DtmfWriteError::Refused);
+            }
+            let method = match target.observation().kind {
+                SourceKind::SipInfo => DtmfMethod::Info,
+                SourceKind::SipRfc4733 => DtmfMethod::Rfc4733,
             };
+            let route = observed.prepare_route(
+                &self.core,
+                ConnectionId::from_string(target.origin().runtime_connection_id()),
+                target.operation_id().into(),
+                method,
+            )?;
             self.core
                 .route_dtmf(&route, policy.clone(), cancel.clone(), deadline)
                 .await
@@ -233,21 +225,17 @@ impl Runtime {
             Err(_) if policy.touched.load(Ordering::Acquire) => D::OutcomeUnknown,
             Err(_) => D::NotStarted,
         };
-        loop {
-            match self
-                .media
+        wait::record(&self.stop, target.expires_at(), |wake| {
+            self.media
                 .store
-                .try_record_received_dtmf_outcome(&target, disposition)
-            {
-                Ok(()) => return true,
-                Err(e) if busy(&e) => (),
-                Err(_) => return false,
-            }
-            tokio::select! {biased;_=self.stop.cancelled()=>return false,_=tokio::time::sleep(Duration::from_millis(10))=>{}}
-        }
+                .try_record_received_dtmf_outcome_waiting(&target, disposition, wake)
+        })
+        .await
+        .is_ok()
     }
 }
 struct Policy {
+    deadline: Instant,
     runtime: crate::back_reference::BackRef<Runtime>,
     leg: SipLeg,
     target: ReceivedDtmfTarget,
@@ -275,6 +263,7 @@ impl Drop for Lease {
 impl Policy {
     fn stopped(&self, runtime: &Runtime) -> bool {
         self.flight.state.lock().map_or(true, |s| s.0)
+            || Instant::now() >= self.deadline
             || runtime.stop.is_cancelled()
             || self.leg.cancelled()
             || self.listener.physical.is_cancelled()
@@ -348,31 +337,25 @@ impl Policy {
                 return Err(DtmfWriteError::Refused);
             }
             let disclosure = self.observed.disclosure().ok_or(DtmfWriteError::Refused)?;
-            let fence = loop {
-                if self.stopped(&runtime) {
-                    return Err(DtmfWriteError::Refused);
-                }
-                match runtime
+            let fence = runtime
                 .core
                 .received_native_dtmf_audience_fence(disclosure, actual)
-            {
-                Ok(f) => break f,
-                Err(
-                    rvoip_core::orchestrator::participant_control::ParticipantControlError::Media(
-                        rvoip_core::staged_streams::StreamControlError::NotReady,
-                    ),
-                ) => tokio::time::sleep(Duration::from_millis(5)).await,
-                Err(_) => return Err(DtmfWriteError::Refused),
-            }
-            };
+                .map_err(|_| DtmfWriteError::Refused)?;
             loop {
                 if self.stopped(&runtime) {
                     return Err(DtmfWriteError::Refused);
                 }
-                let read = match runtime.media.store.try_received_dtmf_read(&self.target) {
+                let mut wake = connect_store::NativeRecoveryWait::default();
+                let read = match runtime
+                    .media
+                    .store
+                    .try_received_dtmf_read_waiting(&self.target, &mut wake)
+                {
                     Ok(r) => Arc::new(r),
-                    Err(e) if busy(&e) => {
-                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    Err(e) if e.code == "authority-busy" => {
+                        if !wait::released(&mut wake, &runtime.stop, self.deadline).await {
+                            return Err(DtmfWriteError::Refused);
+                        }
                         continue;
                     }
                     Err(_) => return Err(DtmfWriteError::Refused),
@@ -411,10 +394,11 @@ impl Policy {
                     if flight.0 || !read.current() {
                         return Err(DtmfWriteError::Refused);
                     }
-                    let r = runtime
-                        .media
-                        .store
-                        .try_start_received_dtmf_write(&read, frame.id());
+                    let r = runtime.media.store.try_start_received_dtmf_write_waiting(
+                        &read,
+                        frame.id(),
+                        &mut wake,
+                    );
                     if r.is_ok() {
                         flight.1 += 1;
                     }
@@ -422,10 +406,12 @@ impl Policy {
                 };
                 match reserved {
                     Ok(()) => (),
-                    Err(e) if busy(&e) => {
+                    Err(e) if e.code == "authority-busy" => {
                         drop(owner);
                         drop(read);
-                        tokio::time::sleep(Duration::from_millis(5)).await;
+                        if !wait::released(&mut wake, &runtime.stop, self.deadline).await {
+                            return Err(DtmfWriteError::Refused);
+                        }
                         continue;
                     }
                     Err(_) => return Err(DtmfWriteError::Refused),

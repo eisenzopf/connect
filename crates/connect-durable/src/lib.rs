@@ -108,6 +108,9 @@ pub mod journal;
 pub mod keys;
 pub mod membership;
 mod operation_source;
+mod originals;
+mod replacement_expiry;
+pub use replacement_expiry::ExpiredReplacement;
 mod session_invitation_turn;
 pub mod session_invitations;
 mod session_invitees;
@@ -173,6 +176,9 @@ pub enum Error {
     /// The intent contradicts what is stored.
     #[error("durable conflict: {0}")]
     Conflict(&'static str),
+    /// The supplied owner, command and digest match a retired receipt.
+    #[error("operation result gone")]
+    Gone,
     #[error("durable record not found")]
     NotFound,
     /// A membership or invitation write named a base revision that is no

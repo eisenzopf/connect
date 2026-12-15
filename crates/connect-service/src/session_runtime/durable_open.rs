@@ -84,6 +84,10 @@ fn read_private_installation(path: &Path) -> std::io::Result<Vec<u8>> {
 /// or generating new key material. The caller copies this private file
 /// along with the verified database. No secret bytes enter the manifest.
 pub fn durable_installation_for_backup(state: &Path) -> connect_protocol::Result<Option<PathBuf>> {
+    Ok(verified_installation(state)?.map(|(path, _)| path))
+}
+
+fn verified_installation(state: &Path) -> connect_protocol::Result<Option<(PathBuf, Vec<u8>)>> {
     use connect_protocol::Error;
     use sha2::{Digest, Sha256};
     let path = installation_file(state);
@@ -96,7 +100,26 @@ pub fn durable_installation_for_backup(state: &Path) -> connect_protocol::Result
     if actual != expected {
         return Err(Error::storage());
     }
-    Ok(Some(path))
+    Ok(Some((path, bytes)))
+}
+
+/// Authenticate the protected descriptions in a captured installation.
+/// The optional destination must already contain its SQLite snapshot.
+pub fn protected_sdp_for_backup(
+    state: &Path,
+    destination: Option<&Path>,
+) -> connect_protocol::Result<()> {
+    use connect_protocol::Error;
+    let codec = verified_installation(state)?
+        .map(|(_, bytes)| {
+            let secret: &[u8; 32] = bytes
+                .get(16..)
+                .and_then(|s| s.try_into().ok())
+                .ok_or_else(Error::storage)?;
+            durable::IdCodec::new(secret).map_err(|_| Error::storage())
+        })
+        .transpose()?;
+    connect_store::Store::protected_sdp_snapshot(state, codec.as_ref(), destination)
 }
 
 /// The installation ID and ID secret, created once beside the state file
@@ -276,6 +299,10 @@ pub(crate) fn test_stored(
 /// Create it before opening connect-durable on the same path.
 #[cfg(test)]
 pub(crate) struct TestStore {
+    // Component tests keep the confirmed Session view alive over event
+    // reads, then release it explicitly before joining the metered writer.
+    pub(crate) session_view:
+        std::sync::Mutex<Option<std::sync::Arc<dyn connect_store::RuntimeSessionMedia>>>,
     pub(crate) store: std::sync::Arc<connect_store::Store>,
     pub(crate) owner: String,
     pub(crate) key: String,
@@ -285,6 +312,10 @@ pub(crate) struct TestStore {
 
 #[cfg(test)]
 impl TestStore {
+    pub(crate) fn release_view(&self) {
+        self.session_view.lock().unwrap().take();
+    }
+
     pub(crate) fn create(path: &Path) -> Self {
         Self::from_store(
             connect_store::Store::initialize(path, connect_protocol::Limits::default()).unwrap(),
@@ -316,6 +347,7 @@ impl TestStore {
         };
         let conversation_k = store.conversation_key(&conversation.id).unwrap().unwrap();
         Self {
+            session_view: Default::default(),
             store,
             owner,
             key,
@@ -327,6 +359,7 @@ impl TestStore {
     /// Keep only public fixture IDs and keys across the simulated restart.
     pub(crate) fn reopen(self) -> Self {
         let path = self.store.path().to_owned();
+        self.release_view();
         drop(self.store);
         let store = connect_store::Store::open(&path, connect_protocol::Limits::default()).unwrap();
         Self {

@@ -188,6 +188,7 @@ async fn both_dispatchers_read_the_original_offer_after_restart_without_a_replac
         .value;
     active.publish(done.clone()).unwrap();
     drop((active, open));
+    world.release_view();
     Arc::try_unwrap(db).ok().unwrap().close();
     let world = world.reopen();
     let service = activate(&world).await;
@@ -219,7 +220,11 @@ async fn both_dispatchers_read_the_original_offer_after_restart_without_a_replac
     assert!(!wake.as_mut().enable(), "terminal cancel woke every reader");
     service.notify_changed();
     assert!(wake.as_mut().enable(), "waiter must observe a real wake");
-    assert_eq!(result["record_id"], record);
+    assert_ne!(result["record_id"], record);
+    assert_eq!(
+        http(&service, &canceller, cancel(&world), true).await,
+        result
+    );
     assert_eq!(result["operation_id"], "decision");
     assert_eq!(result["result"]["disposition"], "already_terminal");
 
@@ -281,7 +286,8 @@ async fn current_signed_cancel_reaches_only_the_registered_offer_and_its_termina
     assert_eq!(initial["state"], "preparing");
     let reply = signed(&service, &world, credential, &cancel(&world)).await;
     assert_eq!(reply["type"], "operation.updated", "{reply}");
-    assert_eq!(reply["payload"]["record_id"], initial["record_id"]);
+    assert_ne!(reply["payload"]["record_id"], initial["record_id"]);
+    assert_eq!(reply["payload"]["operation_id"], "decision");
     assert_eq!(
         reply["payload"]["result"],
         json!({
@@ -309,6 +315,74 @@ async fn current_signed_cancel_reaches_only_the_registered_offer_and_its_termina
         http(&service, &reader, get(&world), true).await,
         final_reply
     );
+
+    // Lose the signed response. The target progressed, but an HTTP retry and
+    // a direct read must still report the original preparing observation.
+    let mut decision_get = get(&world);
+    decision_get.as_object_mut().unwrap().remove("connid");
+    decision_get["payload"]["operation_id"] = json!("decision");
+    let original = reply["payload"].clone();
+    assert_eq!(
+        http(&service, &canceller, cancel(&world), true).await,
+        original
+    );
+    assert_eq!(
+        http(&service, &reader, decision_get.clone(), true).await,
+        original
+    );
+    let mut crossed = decision_get.clone();
+    crossed["connid"] = json!("connection-1");
+    http(&service, &reader, crossed, false).await;
+    let mut changed = cancel(&world);
+    changed["payload"]["reason"] = json!("changed");
+    assert_eq!(
+        http(&service, &canceller, changed, false).await["code"],
+        409
+    );
+    let keys = key.keys;
+    let entry = runtime
+        .durable
+        .read(move |r| r.session_original(keys.tenant, keys.principal, "decision"))
+        .await
+        .unwrap()
+        .value
+        .unwrap();
+    assert!(entry.fact.deliveries.is_empty());
+    assert_eq!(
+        entry.fact.subject_kind,
+        crate::session_runtime::replace::decisions::SUBJECT
+    );
+    let admin = world.store.revalidate(&world.key).unwrap();
+    world
+        .store
+        .revoke(&admin, canceller.credential_id())
+        .unwrap();
+    assert!(service
+        .execute_canonical_http(canceller, Envelope::from_value(cancel(&world)).unwrap())
+        .await
+        .is_err());
+    drop((reader, open, admin));
+    service.drain_canonical_runtime().await.unwrap();
+    drop(service);
+
+    let world = world.reopen();
+    let service = activate(&world).await;
+    let (_, canceller) = issue(&world, cancel_only()).await;
+    assert_eq!(
+        http(&service, &canceller, cancel(&world), true).await,
+        original
+    );
+    let (_, reader) = issue(&world, Scope::collaboration(vec!["*".into()])).await;
+    assert_eq!(http(&service, &reader, decision_get, true).await, original);
+    let runtime = service.canonical_runtime.get().unwrap();
+    let last = runtime
+        .durable
+        .read(move |r| r.session_original(keys.tenant, keys.principal, "decision"))
+        .await
+        .unwrap()
+        .value
+        .unwrap();
+    assert_eq!(entry, last);
 }
 
 #[test]
@@ -357,7 +431,7 @@ fn the_shared_lookup_reads_once_when_cold_and_never_on_the_live_path() {
         session_id: None,
         connection_id: None,
     };
-    assert!(stale.respond(&late).is_err());
+    assert!(stale.prepare_cancel(&late).is_err());
     identify();
     assert_eq!(sink.spent().data_statements(), 3);
     assert_eq!(db.counters().live_operations, 1);

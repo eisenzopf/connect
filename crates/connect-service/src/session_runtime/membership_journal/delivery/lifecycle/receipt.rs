@@ -42,6 +42,52 @@ impl Published {
         }
     }
 
+    /// Match the event to the accepted Session role at this journal
+    /// position. Today's profile must never re-label yesterday's join.
+    fn verify_join(
+        &self,
+        roster: &connect_session_runtime::membership::SessionMembership,
+        live: Option<&Directory>,
+    ) -> Result<(), Refusal> {
+        let JournalData::SessionParticipantJoined(joined) = &self.data else {
+            return Ok(());
+        };
+        let participant = &joined.participant;
+        let appearance = connect_session_runtime::membership::SessionMember {
+            participant: ParticipantId::new(&participant.participant_id)
+                .map_err(|_| Refusal::Conflict)?,
+            identity: IdentityId::new(&participant.identity_id).map_err(|_| Refusal::Conflict)?,
+            epoch: joined.membership_epoch,
+        };
+        if roster.session().as_str() != joined.session.id
+            || roster.conversation().as_str() != joined.session.conversation_id
+            || roster.appearance_role(&appearance)?.as_str() != participant.role
+        {
+            return Err(Refusal::Conflict);
+        }
+        let mut audience = self
+            .members
+            .iter()
+            .filter(|member| member.participant == participant.participant_id);
+        let original = audience.next().ok_or(Refusal::WrongScope)?;
+        if audience.next().is_some()
+            || original.identity != participant.identity_id
+            || original.epoch != joined.membership_epoch
+            || original.kind != participant.kind
+            || participant.display_name.trim().is_empty()
+            || participant.display_name.len() > 256
+            || participant.display_name.chars().any(char::is_control)
+        {
+            return Err(Refusal::Conflict);
+        }
+        if let Some(directory) = live {
+            if directory.joined_label(original)? != participant.display_name {
+                return Err(Refusal::Conflict);
+            }
+        }
+        Ok(())
+    }
+
     pub(in crate::session_runtime::membership_journal) fn seal(
         &self,
         address: [i64; 3],
@@ -105,16 +151,30 @@ impl Published {
                 }
             }
             JournalData::SessionParticipantLeft(v) => {
-                if live.joined.remove(&v.participant_id) != Some(v.membership_epoch) {
+                if live.joined.get(&v.participant_id) != Some(&v.membership_epoch)
+                    || !matches!(
+                        v.reason.as_str(),
+                        "explicit-leave"
+                            | "kicked"
+                            | "transferred-out"
+                            | "all-connections-ended"
+                            | "disconnected"
+                    )
+                    || live
+                        .departures
+                        .get(&v.participant_id)
+                        .is_some_and(|(epoch, cause)| {
+                            *epoch != v.membership_epoch || cause.reason() != v.reason
+                        })
+                {
                     return Err(Refusal::Conflict);
                 }
+                live.joined.remove(&v.participant_id);
+                live.departures.remove(&v.participant_id);
             }
             JournalData::SessionEnded(_) if self.terminal => {
-                live.grace = None;
-                live.terminal = true;
+                live.retire();
                 live.retention = self.retention.clone();
-                live.joined.clear();
-                live.flows.clear();
             }
             _ => return Err(Refusal::Conflict),
         }
@@ -126,6 +186,11 @@ impl Published {
             {
                 return Err(Refusal::Conflict);
             }
+            // Resuming within grace preserves the appearance and thus
+            // has no second joined receipt to cancel the old deadline.
+            if row.state == "ready" {
+                live.grace = None;
+            }
             live.lineage.insert(row.connection_id.clone(), row.clone());
         }
         if let Some(deadline) = self.loss_deadline_ms {
@@ -133,6 +198,9 @@ impl Published {
                 return Err(Refusal::Conflict);
             }
             live.grace = Some((live.grace.map_or(u64::MAX, |g| g.0), deadline));
+        }
+        if let JournalData::SessionParticipantLeft(v) = &self.data {
+            live.appearance_settled(&v.participant_id, v.membership_epoch);
         }
         Ok(())
     }
@@ -160,6 +228,16 @@ impl Writer {
         {
             return Err(Refusal::WrongScope);
         }
+        let joining = events
+            .iter()
+            .any(|e| matches!(e.data, JournalData::SessionParticipantJoined(_)));
+        if joining {
+            self.runtime.read_membership(slot, |roster| {
+                events
+                    .iter()
+                    .try_for_each(|event| event.verify_join(roster, Some(directory)))
+            })??;
+        }
         let facts = Arc::new(
             events
                 .iter()
@@ -180,6 +258,10 @@ impl Writer {
                 // Do not wait on the flow queue at the final commit boundary.
                 tx.guard_session_commit(move || {
                     authority.generation.load(MemoryOrder::Acquire) == rev
+                        // Reconciliation may already have advanced the counter
+                        // before waiting for this receipt. Check the original
+                        // provisioning pins without acquiring the room lock.
+                        && (!joining || authority.provisioning.as_ref().is_none_or(|p| p.current()))
                         && authority.withdrawing.load(MemoryOrder::Acquire) == 0
                         && !authority.propagation_failed.load(MemoryOrder::Acquire)
                         && (terminal
@@ -448,7 +530,10 @@ impl Replay {
             self.after = row.seq;
             let sid = key.session.as_str();
             let slot = scratch.resolve(key).map_err(|_| Refusal::WrongScope)?;
-            let base = scratch.read_membership(slot, |m| m.revision())?;
+            let base = scratch.read_membership(slot, |m| {
+                event.verify_join(m, None)?;
+                Ok::<_, Refusal>(m.revision())
+            })??;
             let current = match &event.data {
                 JournalData::SessionStarted(v) => {
                     if v.started_at != fact.occurred_ms / 1000 || v.active_connections.is_empty() {

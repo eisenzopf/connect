@@ -286,6 +286,7 @@ fn process_exit_before_commit_recovers_exactly_one_journal_entry() {
         let durable = open(&path, 1);
         test_provision_as(&durable, &runtime, &owner);
         let scope = TestStore {
+            session_view: Default::default(),
             store: store.clone(),
             owner: owner.clone(),
             conversation: conversation.clone(),
@@ -318,6 +319,7 @@ fn process_exit_before_commit_recovers_exactly_one_journal_entry() {
     let world = TestStore::create(&path);
     let start = world.cursor();
     let TestStore {
+        session_view: _,
         store,
         owner,
         key,
@@ -345,6 +347,7 @@ fn process_exit_before_commit_recovers_exactly_one_journal_entry() {
     assert_eq!(status.code(), Some(EXIT_BEFORE_COMMIT));
     let runtime = runtime();
     let world = TestStore {
+        session_view: Default::default(),
         store: Arc::new(connect_store::Store::open(&path, Default::default()).unwrap()),
         owner,
         key,

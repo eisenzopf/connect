@@ -157,29 +157,17 @@ pub(super) async fn exercise(
             r.get(0)
         })
         .unwrap();
-    let (held_packet, held_address) = send_info(peer).await;
-    let until = tokio::time::Instant::now() + Duration::from_secs(4);
-    let held_operation = loop {
-        let count: u64 = db
-            .query_row("SELECT count(*) FROM received_dtmf_sources", [], |r| {
-                r.get(0)
-            })
-            .unwrap();
-        if count == before + 1 {
-            break db.query_row("SELECT o.operation_id FROM operations o JOIN received_dtmf_sources s ON s.operation_record_id=o.record_id ORDER BY s.rowid DESC LIMIT 1",[],|r|r.get::<_,String>(0)).unwrap();
-        }
-        assert!(
-            tokio::time::Instant::now() < until,
-            "held SIP input was not durably captured"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
+    let submitted = || {
+        db.query_row(
+            "SELECT count(*) FROM received_dtmf_recipients WHERE attempted=1",
+            [],
+            |row| row.get::<_, u64>(0),
+        )
+        .unwrap()
     };
-    let held_status = settled(&mut status, &held_operation, cid).await;
-    let submitted:u64=db.query_row("SELECT count(*) FROM received_dtmf_recipients r JOIN operations o ON o.record_id=r.operation_record_id WHERE o.operation_id=?1 AND r.disposition IN ('local_submitted','outcome_unknown')",[&held_operation],|r|r.get(0)).unwrap();
-    assert_eq!(
-        submitted, 0,
-        "held remote signal entered private audience: {held_status}"
-    );
+    let attempts_before = submitted();
+    let (held_packet, held_address) = send_info(peer).await;
+    let held_ack = peer.info_response(&held_packet).await;
     let (a, b) = peers.split_at_mut(1);
     let (a, b) = tokio::join!(
         tokio::time::timeout(Duration::from_millis(200), signal(&mut a[0].client)),
@@ -189,6 +177,16 @@ pub(super) async fn exercise(
         a.is_err() && b.is_err(),
         "held SIP signal reached private pair"
     );
+    let source_count = || {
+        db.query_row("SELECT count(*) FROM received_dtmf_sources", [], |row| {
+            row.get::<_, u64>(0)
+        })
+        .unwrap()
+    };
+    let after_held = source_count();
+    let held_attempts = submitted() - attempts_before;
+    assert_eq!(after_held, before);
+    assert_eq!(held_attempts, 0);
     let info_before = peer.info.lock().unwrap().len();
     let primary_id = peers[0].id.clone();
     let private_send = peers[0]
@@ -273,6 +271,9 @@ pub(super) async fn exercise(
             .await
             .is_err()
     );
+    let after_duplicate = source_count();
+    assert_eq!(after_duplicate, before);
+    assert_eq!(submitted(), attempts_before);
     send_rfc(peer).await;
     let recovered = tokio::time::timeout(Duration::from_secs(5), signal(&mut peers[0].client))
         .await
@@ -280,7 +281,7 @@ pub(super) async fn exercise(
         .unwrap();
     assert_ne!(
         recovered.scope(WireScope::Operation),
-        Some(held_operation.as_str())
+        baseline.scope(WireScope::Operation)
     );
     assert_eq!(recovered.original()["payload"]["source"], "rfc4733");
     let recovered_status = settled(
@@ -290,21 +291,13 @@ pub(super) async fn exercise(
     )
     .await;
     assert_eq!(recovered_status["state"], "completed");
-    assert_eq!(
-        settled(&mut status, &held_operation, cid).await,
-        held_status
-    );
     assert!(!matches!(
         tokio::time::timeout(Duration::from_millis(200), signal(&mut peers[1].client)).await,
         Ok(Some(_))
     ));
     assert_eq!(peer.unique(), 1);
-    let source_count: u64 = db
-        .query_row("SELECT count(*) FROM received_dtmf_sources", [], |r| {
-            r.get(0)
-        })
-        .unwrap();
-    assert_eq!(source_count, before + 2);
+    let source_count = source_count();
+    assert_eq!(source_count, before + 1);
     if let Some(path) = std::env::var_os("CONNECT_RETAINED_SIP_OBSERVATIONS") {
         use std::io::Write;
         let path = std::path::PathBuf::from(path);
@@ -315,7 +308,7 @@ pub(super) async fn exercise(
             .unwrap()
             .join(".local/gate-6");
         assert!(path.is_absolute() && path.starts_with(root));
-        let row = json!({"algorithm":algorithm,"source_kind":source_kind,"moved_record":moved_record,"replaced_native":replaced_native,"prior_move":prior_move,"remote":phone,"selection":selected,"baseline":baseline_status,"baseline_frame":baseline.original(),"held":held_status,"held_operation":held_operation,"private_frame":private_frame.original(),"returned":returned,"recovered":recovered_status,"recovered_frame":recovered.original(),"calls":peer.unique(),"held_submitted":submitted,"source_operation_count":source_count,"info_count_private_before":info_before,"info_count_private_after":peer.info.lock().unwrap().len()});
+        let row = json!({"algorithm":algorithm,"source_kind":source_kind,"moved_record":moved_record,"replaced_native":replaced_native,"prior_move":prior_move,"remote":phone,"selection":selected,"baseline":baseline_status,"baseline_frame":baseline.original(),"held_ack":held_ack,"sources_before_held":before,"sources_after_held":after_held,"sources_after_duplicate":after_duplicate,"private_frame":private_frame.original(),"returned":returned,"recovered":recovered_status,"recovered_frame":recovered.original(),"calls":peer.unique(),"held_attempts":held_attempts,"source_operation_count":source_count,"info_count_private_before":info_before,"info_count_private_after":peer.info.lock().unwrap().len()});
         writeln!(
             std::fs::OpenOptions::new()
                 .create(true)

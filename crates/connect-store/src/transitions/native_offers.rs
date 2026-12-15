@@ -380,6 +380,15 @@ impl Store {
             return Ok(result);
         }
         crate::operations::reject_control_id(&tx, &actor, &wire.operation_id)?;
+        let json = if wire.offer.pointer("/substrate_setup/sdp").is_some() {
+            let mut retained = wire.clone();
+            retained.offer = crate::protected_sdp::stored_offer(&tx, &actor.identity_id, &wire)?;
+            crate::provisioning::canonical_json(
+                &serde_json::to_value(retained).map_err(|_| Error::storage())?,
+            )?
+        } else {
+            json
+        };
         if let Some(record) =
             self.rejected_native_preparation_at(&tx, credential, proof, &wire, &hash, &json)?
         {

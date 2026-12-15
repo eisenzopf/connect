@@ -453,7 +453,7 @@ pub(super) async fn exercise(
         })
         .unwrap();
     assert_eq!(
-        source_count, 6,
+        source_count, 5,
         "replayed private input created another logical source"
     );
     observed["restored_frames"] = json!(restored_frames);

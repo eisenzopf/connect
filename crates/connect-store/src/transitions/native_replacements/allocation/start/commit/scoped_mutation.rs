@@ -39,6 +39,15 @@ fn switch_over_setup(
         crate::transitions::native_replacements::setup_steps::setup_for_switch_over(store, record)?
     {
         let observation = step.observation.clone().ok_or_else(Error::forbidden)?;
+        let expected = crate::protected_sdp::replacement::expected(
+            c,
+            record,
+            phase,
+            &step.attempt,
+            &step.effect,
+            &step.expected,
+            true,
+        )?;
         let effect = Row::new(
             Table::Effects,
             vec![
@@ -50,7 +59,7 @@ fn switch_over_setup(
                 text("confirmed"),
                 Value::Integer(1),
                 Value::Null,
-                text(&step.expected),
+                text(expected),
                 Value::Integer(1),
                 Value::Null,
             ],
@@ -127,11 +136,7 @@ pub(super) fn ready_plan<'a>(
         ],
     )?;
     append(c, &mut all, None, &candidate_row)?;
-    let mut offer = intent.offer.clone();
-    offer
-        .as_object_mut()
-        .ok_or_else(Error::forbidden)?
-        .remove("replacement_preparation");
+    let offer = crate::protected_sdp::replacement::destination(c, &target.identity_id, intent)?;
     let offer_row = Row::new(
         Table::Offers,
         vec![

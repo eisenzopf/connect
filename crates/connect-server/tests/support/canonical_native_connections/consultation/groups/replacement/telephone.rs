@@ -59,7 +59,7 @@ struct PeerSip {
     calls: Arc<Mutex<Vec<String>>>,
     methods: Arc<Mutex<Vec<Method>>>,
     info: Arc<Mutex<Vec<Vec<u8>>>>,
-    info_responses: Arc<Mutex<Vec<(u32, String)>>>,
+    info_responses: tokio::sync::watch::Receiver<Vec<(u32, String)>>,
     reject_info: Arc<std::sync::atomic::AtomicBool>,
     reject_refresh: Arc<std::sync::atomic::AtomicBool>,
     ledger: Arc<Mutex<Option<std::path::PathBuf>>>,
@@ -89,8 +89,7 @@ impl PeerSip {
         let methods = Arc::new(Mutex::new(Vec::new()));
         let info = Arc::new(Mutex::new(Vec::new()));
         let info_seen = info.clone();
-        let info_responses = Arc::new(Mutex::new(Vec::new()));
-        let responses_seen = info_responses.clone();
+        let (responses_seen, info_responses) = tokio::sync::watch::channel(Vec::new());
         let reject_info = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let info_rejected = reject_info.clone();
         let ledger = Arc::new(Mutex::new(None::<std::path::PathBuf>));
@@ -113,12 +112,13 @@ impl PeerSip {
                         if let Some(value) = response.raw_header_value(&HeaderName::CSeq) {
                             let mut fields = value.split_whitespace();
                             if let (Some(sequence), Some("INFO")) = (fields.next(), fields.next()) {
-                                let mut responses = responses_seen.lock().unwrap();
-                                assert!(responses.len() < 256);
-                                responses.push((
-                                    sequence.parse::<u32>().unwrap(),
-                                    format!("{:?}", response.status),
-                                ));
+                                responses_seen.send_modify(|responses| {
+                                    assert!(responses.len() < 256);
+                                    responses.push((
+                                        sequence.parse::<u32>().unwrap(),
+                                        format!("{:?}", response.status),
+                                    ));
+                                });
                             }
                         }
                         continue;
@@ -306,6 +306,33 @@ impl PeerSip {
             media_target,
             task,
         }
+    }
+    // A passive tone has no operation to await. Correlate the SIP response
+    // independently of delivery, even when it precedes waiter registration.
+    async fn info_response(&self, packet: &str) -> String {
+        let sequence = packet
+            .lines()
+            .find_map(|line| line.strip_prefix("CSeq: "))
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .parse::<u32>()
+            .unwrap();
+        let mut responses = self.info_responses.clone();
+        let received = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            responses.wait_for(|rows| rows.iter().any(|(id, _)| *id == sequence)),
+        )
+        .await
+        .expect("exact SIP INFO received no correlated response")
+        .unwrap();
+        received
+            .iter()
+            .find(|(id, _)| *id == sequence)
+            .unwrap()
+            .1
+            .clone()
     }
     async fn digit(&self, digit: &str) -> Vec<u8> {
         let (remote, from, to, call_id) = {
@@ -1029,7 +1056,10 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
         } else {
             let accepted = controller.transition(command.clone()).await.unwrap();
             if let Some(proof) = &mut credential_programme {
-                assert_eq!(accepted.operation_id.as_str(), command.operation_id.as_str());
+                assert_eq!(
+                    accepted.operation_id.as_str(),
+                    command.operation_id.as_str()
+                );
                 let record = accepted
                     .record_id
                     .as_ref()

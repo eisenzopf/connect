@@ -38,12 +38,14 @@ def main():
             assert row['replaced_native'] and row['replaced_native'] != row['remote']
         assert remote['connection_id'] == row['remote'] and 'key_id' not in remote
         assert row['calls'] == 1
-        assert row['held_submitted'] == 0 and row['source_operation_count'] == 3
+        assert row['held_ack'] and row['held_attempts'] == 0
+        assert 'held' not in row and 'held_operation' not in row
+        assert row['sources_before_held'] == row['sources_after_held'] == row['sources_after_duplicate'] == 1
+        assert row['source_operation_count'] == 2
         assert row['info_count_private_before'] == row['info_count_private_after']
-        for key in ('baseline', 'held', 'recovered'):
+        for key in ('baseline', 'recovered'):
             status.validate(row[key])
-        assert row['held']['operation_id'] == row['held_operation']
-        assert len({row[key]['operation_id'] for key in ('baseline', 'held', 'recovered')}) == 3
+        assert row['baseline']['operation_id'] != row['recovered']['operation_id']
         for key in ('baseline_frame', 'private_frame', 'recovered_frame'):
             frame = row[key]
             validator.validate(frame)
@@ -60,7 +62,6 @@ def main():
         assert row['baseline']['state'] == row['recovered']['state'] == 'completed'
         assert row['baseline_frame']['operation_id'] == row['baseline']['operation_id']
         assert row['recovered_frame']['operation_id'] == row['recovered']['operation_id']
-        assert row['recovered_frame']['operation_id'] != row['held_operation']
         assert row['recovered_frame']['payload']['source'] == 'rfc4733'
         returned = row['returned']
         assert returned['state'] == 'completed' and returned['result']['remote_continuing'] is True
@@ -70,7 +71,7 @@ def main():
     print(json.dumps({'passed': True, 'scenes': len(rows), 'actual_frames': 6, 'source_kind': args.source_kind,
                       'observations_sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
                       'schema_sha256': hashlib.sha256(schema_path.read_bytes()).hexdigest(),
-                      'scope': 'Actual local retained ' + args.source_kind + ' state, shape and correlations. SDK verifies signatures; runtime checks decoded media, private exclusion, source settlement, return/replay and cleanup. Not independent cryptography or other profiles.'}))
+                      'scope': 'Actual local retained ' + args.source_kind + ' state, shape and correlations. SDK verifies signatures; runtime checks decoded media, private exclusion, no passive receipt, return/replay and cleanup. Not independent cryptography or other profiles.'}))
 
 
 if __name__ == '__main__':

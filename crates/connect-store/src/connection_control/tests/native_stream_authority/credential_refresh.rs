@@ -518,6 +518,7 @@ fn credential_refresh_restart_classifies_submission_without_reusing_custody() {
         let path = f.store.path.clone();
         drop(proof);
         drop(plan);
+        drop(f.signal_writer);
         drop(f.store);
         let store = Store::open(&path, Limits::default()).unwrap();
         assert_eq!(store.recover_native_credential_refreshes(1).unwrap(), 1);

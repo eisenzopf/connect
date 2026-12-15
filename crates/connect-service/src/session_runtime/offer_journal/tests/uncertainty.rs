@@ -201,6 +201,7 @@ fn unknown_is_not_reported_as_a_cancellation_or_as_an_interrupted_restart() {
         rt,
         dir,
     } = f;
+    world.release_view();
     Arc::try_unwrap(db).ok().unwrap().close();
     let db = Arc::new(
         durable::Durable::open(

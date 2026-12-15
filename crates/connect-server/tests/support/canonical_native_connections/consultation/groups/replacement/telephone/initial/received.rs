@@ -111,6 +111,17 @@ pub(super) async fn exercise(
         );
         assert_eq!(result["source_observation"]["kind"], kind);
         assert_eq!(result["source_observation"]["duration_ms"], 237);
+        let observation = &result["source_observation"];
+        assert!(observation.get("digits").is_none());
+        assert!(observation["rtp"].get("event").is_none());
+        assert!(observation["observation_id"]
+            .as_str()
+            .unwrap()
+            .starts_with("obs_"));
+        assert_eq!(
+            observation["observation_id"],
+            result["source_observation_id"]
+        );
         assert_eq!(result["recipients"].as_array().unwrap().len(), 1);
         assert_eq!(result["recipients"][0]["frame_id"], frame.id());
         assert_eq!(result["recipients"][0]["disposition"], "local_submitted");
@@ -309,6 +320,8 @@ pub(super) async fn rejected_timing(
             serde_json::to_string(&status).unwrap()
         );
         let facts = &summary["source_observation"];
+        assert!(facts.get("digits").is_none());
+        assert!(facts["rtp"].get("event").is_none());
         assert_eq!(facts["rtp"]["duration_samples"], samples);
         assert_eq!(facts["rtp"]["start_observed"], start);
         assert_eq!(facts["duration_ms"], if start { 238 } else { 237 });

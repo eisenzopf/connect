@@ -7,6 +7,7 @@ use connect_session_runtime::connection::OfferOutcome;
 pub(super) enum Answer {
     Ready(Arc<[u8]>),
     Control(super::control::Witness),
+    CodecRefused(super::control::CodecRefusal),
     Cancelled,
     Failed(durable::FailureCode),
     Unknown,
@@ -44,6 +45,13 @@ impl Answer {
                 tx.finish_kept(handle, Outcome::Succeeded(Some(witness.bytes())))?
             }
             Self::Cancelled => tx.finish_kept(handle, Outcome::Cancelled(None))?,
+            Self::CodecRefused(_) if effect.is_some() => tx.finish_kept(
+                handle,
+                Outcome::Failed {
+                    code: durable::FailureCode::Refused,
+                    payload: None,
+                },
+            )?,
             Self::Failed(code) => tx.finish_kept(
                 handle,
                 Outcome::Failed {
@@ -74,7 +82,7 @@ impl Answer {
                             .map_err(|_| durable::Error::Storage)? = Some(proof);
                     }
                 }
-                Self::Failed(_) | Self::Cancelled => {
+                Self::Failed(_) | Self::CodecRefused(_) | Self::Cancelled => {
                     tx.settle_effect(effect, Settlement::Failed, None)?;
                 }
                 Self::Unknown => {
@@ -91,6 +99,7 @@ impl Answer {
             Self::Ready(bytes) => (S::Succeeded, None, Some(bytes.as_ref())),
             Self::Control(witness) => (S::Succeeded, None, Some(witness.bytes())),
             Self::Cancelled => (S::Cancelled, None, None),
+            Self::CodecRefused(_) => (S::Failed, Some(durable::FailureCode::Refused), None),
             Self::Failed(code) => (S::Failed, Some(*code), None),
             Self::Unknown => (S::Unknown, None, None),
         };
@@ -221,7 +230,7 @@ impl Open {
         if !self.attempt.has_status_owner() {
             use connect_protocol::transitions::OperationState;
             let state = match answer {
-                Answer::Failed(_) => Some(OperationState::Failed),
+                Answer::Failed(_) | Answer::CodecRefused(_) => Some(OperationState::Failed),
                 Answer::Cancelled => Some(OperationState::Cancelled),
                 _ => None,
             };

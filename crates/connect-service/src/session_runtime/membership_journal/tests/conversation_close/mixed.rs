@@ -1,8 +1,9 @@
-//! The fixture chooses its own Conversation discriminator. All three codecs
-//! and the close decision are the same ones used by the installation.
+//! Exercise the installed subject and scanner. Only the fixture can supply
+//! the historical directory needed to verify and restore a close.
 use super::*;
 use close_journal::{Cut, Ordered};
 use connect_protocol::events::{JournalData, SessionJoinedParticipant, SessionParticipantJoined};
+use connect_session_runtime::membership::close::Ticket;
 
 const AT: i64 = 1_765_432_100_050;
 
@@ -47,9 +48,13 @@ async fn append(w: &Writer, fact: Fact) -> i64 {
 
 async fn reopen(path: &std::path::Path) -> (Writer, Ordered) {
     let mut w = writer(path);
-    let (catalog, mut index) = Catalog::load_registered(&w.journal, subject(), 3)
-        .await
-        .unwrap();
+    assert!(matches!(
+        Catalog::load_installed(&w.journal, 3).await,
+        Err(Storage::Invalid(
+            "missing historical Conversation directory"
+        ))
+    ));
+    let (catalog, mut index) = Catalog::load_registered(&w.journal, 3).await.unwrap();
     w.catalog = Arc::new(catalog);
     w.views.seed(&w.catalog);
     let directory = room();
@@ -68,11 +73,8 @@ async fn reopen(path: &std::path::Path) -> (Writer, Ordered) {
     (w, index)
 }
 
-#[tokio::test]
-async fn ordered_close_requires_two_verified_ends_and_the_original_directory() {
-    let tmp = tempfile::tempdir().unwrap();
-    let path = tmp.path().join("mixed.sqlite");
-    let w = writer(&path);
+async fn reserve(path: &std::path::Path) -> (Writer, Arc<Directory>, Ticket, Vec<Child>) {
+    let w = writer(path);
     let d = room();
     let mut children = Vec::new();
     for (sid, key) in [("call", 101), ("second", 102)] {
@@ -116,18 +118,36 @@ async fn ordered_close_requires_two_verified_ends_and_the_original_directory() {
         .unwrap()
         .observe_close(&ticket, Observation::Admitted(sequence))
         .unwrap();
-    assert!(Catalog::load(&w.journal).await.is_err());
-    assert!(Catalog::load_registered(&w.journal, subject(), 2)
-        .await
-        .is_err());
-    let (_, missing) = Catalog::load_registered(&w.journal, subject(), 3)
-        .await
-        .unwrap();
+    (w, d, ticket, children)
+}
+
+#[tokio::test]
+async fn startup_requires_history_even_when_the_children_are_still_active() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("pending.sqlite");
+    let (w, _, _, _) = reserve(&path).await;
+    assert!(matches!(
+        Catalog::load_installed(&w.journal, 2).await,
+        Err(Storage::Invalid("Conversation close capacity"))
+    ));
+    let (_, missing) = Catalog::load_registered(&w.journal, 3).await.unwrap();
     assert!(matches!(
         missing.restore(historical, AT).await,
         Err(Refusal::Unavailable)
     ));
+    drop(w);
+    let (_cold, index) = reopen(&path).await;
+    let active = index.restore(historical, AT).await.unwrap().pop().unwrap();
+    assert!(matches!(active.recovery, Recovery::Reconcile(_)));
+    assert!(active.directory.owner.lock().unwrap().is_fenced());
+    assert!(active.finalize.is_none());
+}
 
+#[tokio::test]
+async fn ordered_close_requires_two_verified_ends_and_the_original_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("mixed.sqlite");
+    let (w, d, ticket, children) = reserve(&path).await;
     // Release in the opposite order from hydration. Only journal order is
     // admissible in the final receipt, even when subjects are read separately.
     let mut ends = Vec::new();
@@ -157,6 +177,40 @@ async fn ordered_close_requires_two_verified_ends_and_the_original_directory() {
             )
             .unwrap();
     }
+    // Keep both release IDs and the exact number of children. Swapping
+    // their generations must not create authority to finalize this close.
+    let rows = w
+        .journal
+        .read(|r| r.session_recovery(5, 4))
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(rows.len(), 3);
+    let mut crossed = rows[0].clone();
+    let mut body: serde_json::Value = serde_json::from_slice(&crossed.fact.body).unwrap();
+    let left = body["children"][0][1].clone();
+    let right = body["children"][1][1].clone();
+    assert_ne!(left, right);
+    body["children"][0][1] = right;
+    body["children"][1][1] = left;
+    crossed.fact.body = serde_jcs::to_vec(&body).unwrap();
+    let original = room();
+    let roster = children
+        .iter()
+        .map(|c| (c.session.clone(), c.generation as i64))
+        .collect::<Vec<_>>();
+    let checkpoint = Checkpoint {
+        subject: subject(),
+        original: &original,
+        owned: &roster,
+    };
+    {
+        let mut directory = original.owner.lock().unwrap();
+        assert!(checkpoint
+            .restore(&mut directory, &crossed, &rows[1..], None, 3, AT)
+            .is_err());
+        assert!(!directory.is_fenced());
+    }
     drop(w);
     let (cold, index) = reopen(&path).await;
     assert!(matches!(
@@ -185,21 +239,52 @@ async fn ordered_close_requires_two_verified_ends_and_the_original_directory() {
 }
 
 #[tokio::test]
+async fn startup_without_close_history_needs_no_close_reservations() {
+    let tmp = tempfile::tempdir().unwrap();
+    let w = writer(&tmp.path().join("ordinary.sqlite"));
+    assert_eq!(
+        Catalog::load_installed(&w.journal, 0).await.unwrap(),
+        Catalog::default()
+    );
+    first(&w, &room()).await;
+    let catalog = Catalog::load_installed(&w.journal, 0).await.unwrap();
+    assert_ne!(catalog, Catalog::default());
+}
+
+#[tokio::test]
 async fn registration_never_accepts_an_unrecognized_or_crossed_subject() {
-    for kind in [0, -1, SUBJECT_SESSION, delivery::SUBJECT_LIFECYCLE] {
-        assert!(Subject::register(kind).is_err());
+    assert_eq!(SUBJECT_CONVERSATION_CLOSE, 6);
+    for kind in (-1..=12).chain([999]) {
+        assert_eq!(
+            Subject::register(kind).is_ok(),
+            kind == SUBJECT_CONVERSATION_CLOSE
+        );
     }
     let tmp = tempfile::tempdir().unwrap();
-    for kind in [SUBJECT, SUBJECT_SESSION, delivery::SUBJECT_LIFECYCLE, 999] {
+    for kind in [
+        SUBJECT_CONVERSATION_CLOSE,
+        SUBJECT_SESSION,
+        delivery::SUBJECT_LIFECYCLE,
+        999,
+    ] {
         let w = writer(&tmp.path().join(format!("bad-{kind}.sqlite")));
         first(&w, &room()).await;
         let mut forged = joined(&w);
         forged.subject_kind = kind;
         forged.deliveries.clear();
         append(&w, forged).await;
-        assert!(Catalog::load(&w.journal).await.is_err());
-        assert!(Catalog::load_registered(&w.journal, subject(), 2)
-            .await
-            .is_err());
+        let startup = Catalog::load_installed(&w.journal, 2).await;
+        match kind {
+            999 => assert!(matches!(
+                startup,
+                Err(Storage::Invalid("unregistered journal subject"))
+            )),
+            SUBJECT_CONVERSATION_CLOSE => assert!(matches!(
+                startup,
+                Err(Storage::Invalid("invalid Conversation close history"))
+            )),
+            _ => assert!(startup.is_err()),
+        }
+        assert!(Catalog::load_registered(&w.journal, 2).await.is_err());
     }
 }

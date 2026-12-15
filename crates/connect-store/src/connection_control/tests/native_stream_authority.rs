@@ -10,6 +10,7 @@ mod flow_facts;
 mod media_clock;
 mod media_snapshot;
 mod received_dtmf;
+mod signal_fixture;
 mod sip_signal;
 mod subscription_bookkeeping;
 
@@ -230,8 +231,41 @@ fn parent_permissions_origin_filtered_media(
         command: Command::Subscribe,
         payload: json!({"subscriptions":[{"from_participant":f.pids[1],"kinds":["audio"]}]}),
     });
+    if extra.contains(&"dtmf.send") {
+        f.install_signal_writer();
+    }
     (f, command, record, origin)
 }
+
+impl Fixture {
+    pub(super) fn install_signal_writer(&mut self) {
+        self.signal_writer = Some(signal_writer(&self.store));
+    }
+}
+
+// Use the same installed private-key path as a serving installation. The
+// fixed key stays in the fixture and allows the successor to check replay.
+fn signal_writer(store: &Store) -> std::sync::Arc<connect_durable::Durable> {
+    let writer = open_signal_writer(store);
+    store.bind_session_writer(&writer).unwrap();
+    writer
+}
+
+fn open_signal_writer(store: &Store) -> std::sync::Arc<connect_durable::Durable> {
+    std::sync::Arc::new(
+        connect_durable::Durable::open(
+            store.path(),
+            connect_durable::Config {
+                installation_id: [4; 16],
+                id_secret: [3; 32],
+                transition_journal: Some(crate::runtime_transition_journal()),
+                ..Default::default()
+            },
+        )
+        .unwrap(),
+    )
+}
+
 fn admit(f: &Fixture, request: &PeerAuthorityRequest) -> crate::Result<crate::PeerAuthorityGuard> {
     f.store
         .admit_peer_authority(request, &AuthorityWait::new(Duration::from_secs(1)))

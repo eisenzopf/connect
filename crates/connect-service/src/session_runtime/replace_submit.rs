@@ -304,6 +304,7 @@ pub(crate) fn refusal(refused: ReplaceRefusal) -> Error {
         ),
         ReplaceRefusal::Busy => Error::new("busy", "Another move holds this connection"),
         ReplaceRefusal::Invalid => Error::new("invalid-request", "Invalid replacement"),
+        ReplaceRefusal::Gone => Error::new("gone", "The original operation result expired"),
         ReplaceRefusal::Stopped => Error::storage(),
         ReplaceRefusal::Capacity => Error::new(
             "capacity-exceeded",
@@ -440,13 +441,36 @@ pub(crate) fn cancel_reply(
     target: &OperationRecord,
     now: i64,
 ) -> Result<OperationRecord> {
-    let disposition = if target.state.terminal() {
+    decision_record(
+        cancel_operation,
+        &target.operation_id,
+        &target.record_id,
+        target.state,
+        target.cancel_requested,
+        target.conversation_id.clone(),
+        target.session_id.clone(),
+        now,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn decision_record(
+    cancel_operation: &str,
+    target_operation: &str,
+    target_record: &str,
+    state: OperationState,
+    requested: bool,
+    conversation_id: Option<String>,
+    session_id: Option<String>,
+    now: i64,
+) -> Result<OperationRecord> {
+    let disposition = if state.terminal() {
         "already_terminal"
-    } else if target.state == OperationState::Unknown {
+    } else if state == OperationState::Unknown {
         "reconciliation_required"
-    } else if target.cancel_requested {
+    } else if requested {
         "cancel_requested"
-    } else if target.state == OperationState::Committing {
+    } else if state == OperationState::Committing {
         "reconciliation_required"
     } else {
         return Err(Error::new(
@@ -454,12 +478,13 @@ pub(crate) fn cancel_reply(
             "Cancellation was not registered by the original owner",
         ));
     };
+    let record_id = decision_id(cancel_operation, target_record);
     Ok(OperationRecord {
         operation_id: cancel_operation.to_owned(),
-        record_id: target.record_id.clone(),
+        record_id,
         command_type: "operation.cancel".into(),
-        conversation_id: target.conversation_id.clone(),
-        session_id: target.session_id.clone(),
+        conversation_id,
+        session_id,
         connection_id: None,
         expected_revision: None,
         subscription_record_id: None,
@@ -470,8 +495,8 @@ pub(crate) fn cancel_reply(
         updated_at: now,
         cancel_requested: false,
         result: Some(serde_json::json!({
-            "target_operation_id": target.operation_id,
-            "state_at_decision": target.state,
+            "target_operation_id": target_operation,
+            "state_at_decision": state,
             "disposition": disposition,
         })),
         problem: None,
@@ -479,6 +504,17 @@ pub(crate) fn cancel_reply(
         causal_event_ids: Vec::new(),
         events_omitted: 0,
     })
+}
+
+/// Each immutable decision names one installation-scoped target record.
+/// Delimit the target separately from the caller's logical mutation ID.
+pub(super) fn decision_id(cancel: &str, target: &str) -> String {
+    let mut id = Sha256::new();
+    id.update(b"connect:operation.cancel:v1\0");
+    id.update(target.as_bytes());
+    id.update([0]);
+    id.update(cancel.as_bytes());
+    format!("can_{}", hex::encode(id.finalize()))
 }
 
 #[cfg(test)]

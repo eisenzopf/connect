@@ -124,6 +124,7 @@ mod authority_writer_boundary;
 mod packet_observation;
 pub use packet_observation::PacketObserverScope;
 mod peer_authority;
+mod protected_sdp;
 pub use peer_authority::credential_witness::OperationDelivery;
 mod peer_credentials;
 #[cfg(feature = "test-support")]
@@ -269,7 +270,7 @@ pub use tasks::{
 mod cached_sql;
 pub(crate) mod native_stream_projection;
 mod wake;
-pub const SCHEMA_VERSION: u32 = 156;
+pub const SCHEMA_VERSION: u32 = 158;
 const STARTUP_BLOB_CLEANUP_LIMIT: usize = 100;
 // Compiled operation/source SQL only; never a row, transaction or grant cache.
 // One connection.offer runs ~190 statements; a cache smaller than one command's
@@ -856,6 +857,10 @@ impl Store {
             "../migrations/156_immutable_journal_decisions.sql"
         ))
         .map_err(|_| Error::storage())?;
+        tx.execute_batch(include_str!("../migrations/157_signal_witnesses.sql"))
+            .map_err(|_| Error::storage())?;
+        tx.execute_batch(include_str!("../migrations/158_protected_ice.sql"))
+            .map_err(|_| Error::storage())?;
         if database.is_memory() {
             records::retention::write_policy(&tx, &Default::default(), true)?;
         }
