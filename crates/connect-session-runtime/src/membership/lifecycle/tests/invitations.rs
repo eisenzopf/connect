@@ -153,3 +153,34 @@ fn departed_appearance_refuses_an_older_epoch_or_substituted_identity_before_sta
     }
     applied(owner.invite(&mut routes, &issue, &a("alice"), Some(2), vec![guest]));
 }
+
+#[test]
+fn solo_acceptance_does_not_issue_an_invitation_and_replay_cannot_reopen_the_roster() {
+    let (mut owner, mut routes, opened) = opened("alice", &[]);
+    assert_eq!(owner.phase(), Phase::Accepted);
+    assert_eq!(owner.live_participants(), 1);
+    let intent = opened.intent.unwrap();
+    assert!(matches!(
+        &intent.fact,
+        Fact::SessionOpened { invited, phase: Phase::Accepted, .. } if invited.is_empty()
+    ));
+    let first = orig("open");
+    let next = orig("more");
+    assert_eq!(
+        owner.invite(&mut routes, &next, &a("alice"), Some(0), vec![]),
+        Err(Refusal::InvalidRequest)
+    );
+    assert_eq!(owner.revision(), 0);
+    applied(owner.invite(
+        &mut routes,
+        &next,
+        &a("alice"),
+        Some(0),
+        vec![grant("bob", 1)],
+    ));
+    applied(owner.accept(&mut routes, &orig("yes"), &a("bob"), Some(1)));
+    let replay = owner.open(&mut routes, &first, grant("alice", 1), vec![]);
+    assert_eq!(replay, Ok(Answer::Replay { revision: 0 }));
+    assert_eq!(owner.live_participants(), 2);
+    assert_eq!(owner.revision(), 2);
+}

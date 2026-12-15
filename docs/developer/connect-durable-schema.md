@@ -1,5 +1,7 @@
 # Session storage design and transaction contract
 
+**Approved production boundary.** The [operations contract](../../contracts/connect-operations.md#L166) and [VoIP 3 decision VC-D05](connect-voip3-uctp-design.html#VC-D05) govern all 27 groups. The schema descriptions and measurements below record implementation checkpoints. Any other SQLite writer, mutable projection or parallel ledger is cutover work. It has no additional budget.
+
 **December 14, 2026 · Cutover in progress.** [Transaction map and measurements](session-runtime-transactions.html#measure) · [Migration 13](../../crates/connect-durable/migrations/013_session_journal.sql) · [Writer tests](../../crates/connect-durable/tests/session_journal.rs) · [Requirements and evidence](connect-orchestration-state-machine-plan.json)
 
 [Durable schema migration 13](../../crates/connect-durable/src/schema.rs) adds two append-only tables to the installation. The [ordered writer](../../crates/connect-durable/src/worker_commit.rs) can append Session facts and their recipients, validate links to earlier phases and read bounded pages after reopening. The earlier durable tables still serve other command families.

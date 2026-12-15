@@ -1,4 +1,4 @@
-%% Model SHA-256 366a0ee7d68f44550aa78d0c4ef6156589a6c285ce44177d5002e5f75c48de7b
+%% Model SHA-256 2c6a7fe0085e67527c3a4b91680ff2a8ee7af748ed3040f2d09da97200abb252
 %% Region projections. The transition table lists all guards and atomic writes.
 flowchart TD
   subgraph r0["Artifact.content"]
@@ -182,11 +182,19 @@ flowchart TD
     r5s2["open"]
     r5s3["closing"]
     r5s4["closed"]
+    r5s5["admittingClose"]
+    r5s6["joining"]
     r5s0 -->|"ORCH-CREATE/request"| r5s1
     r5s1 -->|"ORCH-CREATE/commit"| r5s2
     r5s2 -->|"ORCH-CLOSE/conversation.close"| r5s3
     r5s2 -->|"ORCH-CLOSE/idle-expiry"| r5s3
     r5s3 -->|"ORCH-CLOSE/settle"| r5s4
+    r5s2 -->|"ORCH-CLOSE/empty"| r5s3
+    r5s2 -->|"ORCH-CLOSE/idle-empty"| r5s3
+    r5s2 -->|"ORCH-CLOSE/accept-owned"| r5s5
+    r5s5 -->|"ORCH-CLOSE/admitted-owned"| r5s6
+    r5s5 -->|"ORCH-CLOSE/admission-refused"| r5s2
+    r5s6 -->|"ORCH-CLOSE/children-joined"| r5s3
   end
   subgraph r6["Message.acceptance"]
     start6((Start))
@@ -269,6 +277,8 @@ flowchart TD
     r8s0 -->|"ORCH-CONNECTION-PREPARE/offer-reserve-refused"| r8s4
     r8s5 -->|"ORCH-OPERATION/offer-reserve-refused-cancelling"| r8s3
     r8s6 -->|"ORCH-OPERATION/offer-reserve-refused-expiring"| r8s4
+    r8s0 -->|"ORCH-SIGNAL/quality-applied"| r8s2
+    r8s0 -->|"ORCH-SIGNAL/quality-refused"| r8s4
   end
   subgraph r9["Operation.notice"]
     start9((Start))
@@ -424,6 +434,7 @@ flowchart TD
     r15s7 -->|"ORCH-CONSULT/handoff-unpublished-agent-fenced"| r15s0
     r15s7 -->|"ORCH-CONSULT/handoff-revoked-at-cut"| r15s0
     r15s7 -->|"ORCH-CONSULT/handoff-revoked-at-cut-remote-live"| r15s0
+    r15s4 -->|"ORCH-RETURN/refused"| r15s3
   end
   subgraph r16["Session.engagement"]
     start16((Start))
@@ -453,6 +464,8 @@ flowchart TD
     r16s0 -->|"ORCH-SESSION-START/open-solo"| r16s3
     r16s1 -->|"ORCH-INVITE-DECISION/last-reject-ends"| r16s5
     r16s1 -->|"ORCH-INVITE-DECISION/cancel-ends"| r16s5
+    r16s0 -->|"ORCH-INVITE/first-addressed"| r16s1
+    r16s0 -->|"ORCH-INVITE/solo"| r16s2
   end
   subgraph r17["Session.permit"]
     start17((Start))

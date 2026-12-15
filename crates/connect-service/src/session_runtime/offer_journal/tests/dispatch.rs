@@ -277,8 +277,12 @@ async fn current_signed_cancel_reaches_only_the_registered_offer_and_its_termina
     assert_eq!(reply["type"], "operation.updated", "{reply}");
     assert_eq!(reply["payload"]["record_id"], initial["record_id"]);
     assert_eq!(
-        reply["payload"]["result"]["disposition"],
-        "cancel_requested"
+        reply["payload"]["result"],
+        json!({
+            "target_operation_id": "offer-1",
+            "state_at_decision": "preparing",
+            "disposition": "cancel_requested"
+        })
     );
     assert!(stop.is_cancelled());
     assert!(active.committing().is_err());

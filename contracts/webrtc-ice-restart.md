@@ -1,10 +1,10 @@
 # Canonical WebRTC ICE restart
 
-G6-054 implementation is in progress. The bounded request types are implemented
-in `connect-protocol::webrtc_ice_restart`. Private Store custody is implemented
-in schema116. Signed WSS dispatch, private answer delivery, tracked original-peer
-custody/cleanup and browser SDK handling are implemented. The generated server
-HTTP/OpenAPI reference includes the action and its physical transport restriction.
+G6-054 implementation is in progress. The request types are implemented
+in `connect-protocol::webrtc_ice_restart`. Schema116 covered an earlier
+private storage profile. Signed WSS dispatch, private answer delivery, tracked
+original-peer cleanup and browser SDK handling retain their historical scope.
+The generated HTTP reference includes the action's transport restriction.
 Behavioral qualification and the full G6-054 network/media matrix remain separate.
 
 The mutation is `connection.update` with the original Conversation,
@@ -108,32 +108,32 @@ canonical wire handler or grant IO.
 
 ## Private Store custody
 
-The Store admits a strict bounded ICE intent only against its current original
-WebRTC source, exact media revision and separate expected ICE counter. The
-existing native control slot excludes competing attempts. Schema116 retains
-an immutable per-operation previous/proposed offer and actual local
-baseline/answer, plus an independent committed counter for the original parent.
-Unknown outcomes retain that same slot and operation; no lease is reconstructed
-and no second effect is begun on retry or after runtime restoration.
+Passive repair of an existing path creates no restart operation. An explicit
+restart requires the current original WebRTC source, exact stream revision and
+expected ICE counter. Rust reserves the exclusive control slot. Journal the
+reservation if accepted before issue. Bind the original and protected references
+to previous and proposed offers and actual baseline before one restart attempt.
+An unknown attempt retains the slot and operation. Neither retry nor recovery
+can rebuild a live lease or begin a second effect.
 
-Trusted host capture methods save the actual original peer's baseline before
-IO and its gathered answer before delivery. Repeated capture must match the
-same bytes. Baseline capture must validate any candidate header omissions
-against that actual answer before saving it or invoking RTC. Removing a
-negotiated mapping fails the original candidate without saving an answer or
-advancing its counter; candidate admission is never an IO grant. An answer does
-not advance the counter or complete the operation,
-and cannot later be described as a no-effect outcome. A captured, attributed
-engine completion consumes the original lease and atomically advances only the
-ICE counter with the common operation completion. Replaying an old receipt
-cannot reset a newer counter. The original stream revision, bindings and
-readiness projection remain unchanged by this transport-only metadata commit.
+Check candidate header omissions against the actual original peer's baseline
+answer before saving it or invoking RTC. Removing a negotiated mapping fails
+the original candidate without saving a new answer or advancing the counter.
+Preserve the verified baseline before IO. Append a protected reference to the
+actual gathered answer before delivery. Repeated capture must match the exact
+bytes. Candidate admission grants no IO. An answer cannot advance the counter,
+complete the operation or later be described as a no-effect outcome.
+An attributed engine completion consumes the original lease and atomically
+advances only the ICE counter with the common operation completion. Replaying
+an old receipt cannot reset a newer counter. The original stream revision,
+bindings and readiness projection remain unchanged by this transport-only
+metadata commit.
 
-SDP and credentials stay in dedicated private tables. Operation results and
-shared stream projections carry no SDP. Reading the original answer requires
-current source authorization and the exact retained request. Backup digests
-cover both private tables. Older live schema paths are refused unchanged; use
-the preserved matching binary/backup and explicitly initialize a new path.
+Use [private custody](connect-operations.md#runtime-ownership-and-journal-checkpoints)
+outside SQLite for the exact SDP and credentials. Only opaque protected references
+and integrity evidence enter immutable facts. No SDP in general intent, results
+or shared projections. Require current source access and exact request on answer
+replay. Authenticate backups of every referenced object and its journal binding.
 The Store tests control source and engine-outcome metadata; they are not actual
 RTC or decoded-media qualification. The broader Store run passed 1,284 functions
 with three ignored worker entrypoints and one stale enrollment schema assertion. That assertion is corrected and its

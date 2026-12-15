@@ -50,6 +50,32 @@ def render(document,dispatch):
     return document
 
 
+def operation_template():
+    """Restore the common response template before selecting a different family."""
+    base=json.loads((ROOT/'contracts/openapi-operations.json').read_text())
+    post=base['paths']['/v1/operations']['post']
+    # The operations family is retired. Other families have their own support
+    # decisions, including whether the shared success DTO is reachable.
+    success=post.pop('x-connect-former-success-response')
+    post['responses']={'200':success,**post['responses']}
+    for k in list(post):
+        if k.startswith('x-connect-') or k=='deprecated':
+            del post[k]
+    base.pop('x-connect-original-description')
+    return base
+
+
+def publish_family(document, filename, check):
+    dispatch=json.loads((ROOT/'contracts/openapi-application-http.json').read_text())['x-connect-dispatch']
+    value=json.dumps(render(document,dispatch),indent=2)+'\n'
+    target=ROOT/'contracts'/filename
+    if check:
+        if target.read_text()!=value:
+            raise SystemExit(filename+' family reference is stale')
+    else:
+        target.write_text(value)
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--check',action='store_true');args=parser.parse_args()
     dispatch=json.loads((ROOT/'contracts/openapi-application-http.json').read_text())['x-connect-dispatch'];rows=[]

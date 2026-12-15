@@ -192,7 +192,9 @@ impl ControlTurn {
             }
             Cursor::Transport(state) => {
                 let (event, expected) = match self.effect {
-                    ControlEffect::PublishQuality => return Ok(()),
+                    ControlEffect::PublishQuality => {
+                        (transport::Event::QualityApplied, State::Usable)
+                    }
                     ControlEffect::RecordCapabilityCatalog => {
                         return binding.then_some(()).ok_or(ConnectionError::WrongState)
                     }
@@ -212,7 +214,10 @@ impl ControlTurn {
                 };
                 let (next, step) = transport::step(state, event, &guards)
                     .map_err(|_| ConnectionError::WrongState)?;
-                next.connection_transport == expected && step.effects.is_empty()
+                next.connection_transport == expected
+                    && (self.effect != ControlEffect::PublishQuality
+                        || next.operation_effect == transport::OperationEffect::Applied)
+                    && step.effects.is_empty()
             }
         };
         done.then_some(()).ok_or(ConnectionError::WrongState)

@@ -4,24 +4,24 @@ Gate 6 target; G6-008.
 
 ## Durable facts
 
-Each journal event has an opaque event ID, installation cursor, Conversation ID,
-optional Session/Connection/Participant IDs, operation correlation, kind,
-authoritative resource revision, source/provenance, audience and observed time.
-Only the journal cursor defines order. Times support diagnostics, not ordering.
-A single accepted mutation and its local facts commit atomically.
+Each Conversation event binds opaque event ID, installation cursor, Conversation
+ID, optional Session/Connection/Participant IDs, operation correlation, kind,
+authoritative revision, provenance, audience and observed time. One installation
+sequence orders all subjects. Commit related facts and exact recipients in one
+[atomic append](connect-operations.md#runtime-ownership-and-journal-checkpoints).
 
-`conversation.get` returns an authorized snapshot with its high watermark.
-`conversation.subscribe` accepts `after` and a bounded live lease. It returns a
-snapshot/resync boundary followed by `conversation.event` items newer than the
-observed cursor, without a snapshot/live race. A client drains pagination before
-acting on a complete view. Event gaps can arise from filtering or other
-conversations; gaps are not private-event counts.
+`conversation.get` returns an authorized snapshot at a committed high watermark.
+`conversation.subscribe` accepts `after` and a bounded live lease. Arm the waiter,
+read the snapshot or resync boundary, then drain strictly newer authorized
+`conversation.event` items in sequence. Recheck changes before waiting. Filtering
+and unrelated subjects can leave gaps. Never merge by observed time, use a pair
+of independent journal positions or disclose the number of private events.
 
-Clients persist their last actually processed cursor. Reconnect reauthenticates
-and resumes from it; duplicate events may be observed and are idempotently
-handled. Retention loss returns an explicit resync-required result and snapshot
-reference, never an apparently complete empty page. Reads use fresh request IDs;
-operation retry cannot be used to pin an indefinitely stale authorized snapshot.
+Persist the last processed cursor. Reauthenticate on reconnect and deduplicate
+redelivery by event ID. Seal cursors to installation, identity and authorized
+scope. Below the retained floor or beyond the restored high watermark, require
+explicit resync with a snapshot reference. Never return a misleading empty page.
+Use fresh request IDs and current grants on every page and replay.
 
 ## Session start
 
@@ -36,13 +36,13 @@ current independent Endpoint/route authority. Pending invitees do not count as
 accepted Participants. The bounded lifecycle worker rechecks accepted Sessions
 after membership/public-scope changes without another media submission.
 
-Schema93 atomically commits the last required readiness observation, the Session's
-Active phase and server-observed activation time, an immutable `session_started`
-fact with the observed ready public Connections, and one journal row per admitted present Participant. A storage
-failure rolls that transaction back; metadata retry uses the existing observed
-flow without submitting more media. Once started, the separate last-Connection
-loss and permitted-negotiation grace rules govern the Session; a later invitation
-does not rewrite its original start.
+Commit the last required readiness observation, Active phase, observed start
+time and immutable `session_started` fact together. Record the ready public
+Connections and exact deliveries to admitted present Participants in that batch.
+Retry a known metadata failure using the same observation without resubmitting
+media. After start, apply last-Connection loss and permitted-negotiation grace
+separately. A later invitation cannot rewrite the original start. An accepted
+initial solo invitation alone supplies no public readiness or activation.
 
 The transport name for actual telephone interop is `sip-interop`. Global selected
 capabilities retain only common descriptors. A `connections` extension records
@@ -71,8 +71,8 @@ joined/left, last-Connection loss/grace, browser, SIP or remote hosting profiles
 Default page limit is 100, maximum 500 and 512 KiB encoded response. Default live
 lease is 30 seconds and ends no later than credential expiry. A subscriber queue
 holds at most 256 event references; notification pressure never blocks media or
-the journal. A slow consumer receives a resync boundary or disconnect and recovers
-from the store. Revocation stops future delivery and reauthorizes queued items.
+the journal. Queue loss requires a detectable gap, resync or disconnect. Apply
+revocation immediately and check each queued delivery against current access.
 
 ## Transient observations
 
@@ -95,14 +95,14 @@ execution. A model's requested action is not permission or completion.
 
 ## Participant connected presence
 
-Schema94 separates the accepted Session appearance from verified public connected
-presence. A first public ready observation appends `session_participant_joined`
-with its original role/name/kind/identity, membership epoch and via-Connection.
-More Connections for that same appearance do not create more joined events.
-Logical pending/replacement Connections preserve that appearance while settlement
-is in flight. Explicit Session leave and membership removal, or confirmation that
-the last Connection has ended, append an immutable left fact. Re-entry after a
-left fact creates a new joined fact on the same SID; it cannot rewrite old facts.
+Accepted Session membership and verified public presence are separate.
+The first public ready observation appends `session_participant_joined` with
+the original authorized display name, identity, role, kind, epoch and Connection.
+A rename cannot rewrite that label. More Connections in the same appearance do
+not repeat the join. Keep held or replacing paths until settlement. Append one
+immutable departure when the appearance ends. Re-entry creates a distinct join
+on the same SID. An absent packet or an unverified connection timeout alone
+cannot end an appearance.
 
 Start, joined and left use one bounded source-ordered native hint worker. Every
 actual write reacquires current recipient authority; hints hold no idle media
@@ -118,3 +118,12 @@ ID; wire IDs are not source grants or journal deduplication keys.
 Journal recipient PID/epoch and owner-only operation correlation are supplied
 at insertion, including when departure removes the subject's current membership.
 Later admission cannot rewrite or revive an old recipient epoch.
+
+Preserve the observed `session.participant.left` cause across live delivery,
+catch-up and restart. Use `explicit-leave` for a requested leave, `kicked` for
+removal and `transferred-out` for outgoing transfer. `all-connections-ended`
+records confirmed final termination of the appearance's Connections. Use
+`disconnected` for observed loss of the last eligible public Connection after
+accounting for pending replacements and applicable grace. It records a loss
+of connected presence, without asserting voluntary departure, removal or
+termination of the Session. Never collapse a more specific recorded cause.

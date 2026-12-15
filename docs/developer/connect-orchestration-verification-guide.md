@@ -322,7 +322,7 @@ candidates, including SQL references in shared helper bodies. A missing static
 reference cannot establish that a table is unused.
 
 The [SDK transaction list](connect-journal-validation-plan.md#sdk-transactions)
-and [interactive SDK view](connect-contract-master.html#sdk) show the 25 frozen
+and [interactive SDK view](connect-contract-master.html#sdk) show the 28 frozen
 methods in contract order. The checker compares the displayed list with the
 frozen targets, commands, awaited results and reviewed primary assignments.
 `--write` refreshes only the marked table and coverage text inside the plan.
@@ -375,12 +375,12 @@ python3 -B scripts/check-contract-master.py --strict
 python3 -B scripts/probe-contract-alignment.py
 ```
 
-The first check validates coverage, source fingerprints, JSON pointers, and 33 deliberately broken associations or review inputs in memory. The strict check
+The first check validates coverage, source fingerprints, JSON pointers, and 38 deliberately broken associations or review inputs in memory. The strict check
 also rejects unresolved findings and missing qualification. The final probe uses
 the Gate 6 verification environment with jsonschema. It compares current source
 payloads and the HTTP request schema with their consumers. Exit 1 reports
-disagreements. Exit 2 requires a probe update. The strict check and probe remain
-red at this checkpoint. Review affected references, case IDs, counter-tests and
+disagreements. Exit 2 requires a probe update. The shape probe now passes. Strict qualification remains
+open for implementation gaps and unbound tests. Review affected references, case IDs, counter-tests and
 scope before using `--write` on the mapping checker. This refreshes the HTML
 and all three CSV files together. Keep this historical checkpoint distinct from future gate
 acceptance.

@@ -258,6 +258,12 @@
       "owner": "journal",
       "symbol": "acceptMessageWithEffects"
     },
+    "journal.acceptSoloIntent": {
+      "args_type": "BoundJournalMutation",
+      "completion": "Commit accepted intent, the one present issuer, its epoch, original receipt and creator audience atomically. Issue no invitations and publish no Session activation. The completion carries the exact custody and an applied witness, definite refusal or unresolved outcome.",
+      "owner": "journal",
+      "symbol": "acceptSoloIntent"
+    },
     "journal.cancelInvitation": {
       "args_type": "BoundJournalMutation",
       "completion": "original effect identity and Applied(witness), NotApplied(reason), or Unknown(custody), returned to scheduled control owner",
@@ -401,6 +407,12 @@
       "completion": "original effect identity and Applied(witness), NotApplied(reason), or Unknown(custody), returned to scheduled control owner",
       "owner": "journal",
       "symbol": "rejectInvitation"
+    },
+    "journal.reserveClose": {
+      "args_type": "BoundJournalMutation",
+      "completion": "Persist the original, revision, reason, actor, fence and complete child obligations before dispatch. A lost reply requires inspection of that original before any shutdown work. The completion carries the exact custody and an applied witness, definite refusal or unresolved outcome.",
+      "owner": "journal",
+      "symbol": "reserveClose"
     },
     "journal.reserveConsultation": {
       "args_type": "BoundJournalMutation",
@@ -654,6 +666,30 @@
       },
       "origin": "normalized",
       "source": "capacity.uncertain"
+    },
+    "close.admission-refused": {
+      "fields": {
+        "custody": "token",
+        "definitelyNotApplied": "bool"
+      },
+      "origin": "normalized",
+      "source": "close.admission-refused"
+    },
+    "close.admitted": {
+      "fields": {
+        "appliedWitness": "bool",
+        "custody": "token"
+      },
+      "origin": "normalized",
+      "source": "close.admitted"
+    },
+    "close.children-joined": {
+      "fields": {
+        "appliedWitness": "bool",
+        "custody": "token"
+      },
+      "origin": "normalized",
+      "source": "close.children-joined"
     },
     "connection-ended": {
       "fields": {
@@ -975,6 +1011,20 @@
       "origin": "normalized-control-input",
       "source": "conversation.close"
     },
+    "conversation.close:empty": {
+      "fields": {
+        "revision": "u64"
+      },
+      "origin": "normalized",
+      "source": "conversation.close"
+    },
+    "conversation.close:owned": {
+      "fields": {
+        "revision": "u64"
+      },
+      "origin": "normalized",
+      "source": "conversation.close"
+    },
     "conversation.closed-and-joined": {
       "fields": {
         "appliedWitness": "bool",
@@ -1128,6 +1178,15 @@
         "timer": "token"
       },
       "origin": "normalized-control-input",
+      "source": "idle-expiry"
+    },
+    "idle-expiry:empty": {
+      "fields": {
+        "custody": "token",
+        "now": "u64",
+        "timer": "token"
+      },
+      "origin": "normalized",
       "source": "idle-expiry"
     },
     "invitation.reserved": {
@@ -1660,6 +1719,13 @@
       "origin": "normalized-control-input",
       "source": "parameter-batch.refused"
     },
+    "parameter-batch.unresolved": {
+      "fields": {
+        "custody": "token"
+      },
+      "origin": "normalized",
+      "source": "parameter-batch.unresolved"
+    },
     "physical-publication": {
       "fields": {
         "appliedWitness": "bool",
@@ -1749,6 +1815,30 @@
       "origin": "normalized-control-input",
       "source": "publication-receipt"
     },
+    "quality.applied": {
+      "fields": {
+        "appliedWitness": "bool",
+        "binding": "token",
+        "custody": "token"
+      },
+      "origin": "normalized",
+      "source": "quality.applied"
+    },
+    "quality.refused": {
+      "fields": {
+        "custody": "token",
+        "definitelyNotApplied": "bool"
+      },
+      "origin": "normalized",
+      "source": "quality.refused"
+    },
+    "quality.unresolved": {
+      "fields": {
+        "custody": "token"
+      },
+      "origin": "normalized",
+      "source": "quality.unresolved"
+    },
     "receipt.committed-delivered": {
       "fields": {
         "appliedWitness": "bool",
@@ -1786,6 +1876,14 @@
       },
       "origin": "normalized-control-input",
       "source": "return.applied"
+    },
+    "return.refused": {
+      "fields": {
+        "custody": "token",
+        "definitelyNotApplied": "bool"
+      },
+      "origin": "normalized",
+      "source": "return.refused"
     },
     "return.unknown": {
       "fields": {
@@ -1903,6 +2001,20 @@
         "revision": "u64"
       },
       "origin": "normalized-control-input",
+      "source": "session.invite"
+    },
+    "session.invite:addressed": {
+      "fields": {
+        "revision": "u64"
+      },
+      "origin": "normalized",
+      "source": "session.invite"
+    },
+    "session.invite:solo": {
+      "fields": {
+        "revision": "u64"
+      },
+      "origin": "normalized",
       "source": "session.invite"
     },
     "session.joined": {
@@ -2041,6 +2153,13 @@
       "origin": "normalized-control-input",
       "source": "stream.program-refused"
     },
+    "stream.program-unresolved": {
+      "fields": {
+        "custody": "token"
+      },
+      "origin": "normalized",
+      "source": "stream.program-unresolved"
+    },
     "stream.reconcile": {
       "fields": {
         "binding": "token",
@@ -2132,6 +2251,7 @@
     "epoch": "u64",
     "graceDeadline": "u64",
     "graceTimer": "token",
+    "hasInvitees": "bool",
     "idleDeadline": "u64",
     "idleTimer": "token",
     "invitationDeadline": "u64",
@@ -2146,6 +2266,9 @@
     "noticeTimer": "token",
     "offset": "u64",
     "ownPreferences": "bool",
+    "ownedSetEmpty": "bool",
+    "ownedSetJoined": "bool",
+    "ownedSetNonempty": "bool",
     "possibleSubmission": "bool",
     "prepareDeadline": "u64",
     "prepareTimer": "token",
@@ -2159,6 +2282,7 @@
     "sameParticipant": "bool",
     "shareScope": "bool",
     "signalScope": "bool",
+    "soloIssuerOnly": "bool",
     "subscription": "token",
     "targetAuthorized": "bool",
     "transferScope": "bool",
@@ -2289,6 +2413,12 @@
       "operator": "eq",
       "right": "fact.graceTimer"
     },
+    "hasInvitees": {
+      "left": "fact.hasInvitees",
+      "meaning": "The normalized invitation names at least one target. Empty reinvitations cannot reserve capacity or issue an invitation.",
+      "operator": "true",
+      "right": null
+    },
     "hashLengthMatch": {
       "left": "event.digestAndLengthMatch",
       "meaning": "Off-owner verification measured exactly declared size and digest.",
@@ -2415,6 +2545,24 @@
       "operator": "true",
       "right": null
     },
+    "ownedSetEmpty": {
+      "left": "fact.ownedSetEmpty",
+      "meaning": "The owner has no remaining Session, pending resource retirement or unjoined provider work in this Conversation incarnation.",
+      "operator": "true",
+      "right": null
+    },
+    "ownedSetJoined": {
+      "left": "fact.ownedSetJoined",
+      "meaning": "Every obligation retained by the accepted close is joined and released. No pending private or external ownership is treated as a successful join.",
+      "operator": "true",
+      "right": null
+    },
+    "ownedSetNonempty": {
+      "left": "fact.ownedSetNonempty",
+      "meaning": "The owner resolved a nonempty set of live children for this Conversation incarnation at this revision.",
+      "operator": "true",
+      "right": null
+    },
     "possibleSubmission": {
       "left": "fact.possibleSubmission",
       "meaning": "An attempt was handed to an adapter, or an external effect may have been submitted, applied or committed; the original cannot be closed without its outcome.",
@@ -2481,6 +2629,12 @@
       "operator": "true",
       "right": null
     },
+    "soloIssuerOnly": {
+      "left": "fact.soloIssuerOnly",
+      "meaning": "The initial invitation has no target and exactly one present, authorized issuer. The original intent creates no outbound issue.",
+      "operator": "true",
+      "right": null
+    },
     "targetAuthorized": {
       "left": "fact.targetAuthorized",
       "meaning": "Local target epoch and expiry allow notification/preparation.",
@@ -2530,7 +2684,7 @@
       "right": null
     }
   },
-  "model_sha256": "366a0ee7d68f44550aa78d0c4ef6156589a6c285ce44177d5002e5f75c48de7b",
+  "model_sha256": "2c6a7fe0085e67527c3a4b91680ff2a8ee7af748ed3040f2d09da97200abb252",
   "model_version": 3,
   "regions": {
     "Artifact.content": {
@@ -2604,7 +2758,9 @@
         "creating",
         "open",
         "closing",
-        "closed"
+        "closed",
+        "admittingClose",
+        "joining"
       ]
     },
     "Message.acceptance": {
@@ -9161,6 +9317,409 @@
       "id": "ORCH-STREAM-INTENT/stream.reconcile",
       "on": "stream.reconcile",
       "proof": "COS-T03"
+    },
+    {
+      "assign": {
+        "Session.engagement": "inviting"
+      },
+      "contract_paths": [
+        "contracts/connect-uctp.md",
+        "contracts/connect-events.md",
+        "contracts/openapi-canonical-http.json"
+      ],
+      "emit": [
+        "journal.reserveInvitation"
+      ],
+      "family": "ORCH-INVITE",
+      "from": {
+        "Session.engagement": [
+          "absent"
+        ]
+      },
+      "guards": [
+        "currentAuthority",
+        "currentRevision",
+        "finiteCapacity",
+        "hasInvitees"
+      ],
+      "id": "ORCH-INVITE/first-addressed",
+      "on": "session.invite:addressed",
+      "proof": "COS-T02"
+    },
+    {
+      "assign": {},
+      "contract_paths": [
+        "contracts/connect-uctp.md",
+        "contracts/connect-events.md",
+        "contracts/openapi-canonical-http.json"
+      ],
+      "emit": [
+        "journal.reserveInvitation"
+      ],
+      "family": "ORCH-INVITE",
+      "from": {
+        "Session.engagement": [
+          "negotiating",
+          "active"
+        ]
+      },
+      "guards": [
+        "currentAuthority",
+        "currentRevision",
+        "finiteCapacity",
+        "hasInvitees"
+      ],
+      "id": "ORCH-INVITE/additional-accepted",
+      "on": "session.invite:addressed",
+      "proof": "COS-T02"
+    },
+    {
+      "assign": {
+        "Session.engagement": "negotiating"
+      },
+      "contract_paths": [
+        "contracts/connect-uctp.md",
+        "contracts/connect-events.md",
+        "contracts/openapi-canonical-http.json"
+      ],
+      "emit": [
+        "journal.acceptSoloIntent"
+      ],
+      "family": "ORCH-INVITE",
+      "from": {
+        "Session.engagement": [
+          "absent"
+        ]
+      },
+      "guards": [
+        "currentAuthority",
+        "currentRevision",
+        "finiteCapacity",
+        "soloIssuerOnly"
+      ],
+      "id": "ORCH-INVITE/solo",
+      "on": "session.invite:solo",
+      "proof": "COS-T02"
+    },
+    {
+      "assign": {
+        "Conversation.lifecycle": "closing"
+      },
+      "contract_paths": [
+        "contracts/connect-uctp.md",
+        "contracts/connect-events.md",
+        "contracts/connect-operations.md",
+        "contracts/connect-audiences.md"
+      ],
+      "emit": [
+        "authority.closeScope",
+        "journal.close"
+      ],
+      "family": "ORCH-CLOSE",
+      "from": {
+        "Conversation.lifecycle": [
+          "open"
+        ]
+      },
+      "guards": [
+        "currentAuthority",
+        "currentRevision",
+        "finiteCapacity",
+        "ownedSetEmpty"
+      ],
+      "id": "ORCH-CLOSE/empty",
+      "on": "conversation.close:empty",
+      "proof": "COS-T02"
+    },
+    {
+      "assign": {
+        "Conversation.lifecycle": "closing"
+      },
+      "contract_paths": [
+        "contracts/connect-uctp.md",
+        "contracts/connect-events.md",
+        "contracts/connect-operations.md",
+        "contracts/connect-audiences.md"
+      ],
+      "emit": [
+        "authority.closeScope",
+        "journal.close"
+      ],
+      "family": "ORCH-CLOSE",
+      "from": {
+        "Conversation.lifecycle": [
+          "open"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "idleTimerMatches",
+        "idleExpired",
+        "remainingSessionEmpty",
+        "ownedSetEmpty",
+        "finiteCapacity"
+      ],
+      "id": "ORCH-CLOSE/idle-empty",
+      "on": "idle-expiry:empty",
+      "proof": "COS-T02"
+    },
+    {
+      "assign": {
+        "Conversation.lifecycle": "admittingClose"
+      },
+      "contract_paths": [
+        "contracts/connect-uctp.md",
+        "contracts/connect-events.md",
+        "contracts/connect-operations.md",
+        "contracts/connect-audiences.md"
+      ],
+      "emit": [
+        "journal.reserveClose"
+      ],
+      "family": "ORCH-CLOSE",
+      "from": {
+        "Conversation.lifecycle": [
+          "open"
+        ]
+      },
+      "guards": [
+        "currentAuthority",
+        "currentRevision",
+        "finiteCapacity",
+        "ownedSetNonempty"
+      ],
+      "id": "ORCH-CLOSE/accept-owned",
+      "on": "conversation.close:owned",
+      "proof": "COS-T02"
+    },
+    {
+      "assign": {
+        "Conversation.lifecycle": "joining"
+      },
+      "contract_paths": [
+        "contracts/connect-uctp.md",
+        "contracts/connect-events.md",
+        "contracts/connect-operations.md",
+        "contracts/connect-audiences.md"
+      ],
+      "emit": [
+        "authority.closeScope",
+        "worker.endOwnedSessions"
+      ],
+      "family": "ORCH-CLOSE",
+      "from": {
+        "Conversation.lifecycle": [
+          "admittingClose"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "appliedWitness"
+      ],
+      "id": "ORCH-CLOSE/admitted-owned",
+      "on": "close.admitted",
+      "proof": "COS-T02"
+    },
+    {
+      "assign": {
+        "Conversation.lifecycle": "open"
+      },
+      "contract_paths": [
+        "contracts/connect-uctp.md",
+        "contracts/connect-events.md",
+        "contracts/connect-operations.md",
+        "contracts/connect-audiences.md"
+      ],
+      "emit": [],
+      "family": "ORCH-CLOSE",
+      "from": {
+        "Conversation.lifecycle": [
+          "admittingClose"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "notApplied"
+      ],
+      "id": "ORCH-CLOSE/admission-refused",
+      "on": "close.admission-refused",
+      "proof": "COS-T02"
+    },
+    {
+      "assign": {
+        "Conversation.lifecycle": "closing"
+      },
+      "contract_paths": [
+        "contracts/connect-uctp.md",
+        "contracts/connect-events.md",
+        "contracts/connect-operations.md",
+        "contracts/connect-audiences.md"
+      ],
+      "emit": [
+        "journal.close"
+      ],
+      "family": "ORCH-CLOSE",
+      "from": {
+        "Conversation.lifecycle": [
+          "joining"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "appliedWitness",
+        "ownedSetJoined"
+      ],
+      "id": "ORCH-CLOSE/children-joined",
+      "on": "close.children-joined",
+      "proof": "COS-T02"
+    },
+    {
+      "assign": {
+        "Session.consultation": "private"
+      },
+      "contract_paths": [
+        "contracts/connect-transitions.md",
+        "contracts/private-consultation.md",
+        "contracts/connect-operations.md"
+      ],
+      "emit": [
+        "journal.settleOriginal"
+      ],
+      "family": "ORCH-RETURN",
+      "from": {
+        "Session.consultation": [
+          "restoring"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "notApplied"
+      ],
+      "id": "ORCH-RETURN/refused",
+      "on": "return.refused",
+      "proof": "COS-T02"
+    },
+    {
+      "assign": {},
+      "contract_paths": [
+        "contracts/native-control-profile.md",
+        "contracts/native-codec-profile.md",
+        "contracts/connect-operations.md",
+        "contracts/atomic-media-subscriptions.md"
+      ],
+      "emit": [
+        "executor.reconcileOriginalEffect"
+      ],
+      "family": "ORCH-STREAM-INTENT",
+      "from": {
+        "Stream.program": [
+          "changing"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "possibleSubmission"
+      ],
+      "id": "ORCH-STREAM-INTENT/unresolved",
+      "on": "stream.program-unresolved",
+      "proof": "COS-T03"
+    },
+    {
+      "assign": {},
+      "contract_paths": [
+        "contracts/native-control-profile.md",
+        "contracts/native-codec-profile.md",
+        "contracts/connect-operations.md"
+      ],
+      "emit": [
+        "executor.reconcileOriginalEffect"
+      ],
+      "family": "ORCH-RENEGOTIATE",
+      "from": {
+        "Connection.transport": [
+          "renegotiating"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "possibleSubmission"
+      ],
+      "id": "ORCH-RENEGOTIATE/unresolved",
+      "on": "parameter-batch.unresolved",
+      "proof": "COS-T07"
+    },
+    {
+      "assign": {
+        "Operation.effect": "applied"
+      },
+      "contract_paths": [
+        "contracts/native-control-profile.md",
+        "contracts/native-codec-profile.md",
+        "contracts/connect-operations.md"
+      ],
+      "emit": [],
+      "family": "ORCH-SIGNAL",
+      "from": {
+        "Operation.effect": [
+          "pending"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "appliedWitness",
+        "currentBinding"
+      ],
+      "id": "ORCH-SIGNAL/quality-applied",
+      "on": "quality.applied",
+      "proof": "COS-T07"
+    },
+    {
+      "assign": {
+        "Operation.effect": "failed"
+      },
+      "contract_paths": [
+        "contracts/native-control-profile.md",
+        "contracts/native-codec-profile.md",
+        "contracts/connect-operations.md"
+      ],
+      "emit": [],
+      "family": "ORCH-SIGNAL",
+      "from": {
+        "Operation.effect": [
+          "pending"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "notApplied"
+      ],
+      "id": "ORCH-SIGNAL/quality-refused",
+      "on": "quality.refused",
+      "proof": "COS-T07"
+    },
+    {
+      "assign": {},
+      "contract_paths": [
+        "contracts/native-control-profile.md",
+        "contracts/native-codec-profile.md",
+        "contracts/connect-operations.md"
+      ],
+      "emit": [
+        "executor.reconcileOriginalEffect"
+      ],
+      "family": "ORCH-SIGNAL",
+      "from": {
+        "Operation.effect": [
+          "pending"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "possibleSubmission"
+      ],
+      "id": "ORCH-SIGNAL/quality-unresolved",
+      "on": "quality.unresolved",
+      "proof": "COS-T07"
     }
   ],
   "wire_bindings": {

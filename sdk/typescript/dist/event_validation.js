@@ -309,12 +309,14 @@ function journalData(v, validate, depth) {
                 epoch(d.membership_epoch) &&
                 text(d.participant_id) &&
                 epoch(d.left_at) &&
+                typeof d.reason === "string" &&
                 [
                     "explicit-leave",
                     "all-connections-ended",
+                    "disconnected",
                     "kicked",
                     "transferred-out",
-                ].includes(String(d.reason)));
+                ].includes(d.reason));
         case "session_started":
             return (closed(d, "session started_at participants_present active_connections negotiated_capabilities") &&
                 sessionSnapshot(d.session) &&

@@ -17,7 +17,7 @@ const SUPERSEDED: &str = include_str!("../../../orchestration/superseded-v2-rows
 const V2: &str = include_str!("../../../orchestration/history/v2.yaml");
 /// Reviewed digest of the superseded-row list. Adding, removing or editing a
 /// row changes it, so the list cannot grow without a reviewed test change.
-const SUPERSEDED_SHA256: &str = "05f9985c6bd53d920ddb851bcdde84db08557b126818bddf76c8d2297926d04d";
+const SUPERSEDED_SHA256: &str = "60b8c8b0ac684487284d380e3b5210b3df2e716d20ea2247c4cadb50e5ed4c17";
 
 fn chart() -> Json {
     serde_json::from_str(ACTIVE).unwrap()
@@ -307,13 +307,22 @@ fn a_withdrawn_permit_returns_only_under_a_newer_epoch() {
 fn runtime_groups_exclude_every_superseded_v2_row() {
     let chart = chart();
     let list: Json = serde_json::from_str(SUPERSEDED).unwrap();
-    let listed: Vec<&str> = list["rows"]
+    let mut listed: Vec<&str> = list["rows"]
         .as_array()
         .unwrap()
         .iter()
         .map(|row| row["id"].as_str().unwrap())
         .collect();
     assert_eq!(SUPERSEDED_V2_ROWS, listed.as_slice());
+    for &id in connect_orchestration::HISTORY_ONLY_ROWS {
+        if !listed.contains(&id) {
+            listed.push(id);
+        }
+    }
+    assert_eq!(
+        connect_orchestration::RUNTIME_EXCLUDED_ROWS,
+        listed.as_slice()
+    );
     let rules: Vec<&str> = list["rows"]
         .as_array()
         .unwrap()
@@ -338,8 +347,7 @@ fn runtime_groups_exclude_every_superseded_v2_row() {
         if !listed.contains(&id) {
             continue;
         }
-        // From the only state that selects the superseded row, the runtime
-        // refuses, while the full chart (the old service path) reaches it.
+        // The service may use older V2 rows only outside the history-only set.
         let state = source_state(row, &[]);
         for (event_u64, fact_u64) in [(1, 1), (2, 1), (1, 2)] {
             let (arguments, facts) = inputs(&chart, name, event_u64, fact_u64);
@@ -349,6 +357,14 @@ fn runtime_groups_exclude_every_superseded_v2_row() {
             assert_eq!(runtime.outcome, Outcome::OutOfState, "{id} is reachable");
             assert_eq!(runtime.state, state);
             let full = model.decide_typed(&state, event(name), &arguments, &facts);
+            if connect_orchestration::HISTORY_ONLY_ROWS.contains(&id) {
+                assert_eq!(full.unwrap(), runtime, "{id} exposed through service");
+                assert_eq!(
+                    model.decide(&state, name, &arguments, &facts).unwrap(),
+                    runtime
+                );
+                continue;
+            }
             assert!(
                 matches!(
                     full,
@@ -507,6 +523,10 @@ fn the_superseded_list_is_pinned_and_each_row_is_justified() {
             ("ORCH-REPLACE/release-reservation", "D11"),
             ("ORCH-REPLACE/withdraw-pre-cut", "D3"),
             ("ORCH-REPLACE/cancel-expired-preparation", "D2"),
+            ("ORCH-CLOSE/conversation.close", "ALIGN-004"),
+            ("ORCH-CLOSE/idle-expiry", "ALIGN-004"),
+            ("ORCH-INVITE/first", "ALIGN-018"),
+            ("ORCH-INVITE/additional", "ALIGN-018"),
         ]
     );
 
@@ -516,6 +536,13 @@ fn the_superseded_list_is_pinned_and_each_row_is_justified() {
         superseded::validate(list.to_string().as_bytes(), &v2, &active, reads_v2)
     };
     assert_eq!(check(&list, true).unwrap(), SUPERSEDED_V2_ROWS);
+    assert_eq!(
+        superseded::history_only(SUPERSEDED.as_bytes(), &active).unwrap(),
+        connect_orchestration::HISTORY_ONLY_ROWS
+    );
+    let mut forged = list.clone();
+    forged["history_only"].as_array_mut().unwrap().pop();
+    assert!(superseded::history_only(forged.to_string().as_bytes(), &active).is_err());
 
     let mutated = |edit: &dyn Fn(&mut Json)| {
         let mut copy = list.clone();
@@ -635,3 +662,6 @@ fn adding_connection_end_under_d1_without_a_replacement_is_rejected() {
         .runtime_group(event("connection.end"))
         .any(|id| id == "ORCH-END/connection.end"));
 }
+
+#[path = "support/journal_paths.rs"]
+mod journal_paths;

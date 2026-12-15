@@ -77,7 +77,7 @@ reserved federated identities cannot be silently interpreted as local identities
 Timestamps are diagnostic and never establish authoritative order.
 
 `id` identifies one fresh transport envelope. `operation_id` identifies one
-logical mutation and is required on mutating commands. `expected_revision` is
+logical mutation and is required on mutating commands. An explicit `conversation.close` fences the current revision (capture it at admission if omitted), blocks new work and ends owned Sessions. While any release is pending, failed or uncertain, the original stays unresolved and no closed event is issued. Idle expiry additionally requires an empty Session set at admission. `expected_revision` is
 required for topology or membership changes to existing resources. New-resource
 creation is protected by its operation identity. Responses correlate using
 `in_reply_to`; operation progress additionally names `operation_id`.
@@ -92,7 +92,7 @@ permission, assurance, membership/source/recipient authority and revision rules
 still govern the ordinary cancellation transaction. The reference grants no
 authority. Other correlated families remain observations. Unsigned HTTP rejects
 native wire references and accepts ordinary logical cancellation commands.
-An uncorrelated command retains all of its mutation and revision requirements.
+Every unsigned HTTP command excludes `in_reply_to`. A bearer invitation requires `operation_id`. Its replies remain correlated. An initial empty target list admits only the present issuer with accepted capability intent and no outbound invite. Starting media or declaring Active requires later readiness evidence. An additional invitation on an existing Session requires current revision and at least one target. Exact original replay keeps its original receipt after a join.
 
 Opaque cursor/page tokens use URI-unreserved ASCII with a separate 1–2048 byte
 bound. They are not resource identifiers. History returns chronological
@@ -159,7 +159,7 @@ conversation.get and durable-ledger operation.get/cancel/reconcile. Recovery
 commands share current HTTP/SDK decisions: payload operation_id selects the target,
 while cancel/reconcile top-level operation_id identifies a separate decision.
 Optional CID/SID/Connection assertions must match the stored target; unsupported
-expected-revision assertions are refused explicitly. On fresh schema 32 ordinary message receipts share the operation ledger and
+expected-revision assertions are refused explicitly. Ordinary message receipts are immutable facts under the original operation and
 include an exact get status reference and completed local-mutation boundary. Task
 internal wire receipts retain their task/grant origin and are private to that
 facade. Production listener/full command installation remains open.
@@ -197,10 +197,10 @@ emission. Inbound `message.delivered` cannot forge a server observation. See
 
 | SDK operation | UCTP command | Result / observation |
 |---|---|---|
-| conversations.create/list/get/close | conversation.create/list/get/close | opened, snapshot, closed |
+| conversations.create/list/get/close | conversation.create/list/get/close | opened, snapshot, closed only after owned Session releases join |
 | conversation.participants.add/update/remove | conversation.participant.add/update/remove | operation.updated and participant.changed |
-| conversation.send/history | message.send/history | accepted message, recipient receipts, authorized history |
-| conversation.subscribe | conversation.subscribe | snapshot and conversation.event cursor stream |
+| conversation.send/history/reportRead | message.send/history/read | accepted message, authorized history with cursor, explicit opt-in read receipt |
+| Conversation.events | conversation.subscribe | snapshot and conversation.event cursor stream, distinct from paged history |
 | sessions.invite/accept/reject/cancel/end | session.invite/accept/reject/cancel/end | accepted operation, started/ended facts |
 | session.join | session.invite with existing sid, then accept | participant.joined and ready connection |
 | session.leave/upgrade/changeRole | session.update with typed kind | operation.updated and authoritative session facts |

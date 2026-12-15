@@ -9,7 +9,8 @@ pub mod compiler;
 pub mod typed;
 
 pub use compiler::{
-    production_model, Effect, EffectOutcomeKind, EventId, Model, SUPERSEDED_V2_ROWS,
+    production_model, Effect, EffectOutcomeKind, EventId, Model, HISTORY_ONLY_ROWS,
+    RUNTIME_EXCLUDED_ROWS, SUPERSEDED_V2_ROWS,
 };
 
 use compiler::{Guard, Operand, Operator};
@@ -228,19 +229,20 @@ impl Model {
         arguments: &Values,
         facts: &Values,
     ) -> Result<Decision, ReduceError> {
-        self.select(state, event, arguments, facts, |_| true)
+        self.select(state, event, arguments, facts, |id| {
+            !HISTORY_ONLY_ROWS.contains(&id)
+        })
     }
 
-    /// Transition IDs of `event` that the session runtime may select: every
-    /// row except the V2 rows listed in `orchestration/superseded-v2-rows.json`,
-    /// which an approved rule replaced and only the existing service path uses.
+    /// The Session runtime excludes both superseded V2 rules and all
+    /// history-only selectors in `orchestration/superseded-v2-rows.json`.
     pub fn runtime_group(&self, event: EventId) -> impl Iterator<Item = &'static str> {
         event
             .definition()
             .rows
             .iter()
             .map(|row| row.id)
-            .filter(|id| !SUPERSEDED_V2_ROWS.contains(id))
+            .filter(|id| !RUNTIME_EXCLUDED_ROWS.contains(id))
     }
 
     /// `decide_typed` restricted to the event's runtime group. A state that
@@ -253,7 +255,7 @@ impl Model {
         facts: &Values,
     ) -> Result<Decision, ReduceError> {
         self.select(state, event, arguments, facts, |id| {
-            !SUPERSEDED_V2_ROWS.contains(&id)
+            !RUNTIME_EXCLUDED_ROWS.contains(&id)
         })
     }
 

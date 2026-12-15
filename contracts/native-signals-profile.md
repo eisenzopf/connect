@@ -38,12 +38,12 @@ reader reentry behind a queued writer, and retain no idle permission reader.
 Ordinary media negotiation/routing authority does not imply DTMF permission.
 The default signal policy and default `NativeDtmfSink` both return Unsupported.
 
-A sink makes one bounded synchronous local observation decision while the
-current grant is retained. It may record/journal or enqueue metadata; it cannot
-reenter engine state or detach an authorized side effect. Later delivery,
-endpoint confirmation or other effects need their own current authority and
-actual generation fences. The observation contains no grant. The host preserves
-and reconciles the original logical operation ID in its authoritative journal.
+A sink makes one bounded synchronous local observation decision under the
+current grant. It may enqueue bounded attribution metadata. It cannot reenter
+engine state or detach an authorized side effect. Later delivery, endpoint
+confirmation and other effects require current authority and generation
+fences. An observation grants no rights. The host reconciles the original
+logical operation ID in the authoritative journal.
 There is no automatic retry, redial, tone generation or assumed downstream
 success. A fixture ACK explicitly labels this `local_dtmf_observation`; it is not
 a durable Connect receipt, public readiness or Participant presence.
@@ -464,3 +464,20 @@ Native source flow/controller contention also preserves `NotReady` during
 metadata preparation. A passive source liveness hint may wait on that state;
 it is never an IO grant. Actual source polls retain every physical guard around
 IO, and cancelled/retired/stale source epochs continue to refuse.
+
+### Durable signal evidence
+
+Received tones alone create no journal entry. For an authorized outbound
+schedule, retain a protected intent witness, expiry and the exact destination
+attempts before submission. Bind the witness to the original full request
+without persisting raw tones or a publicly testable digest of a short sequence.
+The replay verifier must still detect changed content across restart. Keep the
+raw schedule only for the authorized live execution. Never include it in
+journal bodies, operation results, diagnostics or general context.
+
+Record attributable outcomes per destination. A confirmed send, a definite
+refusal before IO and a possible submission remain distinct. Exact retry
+reads the same authorized result. A lost result never schedules another
+tone. If an unissued schedule is lost, record interruption or expiry according
+to the actual evidence. Quality observations and passive repairs require no
+mutation solely because the signal was observed.

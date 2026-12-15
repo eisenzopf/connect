@@ -291,6 +291,33 @@
       "logical_operation_id_required": false,
       "implementation_qualified": false,
       "await_result": "EventStream"
+    },
+    {
+      "id": "conversation.close",
+      "target_typescript": "Conversation.close",
+      "canonical_type": "conversation.close",
+      "result": "Conversation",
+      "logical_operation_id_required": true,
+      "implementation_qualified": false,
+      "await_result": "Operation<Conversation>"
+    },
+    {
+      "id": "message.history",
+      "target_typescript": "Conversation.history",
+      "canonical_type": "message.history",
+      "result": "CanonicalHistoryPage",
+      "logical_operation_id_required": false,
+      "implementation_qualified": false,
+      "await_result": "CanonicalHistoryPage"
+    },
+    {
+      "id": "message.read",
+      "target_typescript": "Conversation.reportRead",
+      "canonical_type": "message.read",
+      "result": "ReceiptAcknowledgement",
+      "logical_operation_id_required": true,
+      "implementation_qualified": false,
+      "await_result": "Operation<ReceiptAcknowledgement>"
     }
   ],
   "operation_states": [
@@ -382,6 +409,7 @@
     "unsupported-capability"
   ],
   "remaining": [
+    "The three revision 6 shared methods are contract targets. Existing canonical calls do not establish public handle implementation, adapter parity or successful execution. Verify close with active children, history with revoked access, and opted-in, suppressed and replayed read reports.",
     "Runtime implementation, complete per-language event/result validation, migration, conformance and exact installed-package exercises remain assigned G6-060 through G6-070.",
     "Publisher identity, package manifests and release version require G6-069 checks; registry lookup is neither reservation nor ownership. Publication remains separately authorized."
   ],
@@ -397,27 +425,32 @@
     "mutation_await": "Returns an observable Operation; does not wait for workflow completion.",
     "completion": "Explicit wait with finite timeout returns Completion<T>.",
     "ready": "Explicit waitUntilReady observes state only; no decoded-media assertion.",
-    "reference": "referenceJson emits versioned JSON containing original logical ID, command and scope; no secrets. Restore checks schema, command-kind witness, scope and bounded IDs before creating a local status-only handle. Expected command is saved intent, not an invented server echo.",
-    "restoration": "SDK-owned OperationKinds cover all 22 mapped mutation commands; a foreign kind or mismatched saved command refuses. recover accepts an existing typed reference. Neither restore nor recover submits a mutation or performs network I/O.",
+    "reference": "referenceJson emits the saved_reference fields, including a command-specific continuation when required. Restore verifies the independently supplied SDK operation kind, command, scope, bounded IDs and continuation before creating a local status-only handle. A saved command is the original intent.",
+    "restoration": "The same 24 SDK-owned mutation descriptors are required in Rust, Python, Node and browser. Derive each property from the canonical type by replacing dots with underscores. Validate the expected descriptor independently of saved JSON, even for two commands with the same result type or scope. Reject foreign kinds and copied or forged typed references without provenance. Neither restore nor recover performs I/O. Query status first under current authorization.",
     "status_fields": "Current canonical operation.updated sends operation_id, optional record_id, state, revision, optional result/problem. Cancellation/expiry observations stay absent unless authoritative data actually supplies them.",
     "scope": "Creating conversations and trusted provisioning may be unscoped. Retain only original asserted scopes; do not invent a Conversation parent.",
-    "decision_receipts": "Preserve target_operation_id, state_at_decision, disposition and optional evidence_id. Target submission assertions and the separate decision receipt scope differ: the current decision record carries original cid/sid but no connid. Its status reference must use the decision receipt scope, not copy the target Connection assertion.",
+    "decision_receipts": "Every cancellation or reconciliation producer, including offer and replacement, must supply target_operation_id, state_at_decision and disposition. Preserve optional evidence_id. Bind observed_state to state_at_decision and target to target_operation_id. A decision has its own durable ID and scope. Retain original cid and sid where present and omit the target connid from the decision reference. Missing required evidence is a protocol error.",
     "decision_target": "DecisionReceipt.target is the authoritative target OperationId, not a fabricated original OperationKey. The current receipt does not echo target command/scope, so a freshly restored decision cannot claim those fields.",
-    "decision_extensions": "Typed cancel/reconcile refuse nonempty extensions until the installed durable action model includes them in intent identity; no silent discard."
+    "decision_extensions": "Typed cancel/reconcile refuse nonempty extensions until the installed durable action model includes them in intent identity; no silent discard.",
+    "wait": "Follow the authorized journal cursor and wait for changes, reconnect, cancellation or the actual deadline. Recheck after registration to close the lost-wakeup race. Notifications are hints. Local timeout or cancellation cannot submit a durable decision or repeat work.",
+    "binding_parity": "Use snake_case method names in Python and Rust and camelCase in Node and browser. Operation kind properties use snake_case everywhere. Capability offers are optional and absence grants no capability. Preserve SessionDecision reason_code and reason. Rust capabilities() and raw() return owned accessors. Raw requests retain canonical authorization, scope, extension and replay checks."
   },
   "revision_families": {
     "session": "SessionSnapshot.revision is the observed state_revision, not a command precondition.",
     "topology": "Session accept/reject/cancel/update/end and existing-Session invite, plus consultation/handoff/return/device move. SessionDecision.topology_revision adapts DecisionOutcome.revision. Current TransitionCompletion.session_revision is also this family.",
-    "conversation": "Participant add/update/remove and conversation-scoped handoff role assertion",
+    "conversation": "Participant add/update/remove, explicit close when a revision is asserted, and conversation-scoped handoff role assertion",
     "stream": "current native stream controls/subscriptions; absent from a journal Connection observation until negotiated/confirmed, never guessed from its resource revision"
   },
   "wire_rules": {
     "private_send": "message.send with cid only, nonempty Participant audience and original message ID",
     "session_lifecycle": "cid and sid, no connid; invite medium uses voice/video/voice+video/screen-share/text-chat/mixed, not audio",
-    "session_invite": "an empty to list permits the canonical single-Participant Session; private sends remain nonempty",
+    "session_invite": "An empty target list on initial invitation accepts one present Participant with capability intent, no outbound invitations and no Active or media readiness claim. Reinvitation requires nonempty targets and current topology revision. Replay returns the original authorized receipt.",
     "participant_admission": "explicit identity_id, kind and role; expected Conversation revision",
     "topology": "all retained/admitted/retired outcomes are preserved; optional Conversation revision preserved",
-    "create": "uses configured tenant; convenience identity list maps to initial_participants with participant role and current canonical policy defaults"
+    "create": "uses configured tenant; convenience identity list maps to initial_participants with participant role and current canonical policy defaults",
+    "conversation_close": "Conversation.close binds cid and a stable operation_id with optional expected Conversation revision, reason_code (u16) and reason (at most 512 UTF-8 bytes without control characters). Fence admission and join owned Session retirement before reporting closure. Return the original closed Conversation under current authority. Client.close disconnects the transport.",
+    "message_history": "Conversation.history uses cid and a read query with optional since, until, since_msg_id, cursor, limit and include_attachments. No logical mutation ID. Reauthorize every page. Return the ordered original message payloads with Participant sender and original audience plus an optional opaque next_cursor. Never expand the audience, report a read, or advance the event cursor.",
+    "message_read": "Conversation.reportRead in TypeScript and Conversation.report_read in Rust and Python bind cid, stable operation_id, msg_id and read_at. No sid, connid, by_participant or revision override. Match the operation result and acknowledgement details to the original message and authorized Participant epoch. Preserve recorded=null when suppressed by preference. A report cannot establish provider delivery or human attention. Exact replay cannot advance twice."
   },
   "contract_proofs": {
     "root": "contracts/sdk-api/",
@@ -442,9 +475,61 @@
     "contains_credentials": false,
     "contains_authority": false,
     "command_kind_must_match": true,
-    "restore_performs_io": false
+    "restore_performs_io": false,
+    "reject_unlisted_fields": true,
+    "scope_rules": "A session requires its conversation and a connection requires its session. Creation uses an empty scope. Close and message mutations use a conversation only. Decisions use their own recorded scope. Validate the original command scope before restoring.",
+    "continuation": {
+      "presence": "Required exactly for the four listed commands and forbidden otherwise. Each requires the full connection scope. Reject unexpected keys, missing mandatory fields and wrong kinds before I/O.",
+      "common": "retained_connection_id is a bounded Connection ID distinct from the scoped connection. Any candidate must be distinct from both. A retained record ID is opaque correlation and cannot grant authority.",
+      "commands": {
+        "session.consult": {
+          "kind": "consultation",
+          "required": [
+            "kind",
+            "retained_connection_id"
+          ],
+          "optional": [
+            "record_id"
+          ]
+        },
+        "session.consult.return": {
+          "kind": "consultation-return",
+          "required": [
+            "kind",
+            "retained_connection_id",
+            "consultation_record_id"
+          ],
+          "optional": []
+        },
+        "session.handoff": {
+          "kind": "handoff",
+          "required": [
+            "kind",
+            "retained_connection_id",
+            "source_participant",
+            "target_participant",
+            "role",
+            "outgoing"
+          ],
+          "optional": [
+            "candidate"
+          ],
+          "constraints": "Distinct source and target Participant IDs. Optional candidate is null or a Connection ID. outgoing is leave or observe. role contains scope=session alone or scope=conversation with expected_conversation_revision."
+        },
+        "connection.replace": {
+          "kind": "replacement",
+          "required": [
+            "kind",
+            "retained_connection_id",
+            "target"
+          ],
+          "optional": [],
+          "constraints": "target contains exactly kind and id. kind is endpoint for an Endpoint ID or candidate for a Connection ID."
+        }
+      }
+    }
   },
-  "revision": 5,
+  "revision": 6,
   "review_corrections": [
     "Revision2: G6-060 Store-source audit corrects the revision1 assignment of Session command preconditions. Both general Session control and pending invitation decisions compare/increment sessions.topology_revision, independently of state_revision. No server compatibility/downgrade or alternate revision acceptance is added.",
     {
@@ -464,6 +549,12 @@
       "task": "G6-054",
       "source": "Actual browser audio/video restart qualification",
       "correction": "Expose the existing same-peer ICE restart/recovery through BrowserVideoSession without replacing capture, transceivers or its encoded-video worker. A captured ICE receipt remains separate from decoded audio/video readiness."
+    },
+    {
+      "date": "2026-12-14",
+      "task": "G6-059",
+      "source": "VoIP 3 action and journal alignment",
+      "correction": "Revision 6 retains all 25 existing IDs, adds three shared Conversation methods, specifies conditional saved references and independent operation kinds, and aligns status, cancellation and scoped declarations. Earlier component evidence retains its original scope."
     }
   ],
   "existing_session_invitation": {

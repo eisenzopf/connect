@@ -64,7 +64,9 @@
     {
       "object": "Conversation",
       "action": "close",
-      "methods": [],
+      "methods": [
+        "conversation.close"
+      ],
       "wire": [
         "conversation.close",
         "conversation.closed"
@@ -73,7 +75,7 @@
         "room",
         "notice"
       ],
-      "scope": "Canonical or raw command. Client.close releases transport. The behavior with live children needs a contract decision.",
+      "scope": "The revision 6 close contract orders retirement of owned Sessions. The current canonical Store refuses a live Session. Client.close releases transport.",
       "refs": [
         "crates/connect-client/src/canonical/calls.rs:140",
         "crates/connect-client/src/sdk/raw.rs:149"
@@ -103,7 +105,9 @@
       "object": "Message",
       "action": "receive",
       "methods": [
-        "events"
+        "events",
+        "message.history",
+        "message.read"
       ],
       "wire": [
         "conversation.event",
@@ -116,7 +120,7 @@
         "receipt",
         "notice"
       ],
-      "scope": "Read through the event stream or canonical history. Reporting a read is a separate explicit command. The shared handles lack typed history and report-read helpers.",
+      "scope": "Receive via live events or a separately authorized history page. A read report requires an explicit opted-in mutation. The new typed history and read methods await shared SDK implementation.",
       "refs": [
         "crates/connect-client/src/sdk/events.rs:64",
         "crates/connect-client/src/canonical/calls.rs:252",
@@ -482,7 +486,7 @@
       "rust": "crates/connect-client/src/sdk/sessions.rs:377",
       "ts": "sdk/typescript/src/node_sessions.ts:161",
       "python": "sdk/python/connect_sdk/sdk_sessions.py:92",
-      "assessment": "The public invite methods allow an empty audience for a new session and reserve existing-session invitations for a separate revision-checked method.",
+      "assessment": "The Rust owner selects solo or addressed intent. Verify the normal SDK and server entry points, replay and public readiness with real media.",
       "browser": "sdk/typescript/src/browser_sdk.ts:2361"
     },
     "session.accept": {
@@ -594,7 +598,7 @@
       "rust": "crates/connect-client/src/sdk/decisions.rs:56",
       "ts": "sdk/typescript/src/node_sdk.ts:1770",
       "python": "sdk/python/connect_sdk/client.py:210",
-      "assessment": "Cancellation submits a separate decision operation with its own logical ID and a receipt scope that omits the target connection.",
+      "assessment": "The shared receipt fields and CID/SID scope agree. The target record is still reused. Prove separate durable decision identity, replay after target progress, revocation and recovery.",
       "browser": "sdk/typescript/src/browser_sdk.ts:1565"
     },
     "operation.reconcile": {
@@ -610,6 +614,21 @@
       "python": "sdk/python/connect_sdk/client.py:459",
       "assessment": "Rust opens a live cursor subscription, but the Node and Python event streams poll the managed helper and browser TypeScript repeats timed recovery reads.",
       "browser": "sdk/typescript/src/browser_sdk.ts:2427"
+    },
+    "conversation.close": {
+      "canonical": "crates/connect-client/src/canonical/calls.rs:140",
+      "handle": "Conversation.close",
+      "assessment": "Close the Conversation only after releases join. Canonical Rust source exists. Shared Rust, Node, browser and Python methods are specified and await implementation."
+    },
+    "message.history": {
+      "canonical": "crates/connect-client/src/canonical/calls.rs:252",
+      "handle": "Conversation.history",
+      "assessment": "Use a bounded page under current authority and original audience. Canonical Rust source exists. Shared Rust, Node, browser and Python methods are specified and await implementation."
+    },
+    "message.read": {
+      "canonical": "crates/connect-client/src/canonical/calls.rs:353",
+      "handle": "Conversation.report_read",
+      "assessment": "Report an opted-in client observation against a stable original. Canonical Rust source exists. Shared Rust, Node, browser and Python methods are specified and await implementation."
     }
   },
   "transactions": {
@@ -617,15 +636,15 @@
       "status": "partial",
       "runtime": "The service admits the issuer, resolves gateway selectors and stages the current directory, invitation source and epochs in SessionMembership. The reservation uses a typed chart selector. Publication follows the writer acknowledgement.",
       "writes": "One immediate fact and at most one multi-row delivery INSERT. HTTP admission still reads credential metadata in a Store snapshot. A cold activation also reads the catalog and history.",
-      "finding": "The targeted reinvitation tests pass. The zero-target branch chooses Accepted locally. No direct open-solo selector was located there. Acceptance and observed Session start are separate. The server must demonstrate which rule owns that branch.",
+      "finding": "The owner now selects solo acceptance separately from addressed invitations. Test both public entry points and require current readiness for activation.",
       "verify": "Exercise an empty invitation and a multi-target reinvitation on each allowed transport. Trace the selected rows. Replay the prior invitation after a new grant and verify no extra append.",
       "refs": [
         "contracts/connect-uctp.md:11",
         "contracts/connect-events.md:28",
         "crates/connect-service/src/canonical_sessions.rs:618",
         "crates/connect-store/src/session_admission/access.rs:216",
-        "crates/connect-session-runtime/src/membership/lifecycle/invitations.rs:32",
-        "crates/connect-session-runtime/src/membership/lifecycle/invitations.rs:48",
+        "crates/connect-session-runtime/src/membership/lifecycle/invitations.rs:34",
+        "crates/connect-session-runtime/src/membership/lifecycle/invitations.rs:50",
         "crates/connect-service/src/session_runtime/membership_journal.rs:493",
         "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:179",
         "crates/connect-session-runtime/tests/membership_owner.rs:1"
@@ -658,7 +677,7 @@
       "finding": "The live codec contract promises a distinct operation when applicable. A successful policy receipt cannot establish physical application. Dispatch admission failures can be logged without a queryable aggregate. The request compatibility input is derived from Accepted phase.",
       "verify": "Change codecs with two eligible live targets. Force one target to fail and the other to lose its response. Query, cancel and restart under the original reference. Separately revoke an active role while the writer is blocked.",
       "refs": [
-        "contracts/openapi-canonical-http.json:254",
+        "contracts/openapi-canonical-http.json:265",
         "crates/connect-protocol/src/session_codecs.rs:4",
         "crates/connect-session-runtime/src/membership/lifecycle/staging/proposal.rs:107",
         "crates/connect-service/src/session_runtime/membership_journal.rs:286",
@@ -677,8 +696,8 @@
       "verify": "Revoke between admission and physical fencing. Pause after join, before enqueue and before COMMIT. Kill and restart at each boundary. Check current authority, one original, no revived media and no invented clean result.",
       "refs": [
         "contracts/connect-operations.md:74",
-        "orchestration/connect.yaml:5205",
-        "orchestration/connect.yaml:5386",
+        "orchestration/connect.yaml:5356",
+        "orchestration/connect.yaml:5537",
         "crates/connect-store/src/session_admission/access.rs:229",
         "crates/connect-store/src/peer_authority/session_admission.rs:164",
         "crates/connect-session-runtime/src/membership/lifecycle/ending.rs:109",
@@ -698,7 +717,7 @@
       "verify": "Release a pending generation, deliver its late signed answer and confirm no ready event. Meter acceptance, attempt and successful finish individually, including the journal trigger.",
       "refs": [
         "contracts/native-activation-profile.md:16",
-        "orchestration/connect.yaml:4001",
+        "orchestration/connect.yaml:4152",
         "crates/connect-service/src/canonical_native/transport.rs:175",
         "crates/connect-session-runtime/src/connection/flow.rs:165",
         "crates/connect-service/src/session_runtime/offer_journal.rs:188",
@@ -714,7 +733,7 @@
       "verify": "Force a definitely refused parameter exchange and a separate lost answer. Check that the first preserves the usable profile and the second keeps the original uncertain without a second signal. Trace the chart decision relative to durable commit.",
       "refs": [
         "contracts/native-codec-profile.md:40",
-        "orchestration/connect.yaml:5070",
+        "orchestration/connect.yaml:5221",
         "crates/connect-service/src/canonical_native_streams.rs:76",
         "crates/connect-service/src/canonical_native_streams/control/chart.rs:61",
         "crates/connect-service/src/canonical_native_streams/control.rs:228",
@@ -732,7 +751,7 @@
       "verify": "Measure a probe, standalone candidate and explicit signed restart separately. Replay a stale ICE counter and a captured answer after restart. Neither should advance the stream revision or start a second attempt. Inspect the general operation intent for duplicated SDP.",
       "refs": [
         "contracts/webrtc-ice-restart.md:111",
-        "orchestration/connect.yaml:5095",
+        "orchestration/connect.yaml:5246",
         "crates/connect-service/src/canonical_webrtc/ice.rs:471",
         "crates/connect-store/src/transitions/native_streams.rs:479",
         "crates/connect-store/src/transitions/native_streams/ice.rs:58",
@@ -751,7 +770,7 @@
       "verify": "Compare a repeated equivalent selector under a new operation ID with an exact retry and a changed-resource selection. Count SQL and adapter calls for each. Deny one source before commit and check that every original route survives.",
       "refs": [
         "contracts/atomic-media-subscriptions.md:15",
-        "orchestration/connect.yaml:4772",
+        "orchestration/connect.yaml:4923",
         "crates/connect-session-runtime/src/connection/control.rs:74",
         "crates/connect-service/src/canonical_native_streams/selection.rs:52",
         "crates/connect-service/src/canonical_native_streams/selection.rs:153",
@@ -767,7 +786,7 @@
       "verify": "Lose the reply after publication, restart and retry the original. Check one physical cut, identical successor generation and audience, no revived sender and only the incumbent receiver draining. Meter the full finish transaction.",
       "refs": [
         "contracts/device-replacement.md:27",
-        "orchestration/connect.yaml:4251",
+        "orchestration/connect.yaml:4402",
         "crates/connect-service/src/canonical_transitions.rs:111",
         "crates/connect-service/src/session_runtime/replace/admission.rs:21",
         "crates/connect-session-runtime/src/session/cut.rs:64",
@@ -783,8 +802,8 @@
       "verify": "Interrupt immediately after the private switch and again after the return. Recover by original ID, check the retained party hears only the selected hold treatment and confirm that private audio and context never reach public recipients.",
       "refs": [
         "contracts/private-consultation.md:54",
-        "orchestration/connect.yaml:4609",
-        "orchestration/connect.yaml:4692",
+        "orchestration/connect.yaml:4760",
+        "orchestration/connect.yaml:4843",
         "crates/connect-service/src/canonical_consultation.rs:468",
         "crates/connect-store/src/transitions/native_consultations.rs:546",
         "crates/connect-store/src/transitions/native_consultations.rs:339",
@@ -799,7 +818,7 @@
       "verify": "Compare observe and leave at both role scopes. Change the receiver generation before commit, then replay a stale acknowledgment. Verify the previous receiver survives a refused cut and only conversation scope changes role defaults. Measure the actual media gap on success.",
       "refs": [
         "contracts/connect-transitions.md:56",
-        "orchestration/connect.yaml:4119",
+        "orchestration/connect.yaml:4270",
         "crates/connect-service/src/canonical_handoff/managed_final.rs:326",
         "crates/connect-service/src/canonical_handoff/managed_final/publication.rs:61",
         "crates/connect-service/src/canonical_handoff/managed_final/publication.rs:145",
@@ -814,8 +833,8 @@
       "finding": "Explicit CLOSE calls for fencing and ending owned Sessions. Store refuses closure while a Session is live. Idle expiry is a distinct rule. Blocked idle checks retry after 60 seconds and authority contention after one second, causing recurring SQL reads.",
       "verify": "Close with an active Session, race a new admission, then retry with a different reason. Check the fence, child terminal fact and original reason.",
       "refs": [
-        "contracts/openapi-canonical-http.json:6333",
-        "orchestration/connect.yaml:2786",
+        "contracts/openapi-canonical-http.json:6344",
+        "orchestration/connect.yaml:2937",
         "crates/connect-store/src/conversation_control.rs:206",
         "crates/connect-store/src/conversation_control.rs:271",
         "crates/connect-store/src/sessions.rs:338",
@@ -834,7 +853,7 @@
       "verify": "Remove and readmit one identity, revoke a history grant and replay an old receipt. Delay the original Session release past readmission and check the new epoch.",
       "refs": [
         "contracts/connect-audiences.md:9",
-        "orchestration/connect.yaml:2957",
+        "orchestration/connect.yaml:3108",
         "crates/connect-store/src/membership/control.rs:263",
         "crates/connect-store/src/membership/mutations.rs:145",
         "crates/connect-store/src/membership/mutations.rs:318",
@@ -850,7 +869,7 @@
       "verify": "Retry one logical send, then add a member and reply privately. Compare recipient and queued receipt counts and check that the reply cannot reveal prior content.",
       "refs": [
         "contracts/connect-audiences.md:24",
-        "orchestration/connect.yaml:3027",
+        "orchestration/connect.yaml:3178",
         "crates/connect-service/src/messages.rs:72",
         "crates/connect-store/src/messages.rs:140",
         "crates/connect-store/src/messages.rs:143",
@@ -866,7 +885,7 @@
       "verify": "Acknowledge read with opt-in disabled, enable it and repeat. Replay older delivery and confirm no regression, provider receipt or disclosure of another preference.",
       "refs": [
         "contracts/openapi-attachments.json:106",
-        "orchestration/connect.yaml:3106",
+        "orchestration/connect.yaml:3257",
         "crates/connect-store/src/recipient_receipts.rs:25",
         "crates/connect-store/src/recipient_receipts.rs:75",
         "crates/connect-store/src/recipient_receipts.rs:92",
@@ -882,7 +901,7 @@
       "verify": "Try a bad digest and race retirement with verification. Check that stale publication fails and that a retained reference remains readable only by its audience.",
       "refs": [
         "contracts/openapi-attachments.json:944",
-        "orchestration/connect.yaml:3375",
+        "orchestration/connect.yaml:3526",
         "crates/connect-store/src/artifacts/verification.rs:339",
         "crates/connect-store/src/artifacts.rs:97",
         "crates/connect-store/src/artifacts.rs:210",
@@ -899,7 +918,7 @@
       "refs": [
         "contracts/openapi-attachments.json:902",
         "contracts/openapi-attachments.json:1130",
-        "orchestration/connect.yaml:3264",
+        "orchestration/connect.yaml:3415",
         "crates/connect-store/src/operations/mutations.rs:160",
         "crates/connect-store/src/artifacts.rs:137",
         "crates/connect-store/src/artifacts.rs:157",
@@ -910,19 +929,19 @@
     "decision": {
       "runtime": "The service separates decision and target IDs. Completed Session commands reject further mutation. Store handles other cancellation and evidence decisions in SQL.",
       "writes": "Store may update target and effects, then inserts a decision operation and link. If the target revision advances, it patches journal JSON in place. Otherwise it emits a decision event.",
-      "finding": "Correlating a separate decision supports OPERATION. The SQL path modifies a journal row within the transaction, conflicting with append-only persistence. Successful offer-only and replacement cancellation replies can contain just disposition. The frozen spec and Rust and browser decoders also require target_operation_id and state_at_decision.",
+      "finding": "The SQL decision path edits a journal row. A runtime decision reports target ID and observed state, but still references the target record. Separate immutable decision storage and exact replay remain open.",
       "verify": "Cancel after possible submission and reconcile with mismatched evidence. Confirm uncertainty remains and trace whether decision linkage requires an UPDATE to journal. Decode signed success on each target kind and recover with the decision reference.",
       "refs": [
         "contracts/connect-operations.md:101",
-        "orchestration/connect.yaml:5493",
+        "orchestration/connect.yaml:5644",
         "crates/connect-service/src/canonical_operations.rs:109",
         "crates/connect-service/src/canonical_sessions.rs:239",
         "crates/connect-store/src/transitions/actions.rs:412",
         "crates/connect-store/src/transitions/actions.rs:522",
         "crates/connect-store/src/transitions/actions.rs:535",
-        "contracts/sdk-gate-6-api.json:404",
-        "crates/connect-service/src/session_runtime/replace_submit.rs:445",
-        "crates/connect-service/src/session_runtime/offer_journal/observation.rs:181",
+        "contracts/sdk-gate-6-api.json:432",
+        "crates/connect-service/src/session_runtime/replace_submit.rs:459",
+        "crates/connect-service/src/session_runtime/offer_journal/observation.rs:171",
         "crates/connect-client/src/sdk/decisions.rs:16",
         "sdk/typescript/src/browser_sdk_decisions.ts:39"
       ],
@@ -935,7 +954,7 @@
       "verify": "Use synthetic digits and check durable intent and journal payloads for the sequence. Replace the connection generation before delivery and verify no late dispatch or retry.",
       "refs": [
         "contracts/native-signals-profile.md:79",
-        "orchestration/connect.yaml:5656",
+        "orchestration/connect.yaml:5807",
         "crates/connect-service/src/canonical_native_streams/wire.rs:50",
         "crates/connect-protocol/src/native_streams.rs:111",
         "crates/connect-store/src/transitions/native_streams.rs:415",
@@ -980,7 +999,7 @@
       "status": "conflict",
       "runtime": "Service publication wakes listeners after commit. The Session lifecycle queue coalesces work. Managed SDK readers and operation waiters combine hints with repeated timed requests.",
       "writes": "Dispatch itself needs no extra journal INSERT. A timer can initiate additional status or catch-up reads while nothing changes. Count these separately from the initiating command.",
-      "finding": "The current operation contract describes a 40 ms to 1 s TypeScript recovery loop. Rust wait uses a 125 ms to 2 s backoff. Both the documented fallback and periodic SDK reads need reconciliation with the owner’s event and real-deadline policy.",
+      "finding": "The revised contract requires event and deadline waits. Existing TypeScript and Rust SDKs still retry status on timer backoff. The Rust wait currently backs off from 125 ms to 2 s.",
       "verify": "Leave an idle subscription and pending operation open. Count wakeups, SQL and helper calls. Lose a hint, disconnect and reconnect. Resume by cursor or explicit deadline without inferring success from silence.",
       "refs": [
         "contracts/connect-operations.md:144",

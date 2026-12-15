@@ -12,6 +12,7 @@ impl SessionMembership {
         &self,
         authorized: bool,
         expected: Option<u64>,
+        targets: usize,
         fits: bool,
     ) -> Result<Engagement, Refusal> {
         let current = match self.phase {
@@ -20,7 +21,8 @@ impl SessionMembership {
             Phase::Reserved => Engagement::Absent,
             Phase::Invited => Engagement::Inviting,
             Phase::Accepted if self.grace.is_some() => Engagement::Grace,
-            Phase::Accepted => Engagement::Active,
+            // A roster acceptance alone carries no media readiness witness.
+            Phase::Accepted => Engagement::Negotiating,
         };
         let inputs = GuardValues {
             fact_current_authority: authorized,
@@ -29,10 +31,11 @@ impl SessionMembership {
             fact_reserved_capacity: fits,
             ..Default::default()
         };
-        invitation::reserve(current, &inputs).map_err(|error| match error {
+        invitation::reserve(current, targets, inputs).map_err(|error| match error {
             ChartRefusal::GuardRejected("currentAuthority") => Refusal::Forbidden,
             ChartRefusal::GuardRejected("currentRevision") => Refusal::StaleRevision,
             ChartRefusal::GuardRejected("finiteCapacity") => Refusal::Capacity,
+            ChartRefusal::GuardRejected("hasInvitees") => Refusal::InvalidRequest,
             ChartRefusal::OutOfState
                 if matches!(current, Engagement::Ending | Engagement::Ended) =>
             {
@@ -45,12 +48,9 @@ impl SessionMembership {
 
     pub(super) fn open_phase(&self, creator: &Grant, targets: usize) -> Result<Phase, Refusal> {
         let fits = targets < self.limits.participants;
-        if targets == 0 {
-            // A solo owner has no invitation to reserve or deliver.
-            return fits.then_some(Phase::Accepted).ok_or(Refusal::Capacity);
-        }
         let current = creator.epoch > self.closed_epoch(&creator.participant);
-        match self.reserve_invitation(current, Some(0), fits)? {
+        match self.reserve_invitation(current, Some(0), targets, fits)? {
+            Engagement::Negotiating => Ok(Phase::Accepted),
             Engagement::Inviting => Ok(Phase::Invited),
             _ => Err(Refusal::Unavailable),
         }
@@ -92,11 +92,10 @@ impl SessionMembership {
             return Ok(Answer::Replay { revision });
         }
         let fits = invited.len() <= self.limits.participants.saturating_sub(self.live);
-        if self.reserve_invitation(self.is_manager(actor), expected, fits)? != Engagement::Active {
+        if self.reserve_invitation(self.is_manager(actor), expected, invited.len(), fits)?
+            != Engagement::Negotiating
+        {
             return Err(Refusal::Unavailable);
-        }
-        if invited.is_empty() {
-            return Err(Refusal::InvalidRequest);
         }
         let mut seen = BTreeSet::new();
         let mut identities = BTreeSet::new();

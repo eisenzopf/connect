@@ -625,11 +625,11 @@
   "inputs": {
     "contracts/openapi-application-http.json": "2d06bbcb6c47b80b18ca3304f34451155f8ff8bf6e14219271672bdb671e1c9d",
     "contracts/openapi-attachments.json": "d991d68e0b50456928a110ac6dc7b58e9210e9c9d09b657b3be40b969f35c685",
-    "contracts/openapi-canonical-http.json": "18f02d2e372eae9534c20db8594aabcdf8d2813006c245c44c0c7d694e3b69c8",
+    "contracts/openapi-canonical-http.json": "2d82050aeb668da050cc53b0600b212ddb3ca67ebef59e65df749cb50df4a436",
     "contracts/openapi-context.json": "04edd01183d47c3844a0620937e7bfd809b7e0d092261a17ab157ee767edc9e8",
     "contracts/openapi-conversations.json": "91c85900303ff4dca6cc41941dc7366fc06284af8f134057dba4b93fcb032d0c",
     "contracts/openapi-enrollment.json": "ad188b86f94575a6f3d9d5b087e645abe7332717604d63c25ac120d35609b268",
-    "contracts/openapi-events.json": "7e1c48e8541a86b9bbb2b55117672bf94c08e5928011a5f16bd291ef613ff404",
+    "contracts/openapi-events.json": "7250344b46524650fc7726075ca6e50d3d665486cbd72180deb27fdf5b4e8444",
     "contracts/openapi-incoming-contacts.json": "a741e7059fca8a00803a10e8f3b09a77d4361dff7a9ee56c840a4fcde773eb64",
     "contracts/openapi-membership.json": "e1666be68b0043bd57b83dda1d7034f2c96d9e78e5eee36f060cf0f54c5d38e8",
     "contracts/openapi-messages.json": "4225442b07fe26eec866cb21381cc3d9bd181c29527e06e4c193108e3c91f5f9",

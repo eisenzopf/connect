@@ -65,6 +65,7 @@ impl Catalog {
                 3 => &[
                     "72bd0ef495451e6244c0efb14ec160dbd624d83c7d2d7fd581eaa7ecdc3be44e",
                     "d1acc79b476c51636960a5486930052dab0bb3d75d9f0e372a101a66db3b3aa1",
+                    "366a0ee7d68f44550aa78d0c4ef6156589a6c285ce44177d5002e5f75c48de7b",
                 ],
                 _ => &[],
             };

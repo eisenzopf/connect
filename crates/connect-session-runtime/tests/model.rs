@@ -26,6 +26,8 @@ fn startup_accepts_only_the_compiler_input() {
     for bytes in [
         include_bytes!("../../../orchestration/history/v2.yaml").as_slice(),
         include_bytes!("../../../orchestration/history/v3-initial.yaml").as_slice(),
+        include_bytes!("../../../orchestration/history/v3-preparation.yaml").as_slice(),
+        include_bytes!("../../../orchestration/history/v3-reconciliation.yaml").as_slice(),
         changed.as_slice(),
         &CHART[1..],
         &[],

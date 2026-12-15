@@ -6,6 +6,13 @@ installed packages, or evidence of SDK runtime parity. The frozen method/result
 contract is recorded in `contracts/sdk-gate-6-api.json` and
 `docs/SDK_COMPATIBILITY.md`.
 
+Revision 6 adds explicit Conversation close, paged history and read reporting
+to the shared declarations. Close and read reports require saved logical IDs.
+History uses a separate cursor and cannot emit a read receipt. The contract
+checker validates all 28 shared method targets and 24 operation kind names.
+[Compatibility and restoration](../../docs/SDK_COMPATIBILITY.md) describes the
+four required saved continuation shapes and original authorization rules.
+
 Each language expresses private send with separate delivery observations,
 consultation, handoff, device move, status-first recovery, incoming invitations,
 local wait cancellation versus a durable cancellation decision, capability

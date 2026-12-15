@@ -11,18 +11,32 @@ use crate::Effect;
 /// engagement only in the staged roster until the reservation is committed.
 pub fn reserve(
     current: engagement::SessionEngagement,
-    inputs: &engagement::GuardValues,
+    targets: usize,
+    mut inputs: engagement::GuardValues,
 ) -> Result<engagement::SessionEngagement, Refusal> {
+    // The actor and each grant have already been checked for this footprint.
+    // Derive both facts from the same request. An empty reinvitation must
+    // still pass authority and revision before the chart refuses its shape.
+    inputs.fact_has_invitees = targets != 0;
+    inputs.fact_solo_issuer_only = targets == 0 && current == engagement::SessionEngagement::Absent;
+    let event = if inputs.fact_solo_issuer_only {
+        engagement::Event::SessionInviteSolo
+    } else {
+        engagement::Event::SessionInviteAddressed
+    };
     let (next, row) = engagement::step(
         engagement::State {
             session_engagement: current,
             ..Default::default()
         },
-        engagement::Event::SessionInvite,
-        inputs,
+        event,
+        &inputs,
     )?;
-    match row.effects {
-        [Effect::JournalReserveInvitation] => Ok(next.session_engagement),
+    match (event, row.effects) {
+        (engagement::Event::SessionInviteSolo, [Effect::JournalAcceptSoloIntent])
+        | (engagement::Event::SessionInviteAddressed, [Effect::JournalReserveInvitation]) => {
+            Ok(next.session_engagement)
+        }
         _ => Err(Refusal::OutOfState),
     }
 }
@@ -87,10 +101,10 @@ mod tests {
                             fact_reserved_capacity: capacity,
                             ..Default::default()
                         };
-                        let result = reserve(current, &inputs);
+                        let result = reserve(current, 1, inputs);
                         let next = match current {
                             Engagement::Absent => Some(Engagement::Inviting),
-                            Engagement::Active => Some(Engagement::Active),
+                            Engagement::Active | Engagement::Negotiating => Some(current),
                             _ => None,
                         };
                         if authority && revision == Some(4) && capacity {
@@ -100,6 +114,26 @@ mod tests {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn only_an_initial_empty_issue_is_solo_and_it_never_claims_readiness() {
+        use engagement::SessionEngagement as Engagement;
+        for current in Engagement::ALL.iter().copied() {
+            let inputs = engagement::GuardValues {
+                fact_current_authority: true,
+                event_revision: Some(0),
+                fact_revision: Some(0),
+                fact_reserved_capacity: true,
+                ..Default::default()
+            };
+            let result = reserve(current, 0, inputs);
+            if current == Engagement::Absent {
+                assert_eq!(result, Ok(Engagement::Negotiating));
+            } else {
+                assert!(result.is_err(), "{current:?}");
             }
         }
     }

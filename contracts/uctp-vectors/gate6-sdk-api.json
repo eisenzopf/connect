@@ -1,6 +1,6 @@
 {
   "schema": "connect-gate6-sdk-api-vectors/1",
-  "scope": "Candidate contract boundary vectors only; no SDK execution or runtime qualification.",
+  "scope": "Frozen contract boundary vectors only. Runtime authorization, replay, codec and adapter behavior require separate evidence.",
   "vectors": [
     {
       "id": "SDK-APP-PRIVATE-SEND",
@@ -374,6 +374,123 @@
       "schema_valid": true,
       "contract_valid": false,
       "rule": "session-resource-and-medium"
+    },
+    {
+      "id": "SDK-APP-CLOSE",
+      "scenario": "conversation.close",
+      "envelope": {
+        "v": 2,
+        "type": "conversation.close",
+        "id": "sdk_close_ok",
+        "ts": "2026-12-14T12:00:01Z",
+        "cid": "conv_example",
+        "payload": {
+          "reason_code": 1000,
+          "reason": "complete"
+        },
+        "operation_id": "op_close",
+        "expected_revision": 2
+      },
+      "schema_valid": true,
+      "contract_valid": true,
+      "rule": "shared-conversation-command"
+    },
+    {
+      "id": "SDK-REFUSE-CLOSE",
+      "scenario": "conversation.close",
+      "envelope": {
+        "v": 2,
+        "type": "conversation.close",
+        "id": "sdk_close_refuse",
+        "ts": "2026-12-14T12:00:01Z",
+        "cid": "conv_example",
+        "payload": {
+          "reason_code": 1000,
+          "reason": "complete"
+        },
+        "operation_id": "op_close",
+        "expected_revision": 2,
+        "sid": "sess_1"
+      },
+      "schema_valid": true,
+      "contract_valid": false,
+      "rule": "shared-conversation-command"
+    },
+    {
+      "id": "SDK-APP-HISTORY",
+      "scenario": "message.history",
+      "envelope": {
+        "v": 2,
+        "type": "message.history",
+        "id": "sdk_history_ok",
+        "ts": "2026-12-14T12:00:01Z",
+        "cid": "conv_example",
+        "payload": {
+          "limit": 5,
+          "include_attachments": false
+        }
+      },
+      "schema_valid": true,
+      "contract_valid": true,
+      "rule": "shared-conversation-command"
+    },
+    {
+      "id": "SDK-REFUSE-HISTORY",
+      "scenario": "message.history",
+      "envelope": {
+        "v": 2,
+        "type": "message.history",
+        "id": "sdk_history_refuse",
+        "ts": "2026-12-14T12:00:01Z",
+        "cid": "conv_example",
+        "payload": {
+          "limit": 5,
+          "include_attachments": false
+        },
+        "operation_id": "op_history"
+      },
+      "schema_valid": true,
+      "contract_valid": false,
+      "rule": "shared-conversation-command"
+    },
+    {
+      "id": "SDK-APP-READ",
+      "scenario": "message.read",
+      "envelope": {
+        "v": 2,
+        "type": "message.read",
+        "id": "sdk_read_ok",
+        "ts": "2026-12-14T12:00:01Z",
+        "cid": "conv_example",
+        "payload": {
+          "msg_id": "msg_example",
+          "read_at": "2026-12-14T12:00:00Z"
+        },
+        "operation_id": "op_read"
+      },
+      "schema_valid": true,
+      "contract_valid": true,
+      "rule": "shared-conversation-command"
+    },
+    {
+      "id": "SDK-REFUSE-READ",
+      "scenario": "message.read",
+      "envelope": {
+        "v": 2,
+        "type": "message.read",
+        "id": "sdk_read_refuse",
+        "ts": "2026-12-14T12:00:01Z",
+        "cid": "conv_example",
+        "payload": {
+          "msg_id": "msg_example",
+          "read_at": "2026-12-14T12:00:00Z",
+          "by_participant": "part_other"
+        },
+        "operation_id": "op_read"
+      },
+      "schema_valid": true,
+      "contract_valid": false,
+      "rule": "shared-conversation-command"
     }
   ]
 }

@@ -1,6 +1,6 @@
 //! The typed steps decide exactly as the string interpreter and its compiled
 //! tables do.
-use crate::{production_model, Model, Outcome, Value, ValueType, Values, SUPERSEDED_V2_ROWS};
+use crate::{production_model, Model, Outcome, Value, ValueType, Values, RUNTIME_EXCLUDED_ROWS};
 use std::collections::BTreeMap;
 
 /// A valid payload for the event: one well-typed value per declared field.
@@ -240,10 +240,10 @@ macro_rules! check_group {
             for state in states {
                 let names = state.names();
                 let reference = interpreter_state(model, &names);
-                // The typed steps are runtime groups: superseded V2 rows are
+                // The typed steps are runtime groups: superseded or history-only rows are
                 // never selected, as in `Model::decide_runtime`.
                 let matched = definition.rows.iter().position(|row| {
-                    !SUPERSEDED_V2_ROWS.contains(&row.id)
+                    !RUNTIME_EXCLUDED_ROWS.contains(&row.id)
                         && row.from.iter().all(|source| {
                             reference
                                 .get(source.region)
@@ -312,7 +312,7 @@ macro_rules! check_group {
             for row in definition
                 .rows
                 .iter()
-                .filter(|row| !SUPERSEDED_V2_ROWS.contains(&row.id))
+                .filter(|row| !RUNTIME_EXCLUDED_ROWS.contains(&row.id))
             {
                 assert!(covered.contains(row.id), "row {} never matched", row.id);
             }
@@ -349,7 +349,7 @@ fn typed_steps_decide_as_the_interpreter_and_the_compiled_tables() {
     let fact_rows = crate::EventId::ALL
         .iter()
         .flat_map(|event| event.definition().rows)
-        .filter(|row| !SUPERSEDED_V2_ROWS.contains(&row.id))
+        .filter(|row| !RUNTIME_EXCLUDED_ROWS.contains(&row.id))
         .filter(|row| {
             row.guards.iter().any(|g| {
                 std::iter::once(&g.left)
@@ -384,7 +384,7 @@ fn every_region_and_row_belongs_to_exactly_one_group() {
 }
 
 #[test]
-fn typed_steps_leave_out_every_superseded_v2_row() {
+fn typed_steps_leave_out_every_excluded_row() {
     let mut events = std::collections::BTreeSet::new();
     let mut steps = 0u64;
     macro_rules! check {
@@ -397,7 +397,7 @@ fn typed_steps_leave_out_every_superseded_v2_row() {
                     if let Ok((_, taken)) = step(state, event, &Script(&[])) {
                         steps += 1;
                         assert!(
-                            !SUPERSEDED_V2_ROWS.contains(&taken.id),
+                            !RUNTIME_EXCLUDED_ROWS.contains(&taken.id),
                             "typed step selects {}",
                             taken.id
                         );
@@ -411,7 +411,9 @@ fn typed_steps_leave_out_every_superseded_v2_row() {
     // An event whose rows are all superseded has no typed input at all.
     for &event in crate::EventId::ALL {
         let rows = event.definition().rows;
-        let runtime = rows.iter().any(|row| !SUPERSEDED_V2_ROWS.contains(&row.id));
+        let runtime = rows
+            .iter()
+            .any(|row| !RUNTIME_EXCLUDED_ROWS.contains(&row.id));
         assert_eq!(events.contains(event.id()), runtime, "{}", event.id());
     }
     for gone in ["operation.reconcile", "effect-deadline", "move.not-applied"] {
@@ -420,7 +422,7 @@ fn typed_steps_leave_out_every_superseded_v2_row() {
             .definition()
             .rows
             .iter()
-            .all(|r| SUPERSEDED_V2_ROWS.contains(&r.id))
+            .all(|r| RUNTIME_EXCLUDED_ROWS.contains(&r.id))
         {
             assert!(!events.contains(gone), "{gone}");
         }

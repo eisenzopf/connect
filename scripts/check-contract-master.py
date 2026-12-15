@@ -21,6 +21,16 @@ STORE = 'crates/connect-store/src/'
 SERVICE = 'crates/connect-service/src/'
 DURABLE = 'crates/connect-durable/src/'
 FROZEN = 'contracts/sdk-gate-6-api.json'
+SUPERSEDED = 'orchestration/superseded-v2-rows.json'
+# Contract targets with a lower-level command but no shared product binding yet.
+CANONICAL_ONLY = {'conversation.close':'Conversation.close',
+                  'message.history':'Conversation.history',
+                  'message.read':'Conversation.report_read'}
+
+
+def retired_rules():
+    exclusions=read(SUPERSEDED)
+    return {r['id'] for r in exclusions['rows']} | set(exclusions['history_only'])
 
 
 def require(ok, message):
@@ -187,7 +197,7 @@ def graph():
     tx=audit['transactions']
     methods={m['id']:m for m in master['methods']}
     exact_ids=set(methods)
-    require(len(methods)==len(master['methods'])==25 and set(routes)==exact_ids==set(audit['methods']),
+    require(len(methods)==len(master['methods'])==28 and set(routes)==exact_ids==set(audit['methods']),
             'Missing or extra frozen SDK route')
     wires={w['verb']:w for w in mapping['wire']}
     by_wire={v['canonical_type']:k for k,v in methods.items()}
@@ -200,7 +210,8 @@ def graph():
     files=sorted(contract_paths())
     require(set(files)==inventory.keys(),'Review new or retired contract files')
     rows={}
-    pinned=set(files)
+    pinned=set(files)|{SUPERSEDED}
+    retired=retired_rules()
     signatures=rust_methods()
     direct={}
     def add(key,kind,title,source,methods=(),flows=(),status='Scope',note='',refs=()):
@@ -234,10 +245,17 @@ def graph():
         binding=audit['methods'][key]
         route=routes[key]
         flow=wires[m['canonical_type']]['flow']
-        public=[binding[k] for k in ('rust','ts','browser','python')]
-        candidates=[name for name,source in signatures.items() if source==binding['rust']]
-        require(len(candidates)==1, f'Unresolved Rust handle {key} {candidates}')
-        direct[candidates[0]]=key
+        canonical=key in CANONICAL_ONLY
+        if canonical:
+            require(binding['handle']==CANONICAL_ONLY[key] and route['managed'] is None and
+                    route['chain'][0]['ref']==binding['canonical'] and
+                    binding['canonical'].startswith(CLIENT+'canonical/'), 'Check lower-level binding '+key)
+            public=[binding['canonical']]
+        else:
+            public=[binding[k] for k in ('rust','ts','browser','python')]
+            candidates=[name for name,source in signatures.items() if source==binding['rust']]
+            require(len(candidates)==1, f'Unresolved Rust handle {key} {candidates}')
+            direct[candidates[0]]=key
         for source in public:
             location(source)
         require(set(x['layer'] for x in route['chain']) & {'runtime','durable','store'},key+' has no owner')
@@ -245,16 +263,18 @@ def graph():
         require(route['gap'] and all(x['fn'] and x['note'] for x in route['chain']), key+' lacks edge detail')
         src=FROZEN+'#/methods/'+str(n)
         add('SDK/'+key,'SDK method',m['target_typescript']+' → '+m['canonical_type'],src,[key],[flow],
-            'Source',binding['assessment']+' '+route['gap'],public)
-        rows['SDK/'+key].update(target=m['target_typescript'],wire=m['canonical_type'],
+            'Open' if canonical else 'Source',binding['assessment'] if canonical else
+            binding['assessment']+' '+route['gap'],public)
+        rows['SDK/'+key].update(canonical_only=canonical,target=m['target_typescript'],wire=m['canonical_type'],
                                 await_result=m['await_result'],logical_id=m['logical_operation_id_required'])
-        bridge=[route['managed']]
-        if key=='session.invite':
-            bridge.append(SDK+'helper/session.rs:169')
-        if key=='events':
-            bridge.extend([SDK+'helper/managed.rs:110',SDK+'helper/managed.rs:130'])
-        add('Bridge/'+key,'Managed wrapper',key,route['managed'],[key],[flow],'Source',
-            'Default Node and Python route through sdk-stdio. Browser uses its own peer. See separate runtime boundaries.',bridge)
+        if not canonical:
+            bridge=[route['managed']]
+            if key=='session.invite':
+                bridge.append(SDK+'helper/session.rs:169')
+            if key=='events':
+                bridge.extend([SDK+'helper/managed.rs:110',SDK+'helper/managed.rs:130'])
+            add('Bridge/'+key,'Managed wrapper',key,route['managed'],[key],[flow],'Source',
+                'Default Node and Python route through sdk-stdio. Browser uses its own peer. See separate runtime boundaries.',bridge)
         for i,x in enumerate(route['chain'],1):
             add(f'{key}/{i:02d}','Call · '+x['layer'],x['fn'],x['ref'],[key],[flow],
                 'Source',x['note'],[x['ref']])
@@ -279,7 +299,7 @@ def graph():
     for w in wires.values():
         verb=w['verb']
         bound,flows=wire_links(verb)
-        flows+= [family[k['id'].split('/')[0].removeprefix('ORCH-')] for k in w['chart']]
+        flows+= [family[k['id'].split('/')[0].removeprefix('ORCH-')] for k in w['chart'] if k['id'] not in retired]
         refs=evidence([i for group in ('sdk','browser_sdk','service','server') for i in w.get(group,[])])
         add('UCTP/'+verb,'Wire',verb,'contracts/schemas/uctp-envelope-2.schema.json#/properties/type/enum',
             bound,flows,'Open' if w['gaps'] else ('Source' if bound else 'Boundary'),
@@ -288,6 +308,10 @@ def graph():
         flow=family[row['family'].removeprefix('ORCH-')]
         match=[key for verb,key in by_wire.items() if row['on']==verb or row['on'].startswith(verb+':')]
         flows=[flow]
+        if row['id'] in retired:
+            add(row['id'],'Historical rule',row['on'],'orchestration/connect.yaml:'+str(number),[],flows,
+                'Boundary','Superseded for current dispatch. Retained for historical interpretation only.')
+            continue
         add(row['id'],'YAML v3',row['on'],'orchestration/connect.yaml:'+str(number),match or related(flows),flows,
             'Scope',row['proof']+' · '+', '.join(row['guards'])+' → '+', '.join(row['emit'])+
             ' · '+', '.join(row['contract_paths'])+'. Verify actual dispatch in the transaction audit.')
@@ -359,7 +383,14 @@ def graph():
         if owner=='OperationKinds':
             alias='Client.operation_kinds'
         dest=rows.get('Rust/'+alias)
-        if dest:
+        if key in CANONICAL_ONLY.values():
+            target=next(k for k,handle in CANONICAL_ONLY.items() if handle==key)
+            bound=[target]
+            flows=rows['SDK/'+target]['flows']
+            refs=rows['SDK/'+target]['refs']
+            state='Open'
+            note='Revision 6 declaration. Verify this language binding against the canonical call.'
+        elif dest:
             note='Counterpart '+alias+'. '+dest['note']
             if alias!=key:
                 note='Language collection or property. '+note
@@ -370,7 +401,12 @@ def graph():
             if owner=='OperationKinds':
                 bound=[by_wire[name.replace('_','.')]] if name.replace('_','.') in by_wire else []
                 flows=rows['SDK/'+bound[0]]['flows'] if bound else []
-                note='Saved command descriptor on Client.operation_kinds. No command is issued by reading this property.'
+                if bound and bound[0] in CANONICAL_ONLY:
+                    state='Open'
+                    refs=rows['SDK/'+bound[0]]['refs']
+                    note='Revision 6 operation kind declaration. Shared implementation pending.'
+                else:
+                    note='Saved command descriptor on Client.operation_kinds. No command is issued by reading this property.'
         elif owner=='Cancellation':
             note='CancellationToken is re-exported by the Rust crate. Cancelling a local wait cannot cancel a durable operation.'
             refs=[CLIENT+'sdk.rs:112']
@@ -392,12 +428,13 @@ def graph():
              STORE+'transitions/native_streams/ice.rs:42',STORE+'transitions/native_streams/ice.rs:161'])
     # Frozen SDK specification properties. Link the review scope without
     # claiming that a referenced function enforces every field in an object.
-    topics={'private_send':['message.private'],'participant_admission':['participant.add','participant.update','participant.remove'],
-            'topology':['session.accept','session.reject','session.cancel','session.update','session.end','session.invite',
+    topics={'conversation_close':['conversation.close'],'message_history':['message.history'],
+            'message_read':['message.read'],'private_send':['message.private'],'participant_admission':['participant.add','participant.update','participant.remove'],
+            'topology':['session.invite','session.accept','session.reject','session.cancel','session.update','session.end','session.invite',
                         'session.consult','session.consult.return','session.handoff','connection.replace'],
             'create':['conversation.create'],'session_invite':['session.invite'],
             'session_lifecycle':[k for k in methods if k.startswith('session.')],
-            'conversation':['conversation.snapshot','participant.add','participant.update','participant.remove'],
+            'conversation':['participant.add','participant.update','participant.remove','conversation.close','session.handoff'],
             'stream':['stream.subscribe','stream.unsubscribe','connection.update'],'session':['conversation.snapshot'],
             'private-send':['message.private'],'consultation':['session.consult','session.consult.return'],
             'handoff':['session.handoff'],'device-move':['connection.replace'],'recovery':['operation.status'],
@@ -611,11 +648,13 @@ def graph():
             '. Candidate SQL sites only. A branch or shared helper can mention unrelated tables. Absence cannot prove disuse.',sorted(sites))
     findings=DOC/'connect-contract-gaps.json'
     gaps=read(findings)
+    require({g['id'] for g in gaps if g.get('source_corrected')}=={'ALIGN-031','ALIGN-032','ALIGN-044'},
+            'Review finding dispositions and their evidence')
     for n,g in enumerate(gaps):
         require(g['id']==f'ALIGN-{n+1:03d}', 'Keep finding IDs stable')
         require(g['priority'] in (1,2) and g['refs'] and g['review'] and g['observation'],g['id'])
         add(g['id'],'Gap',g['title'],'docs/developer/connect-contract-gaps.json#/'+str(n),
-            g['methods'],g['flows'],'Open',g['observation']+' '+g['review'],g['refs'])
+            g['methods'],g['flows'],'Source' if g.get('source_corrected') else 'Open',g['observation']+' '+g['review'],g['refs'])
         require(g['first'] in LAYERS and g['alignment'].strip(), 'Direction '+g['id'])
         rows[g['id']].update(first=g['first'],alignment=g['alignment'],priority=g['priority'],category=g['category'],review=g['review'],note=g['observation'])
     require({k for q in gaps for k in q['flows']}==tx.keys(),'Missing transaction in gap register')
@@ -642,13 +681,27 @@ def verify(rows):
     for key in wanted:
         targets=[rows[k] for k in index[key]]
         types={q['kind'] for q in targets}
-        require({'SDK declaration','Rust SDK','Wire','Managed wrapper','Call · client','Call · service'}<=types and
-                bool(types & {'Call · store','Call · durable','Call · runtime'}),'Broken route '+key)
         api=rows['SDK/'+key]
-        require(len(api['refs'])==4 and len(api['flows'])==1,'Missing public bindings '+key)
+        require({'SDK declaration','Wire','Call · client','Call · service'}<=types and
+                bool(types & {'Call · store','Call · durable','Call · runtime'}),'Broken route '+key)
+        require(len(api['flows'])==1,'Missing primary flow '+key)
+        if key in CANONICAL_ONLY:
+            # A declaration of a different Conversation method is insufficient.
+            for language in ('rust','python','typescript'):
+                handle=api['target'] if language=='typescript' else CANONICAL_ONLY[key]
+                declaration=rows.get(f'Decl/{language}/{handle}')
+                require(declaration and declaration['methods']==[key] and declaration['flows']==api['flows'],
+                        'Wrong declaration '+key+' in '+language)
+            declarations={r['id'].split('/')[1] for r in targets if r['kind']=='SDK declaration'
+                          and r['id'].split('/')[2].startswith('Conversation.') and r['status']=='Open'}
+            require(declarations=={'rust','python','typescript'} and api['status']=='Open' and
+                    api['canonical_only'] and 'Bridge/'+key not in rows and
+                    api['refs']==[rows[key+'/01']['source']], 'Invalid revision 6 coverage '+key)
+        else:
+            require({'Rust SDK','Managed wrapper'}<=types and len(api['refs'])==4,'Missing public bindings '+key)
+            require(any(r['source']==api['refs'][0] for r in targets if r['kind']=='Rust SDK'),'Rust owner mismatch '+key)
         expect=[k for k in index[key] if rows[k]['kind'].startswith('Call · ')]
         require(sorted(expect)==[f'{key}/{n:02d}' for n in range(1,len(expect)+1)],'Non-contiguous route '+key)
-        require(any(r['source']==api['refs'][0] for r in targets if r['kind']=='Rust SDK'),'Rust owner mismatch '+key)
         for k in expect:
             item=rows[k]
             require(item['methods']==[key] and item['refs']==[item['source']] and
@@ -664,9 +717,9 @@ def verify(rows):
                 token=token.replace('~1','/').replace('~0','~')
                 node=node[int(token)] if isinstance(node,list) else node[token]
     counts=Counter(q['kind'] for q in rows.values())
-    for kind,n in {'SDK declaration':229,'SDK method':25,'SDK type':262,'Wire':70,'SQL table':168,
-                   'Rust SDK':138,'Action':21,'Requirement':63,'YAML v3':234,'Artifact':168,
-                   'UCTP clause':207,'HTTP variant':100,'Transaction':27,'Contract section':163}.items():
+    for kind,n in {'SDK declaration':240,'SDK method':28,'SDK type':278,'Wire':70,'SQL table':168,
+                   'Rust SDK':138,'Action':21,'Requirement':63,'YAML v3':230,'Historical rule':19,'Artifact':168,
+                   'UCTP clause':207,'HTTP variant':100,'Transaction':27,'Contract section':164}.items():
         require(counts[kind]==n,f'Review {kind} count {counts[kind]} vs {n}')
     return counts
 
@@ -675,6 +728,7 @@ def negative_checks(rows):
     # Use isolated copies. Fail closed if a broken association is accepted.
     for key,change in [('SDK/session.accept',{'refs':[]}),('SDK/participant.add',{'flows':['unowned']}),
                        ('session.end/01',{'methods':['session.accept']}),('Bridge/events',{'refs':['missing.rs:1']}),
+                       ('SDK/message.history',{'status':'Source'}),('Decl/python/Conversation.close',None),
                        ('UCTP/session.end',None),('SDK/message.private',None)]:
         altered=rows.copy()
         if change is None:
@@ -686,7 +740,7 @@ def negative_checks(rows):
         except (ValueError,FileNotFoundError,KeyError):
             continue
         raise ValueError('Adversarial check accepted '+key)
-    print('Six induced errors detected: incomplete surface, missing owner, wrong reverse route, absent source, missing envelope and missing method.')
+    print('Eight induced errors detected, including false SDK coverage and a missing declaration: incomplete surface, missing owner, wrong reverse route, absent source, missing envelope and missing method.')
 
 
 def csv_table(rows):
@@ -798,7 +852,7 @@ def transaction_data(review, audit, rows, mapping):
         g = review['groups'][key]
         g.update(target=owner, budget=budget, writes=audit['transactions'][key]['writes'],
                  runtime=audit['transactions'][key]['runtime'], rules=chart_tokens(g['authority']),
-                 gaps=[r['id'] for r in rows.values() if r['kind']=='Gap' and key in r['flows']])
+                 gaps=[r['id'] for r in rows.values() if r['kind']=='Gap' and r['status']=='Open' and key in r['flows']])
         for method in rows['TX/'+key]['methods']:
             item = review['methods'][method]
             item['flow'] = key
@@ -990,12 +1044,13 @@ def sdk_index(rows):
     lines=[f'**{len(methods)} methods map to {len(primary)} primary transaction groups.** '
            f'{mutations} require a logical operation ID. The remaining calls are '
            +', '.join('`'+m['methods'][0]+'`' for m in methods if not m['logical_id'])+'.',
-           '', '| Frozen method ID | TypeScript target | UCTP command | Primary group | Awaited result |',
-           '| --- | --- | --- | --- | --- |']
+           '', '| Frozen method ID | TypeScript target | UCTP command | Primary group | Awaited result | Coverage |',
+           '| --- | --- | --- | --- | --- | --- |']
     for m in methods:
         route=link('route',m['methods'][0])
         group=link('review',m['flows'][0])
-        lines.append(f"| {route} | `{m['target']}` | `{m['wire']}` | {group} | `{m['await_result']}` |")
+        coverage='Canonical only' if m['canonical_only'] else 'Shared sources'
+        lines.append(f"| {route} | `{m['target']}` | `{m['wire']}` | {group} | `{m['await_result']}` | {coverage} |")
     return '\n'.join(lines)
 
 
@@ -1061,6 +1116,7 @@ def verify_actions(expected, rows, mapping, journal, paths):
     chart=read('orchestration/connect.yaml')
     require(chart['model_version']==3 and fingerprint(chart)==expected['yaml_sha256'],
             'Review v3 inputs, guards, ordering, effect and transition changes')
+    require(digest(SUPERSEDED)==expected['superseded_sha256'], 'Review runtime rule exclusions')
     require(fingerprint(journal)==expected['journal_sha256'], 'Review changed checkpoint plan')
     public=set()
     direct=set()
@@ -1069,6 +1125,12 @@ def verify_actions(expected, rows, mapping, journal, paths):
         require(intent['must'] and intent['reject'] and intent['boundary'] and intent['contract'],name)
         require(all(intent[k]==row[k] for k in ['methods','flows']), 'Check action route '+name)
         require(intent['wire'] and all('UCTP/'+v in rows for v in intent['wire']), 'Unknown wire '+name)
+        related=intent.get('related_methods',{})
+        require(all(k in expected['methods'] and expected['methods'][k]['flow'] in intent['flows']
+                    for k in intent['methods']), 'Missing SDK transaction for '+name)
+        indirect={k for k in intent['methods'] if expected['methods'][k]['wire'] not in intent['wire']}
+        require(set(related)==indirect and all(why.strip() for why in related.values()),
+                'Explain indirect SDK links for '+name)
         for ref in intent['contract']:
             require(ref.partition(':')[0] in expected['sources'] and location(ref),ref)
         require(bool(intent['rules'])==(name not in ('Conversation.continue','Conversation.resume','Stream.flow')),
@@ -1122,8 +1184,11 @@ def action_controls(expected,rows,mapping,journal):
                    lambda p:p['actions']['Message.receive'].update(reject=''),
                    lambda p:p['actions']['Session.end'].update(rules=['ORCH-END/missing']),
                    lambda p:p['actions']['Session.end'].update(rules=['ORCH-CREATE/request']),
+                   lambda p:p['actions']['Session.start'].update(rules=['ORCH-SESSION-START/open-solo']),
                    lambda p:p['sources'].pop('contracts/device-replacement.md'),
                    lambda p:p['actions']['Conversation.open'].update(flows=['invite']),
+                   lambda p:p['actions']['Stream.flow'].pop('related_methods'),
+                   lambda p:p['actions']['Message.receive']['related_methods'].update(events=''),
                    lambda p:p['methods']['events'].update(wire='session.invite'),
                    lambda p:p['methods']['session.end'].update(result='Conversation'),
                    lambda p:p['supporting_flows'].pop('identity'),
@@ -1143,7 +1208,7 @@ def action_controls(expected,rows,mapping,journal):
         except ValueError:
             continue
         raise ValueError('Incorrect transaction budget accepted')
-    print('Twelve top-down controls caught action, case, rule, source, route, scope and budget drift.')
+    print('Fifteen top-down controls caught action, case, rule, source, route, scope and budget drift.')
 
 
 def action_view(expected,rows,requirements):
@@ -1151,6 +1216,7 @@ def action_view(expected,rows,requirements):
         row=rows['Action/'+name]
         reqs=[k for k in requirements if set(row['flows']).intersection(rows[k]['flows'])]
         row.update(**{k:intent[k] for k in ('must','reject','boundary','contract','rules','wire')},
+                   related_methods=intent.get('related_methods',{}),
                    requirements=reqs, refs=list(dict.fromkeys(row['refs']+intent['contract'])))
     cases=[c for r in requirements.values() for c in r['test_cases']]
     return dict(cases=len(cases),unbound=sum(c['binding'] is None for c in cases),

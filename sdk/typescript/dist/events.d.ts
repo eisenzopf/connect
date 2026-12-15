@@ -204,7 +204,7 @@ export interface SessionParticipantLeft {
     membership_epoch: number;
     participant_id: string;
     left_at: number;
-    reason: "explicit-leave" | "all-connections-ended" | "kicked" | "transferred-out";
+    reason: "explicit-leave" | "all-connections-ended" | "disconnected" | "kicked" | "transferred-out";
 }
 export type JournalData = {
     kind: "session_participant_joined";

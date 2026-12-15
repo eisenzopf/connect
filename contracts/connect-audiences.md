@@ -14,9 +14,9 @@ earlier private content automatically. Role and kind labels never grant authorit
 
 Effective access requires an authenticated, unexpired, unrevoked principal; an
 authorized conversation membership/delegation; current operation/resource scope;
-and a matching content audience. All conditions apply to cached results, queued
+and a matching content audience. All conditions apply to original receipts, queued
 dispatch, live subscriptions, resumed downloads and active media bindings.
-Endpoint ownership and SMS enrollment are independent prerequisites.
+Endpoint ownership and SMS enrollment are independent prerequisites. Freeze the original authorized audience and its membership epochs at commit. At replay or release, intersect with current authority. A rejoin under a new epoch cannot inherit a delivery. An accepted close prevents new work without bypassing release or recipient checks.
 
 ## Message audiences
 

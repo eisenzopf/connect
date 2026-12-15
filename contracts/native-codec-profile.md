@@ -59,3 +59,28 @@ Participant/media admission, complete inactive semantics, automatic refresh and
 full Gate 6 application lanes remain unfinished. Local TLS fixtures do not close
 Linux ARM64, remote/native/browser or named provider qualification. Named external
 rehearsals require bounded G6-093 configuration; publication is separate.
+
+### Live Session policy reconciliation
+
+A `session.update` codec policy change and the physical application of that
+policy have distinct outcomes. When live reconciliation is required, admit
+only if the bounded coordinator is available. Freeze each eligible target's
+original generation, selection and revision. Commit the policy decision,
+immutable target set, child obligations and `codec_reconciliation` reference
+together. The reference carries a separate `operation_id` and `record_id`.
+The policy receipt remains unchanged even if application later fails.
+
+For each changed target, bind one attempt to the reconciliation original before
+dispatch. Unchanged targets retain their bindings. Skip superseded unissued
+work. Bind every applied or refused observation to its exact authorized target,
+generation and attempt. Validate the matching v3 outcome before settlement.
+Coalesce known target observations in one append where safe. Never resubmit
+possible IO after loss, timeout or restart. Cancellation prevents further
+issue and cannot erase a submitted attempt or restore an older policy.
+
+Expose status and cancellation under current owner, membership, management
+and original audience checks. Once all target outcomes are definitive, return
+the aggregate disposition including any partial refusals without revealing
+private Connection IDs. Pending, unknown and cancelled states carry no completed
+result. Reconstruct the target set and individual outcomes from the journal
+on restart. Test one refusal and one lost response in the same operation.

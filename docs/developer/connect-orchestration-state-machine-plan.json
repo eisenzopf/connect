@@ -1,6 +1,6 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 87,
+  "revision": 88,
   "status": "cos-03-component-ready",
   "updated_at": "2026-12-14",
   "html": "connect-orchestration-state-machine-plan.html",
@@ -23,7 +23,7 @@
     "engine": "Typed deterministic Rust reducer with no I/O",
     "control_ownership": "A Conversation owner serializes changes to shared membership and role defaults. A Rust Session owner decides live topology at the affected tenant/Session/incarnation. One original coordinates any cross-scope transition and its required revisions.",
     "physical_ownership": "Core is sole route publication owner; exact receiver proves decoding/presentation",
-    "journal": "SQLite records durable acceptance, quota reservation, effect attempts, settlement and recoverable receipts. The first rollout uses the existing schema and storage-profile promises.",
+    "journal": "Rust owns live state and authority. Persist each atomic batch in durable_journal_facts with one optional durable_journal_deliveries INSERT. Two data writes maximum, including triggers. Restore confirmed originals and unresolved attempts before admission.",
     "media": "Installed bindings and exact local security fences; no orchestration/SQL/signaling wait per packet",
     "migration": "One owner for all overlapping mutations; no dual writers",
     "overlap": "Bounded explicitly authorized old receive-only drain, distinct from Observe; public send ownership changes once",
@@ -885,7 +885,7 @@
     },
     {
       "path": "connect-voip3-uctp-design.html",
-      "sha256": "e94b1d69887769928882fdbf2513ba64e3533d7d916161fb85d9e96639440df4"
+      "sha256": "907ce87ddc4bc8b310879b4a175fbeb2b18749795443102f2de58bd9e9d142b6"
     },
     {
       "path": "diagrams/connect-message-file-lifecycle.svg",
@@ -3583,7 +3583,7 @@
     "section_coverage": [
       {
         "section": "orchestration-strategy",
-        "sha256": "3e17b3f662673db8716aaea377f45dab597e349edd9158feaf489fdf1af02170",
+        "sha256": "f2cb2c5d24b89ab02fb86e8a9251cdaefab9abb5228ca14738b02913b7fe24f4",
         "requirements": [
           "CO-R001",
           "CO-R002",
@@ -3646,7 +3646,7 @@
       },
       {
         "section": "architecture",
-        "sha256": "3c1ad45026c7a6226ff084eaacb52cb2bfe174473c3fa40c0616bf266d247089",
+        "sha256": "b079dc19d2f5f0dbfd9b181a6a13ecbab3030517206874ccf4117b8b7b3178bd",
         "requirements": [
           "CO-R024",
           "CO-R025",
@@ -3662,7 +3662,7 @@
       },
       {
         "section": "state-model",
-        "sha256": "76c6a26ca33874b6cbe46f660e0e5d402a5cf042f862cd9974f477d68233fb84",
+        "sha256": "7cd91f1bac4ea33c52940598f256e64d47f4ae4ba11496e18f0675de9617e012",
         "requirements": [
           "CO-R032",
           "CO-R033",
@@ -3676,7 +3676,7 @@
       },
       {
         "section": "journey",
-        "sha256": "fa9b00e59e25367d689142e263756cae78116d9e58b9c86005c30d1001eeb482",
+        "sha256": "5438a6bc5c53c7ff4f5242d7c6bcdf83afb9e7f65f52ff83c29323e98c4a73a7",
         "requirements": [
           "CO-R038",
           "CO-R039"
@@ -3713,7 +3713,7 @@
       },
       {
         "section": "wire",
-        "sha256": "63ebb84915b13510700aee5d01b7d2bc696edfd6e85d1696154a4a4059162bc1",
+        "sha256": "f4b28acba85d3aaff1269773b0fb9641c26806e522f3aaa9a91ad79b72c75216",
         "requirements": [
           "CO-R051",
           "CO-R052",
@@ -3724,7 +3724,7 @@
       },
       {
         "section": "contract-coverage",
-        "sha256": "9fb9999ee7709df61d891a51bec6daec5048eede89fcc7b016f06b1badd61cd6",
+        "sha256": "32d65332bfc613ada605b587e60d952032e39d64e6a78cc300d484aadef4f7c3",
         "requirements": [
           "CO-R054",
           "CO-R055",
@@ -3738,7 +3738,7 @@
       },
       {
         "section": "decisions",
-        "sha256": "0d0b325eb0775e754895265be88e572e38c1e7aba96b0a5b8a59a1cc1150b875",
+        "sha256": "a38e7029fcc60046bafb1dee6d9b9e8018fbaf906656efa1d0918a5f96b6a625",
         "requirements": [
           "CO-R060",
           "CO-R061"
@@ -10714,24 +10714,28 @@
     "alignment": "connect-contract-master.html",
     "findings": "connect-contract-gaps.json",
     "sdk_paths": "connect-sdk-routes.json",
-    "alignment_status": "52 open review items, 19 proposed P1. Four isolated source and schema mismatches cover ALIGN-001, ALIGN-042 and ALIGN-044. No qualification change.",
+    "alignment_status": "53 tracked findings. Three verifier or schema findings corrected at source (ALIGN-031, ALIGN-032, ALIGN-044). 50 open including fresh Store startup (ALIGN-053), durable decision identity, live departure replay and shared revision 6 implementations. The four original shape checks pass. No gate change.",
     "validation_plan": "connect-journal-validation-plan.md",
     "validation_requirements": "connect-action-expectations.json",
-    "validation_requirements_sha256": "5d9f787e1e0b14c4189e0af662ba81025b0c7faeb8812c21c747bef0d9600797",
+    "validation_requirements_sha256": "f734a3bca41e15c3ee4ab5737a0cafa844fcb70d507ace9b8e984c5ee46752d9",
     "checkpoint_view": "connect-contract-master.html#checkpoints",
     "checkpoint_source": "connect-journal-checkpoints.json",
     "checkpoint_export": "connect-journal-checkpoints.csv",
-    "checkpoint_scope": "65 named paths across 27 groups. Only batched fact and delivery INSERTs, up to two per append. ALIGN-051 and ALIGN-052 remain open. Design and static checks only.",
+    "checkpoint_scope": "65 paths. All durable work requires one fact INSERT plus an optional delivery INSERT per append. Custody and mixed-subject recovery still need implementation evidence.",
     "transaction_review": "connect-contract-master.html#transactions",
     "cost_comparisons": "connect-contract-master.html#savings",
     "review_input": "connect-transaction-review.json",
     "review_export": "connect-transaction-review.csv",
-    "review_scope": "27 transaction groups, 25 frozen methods, 196 grouped stages, 1037 source sites. Review VoIP 3 actions, contracts, YAML v3, server owners and SDK behavior in that order. ALIGN-049 covers settled decisions. ALIGN-050 covers live capacity reads. Cost comparisons are proposals. No new product evidence or gate change.",
+    "review_scope": "21 model actions, 28 frozen methods, 27 transaction groups, 205 grouped stages, 1,062 sites. Three methods have a typed specification and canonical routes only. Source estimates do not establish runtime cost.",
     "alignment_check": "python3 -B scripts/check-contract-master.py --self-test",
     "comparison_probe": "python3 -B scripts/probe-contract-alignment.py",
     "product": "950e310f6361258d22dd73e2de8d0ff08b4a01cb",
     "scope": "Source and focused local components. No gate, matrix or release qualification.",
-    "integrity": "python3 -B scripts/check-runtime-contract-audit.py"
+    "integrity": "python3 -B scripts/check-runtime-contract-audit.py",
+    "correction_scope": "December 14, 2026. VC-D05 and journal-only contracts, SDK revision 6, HTTP request scope, departure enum, decision receipt fields and YAML v3 selectors. Product baseline SHA names the earlier audit only.",
+    "active_rules": 230,
+    "superseded_rules": 19,
+    "verification_scope": "Mac arm64, D2. 62 orchestration and 298 Session runtime Rust tests, 27 reference tests, 177 Node and 5 Python SDK tests passed. SDK source verifier passed 23 vectors. Four declaration targets passed isolated checks. Workspace format preflight remains open. The focused service binary passed 12 and failed 12 both concurrently and serially. Eleven snapshot setups require installed membership. One offline provisioning failure reproduced during durable open on Store schema 155. The service build predates the last selector exclusions, which the orchestration and runtime tests cover separately. No gate status changed."
   },
   "runtime_strategy": {
     "status": "selected-for-implementation-planning",

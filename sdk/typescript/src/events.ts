@@ -202,6 +202,7 @@ export interface SessionParticipantLeft {
     reason:
         | "explicit-leave"
         | "all-connections-ended"
+        | "disconnected"
         | "kicked"
         | "transferred-out";
 }

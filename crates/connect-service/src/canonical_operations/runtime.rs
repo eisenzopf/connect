@@ -195,7 +195,7 @@ impl Service {
         let record =
             replacer.observed_record(observation, &key, permitted_record, cancel.is_some())?;
         Ok(match cancel {
-            Some(cancel) => submit::cancel_reply(cancel, &record, chrono::Utc::now().timestamp()),
+            Some(cancel) => submit::cancel_reply(cancel, &record, chrono::Utc::now().timestamp())?,
             None => record,
         })
     }

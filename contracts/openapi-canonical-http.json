@@ -20,7 +20,18 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/HttpEnvelope"
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/HttpEnvelope"
+                  },
+                  {
+                    "not": {
+                      "required": [
+                        "in_reply_to"
+                      ]
+                    }
+                  }
+                ]
               }
             }
           }
@@ -252,7 +263,7 @@
           "live": "The canonical Session codec worker uses fresh independently current actual signed native QUIC peer authority and exact prepared confirmation for each changed Connection. Per-peer unchanged selections retain bindings and revision. Inspect the separate reconciliation operation; policy completion does not imply completed media.",
           "reference": "docs/developer/general-sessions.md",
           "durable-reconciliation": {
-            "availability": "Installed in the running canonical runtime at schema98: at most16 concurrent jobs, fixed per-batch deadline up to30 seconds bounded by the initiating credential, durable polling and shutdown retirement. Without a running coordinator, live updates refuse explicitly. Native QUIC composition has its separately recorded local qualification; broader profiles remain assigned.",
+            "availability": "Installed in the running canonical runtime at schema98: at most16 concurrent jobs, fixed per-batch deadline up to30 seconds bounded by the initiating credential, event-driven status recovery, deadline wakeups and shutdown retirement required. Runtime compliance requires evidence. Without a running coordinator, live updates refuse explicitly. Native QUIC composition has its separately recorded local qualification; broader profiles remain assigned.",
             "policy-receipt": "A live policy decision carries optional codec_reconciliation with a separate operation_id and record_id. The completed policy receipt does not claim completed physical changes.",
             "reference": {
               "$ref": "#/components/schemas/SessionCodecReconciliationReference"
@@ -655,7 +666,7 @@
         },
         "x-session-participant-observations": {
           "source": "Schema94 distinguishes admitted Session presence from verified public connected presence. First actual public readiness joins an appearance; more Connections do not duplicate it. Pending/replacement Connections preserve the appearance until terminal settlement. Explicit Session leave, removal and confirmed native retirement reconcile departures atomically with their source mutations.",
-          "wire": "session.participant.joined contains original participant_id/identity_id/kind/Session role/display_name/joined_at and via_connection. session.participant.left contains original participant_id/left_at and explicit-leave, all-connections-ended, kicked or transferred-out. No connid/operation_id/reply scope on unsolicited native hints.",
+          "wire": "session.participant.joined contains original participant_id/identity_id/kind/Session role/display_name/joined_at and via_connection. session.participant.left contains original participant_id/left_at and explicit-leave, all-connections-ended, disconnected, kicked or transferred-out. Disconnected requires verified loss of the last eligible public connection with no held appearance. No connid/operation_id/reply scope on unsolicited native hints.",
           "ordering": "One bounded metadata worker reads durable start/join/left references in source order and independently authorizes every actual recipient writer. No idle media/permission reader; no historical unsolicited replay on startup. Journal catch-up supplies original typed hints before cursor facts.",
           "identity": "Original role/name, membership epoch and via-Connection provenance never change with later labels, duplicate readiness, reconnect, replay or end. Facts do not authorize media or grant history.",
           "limits": "Implementation verification in progress under G6-046. Full Session grace, promotion/restart/loss matrix and browser/SIP/remote qualifications remain separate."

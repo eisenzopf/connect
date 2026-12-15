@@ -167,10 +167,10 @@ receipt; query `call_status` for fresh state. End intent remains durable while
 termination is being reconciled. Ambiguous provider creation is marked uncertain
 and never automatically redialed. Recovery reconciles calls with known IDs.
 
-Authenticated provider polling discovers inbound calls and advances a durable
-watermark only after the whole batch imports successfully. Journal events include
-an optional `call`; consumers must handle events with `message: null`. Import is
-deduplicated by provider ID. Status visibility is eventual, not a live media feed.
+Gate 2 used authenticated provider polling. The durable runtime consumes
+authenticated events and explicit recovery reads. Advance the import watermark
+only after the full batch commits. Deduplicate by provider ID. Journal events
+can carry `call` with `message: null`. Status alone cannot establish live media.
 
 The Gate 2 qualified telephone path is handset ↔ Telnyx ↔ Vapi. Connect provisions and
 controls that route and records its lifecycle; the audio does not pass through
@@ -212,9 +212,9 @@ Session states are `invited`, `accepted`, `ready`, `rejected`, `cancelled` and
 the journal records the interruption rather than pretending a socket survived.
 The first implementation admits one invited participant per session;
 the surrounding conversation can retain its full participant set. Live rvoip
-connections and streams are disposable projections. SQLite session intent,
-events, terminal outcomes and context provenance remain authoritative after a
-restart. A restart cannot claim to restore a socket or media pump.
+connections and streams are disposable projections. Recover Session intent,
+events, terminal outcomes and context provenance from immutable journal facts.
+A restart cannot restore a socket or media pump.
 
 Availability is an expiring observation, separate from declared identity
 capabilities and verified transport reachability. Expired or absent state reads

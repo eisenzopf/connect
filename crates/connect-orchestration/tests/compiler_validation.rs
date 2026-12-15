@@ -74,7 +74,7 @@ fn a_region_cannot_be_smuggled_into_a_guard_operand() {
 
 #[test]
 fn each_generated_predicate_reads_exactly_its_own_source_regions() {
-    use connect_orchestration::SUPERSEDED_V2_ROWS;
+    use connect_orchestration::RUNTIME_EXCLUDED_ROWS;
     use std::collections::BTreeMap;
 
     // The behavioral checks vary one unrelated region at a time. Also inspect
@@ -84,7 +84,7 @@ fn each_generated_predicate_reads_exactly_its_own_source_regions() {
     let mut expected: BTreeMap<_, _> = chart
         .transitions
         .iter()
-        .filter(|row| !SUPERSEDED_V2_ROWS.contains(&row.id.as_str()))
+        .filter(|row| !RUNTIME_EXCLUDED_ROWS.contains(&row.id.as_str()))
         .map(|row| {
             let fields: Vec<_> = row.from.keys().map(|r| generate::snake(r)).collect();
             (row.id.as_str(), fields)

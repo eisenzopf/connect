@@ -159,35 +159,20 @@ impl Observation {
         };
         if let OperationAction::Cancel { operation_id, .. } = &claim.action {
             let control = self.scope.command != connect_store::RuntimeConnectionCommand::Offer;
-            let disposition = if record.state.terminal() {
-                "already_terminal"
-            } else if control && record.state == OperationState::Unknown {
-                // The attempted action cannot be cancelled or sent again.
-                // Leave the same reconciliation hold and outcome intact.
-                "reconciliation_required"
-            } else if record.cancel_requested {
-                "cancel_requested"
-            } else {
+            if !record.state.terminal()
+                && !(control && record.state == OperationState::Unknown)
+                && !record.cancel_requested
+            {
                 return Err(Error::new(
                     "authority-busy",
                     "Original offer is not available for cancellation",
                 ));
-            };
-            let mut reply = crate::session_runtime::replace_submit::cancel_reply(
+            }
+            return crate::session_runtime::replace_submit::cancel_reply(
                 operation_id,
                 &record,
                 chrono::Utc::now().timestamp(),
             );
-            reply.result = Some(if control {
-                serde_json::json!({
-                    "disposition":disposition,
-                    "target_operation_id":record.operation_id,
-                    "state_at_decision":record.state,
-                })
-            } else {
-                serde_json::json!({"disposition":disposition})
-            });
-            return Ok(reply);
         }
         Ok(record)
     }

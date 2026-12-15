@@ -450,12 +450,14 @@ function journalData(v: unknown, validate: Validator, depth: number): boolean {
                 epoch(d.membership_epoch) &&
                 text(d.participant_id) &&
                 epoch(d.left_at) &&
+                typeof d.reason === "string" &&
                 [
                     "explicit-leave",
                     "all-connections-ended",
+                    "disconnected",
                     "kicked",
                     "transferred-out",
-                ].includes(String(d.reason))
+                ].includes(d.reason)
             );
         case "session_started":
             return (

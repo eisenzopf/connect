@@ -17,6 +17,8 @@ const V1: &[u8] = include_bytes!("../../../orchestration/history/v1.yaml");
 const V2: &[u8] = include_bytes!("../../../orchestration/history/v2.yaml");
 const INITIAL_V3: &[u8] = include_bytes!("../../../orchestration/history/v3-initial.yaml");
 const PREPARATION_V3: &[u8] = include_bytes!("../../../orchestration/history/v3-preparation.yaml");
+const RECONCILIATION_V3: &[u8] =
+    include_bytes!("../../../orchestration/history/v3-reconciliation.yaml");
 const ACTIVE: &[u8] = include_bytes!("../../../orchestration/connect.yaml");
 const REVIEW: &str =
     include_str!("../../../docs/developer/orchestration-readiness/design-reviews.json");
@@ -180,6 +182,7 @@ fn supported_predecessor_preserves_the_reviewed_rules_and_effect_descriptors() {
     let three = release(&releases, 3);
     let original_three = sha(INITIAL_V3);
     let prior = sha(PREPARATION_V3);
+    let reconciliation = sha(RECONCILIATION_V3);
     assert_ne!(prior, three);
     assert_ne!(original_three, three);
     assert_ne!(one, two);
@@ -200,7 +203,8 @@ fn supported_predecessor_preserves_the_reviewed_rules_and_effect_descriptors() {
             (1, one.as_str()),
             (2, two),
             (3, original_three.as_str()),
-            (3, prior.as_str())
+            (3, prior.as_str()),
+            (3, reconciliation.as_str())
         ]
     );
     assert!(supports_native_handoff_recovery(1, &one));
@@ -216,7 +220,12 @@ fn supported_predecessor_preserves_the_reviewed_rules_and_effect_descriptors() {
             let initial: Value = serde_json::from_slice(INITIAL_V3).unwrap();
             let preparation: Value = serde_json::from_slice(PREPARATION_V3).unwrap();
             assert_superset(&initial, &preparation, &BTreeSet::new());
-            assert_superset(&preparation, &active, &BTreeSet::new());
+            let before: Value = serde_json::from_slice(RECONCILIATION_V3).unwrap();
+            assert_superset(&preparation, &before, &BTreeSet::new());
+            assert_superset(&before, &active, &BTreeSet::new());
+            assert!(supports_native_handoff_recovery(3, &reconciliation));
+            assert!(!supports_native_handoff_recovery(2, &reconciliation));
+            assert!(catalog.predecessors(3, &reconciliation).is_err());
             assert!(supports_native_handoff_recovery(3, &prior));
             assert!(!supports_native_handoff_recovery(2, &prior));
             assert!(catalog.predecessors(3, &prior).is_err());

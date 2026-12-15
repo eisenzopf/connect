@@ -72,11 +72,11 @@ handler explicitly labels its response `local_control_commit`. Its diagnostic
 `send` and `receive` flags use the Core perspective (Core-to-endpoint and
 endpoint-to-Core respectively).
 
-Cancellation does not prove that no mutation happened. Preserve the original
-logical operation ID and reconcile the journal/current retained state before
-retrying an uncertain outcome. Production canonical UCTP, HTTP/CLI/MCP control
-facades still need the proper shared service/journal integration; this component
-does not create a parallel business service or log.
+Bind the observed outcome to the original operation, attempt, controller,
+generation and revision. Validate the applicable v3 applied or refusal rule
+before recording the durable disposition, including quality-only changes.
+Cancellation or a lost result cannot prove non-execution. Preserve uncertainty
+and reconcile the same attempt without replaying a possible physical action.
 
 Connection end, public subscription operations, complete codec-update handling,
 production initial media/Participant admission and automatic refresh are separate

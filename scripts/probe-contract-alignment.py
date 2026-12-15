@@ -46,11 +46,29 @@ def checks():
     if validator.is_valid(invite):
         yield 'ALIGN-044', 'HTTP schema accepts a reply-only invitation. The bearer handler refuses reply scope.'
 
+    # The same field must be allowed in a correlated peer response. It is
+    # outside the unsigned request profile even alongside a mutation ID.
+    if not Validator({'components': http['components'], '$ref': '#/components/schemas/HttpEnvelope'}).is_valid(invite):
+        raise ValueError('The shared envelope lost correlated observations')
+    invite['operation_id'] = reply
+    if validator.is_valid(invite):
+        yield 'ALIGN-044', 'HTTP schema accepts a native correlation on a command.'
+
+    ack = next(x['envelope'] for x in cases if x['id']=='schema-ack')
+    batch = dict(profile='connect/2', request_id=invite['id'], envelopes=[ack])
+    replies = Validator({'components': http['components'], '$ref': '#/components/schemas/ReplyBatch'})
+    if replies.is_valid(batch):
+        yield 'ALIGN-044', 'HTTP reply batch allows an uncorrelated response.'
+    ack['in_reply_to'] = invite['id']
+    if not replies.is_valid(batch):
+        yield 'ALIGN-044', 'HTTP reply batch rejects a correlated acknowledgement.'
+
     event = load('contracts/openapi-events.json')['components']['schemas']['SessionParticipantLeft']
     reasons = Validator(event['properties']['reason'])
     lifecycle = SERVICE / 'session_runtime/membership_journal/delivery/lifecycle/reconcile.rs'
     reason = extract(r'SessionParticipantLeft\s*\{[^}]*?fact_id:.*?reason:\s*"([^"]+)"', lifecycle)
-    if not reasons.is_valid('explicit-leave'):
+    if reasons.is_valid('unrecognized-departure') or not all(reasons.is_valid(x) for x in
+            ('explicit-leave','all-connections-ended','kicked','transferred-out')):
         raise ValueError('Recheck the departure control')
     if not reasons.is_valid(reason):
         yield 'ALIGN-042', f'Emitted departure reason {reason!r} is outside the event enum.'
@@ -65,18 +83,30 @@ def checks():
         raise ValueError('Review decision receipt contract and decoder')
     offer = SERVICE / 'session_runtime/offer_journal/observation.rs'
     replace = SERVICE / 'session_runtime/replace_submit.rs'
-    control = extract(r'reply.result = Some\(if control\s*\{.*?json!\(\{(.*?)\}\)', offer)
-    def fields(s):
-        return set(re.findall(r'"(\w+)"\s*:', s))
-    if not required <= fields(control):
-        raise ValueError('The control branch no longer provides the expected fields')
-    for kind, result in [
-        ('offer', extract(r'reply.result = Some\(if control.*?\} else \{.*?json!\(\{(.*?)\}\)', offer)),
-        ('replacement', extract(r'fn cancel_reply\(.*?result:\s*Some\(serde_json::json!\(\{(.*?)\}\)', replace)),
-    ]:
-        missing = required - fields(result)
-        if missing:
-            yield 'ALIGN-001', f'{kind} cancellation reply lacks {", ".join(sorted(missing))}.'
+    # Inspect each caller as well as the common producer. A local override
+    # would bypass the shared decision contract.
+    dispatch = SERVICE / 'canonical_operations/runtime.rs'
+    paths = [
+        ('offer and control', extract(r'pub\(crate\) fn respond\(&self, claim:.*?(if let OperationAction::Cancel .*?)\n        \}\n        Ok\(record\)', offer),
+         r'return crate::session_runtime::replace_submit::cancel_reply\(\s*operation_id,\s*&record,'),
+        ('replacement', extract(r'pub\(super\) fn replace_operation\(.*?(Ok\(match cancel \{.*?)\n        \}\)', dispatch),
+         r'Some\(cancel\) => submit::cancel_reply\(cancel, &record,'),
+    ]
+    for kind, caller, pattern in paths:
+        if not re.search(pattern,caller) or '.result' in caller:
+            raise ValueError('Review cancel decision routing for '+kind)
+    result = extract(r'fn cancel_reply\(.*?result:\s*Some\(serde_json::json!\(\{(.*?)\}\)', replace)
+    scope = extract(r'fn cancel_reply\(.*?OperationRecord \{(.*?)expected_revision:', replace)
+    if 'connection_id: None' not in scope or any(f'{k}: target.{k}.clone()' not in scope for k in
+                                                ('conversation_id','session_id')):
+        yield 'ALIGN-001', 'A cancellation decision requires the target CID and SID without its connection ID.'
+    actual = dict(re.findall(r'"(\w+)"\s*:\s*([\w.]+)', result))
+    expected = dict(target_operation_id='target.operation_id', state_at_decision='target.state', disposition='disposition')
+    if set(expected)!=required:
+        raise ValueError('Review SDK decision receipt fields')
+    if actual!=expected:
+        yield 'ALIGN-001', 'Shared offer, control or replacement decision fields differ from the SDK decoder.'
+
 
 
 if __name__=='__main__':

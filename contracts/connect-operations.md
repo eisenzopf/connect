@@ -1,7 +1,7 @@
 # Connect logical operations and external effects
 
-Gate 6 target; G6-007. A transport envelope and a durable mutation have different
-identities. This distinction resolves the baseline idempotency/signature conflict.
+Gate 6 target, G6-007. The durable installation uses the runtime and journal
+rules below. A transport envelope and a logical mutation have distinct identities.
 
 The native server may also generate a stable operation ID for materializing an
 already committed Participant receive intent. Its internal `stream.reconcile`
@@ -12,7 +12,7 @@ apply. Captured native outcomes retry durable recording without repeating Core
 or retaining old authorization readers; unknown outcomes are never resubmitted.
 
 Authorized `operation.get` status and durable transition admission replies include
-`record_id`, the Store's stable record identifier for that operation. Native
+`record_id`, the journal's stable record identifier for that operation. Native
 control status replies expose the same identifier. It is distinct from the
 caller-owned `operation_id`; it conveys no permission or completion by itself.
 The initial signed native control `operation.updated` also includes the original
@@ -37,9 +37,9 @@ For an explicitly recorded public video B replacement, the specialized current
 `webrtc_video_receive_reservation` (original closed Intent) and
 `webrtc_public_video_phase` (closed original phase). A phase requires that same
 Intent, record and logical operation; matching native binding, cut, nonces and
-current authorization are enforced by the runtime. These optional fields are
-not placed in generic row loading and do not authorize media. A known stopped
-native completion has no Activated phase; Completed replay never repairs missing
+current authorization are enforced by the runtime. Generic status does not
+expose these optional fields. They confer no media grant. A known stopped
+native completion has no Activated phase. Completed replay never repairs missing
 Activated after publication. Before B has a real negotiated binding, cleanup is
 an internal terminal marker and status invents no binding/Phase. See
 [original public video](webrtc-public-video.md).
@@ -57,25 +57,25 @@ readiness is not classified as a definitive policy refusal.
 
 ## Admission and identity
 
-A mutating command has a caller-generated stable `operation_id`. Its ownership
-key is installation/tenant plus authenticated stable principal plus operation ID.
-Credential rotation does not create a new owner; changed effective authority is
-checked every time. Actor or tenant fields supplied by a client are not authority.
+A mutating command has a caller-generated stable `operation_id`. One namespace
+spans all verbs, owners and transports for the installation epoch, tenant and
+authenticated stable principal. Verify current access on every request. Credential
+rotation preserves identity. Caller-supplied actor and tenant fields confer no rights.
 
 The service validates and normalizes the typed command, then hashes its canonical
 business intent (type, resource IDs, expected revision and payload). Transport
 ID/timestamp/signature and credentials are excluded. The canonical byte form is
 UTF-8 [JSON Canonicalization Scheme](https://www.rfc-editor.org/rfc/rfc8785);
 duplicate keys and nonfinite numbers are
-invalid. The server computes the authoritative digest. Matching identity/digest
-returns the existing authorized operation. Different intent under the same key
-returns conflict, including after a completed/unknown result.
+invalid. The server computes the authoritative digest. After authorization,
+matching identity and digest return the original receipt or applicable status.
+Changed intent conflicts even after completion, uncertainty, eviction or restart.
 
-An accepted receipt means durable admission, not completed media or provider
-delivery. It includes operation ID, current state, resource scope and a status
-reference. The journal atomically records local state and intended effects before
-dispatch. Query/cancel/reconcile obey current access checks and return only visible
-results; a cached success cannot restore revoked access.
+A durable admission receipt binds operation ID, state, resource scope and
+status reference. It proves local acceptance only. Commit local changes,
+receipts, audience and intended effects together before dispatch. Authorize
+query, replay, cancel and reconcile under current grants before disclosing
+existence or results. A stored receipt cannot restore revoked access.
 
 ## Signed transport retry
 
@@ -98,10 +98,10 @@ uncertain transport failure rather than generating a new mutation ID.
 | unknown | completed, cancelled, failed after attributed reconciliation |
 | completed / cancelled / failed | same terminal state only |
 
-`failed` means a known failure. A possibly submitted external effect is `unknown`,
-not retryable failed work. Unknown/interrupted operations retain conflicting
-resource reservations until safe reconciliation. Cancel has its own mutation ID;
-it does not rewrite the target operation's original intent/digest.
+`failed` requires known failure. A possibly submitted effect without a definitive
+outcome is `unknown`. Retain conflicting reservations across interruption and
+uncertainty until safe reconciliation. Cancel and reconcile have independent
+mutation IDs. Neither rewrites the target operation's intent or digest.
 
 ## External effects
 
@@ -123,42 +123,129 @@ reactivate a connection after a newer operation commits.
 Operation receipts and digest tombstones remain at least as long as any referenced
 external effect can be retried/reconciled. Default full operation records are
 retained with the Conversation; a configured 30-day post-close receipt window is
-the minimum advertised retry window. Expiry is explicit and cannot permit an old
-ID to execute again silently: keep its digest tombstone and return gone after
-full-result expiry. Operation IDs are not reused within an installation/tenant
-epoch; explicit installation reinitialization establishes a new epoch.
+the minimum advertised retry window. Expiry and explicit purge preserve
+the scoped digest tombstone. Authorized exact replay returns gone after result
+expiry. Changed intent still conflicts. Only explicit installation reinitialization
+can create a new namespace. Preserve live effects and evidence across rotation.
 
 ## Current shared receipt boundary
 
-Fresh schema 32 stores ordinary control receipts in the operation ledger, with
-immutable typed origin, frozen recipient IDs and original actor membership epoch.
-A message acknowledgement includes a local-mutation receipt and exact get status
-reference. Its completed state means local message/journal acceptance; recipient
-and provider delivery are distinct observations. A failed local mutation retains
-a failed receipt without a completed result. Infrastructure failures roll back
-the mutation and receipt together. Task internal wire receipts retain task/grant
-origin and are unavailable through generic core status. Full provider/voice/SIP
-effect integration, production canonical dispatch and Gate 6 acceptance remain
-open; see docs/developer/control-receipts.md for the qualified scope.
+Ordinary control receipts are immutable journal facts with typed origin,
+frozen recipient IDs and original actor membership epoch.
+A message acknowledgement includes a local-mutation receipt and exact status
+reference. Completion proves local acceptance. Recipient and provider delivery
+are separate observations. Refusal before admission needs no append. A promised
+failure receipt for an admitted mutation records the definitive failure without
+fabricating success. Roll back the whole append on a known infrastructure abort.
+Task receipts retain task/grant origin and remain private to that facade.
+[Earlier control receipt evidence](../docs/developer/control-receipts.md)
+covers its recorded scope only. Production integration remains open.
 
 ## Operation notices
 
 The server may send the operation's owner an `operation.updated` frame that
 answers no request. It has no `in_reply_to`, and its payload holds only
-`operation_id`, `state` and `revision`. It is sent after the Store commits one
-of two things:
+`operation_id`, `state` and `revision`. A notice follows a committed journal
+fact for either of these changes.
 
-- the operation reached `ready`, `committing`, `completed`, `failed` or
-  `cancelled`;
-- an original public video replacement recorded a pre-cut keyframe. `state` and
+- The operation reached `ready`, `committing`, `completed`, `failed` or
+  `cancelled`.
+- An original public video replacement recorded a pre-cut keyframe. `state` and
   `revision` may then equal the previous notice, so a client must not discard a
   notice because neither moved.
 
-A notice is a hint. It grants nothing, carries no result or problem, and proves
-no media effect. The client reads its signed, current-authorized `operation.get`
-to learn what happened. Only the owner's connected peers receive it. The server
-drops a notice rather than wait when its queue is full or a peer is slow, and
-does not send it again. Clients therefore keep their own slower status read as
-the recovery path, and never infer from silence that nothing changed. The
-TypeScript client waits 40 ms at first, doubling to one second, and returns to
-40 ms after each notice.
+A notice is a hint for the owner's connected peers. It proves no result.
+Arm the wait before reading the generation and current-authorized `operation.get`.
+Recheck the generation before sleeping. Read again on change, reconnect or loss.
+A dropped or coalesced hint must leave a detectable wake, force resync or
+disconnect the affected waiter. Bound the wait by actual leases, authorization
+expiry and request deadlines. On expiry perform only a permitted final read
+or return uncertainty. No periodic status reads or retry ticks. A local wait
+timeout never cancels a durable operation.
+
+## Runtime ownership and journal checkpoints
+
+These requirements govern every durable transaction, including work entered
+through a library, worker or adapter. Earlier schema descriptions in profile
+documents record implementation history. They confer no extra write allowance.
+The ephemeral installation has no restart guarantee.
+
+**Ownership.** [YAML v3](../orchestration/connect.yaml) is the sole source of
+executable transition rules. Rust owns live aggregates, original and attempt
+indexes, grants, delivery reservations, capacity and deadlines. Read live state
+from those owners. SQLite is used only for the journal. Journal reads support
+recovery, history, catch-up and exact verification of a cold or uncertain
+original. No SQLite query-result cache or packet-path SQL is permitted.
+
+**One atomic append.** One ordered installation writer executes one batched
+`INSERT` into `durable_journal_facts` and, for addressed facts only, one batched
+`INSERT` into `durable_journal_deliveries` for all recipients. Two data writes
+maximum, including trigger work. No other SQLite writes, mutable projections,
+secondary ledgers, link updates or per-recipient statements. A direct response
+alone needs no delivery row. Bind each delivery to the exact sequence, recipient,
+epoch where applicable and authorized projection. Include original references,
+attribution, typed version, actor, revision and sufficient replay evidence at
+insertion. Each subject has an unambiguous kind and key. A decision that links
+an existing fact records the link on the new fact. Never edit the predecessor.
+
+**Commit boundary.** Commit related facts known and authorized together in one
+batch. Refuse the whole batch on overflow or validation failure. Failure of
+either insert rolls back both. Grouped jobs wait for the outer commit. Publish
+the corresponding Rust change and issue a receipt only after confirmed commit.
+A lost acknowledgement blocks conflicting work until the exact original, phases
+and audience are verified. An unresolved commit cannot justify another effect.
+
+**Separate checkpoints.** A local decision can finish in its original batch.
+Record acceptance separately when the caller can observe an unissued queue
+entry before execution becomes eligible. Persist each exact attempt before
+crossing the physical boundary. Combine admission and issue only when already
+authorized for immediate dispatch with no separately promised queue interval.
+After dispatch, append the correlated outcome or uncertainty. A later observed
+release or resolution has its own evidence. Batch each child once when it shares
+its parent's boundary. Duplicate observations and exact replays add no writes.
+No network or media work runs inside the journal transaction.
+
+**Disposition.** Validate the actual adapter witness against the original,
+attempt, generation, scope and selected v3 outcome before committing success.
+Keep refusal, applied and unknown paths distinct. A known observation can be
+recorded after withdrawal under recording-only authority. It cannot authorize
+execution, release an uncertain sibling attempt or revive a retired route.
+Cancel and reconcile receipts preserve `target_operation_id`, `state_at_decision`,
+disposition and any evidence ID. Their own status reference uses the recorded
+decision scope. Authorize before returning an already-settled refusal. Never
+fall back to a different target owner after denial or an absent match.
+
+**Authority.** Authorize at admission. Reserve bounded capacity for work and
+promised deliveries. Stamp affected grants, epochs, expiries and revisions.
+Permit at most one fresh precommit check per decision at the final group boundary.
+Order the check with withdrawal and protect it through commit. An earlier
+savepoint cannot authorize a later commit. Immediately fence affected work and
+queued delivery on revocation. A genuine withdrawal stays fenced through storage
+failure. Acknowledge durable withdrawal only on commit. Only a proven rollback
+of a tentative restriction permits restoring independently revalidated current
+authority. Never revive retired grants. Every later physical use, disclosure
+or distinct decision still requires its own current authority and deadline.
+
+**Recovery.** Verify installation epoch, exclusive ownership and supported
+versions. Rebuild from retained journal facts in installation sequence, or
+from a verified recovery image plus its complete suffix. Validate subject
+dispatch, original and attempt links, terminal uniqueness, complete batches,
+recipient sets and epoch bindings. Rebuild authority state, held capacity,
+deadlines, receipt indexes, outstanding effects and delivery progress before
+serving affected work. Fail closed on incomplete or divergent evidence. Retain
+original protection after eviction. Historical facts cannot restore a live
+grant, socket or proof of physical readiness.
+
+**Private custody.** An immutable private fact binds the original operation,
+scope, content digest and protected reference. Stage required private bytes
+under separate access controls outside SQLite before committing that reference.
+Preserve integrity, authorized recovery, backup and erasure obligations for
+each referenced object. Never copy secrets, raw tones, SDP or credentials into
+general intent, result, event or diagnostic bodies. Reject missing or mismatched
+evidence. A dangling staged object cannot authorize work or prove publication.
+
+**Evidence.** For each tested path record scope, Sessions, recipients, append
+count, data reads and writes, controls, changed rows, trigger invocations and
+body statements, SQLite VM steps and elapsed time. Report per append and for
+the whole request. Include failed attempts, rollback, lost acknowledgements,
+revocation and restart. Count protected object IO separately.

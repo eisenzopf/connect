@@ -12,6 +12,7 @@ id!(
     MessageId,
     EndpointId,
     IdentityId,
+    HistoryCursor,
     Cursor
 );
 macro_rules! revision { ($($name:ident),*) => { $(#[derive(Clone, Copy, Debug, PartialEq, Eq)] pub struct $name(u64);)* }; }
@@ -184,7 +185,7 @@ pub struct SessionSnapshot {
     pub state: String,
     pub media: Vec<Medium>,
     pub intent: Option<String>,
-    pub capabilities_offer: Json,
+    pub capabilities_offer: Option<Json>,
     pub codec_preferences: Vec<String>,
     pub is_main: bool,
     pub revision: SessionRevision,
@@ -285,6 +286,36 @@ pub struct StreamSelectionReceipt<C> {
     // None is unavailable capture; Some(vec![]) is a known empty binding set.
     pub bindings: Option<Vec<CodecObservation>>,
 }
+pub struct ConversationCloseOptions {
+    pub expected_revision: Option<ConversationRevision>,
+    pub reason_code: Option<u16>,
+    pub reason: Option<String>,
+}
+pub struct MessageHistoryQuery {
+    pub since: Option<String>,
+    pub until: Option<String>,
+    pub since_msg_id: Option<MessageId>,
+    pub cursor: Option<HistoryCursor>,
+    pub limit: Option<u32>,
+    pub include_attachments: bool,
+}
+pub struct HistoryMessage {
+    pub message_id: MessageId,
+    pub sender: ParticipantId,
+    pub recipients: NonEmpty<ParticipantId>,
+    pub payload: Json,
+}
+pub struct CanonicalHistoryPage {
+    pub messages: Vec<HistoryMessage>,
+    pub next_cursor: Option<HistoryCursor>,
+}
+pub struct ReceiptAcknowledgement {
+    pub conversation_id: ConversationId,
+    pub message_id: MessageId,
+    pub participant_id: ParticipantId,
+    pub membership_epoch: u64,
+    pub recorded: Option<DeliveryState>,
+}
 pub struct MessageAcceptance {
     pub message_id: MessageId,
     pub operation: OperationKey,
@@ -337,6 +368,8 @@ pub struct SessionDecision<S> {
     pub session: S,
     pub state: String,
     pub topology_revision: TopologyRevision,
+    pub reason_code: u16,
+    pub reason: String,
 }
 pub struct EventSource {
     pub kind: String,
@@ -725,6 +758,22 @@ pub trait Conversation<A: Api>: Clone + Send + Sync {
         text: String,
         options: MutationOptions,
     ) -> impl Future<Output = Result<impl Operation<MessageAcceptance>>> + Send;
+    fn close(
+        &self,
+        input: ConversationCloseOptions,
+        options: MutationOptions,
+    ) -> impl Future<Output = Result<impl Operation<A::Conversation>>> + Send;
+    fn history(
+        &self,
+        query: MessageHistoryQuery,
+        options: RequestOptions,
+    ) -> impl Future<Output = Result<CanonicalHistoryPage>> + Send;
+    fn report_read(
+        &self,
+        message_id: MessageId,
+        read_at: String,
+        options: MutationOptions,
+    ) -> impl Future<Output = Result<impl Operation<ReceiptAcknowledgement>>> + Send;
     fn receipts(
         &self,
         message_id: MessageId,
@@ -757,6 +806,8 @@ pub struct OperationKind<T> {
 }
 pub struct OperationKinds<A: Api> {
     pub conversation_create: OperationKind<A::Conversation>,
+    pub conversation_close: OperationKind<A::Conversation>,
+    pub message_read: OperationKind<ReceiptAcknowledgement>,
     pub message_send: OperationKind<MessageAcceptance>,
     pub conversation_participant_add: OperationKind<A::Participant>,
     pub conversation_participant_update: OperationKind<A::Participant>,
@@ -790,8 +841,8 @@ pub trait ParticipantClient<A: Api>: Send + Sync {
         options: MutationOptions,
     ) -> impl Future<Output = Result<impl Operation<A::Conversation>>> + Send;
     fn recover<T>(&self, reference: OperationReference<T>) -> impl Operation<T>;
-    fn capabilities(&self) -> &impl Capabilities;
-    fn raw(&self) -> &impl RawCanonical;
+    fn capabilities(&self) -> impl Capabilities;
+    fn raw(&self) -> impl RawCanonical;
     fn incoming_invitations(&self, options: RequestOptions) -> impl InvitationStream<A::Session>;
     fn close(&self, options: RequestOptions) -> impl Future<Output = Result<()>> + Send;
 }

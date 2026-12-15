@@ -50,7 +50,9 @@ def validate(directory):
     def validator(name):
         schema={'$ref':'#/components/schemas/'+name,'components':doc['components']}
         Draft202012Validator.check_schema(schema);return Draft202012Validator(schema)
-    request=validator('HttpEnvelope');batch=validator('ReplyBatch');rejection=validator('Rejection')
+    body=doc['paths']['/v2/commands']['post']['requestBody']['content']['application/json']['schema']
+    request=Draft202012Validator({'components':doc['components'],**body})
+    batch=validator('ReplyBatch');rejection=validator('Rejection')
     samples=[]
     for path in sorted(directory.glob('*.json')):
         value=json.loads(path.read_text());samples.extend(value if isinstance(value,list) else [value])

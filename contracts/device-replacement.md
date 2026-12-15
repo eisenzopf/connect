@@ -184,27 +184,27 @@ required before G6-041 can close.
 
 ## Durable managed preparation custody
 
-Fresh schema 55 retains `native_replacements` and `native_replacement_steps`.
-`prepare_native_replacement` consumes the bounded source read, drops its readers,
-rechecks under metadata writer authority and freezes the original source snapshot,
+Use [journal checkpoints](connect-operations.md#runtime-ownership-and-journal-checkpoints)
+for the reservation and each required phase. `prepare_native_replacement`
+takes a bounded Rust authority snapshot and freezes the original source,
 provisioned target revision/Device, source role, candidate logical/runtime IDs,
 next binding generation, Core participant revision, original confirmation policy
 and a bounded deadline. Reservation does not create a Connection, allocate a
 native peer, dial, promote a role or establish media readiness. The configured
 telephone path requires answer/DTMF policy; there is no default confirmation digit.
 The host-only `TelephoneReplacementPolicy` additionally binds a configured trunk
-reference, SIP authority, explicit DTMF digits and a 1–60 second preparation
-deadline. Store preparation requires the current operator's independent
+reference, SIP authority, protected confirmation policy and a 1–60 second
+deadline. Preparation requires the operator's independent
 `sip_dial` permission as well as `connection.replace`, the verified telephone
 Endpoint's matching secret reference and a current route owner. The route owner
 is fenced in the same merged source/retained authority interval. The dial URI is
 derived only from the Endpoint's provisioned E.164 address and configured SIP
 authority; payload extension destinations and confirmation digits confer no
-authority. The complete policy and route are frozen in the original immutable
-plan, and begin rechecks them. Changed policy conflicts, revocation refuses begin,
-and an uncertain preparation cannot reserve another attempt. This is preparation
-custody evidence only: production telephone adapter allocation, actual call
-submission, attributed answer/DTMF and callback recovery remain unimplemented.
+authority. Bind the exact policy and route by integrity-checked private reference
+in the original plan. Never copy raw confirmation digits into intent or journal
+facts. Begin compares the bound policy. Changes conflict and revocation refuses
+begin. An uncertain preparation cannot reserve another attempt. This reservation
+alone establishes neither a call nor an attributed answer or confirmation.
 Candidate IDs remain reserved after cancellation/failure/unknown and cannot be
 adopted by another intention. Duplicate preparation retains the original IDs,
 policy and deadline; changed inputs conflict.
@@ -230,9 +230,9 @@ minting an IO grant or result. Its owner-only progress explicitly reports
 A possibly invoked preparation is never automatically reexecuted. Uncertainty
 keeps its effect/ID reservation. Restart fails an unstarted preparation and
 retains started/captured work as unknown; predecessor handles do not become
-successor grants. Captured facts remain attributable. Backup inspection includes
-the reservation and step tables. Older schemas require the documented explicit
-backup/reset flow; no automatic migration or downgrade is installed.
+successor grants. Preserve the original reservation, attempt sequence,
+observations, custody references and disposition as immutable journal evidence.
+Backup and verify every referenced private object with its corresponding facts.
 
 The installed custody covers **prepare** and **allocate** as distinct attempts.
 Start and commit remain closed. Target negotiation/resources, callback/DTMF,
@@ -309,8 +309,8 @@ it reuses an existing target interval when that interval is already held.
 Allocation leaves the candidate's media closed and does not negotiate streams,
 answer an offer, confirm readiness, admit a speaking route, change roles or
 commit movement. The operation remains `preparing` with no result. At this
-checkpoint, the durable reservation/attempt records its actual Core binding;
-there is still no candidate Connection row or new public media authority.
+checkpoint, an immutable observation links the actual Core binding to the
+reservation and attempt. No public Connection or media authority is created.
 Original decoded audio and roles continue. Independent target key/endpoint loss,
 controller revocation, physical loss, public cancellation or the original bounded
 deadline cancels the owned candidate. Actual native absence must be observed
@@ -457,15 +457,15 @@ readiness route. This protocol does not by itself claim Gate 6 quality coverage.
 
 ## Private native continuation
 
-A successful signed resource start queues an owned local continuation. Schema 56
-records separate once-only `attach`, `activate`, and `readiness` observations.
-Each phase requires fresh current target, original operator, source and retained
-authority. A scene change additionally resolves every existing native controller
-and its authorized source pairs under one complete authority interval; owning a
-scene route does not add `stream.subscribe` permission. SQL and authority
-admission remain nonblocking under engine fences. The read uses one SQL permit,
-then reacquires the complete authority set once and revalidates all facts; it
-does not repeatedly re-enter SQL behind status and watch requests.
+A signed resource start queues an owned local continuation. Preserve separate
+once-only `attach`, `activate` and `readiness` observations. Each decision needs
+current target, original operator, source and retained authority. A scene change
+also covers every existing native controller and authorized source pair.
+A scene route grants no implicit `stream.subscribe` permission. Under engine
+fences, Rust authority admission is nonblocking. Stamp the affected dependencies
+and enforce immediate revocation. A single final precommit check can validate
+the complete set. No media path waits on SQL, status or watch requests. Keep
+each physical use within its exact original generation and current grants.
 
 The target controller uses the same policy object as the managed scene. An exact
 weak target registry dispatches its separately typed replacement grants without
@@ -489,7 +489,7 @@ Only a trusted event captured against the actual owned native peer and candidate
 can evaluate decoded input and completed output. The current signal grant is
 separate from public routing. A positive Core `MediaObserved` result under the
 configured native `MediaOnly` policy permits recording the historical readiness
-observation. It does not create a candidate Connection row, publish the target,
+observation. It cannot admit the candidate Connection, publish the target,
 change its role or complete the movement operation. A later movement commit must
 revalidate actual current media and endpoint confirmation; a stored readiness
 flag cannot substitute for that proof.
@@ -529,8 +529,8 @@ absence. The source and retained connections remain unchanged. Cleanup settles
 the original root as failed/cancelled without a Ready event. Repeated capture
 and cleanup are unchanged reads. A still-owned negative capture may resolve
 generic timeout metadata without recreating execution authority. An uncertain
-Core return, timeout, started row
-or successor-runtime absence cannot create this capture or use this exception.
+Core return, timeout, recorded attempt or successor-runtime absence cannot
+create this capture or use this exception.
 
 A separate atomic projection consumes that exact confirmed capture. Native
 Service preallocates an inactive ordinary entry and Data observer, installs them
@@ -540,14 +540,14 @@ the candidate's actual generation and replaces lineage, preserves its participan
 and main session, retires only the old connection, advances topology, records
 ready/retired journal facts and completes the original replacement operation.
 
-The final local SQL commit executes inside a native publication callback. The
-callback nonblockingly pins the original signed resource observation, controller
-state and exact active port metadata. Its final cancellation read is the lifecycle
+Commit the final projection with one journal append inside the publication
+callback. Pin the signed resource observation, controller state and exact active
+port metadata without blocking. The final cancellation read is the lifecycle
 ordering point: cancellation already observed refuses publication and rolls the
 transaction back. Cancellation after that point still closes packet admission
 immediately; the overlapping retirement cannot remove the pinned resources until
-the synchronous callback returns. If SQL commits, Ready precedes the subsequent
-retirement record. If SQL fails, no Ready is published and the same known movement
+the synchronous callback returns. If the append commits, Ready precedes the
+retirement fact. On known rollback, publish no Ready. The same known movement
 is reconciled without replay. No native IO, await, or fresh authority acquisition
 is permitted inside this callback. This orders overlapping lifecycle operations;
 it does not promise continuing network connectivity after the ordering point.
@@ -580,17 +580,17 @@ origin, requiring the revoked old credential or rewriting historical completion.
 Only that predecessor's interrupted/retiring incarnation can be settled; current
 packet admission still rejects every foreign runtime and retired lifetime.
 
-A failed projection rolls back all of these writes. Retrying it creates no
-second connection, operation or lifecycle event. Old native cleanup may arrive
-before or after projection. Lineage compares immutable native admission
-generations, so an old row's later retirement fence cannot invalidate its
-already committed successor.
+A failed append rolls back the entire projection. Retrying a known rollback
+creates no second connection, operation or lifecycle event. Old native cleanup
+may arrive before or after publication. Compare immutable native admission
+generations, so a later retirement of an old incarnation cannot invalidate
+its already committed successor.
 
-`native_replacement_lifetimes` binds the real replacement root to the independent
-target credential, signing key, device, endpoint and original key lifetime.
-`native_admission_sources` presents initial and replacement admissions to stream,
-data-write, handoff, replacement and session authorization without fabricating
-an initial native offer. The replacement root still identifies its original
+Bind the real replacement root to the independent target credential incarnation,
+signing key reference, device, endpoint and original key lifetime in a journal
+fact. Rust resolves both initial and replacement admissions for stream, data,
+handoff, replacement and Session authority without fabricating an initial offer.
+The replacement root still identifies its original
 source; established controls resolve the separate candidate connection. Current
 packet reads check the target's own authority. Old operator/source revocation
 cannot revoke the target, and target revocation cannot borrow the old source's
@@ -629,7 +629,7 @@ its execution or target credentials have been revoked. Lifecycle inserts include
 the original operation correlation for its owner rather than rewriting immutable
 journal metadata afterward.
 
-Schema 58 retains immutable `native_replacement_audiences` captures for actual
+Immutable journal facts preserve the exact audience captures for actual
 activation and movement commits. Each capture binds the original root, effect,
 runtime and exact connection generations to before/after stream revisions.
 The complete scene read issues the snapshot; the actual Core outcome supplies
@@ -637,8 +637,8 @@ observed revisions. Unknown/missing/extra controllers and a non-successor revisi
 cannot be recorded as this audience effect. These plain metadata objects retain
 no authority reader and authorize no future IO.
 
-Capture insertion and matching current stream projections share the phase's
-transaction. A failed insert rolls back phase confirmation and revision changes.
+The phase append binds the audience and stream revision changes atomically.
+Only confirmed commit publishes the new Rust projections. Rollback changes neither.
 Retries require the same captured audience and never repeat Core work. A retired
 incarnation or a later independent revision is never revived or overwritten.
 The retained peer's control revision advances together with the actual audience
@@ -748,11 +748,11 @@ before invoking Core. The trusted capture supplies the actual reserved Core
 binding observation and that route's planned Call-ID. The Store compares the
 captured binding with the immutable expectation; the runtime must obtain these
 fields from Core and the SIP context, not manufacture them from the plan.
-Recording the exact capture is idempotent and must finish before
-`begin_telephone_replacement_submission` can run. Submission stores that same
-Call-ID as correlation before any possible call. These typed telephone APIs use
-the existing original-native-call reservation and phase ledger; they do not
-construct a `PeerAuthorityGuard` or a native target descriptor.
+Confirm the exact capture before `begin_telephone_replacement_submission`
+can run. Its one journaled attempt binds that same Call-ID before any possible
+call. Record each observation against the original reservation and phase. These
+typed telephone APIs do not construct a `PeerAuthorityGuard` or a native
+target descriptor.
 
 An opaque attempt owns metadata only, so the runtime can retain it while dropping
 its authority interval. Lost results can mark the exact phase unknown. Repeating
@@ -816,14 +816,14 @@ copied into the telephone account.
 
 Actual Core allocation produces the binding capture and planned Call-ID. Both
 must be durable before a once-only start attempt records that same correlation.
-Core start retains metadata across ringing; each pre/post control check gets a
-fresh short Store interval and releases it before waiting. The start control
-reader can wait for the ordinary SQL mutex outside Core registry locks. The
-physical write reader remains immediate and revalidates the complete scope set
-plus exact durable submission under one SQL mutex interval. Bounded retries reacquire
-metadata reads only; Core allocation, start and physical sends are never retried
-by this host after an uncertain result. SIP transaction retransmissions retain
-the original Call-ID and independently reauthorize each physical write.
+Core retains metadata across ringing. Each distinct control action uses short
+current Rust authority and releases it before waiting. The physical write reader
+requires the original committed attempt, exact Call-ID and complete current
+scope under one immediate guard. Neither engine locks nor a SIP writer can
+wait for SQL. Metadata admission can resume on a change signal. Never repeat
+Core allocation, start or a physical submission after an uncertain result.
+Protocol retransmissions stay within the same SIP transaction and Call-ID.
+Reauthorize every actual write independently.
 
 The actual INVITE must match the recorded Call-ID and parsed destination URI,
 including its parameters and headers. URI formatting can escape E.164's leading
@@ -1032,11 +1032,11 @@ no operator assertion can manufacture replacement completion. No new wire route
 is added: the existing connection.replace and native offer continuations retain
 their public authority and result rules.
 
-Every managed replacement reservation couples immediate SQL mutex and complete
-authority admission, then resolves current scopes and facts again in the
-transaction. It never waits for an authority file while holding SQL. Contention
-records no preparation and releases both resources before the original metadata
-retry. This also applies to a later Endpoint move from an adopted candidate.
+Every managed replacement reservation authorizes the complete scope at Rust
+admission and permits at most one fresh check at the commit boundary. Never
+wait for authority under a journal or engine lock. On contention before issue,
+drop transient guards and await the dependency change or deadline under the
+same original. This also applies to a later move from an adopted candidate.
 
 The original ordinary offer remains a separate signed exchange. The fixture
 verifies its correlated terminal rejection before expecting the fresh media

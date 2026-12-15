@@ -29,12 +29,13 @@
         ],
         "contract": "Preserve the authorized gateway scope. An initial empty target list admits one present issuer with accepted intent. No outbound invitation, Active claim or media readiness follows.",
         "contracts": [
-          "contracts/openapi-canonical-http.json:627",
+          "contracts/openapi-canonical-http.json:638",
           "contracts/connect-uctp.md:13",
-          "contracts/sdk-gate-6-api.json:417",
-          "contracts/connect-events.md:28"
+          "contracts/sdk-gate-6-api.json:447",
+          "contracts/connect-events.md:28",
+          "contracts/connect-operations.md:166"
         ],
-        "yaml": "ORCH-INVITE/first, ORCH-INVITE/additional and ORCH-INVITE/deliver cover invitation. ORCH-SESSION-START/open-solo activates directly. Require a distinct accepted-only selector and a trace for the empty invitation."
+        "yaml": "ORCH-INVITE/first-addressed and ORCH-INVITE/additional-accepted require targets. ORCH-INVITE/solo admits the initial empty set without activity. ORCH-INVITE/deliver covers invitations. Public readiness remains separate."
       },
       "impact": "CPU and routing",
       "case": "Single immediate Session fact with a delivery set",
@@ -72,7 +73,8 @@
         "contracts": [
           "contracts/connect-uctp.md:20",
           "contracts/connect-events.md:28",
-          "contracts/connect-events.md:39"
+          "contracts/connect-events.md:39",
+          "contracts/connect-operations.md:166"
         ],
         "yaml": "ORCH-INVITE-DECISION covers accept, reject and cancellation. ORCH-INVITE-DECISION/cancel-ends applies while inviting. ORCH-SESSION-START governs initial activation. ORCH-PRESENCE/joined covers presence."
       },
@@ -111,8 +113,9 @@
         "contract": "Keep the Session ID and Conversation membership. Separate codec preference acceptance from live Connection reconciliation and expose its distinct operation when applicable.",
         "contracts": [
           "contracts/connect-uctp.md:215",
-          "contracts/openapi-canonical-http.json:252",
-          "contracts/openapi-canonical-http.json:256"
+          "contracts/openapi-canonical-http.json:263",
+          "contracts/openapi-canonical-http.json:267",
+          "contracts/connect-operations.md:166"
         ],
         "yaml": "ORCH-SESSION-UPDATE covers leave, role, upgrade and renegotiate with applied or failed outcomes. ORCH-PRESENCE/leave governs appearance. ORCH-RENEGOTIATE covers physical parameters."
       },
@@ -153,7 +156,8 @@
         "contracts": [
           "contracts/connect-transitions.md:131",
           "contracts/connect-records.md:3",
-          "contracts/connect-operations.md:101"
+          "contracts/connect-operations.md:101",
+          "contracts/connect-operations.md:166"
         ],
         "yaml": "ORCH-END/session.end and ORCH-END/connection.end fence and join. ORCH-END/session-ended records the end after a witness. ORCH-END/grace-expiry handles last-loss expiry separately."
       },
@@ -211,7 +215,8 @@
         "contracts": [
           "contracts/connect-transitions.md:21",
           "contracts/native-lifecycle-profile.md:9",
-          "contracts/connect-events.md:28"
+          "contracts/connect-events.md:28",
+          "contracts/connect-operations.md:166"
         ],
         "yaml": "ORCH-CONNECTION-PREPARE and ORCH-CONNECTION-CONFIRM cover reservation, answer and private readiness. ORCH-SESSION-START/native-flow-observed requires eligible public Connections."
       },
@@ -271,7 +276,8 @@
         "contracts": [
           "contracts/connect-uctp.md:218",
           "contracts/native-codec-profile.md:40",
-          "contracts/connect-transitions.md:21"
+          "contracts/connect-transitions.md:21",
+          "contracts/connect-operations.md:166"
         ],
         "yaml": "ORCH-STREAM-INTENT covers hold, mute and reversals. ORCH-RENEGOTIATE/installed and ORCH-RENEGOTIATE/preserve distinguish parameter outcomes. ORCH-SIGNAL/connection.update:quality has its own policy effect."
       },
@@ -307,7 +313,8 @@
         "contracts": [
           "contracts/webrtc-ice-restart.md:111",
           "contracts/webrtc-ice-restart.md:132",
-          "contracts/connect-transitions.md:129"
+          "contracts/connect-transitions.md:129",
+          "contracts/connect-operations.md:166"
         ],
         "yaml": "ORCH-REPAIR/connection.update:ice-restart, ORCH-REPAIR/native-path-migration, ORCH-REPAIR/candidate and ORCH-REPAIR/repaired. Native negotiation stays with the adapter."
       },
@@ -368,7 +375,8 @@
         "contracts": [
           "contracts/connect-audiences.md:56",
           "contracts/atomic-media-subscriptions.md:22",
-          "contracts/atomic-media-subscriptions.md:30"
+          "contracts/atomic-media-subscriptions.md:30",
+          "contracts/connect-operations.md:166"
         ],
         "yaml": "ORCH-STREAM-INTENT/stream.subscribe, ORCH-STREAM-INTENT/stream.unsubscribe and ORCH-STREAM-INTENT/stream.reconcile govern whole programmes. Packet flow remains outside the chart."
       },
@@ -427,7 +435,8 @@
         "contract": "Keep the Participant, Session and retained remote leg. Check target control and exact generation at publication. Only the intended old Connection retires.",
         "contracts": [
           "contracts/device-replacement.md:27",
-          "contracts/connect-transitions.md:128"
+          "contracts/connect-transitions.md:128",
+          "contracts/connect-operations.md:166"
         ],
         "yaml": "ORCH-REPLACE/begin, ORCH-REPLACE/request-publish and ORCH-REPLACE/uncertain separate intent, guarded publication and uncertain cut. ORCH-NOTIFY governs publication receipts and retries."
       },
@@ -469,7 +478,8 @@
         "contracts": [
           "contracts/connect-transitions.md:35",
           "contracts/connect-transitions.md:43",
-          "contracts/private-consultation.md:54"
+          "contracts/private-consultation.md:54",
+          "contracts/connect-operations.md:166"
         ],
         "yaml": "ORCH-CONSULT/consult.applied records the private switch. ORCH-RETURN/begin, ORCH-RETURN/restored and ORCH-RETURN/unknown cover the linked return. Require separate correlated witnesses."
       },
@@ -509,7 +519,8 @@
         "contract": "Preserve the customer leg and authorize the target. Conversation scope requires its own revision and atomic role update. Session scope affects only the selected engagement.",
         "contracts": [
           "contracts/connect-transitions.md:49",
-          "contracts/connect-transitions.md:56"
+          "contracts/connect-transitions.md:56",
+          "contracts/connect-operations.md:166"
         ],
         "yaml": "ORCH-HANDOFF/begin and ORCH-HANDOFF/begin-linked initiate transfer. ORCH-REPLACE/request-publish covers the cut. Verify role scope and outgoing disposition independently of the shared publication guard."
       },
@@ -544,9 +555,10 @@
         "contract": "Distinguish explicit closure from ephemeral idle expiry. Settle whether explicit close must drain live Sessions or refuse until they end.",
         "contracts": [
           "contracts/uctp-gate-6-requirements.json:4347",
-          "contracts/connect-uctp.md:423"
+          "contracts/connect-uctp.md:423",
+          "contracts/connect-operations.md:166"
         ],
-        "yaml": "ORCH-CREATE covers creation. ORCH-CLOSE/conversation.close emits worker.endOwnedSessions. ORCH-CLOSE/idle-expiry additionally requires remainingSessionEmpty. ORCH-CLOSE/settle requires a witness."
+        "yaml": "ORCH-CREATE covers creation. ORCH-CLOSE/empty and ORCH-CLOSE/idle-empty require an empty set. ORCH-CLOSE/accept-owned precedes ORCH-CLOSE/admitted-owned. ORCH-CLOSE/children-joined requires exact release before settlement. Refused admission must not publish closure."
       },
       "impact": "Idle work",
       "case": "Explicit close versus blocked idle expiry",
@@ -581,7 +593,8 @@
         "contract": "Removal stops current use. Re-admission advances the epoch without silently restoring private history. A history share cannot rewrite the original audience.",
         "contracts": [
           "contracts/connect-audiences.md:8",
-          "contracts/connect-audiences.md:34"
+          "contracts/connect-audiences.md:34",
+          "contracts/connect-operations.md:166"
         ],
         "yaml": "ORCH-MEMBER covers membership, invitations, leave, share_history and revoke_history_share. ORCH-PRESENCE/revoked addresses Session withdrawal separately."
       },
@@ -618,7 +631,8 @@
         "contracts": [
           "contracts/connect-audiences.md:23",
           "contracts/connect-operations.md:70",
-          "contracts/connect-operations.md:133"
+          "contracts/connect-operations.md:133",
+          "contracts/connect-operations.md:166"
         ],
         "yaml": "ORCH-MESSAGE/submit emits journal.acceptMessageWithEffects. ORCH-MESSAGE/accepted dispatches reserved recipients after correlated application."
       },
@@ -655,7 +669,8 @@
         "contracts": [
           "contracts/connect-uctp.md:185",
           "contracts/openapi-attachments.json:106",
-          "contracts/connect-operations.md:135"
+          "contracts/connect-operations.md:135",
+          "contracts/connect-operations.md:166"
         ],
         "yaml": "ORCH-RECEIPT covers delivery and read observations, preferences, provider status and committed receipt outcomes."
       },
@@ -694,7 +709,8 @@
           "contracts/connect-control-v1.md:73",
           "contracts/connect-audiences.md:44",
           "contracts/openapi-attachments.json:106",
-          "contracts/openapi-attachments.json:886"
+          "contracts/openapi-attachments.json:886",
+          "contracts/connect-operations.md:166"
         ],
         "yaml": "ORCH-FILE-BEGIN, ORCH-FILE-FINISH and ORCH-FILE-RETIRE govern lifecycle. ORCH-FILE-FINISH/verified compares generation before publication. Byte retrieval is an authorized read."
       },
@@ -735,7 +751,8 @@
         "contracts": [
           "contracts/openapi-attachments.json:244",
           "contracts/openapi-attachments.json:902",
-          "contracts/openapi-attachments.json:1130"
+          "contracts/openapi-attachments.json:1130",
+          "contracts/connect-operations.md:166"
         ],
         "yaml": "ORCH-FILE-CHUNK/artifact_append and ORCH-FILE-CHUNK/artifact_link_append emit bulk.appendOwnedChunk. ORCH-FILE-CHUNK/progress requires the matching generation and witness."
       },
@@ -773,9 +790,10 @@
         "contract": "Use a distinct decision ID. Preserve target ID, state at decision, disposition and optional evidence. A possible submission remains uncertain pending reconciliation.",
         "contracts": [
           "contracts/connect-operations.md:101",
-          "contracts/sdk-gate-6-api.json:404"
+          "contracts/sdk-gate-6-api.json:432",
+          "contracts/connect-operations.md:166"
         ],
-        "yaml": "ORCH-OPERATION covers cancellation, deadlines and outcome uncertainty. ORCH-OPERATION/operation.reconcile handles attributed resolution. Invitation cancellation belongs to ORCH-INVITE-DECISION."
+        "yaml": "ORCH-OPERATION covers cancellation and uncertainty. Runtime reconciliation reads the original durable outcome. A separate attributed resolution requires its own authority and linked evidence. Invitation cancellation belongs to ORCH-INVITE-DECISION."
       },
       "impact": "SQLite writes",
       "case": "Decision with a target revision advance",
@@ -809,7 +827,8 @@
         "contracts": [
           "contracts/native-signals-profile.md:34",
           "contracts/native-signals-profile.md:41",
-          "contracts/native-signals-profile.md:79"
+          "contracts/native-signals-profile.md:79",
+          "contracts/connect-operations.md:166"
         ],
         "yaml": "ORCH-SIGNAL/dtmf.send, ORCH-SIGNAL/native-signal-observation and ORCH-SIGNAL/connection.update:quality require currentBinding and signalScope. Retention is outside these guards."
       },
@@ -845,7 +864,8 @@
         "contracts": [
           "contracts/connect-events.md:13",
           "contracts/connect-operations.md:14",
-          "contracts/connect-audiences.md:42"
+          "contracts/connect-audiences.md:42",
+          "contracts/connect-operations.md:166"
         ],
         "yaml": "Outside mutation rules. The wire_bindings.protocol_inputs boundary treats reads separately. No conversation.get or operation.get transition is needed to project current state."
       },
@@ -887,7 +907,8 @@
           "contracts/connect-events.md:7",
           "contracts/connect-events.md:20",
           "contracts/connect-audiences.md:34",
-          "contracts/connect-audiences.md:42"
+          "contracts/connect-audiences.md:42",
+          "contracts/connect-operations.md:166"
         ],
         "yaml": "Pagination is a journal projection outside mutation rules. ORCH-MEMBER/share_history and ORCH-MEMBER/revoke_history_share change entitlements. They do not define merge order."
       },
@@ -924,11 +945,12 @@
           "docs/developer/connect-voip3-uctp-design.html:161",
           "docs/developer/connect-voip3-uctp-design.html:301"
         ],
-        "contract": "Bound hints and reauthorize recovery. Reconcile the documented periodic status fallback with event-driven waits and real deadlines. A dropped hint must not erase a committed fact.",
+        "contract": "Bound hints and reauthorize recovery. Replace periodic status checks with event-driven waits and actual deadlines. A dropped hint must not erase a committed fact.",
         "contracts": [
           "contracts/connect-events.md:71",
           "contracts/connect-operations.md:146",
-          "contracts/connect-operations.md:157"
+          "contracts/connect-operations.md:157",
+          "contracts/connect-operations.md:166"
         ],
         "yaml": "ORCH-NOTIFY governs the physical publication notice and acknowledgment. Generic SDK hints, wakeups and lost-notice recovery are separate delivery concerns without a universal chart rule."
       },
@@ -966,7 +988,8 @@
         "contracts": [
           "contracts/connect-audiences.md:15",
           "contracts/connect-uctp.md:393",
-          "contracts/gate6-authority-writers.json:8"
+          "contracts/gate6-authority-writers.json:8",
+          "contracts/connect-operations.md:166"
         ],
         "yaml": "ORCH-MEMBER/identity-revoked, ORCH-MEMBER/binding-revoke and ORCH-MEMBER/binding-expire fence affected state. Credential verification and policy storage belong to security ingress."
       },
@@ -1007,7 +1030,8 @@
         "contracts": [
           "contracts/connect-uctp.md:38",
           "contracts/connect-uctp.md:46",
-          "contracts/connect-operations.md:82"
+          "contracts/connect-operations.md:82",
+          "contracts/connect-operations.md:166"
         ],
         "yaml": "Protocol framing, authentication and media transport are outside the reducer. ORCH-MEMBER/binding-refresh and ORCH-REPAIR/candidate consume scoped events after ingress validation."
       },
@@ -1045,7 +1069,8 @@
         "contracts": [
           "contracts/connect-operations.md:74",
           "contracts/connect-operations.md:108",
-          "contracts/connect-operations.md:115"
+          "contracts/connect-operations.md:115",
+          "contracts/connect-operations.md:166"
         ],
         "yaml": "ORCH-OPERATION covers shared outcome handling. ORCH-RECEIPT/provider.uncertain is specific to delivery. Provider protocols and assistant business policy remain outside these rules."
       },
@@ -1084,7 +1109,8 @@
         "contracts": [
           "contracts/connect-uctp.md:221",
           "contracts/connect-task-v1.md:101",
-          "contracts/connect-records.md:3"
+          "contracts/connect-records.md:3",
+          "contracts/connect-operations.md:166"
         ],
         "yaml": "ORCH-END/session-ended schedules the record. Task administration, content retention and policy configuration have separate application owners and no general v3 transition family."
       },
@@ -1123,7 +1149,8 @@
           "contracts/connect-operations.md:70",
           "contracts/connect-operations.md:108",
           "contracts/connect-operations.md:123",
-          "contracts/device-replacement.md:438"
+          "contracts/device-replacement.md:438",
+          "contracts/connect-operations.md:166"
         ],
         "yaml": "ORCH-OPERATION/restart-interrupted, ORCH-OPERATION/restart-unknown and ORCH-OPERATION/restart-effect-lost cover selected restart outcomes. Startup scan limits and index reconstruction sit outside those decisions."
       },
@@ -1999,7 +2026,7 @@
           "guard": "A solo open must create no pending invitation. Targeted and repeated invitations must retain their own issuer, revision and participant epochs.",
           "refs": [
             "crates/connect-session-runtime/src/membership/lifecycle.rs:181",
-            "crates/connect-session-runtime/src/membership/lifecycle/invitations.rs:48",
+            "crates/connect-session-runtime/src/membership/lifecycle/invitations.rs:50",
             "crates/connect-session-runtime/src/membership/lifecycle/invitations.rs:81",
             "crates/connect-session-runtime/src/membership/lifecycle/invitations.rs:69"
           ]
@@ -2138,7 +2165,7 @@
           ]
         }
       ],
-      "route_sha256": "f3dd9465e1feacdaf57a3eadf1a5f5a0fdd6fc92add9fb96019c0a08a0bd03ae"
+      "route_sha256": "67cd67d5ab1491f8c1c17c13ae2d95a3d23656438a26865878e3ef404e842eca"
     },
     "session.accept": {
       "stages": [
@@ -5299,11 +5326,11 @@
           "why": "Share a typed response builder for offers, controls and replacements. Carry the disposition, target operation ID and observed state through rendering. The existing runtime acknowledgment reuses the target record ID.",
           "guard": "Verify the SDK decodes all three responses with distinct logical decision and target IDs. A requested cancellation proves neither a confirmed stop nor a separately recoverable decision. Preserve the SQL decision receipt and replay checks.",
           "refs": [
-            "crates/connect-service/src/session_runtime/offer_journal/observation.rs:176",
-            "crates/connect-service/src/session_runtime/replace_submit.rs:458",
+            "crates/connect-service/src/session_runtime/offer_journal/observation.rs:171",
+            "crates/connect-service/src/session_runtime/replace_submit.rs:472",
             "crates/connect-client/src/sdk/decisions.rs:16",
-            "crates/connect-service/src/session_runtime/replace_submit.rs:445",
-            "crates/connect-service/src/session_runtime/offer_journal/observation.rs:181",
+            "crates/connect-service/src/session_runtime/replace_submit.rs:459",
+            "crates/connect-service/src/session_runtime/offer_journal/observation.rs:171",
             "crates/connect-store/src/transitions/actions.rs:515"
           ]
         },
@@ -5356,7 +5383,7 @@
           ]
         }
       ],
-      "route_sha256": "5f8cf6fe58d5d3f3132cb40589b15abb86094d79d88be5e0079add2f5fa43eb1"
+      "route_sha256": "d3119ffd4938fc9a82442789541a635055e1122c2e8e75959ece99aeee0bc625"
     },
     "operation.reconcile": {
       "stages": [
@@ -5631,6 +5658,127 @@
         }
       ],
       "route_sha256": "0c090295b66e4ea6b692e8550011cf6989b0f879cbfdd849f65d897ff261e7ae"
+    },
+    "conversation.close": {
+      "stages": [
+        [
+          1,
+          "Canonical Rust call"
+        ],
+        [
+          4,
+          "HTTP ingress and canonical dispatch"
+        ],
+        [
+          9,
+          "Authorize and inspect the current owner"
+        ]
+      ],
+      "moves": [
+        {
+          "steps": "1-4",
+          "kind": "keep",
+          "why": "Bind the shared handle to the existing command. The HTTP branch is a separate transport choice.",
+          "guard": "Replay with the same ID and reason. A blocked child must keep the Conversation closing.",
+          "refs": [
+            "crates/connect-client/src/canonical/calls.rs:140"
+          ]
+        },
+        {
+          "steps": "5-9",
+          "kind": "redesign",
+          "why": "Close the Conversation only after releases join. Replace legacy mutable storage with the Rust owner and immutable journal.",
+          "guard": "Replay with the same ID and reason. A blocked child must keep the Conversation closing.",
+          "refs": [
+            "crates/connect-service/src/canonical_conversations.rs:5",
+            "crates/connect-service/src/canonical_conversations.rs:101",
+            "crates/connect-store/src/conversations.rs:56",
+            "crates/connect-store/src/conversation_control.rs:234",
+            "crates/connect-store/src/sessions.rs:338"
+          ]
+        }
+      ],
+      "route_sha256": "10c5293b0e4fc9e128ebc39e96321481d1b60539401713bba39b66ca0b34a0cc"
+    },
+    "message.history": {
+      "stages": [
+        [
+          1,
+          "Canonical Rust call"
+        ],
+        [
+          4,
+          "HTTP ingress and canonical dispatch"
+        ],
+        [
+          8,
+          "Authorize and inspect the current owner"
+        ]
+      ],
+      "moves": [
+        {
+          "steps": "1-4",
+          "kind": "keep",
+          "why": "Bind the shared handle to the existing command. The HTTP branch is a separate transport choice.",
+          "guard": "Reject an unauthorized cursor after revocation. A history read must never advance a receipt.",
+          "refs": [
+            "crates/connect-client/src/canonical/calls.rs:252"
+          ]
+        },
+        {
+          "steps": "5-8",
+          "kind": "redesign",
+          "why": "Use a bounded page under current authority and original audience. Replace legacy mutable storage with the Rust owner and immutable journal.",
+          "guard": "Reject an unauthorized cursor after revocation. A history read must never advance a receipt.",
+          "refs": [
+            "crates/connect-service/src/messages.rs:97",
+            "crates/connect-store/src/messages.rs:324",
+            "crates/connect-store/src/conversation_queries.rs:55",
+            "crates/connect-service/src/canonical.rs:966"
+          ]
+        }
+      ],
+      "route_sha256": "0ceb55a59183ec41038c0b3a86a6d59cbeea34bb1c081abdbc4e399e27739073"
+    },
+    "message.read": {
+      "stages": [
+        [
+          1,
+          "Canonical Rust call"
+        ],
+        [
+          4,
+          "HTTP ingress and canonical dispatch"
+        ],
+        [
+          8,
+          "Authorize and inspect the current owner"
+        ]
+      ],
+      "moves": [
+        {
+          "steps": "1-4",
+          "kind": "keep",
+          "why": "Bind the shared handle to the existing command. The HTTP branch is a separate transport choice.",
+          "guard": "Deny a later epoch and any provider spoof. A duplicate never advances the cursor twice.",
+          "refs": [
+            "crates/connect-client/src/canonical/calls.rs:353"
+          ]
+        },
+        {
+          "steps": "5-8",
+          "kind": "redesign",
+          "why": "Report an opted-in client observation against a stable original. Replace legacy mutable storage with the Rust owner and immutable journal.",
+          "guard": "Deny a later epoch and any provider spoof. A duplicate never advances the cursor twice.",
+          "refs": [
+            "crates/connect-service/src/canonical_receipts.rs:6",
+            "crates/connect-service/src/canonical_receipts.rs:32",
+            "crates/connect-store/src/peer_authority/read_receipts.rs:82",
+            "crates/connect-store/src/canonical_control.rs:81"
+          ]
+        }
+      ],
+      "route_sha256": "20d78cd9da8627c39f0a2f896aaae4ae64ab9c98f7a56bc8377fb6a1a9ebbce0"
     }
   }
 }

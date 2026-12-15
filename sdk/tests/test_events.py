@@ -14,6 +14,22 @@ class Events(unittest.TestCase):
             with self.subTest(v['name']),self.assertRaises(ConnectError) as error:
                 decode_response(raw(v['outcome']),v['outcome']['kind'])
             self.assertEqual(error.exception.code,'protocol')
+    def test_departure_reasons(self):
+        source=next(v['outcome'] for v in MATRIX['valid'] if v['name']=='session_participant_left original readiness appearance')
+        schema=json.loads((pathlib.Path(__file__).resolve().parents[2]/'contracts/openapi-events.json').read_text())
+        reasons=schema['components']['schemas']['SessionParticipantLeft']['properties']['reason']['enum']
+        self.assertIn('disconnected',reasons)
+        def decode(reason):
+            outcome=copy.deepcopy(source)
+            outcome['data']['events'][0]['data']['data']['reason']=reason
+            return decode_response(raw(outcome),outcome['kind'])
+        for reason in reasons:
+            with self.subTest(reason=reason):
+                self.assertEqual(decode(reason)['data']['events'][0]['data']['data']['reason'],reason)
+        for reason in ('other',['disconnected'],None):
+            with self.subTest(reason=reason),self.assertRaises(ConnectError) as error:
+                decode(reason)
+            self.assertEqual(error.exception.code,'protocol')
     def test_bounded_wait(self):
         self.assertEqual(exchange_timeout(1,dict(op='conversation_events',query=dict(wait_ms=999999))),31)
         self.assertEqual(exchange_timeout(1,dict(op='session_observations',query=dict(wait_ms=True))),1)

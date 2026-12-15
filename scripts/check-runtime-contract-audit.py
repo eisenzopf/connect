@@ -155,7 +155,7 @@ def generate():
     tx = audit['transactions']
     exact(list(tx), [r[0] for r in source['tx']], 'transaction assessments')
     exact(list(audit['methods']), list(methods), 'SDK methods')
-    require(len(tx)==27 and len(methods)==25 and len(rules)==234, 'Review changed baseline')
+    require(len(tx)==27 and len(methods)==28 and len(rules)==249, 'Review changed baseline')
     require(all(r['implementation_qualified'] is False for r in methods.values()), 'Review SDK qualification')
     require(all(r['status'] in ('conflict','partial') for r in tx.values()), 'Review assessments')
     counts = Counter(r['status'] for r in tx.values())
@@ -194,8 +194,8 @@ def generate():
         'sdk/typescript/src/browser_sdk_raw.ts:91','sdk/typescript/src/node_raw.ts:253','sdk/python/connect_sdk/sdk_raw.py:192'])))
     add('</section>')
     add(section('methods','02   Typed entry points',
-        'All 25 method IDs in '+ref('contracts/sdk-gate-6-api.json:69','SDK revision 5')+
-        ' have public source entry points across four surfaces. Node and Python delegate through the managed Rust helper. '
+        ref('contracts/sdk-gate-6-api.json:69','SDK revision 6')+
+        ' specifies 28 methods. The original 25 have shared source bindings. The three additions still require product bindings. Node and Python delegate through the managed Rust helper. '
         'The frozen contract marks every method as awaiting implementation qualification. Method presence alone cannot establish equivalent behavior.'))
     shared = methods.keys()-{k for action in audit['actions'] for k in action['methods']}
     require(shared=={'operation.status','operation.cancel','operation.reconcile'}, 'Check cross-cutting SDK controls')
@@ -205,7 +205,7 @@ def generate():
         targets = audit['methods'][key]
         verb = row['canonical_type']
         rows.append(('sdk-'+key,[f'<b>{escape(key)}</b>'+para(escape(row['target_typescript'])),anchor('wire-'+verb,verb)+
-                    para(anchor(wire[verb]['flow'])), '<br>'.join(ref(targets[k],lang+' · '+targets[k].split('/')[-1])
+                    para(anchor(wire[verb]['flow'])), ref(targets['canonical'],'Canonical Rust only') if 'canonical' in targets else '<br>'.join(ref(targets[k],lang+' · '+targets[k].split('/')[-1])
                     for lang,k in [('Rust','rust'),('Node','ts'),('Browser','browser'),('Python','python')]),
                     escape(targets['assessment'])]))
     add(table(['Frozen ID / API','Wire / transaction','Source locations','Assessment'],rows))
@@ -269,8 +269,11 @@ def generate():
               'crates/connect-store/src/authority_writer_boundary/route_changes.rs:163'])))
     add('</section>')
     hits=scan(chart['events'])
+    prior=read('orchestration/superseded-v2-rows.json')
+    historical={r['id'] for r in prior['rows']}|set(prior['history_only'])
+    require(len(historical)==19 and historical<=owners.keys(),'Review superseded selectors')
     add(section('rules','05   Executable YAML v3',
-        f"{len(rules)} transitions, {len(chart['events'])} events and {len(families)} families. "
+        f"{len(rules)} rows including {len(historical)} superseded selectors, {len(chart['events'])} events and {len(families)} families. "
         'The <a href="../../crates/connect-orchestration/build.rs#L38">compiler</a> reads this chart. '
         'Each row links to its transaction assessment and governing documents. '
         'The last column gives up to three literal Event or EventId symbol locations in Rust src files. '
@@ -286,7 +289,7 @@ def generate():
             if r['family']!='ORCH-'+family:
                 continue
             event = r['on']
-            label = r['id'].split('/',1)[1]
+            label = ('Historical · ' if r['id'] in historical else '') + r['id'].split('/',1)[1]
             rows.append(('rule-'+r['id'],[ref('orchestration/connect.yaml:'+str(anchors[r['id']]),label)+para(escape(event))+
                      escape(r['proof']), escape(state(r['from']))+para(escape(', '.join(r['guards']) or '—')),
                      escape(state(r['assign']))+para(escape(', '.join(r['emit']) or '—')),
@@ -403,15 +406,22 @@ def generate():
              'The Gate 6 contract check covered 207 source clauses, 49 baseline and 70 target envelopes and 329 schema vectors. '
              'Schema bootstrap, transaction map, current HTTP inventory, historical orchestration inventory and verification checks passed. '
              'Current Gate 6 schema, canonical, protected, enrollment, record mutation and application-family generation checks passed.'))
-    add(para('<b>Four checks remain red.</b> The SDK contract verifier reads a deleted module before behavioral checks begin. '
-             'The standalone event reference generator disagrees with the checked-in document. Older conversation and membership generators '
-             'both fail looking up a 200 response. Keep the product obligations intact when updating these tools.'))
+    add(para('<b>December 14 corrections.</b> The SDK source verifier and the conversation, membership and event generators now follow current sources. '
+             'The earlier test counts refer to the original audit scope. See the <a href="connect-journal-validation-plan.md">current plan</a> for scoped corrections.'))
     add(para(refs(['scripts/check-gate6-sdk-contract.py:35','scripts/generate-gate6-event-reference.py:96',
                    'scripts/generate-gate6-conversation-reference.py:1','scripts/generate-gate6-membership-reference.py:1'])))
     add(para('Independent source reviews checked public bindings, host teardown, event order, codec scope, media completion order, '
              'ICE custody and signal retention. Counter-tests listed above are proposed work. No gate or matrix result changes here.'))
     add('</section>')
     template=(ROOT/'scripts/runtime-contract-audit-template.html').read_text()
+    metrics = {
+        'ACTIONS': len(audit['actions']), 'METHODS': len(methods), 'TRANSACTIONS': len(tx),
+        'RULES': len(rules)-len(historical), 'EARLIER': sum(len(audit['tests'][k]) for k in suites),
+        'OPEN': sum(not g.get('source_corrected') for g in read(DOC/'connect-contract-gaps.json')),
+    }
+    for key, value in metrics.items():
+        require(template.count('@@'+key+'@@')==1, 'Review summary count '+key)
+        template=template.replace('@@'+key+'@@',str(value))
     rendered = (template.replace('@@PRODUCT@@',audit['product']).replace('@@CONFLICT@@',str(counts['conflict']))
             .replace('@@PARTIAL@@',str(counts['partial'])).replace('@@REPORT@@','\n'.join(html)))
     ids=re.findall(r' id="([^"]+)"', rendered)
@@ -433,4 +443,4 @@ if __name__ == '__main__':
     if args.write:
         target.write_text(output)
     require(target.read_text()==output,'Audit is stale. Review findings and run with --write.')
-    print('21 actions, 25 SDK methods, 27 transactions, 234 transitions, 70 envelopes, 29 HTTP pairs and 168 artifacts. Source integrity only.')
+    print('21 actions, 28 SDK methods, 27 transactions, 249 chart rows, 70 envelopes, 29 HTTP pairs and 168 artifacts. Source integrity only.')

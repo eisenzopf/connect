@@ -38,7 +38,7 @@ footer{padding:40px 0;color:var(--muted)}.facts{display:flex;flex-wrap:wrap;gap:
 <h1>The Session cutover is incomplete.</h1>
 <p>Signed and HTTP Session commands use Rust membership state. A fresh Store at schema 155 removes 18 previous Session tables. Other transactions still depend on mutable SQLite state. The measured Session append fits the two-write limit. The complete service path has no such qualification.</p>
 <div class="facts">
-<div><b>21</b>model actions</div><div><b>25</b>typed SDK methods</div><div><b>27</b>transaction groups</div><div><b>234</b>v3 rules</div><div><b>39</b>focused tests passed</div><div><b>4</b>checks blocked or stale</div>
+<div><b>@@ACTIONS@@</b>model actions</div><div><b>@@METHODS@@</b>SDK contract methods</div><div><b>@@TRANSACTIONS@@</b>transaction groups</div><div><b>@@RULES@@</b>current v3 rules</div><div><b>@@EARLIER@@</b>earlier focused passes</div><div><b>@@OPEN@@</b>open alignment items</div>
 </div>
 <p><a href="connect-contract-master.html#gaps">Open the master register</a> &nbsp; · &nbsp; <a href="session-runtime-migration-plan.html#current">Migration plan</a> &nbsp; · &nbsp; <a href="connect-runtime-contract-audit.json">Audit data</a> &nbsp; · &nbsp; <a href="../../orchestration/connect.yaml">YAML v3</a> &nbsp; · &nbsp; <a href="../../contracts/">Contracts</a></p>
 </div></header>
@@ -53,14 +53,14 @@ footer{padding:40px 0;color:var(--muted)}.facts{display:flex;flex-wrap:wrap;gap:
 <div class="scroll"><table>
 <thead><tr><th>Priority</th><th>Observed behavior</th><th>Required resolution</th></tr></thead>
 <tbody>
-<tr><td>1 · Public results</td><td>Some cancellation replies omit required fields. The departure reason falls outside the enum. The HTTP schema admits a reply-only invitation.</td><td>Review <a href="connect-contract-master.html#item=ALIGN-001">ALIGN-001</a>, <a href="connect-contract-master.html#item=ALIGN-042">ALIGN-042</a> and <a href="connect-contract-master.html#item=ALIGN-044">ALIGN-044</a>. Four isolated comparisons disagree.</td></tr>
+<tr><td>1 · Public results</td><td>Cancellation fields, HTTP bearer scope and the departure enum were corrected.</td><td>Prove durable decision replay after target progress and normal client behavior across profiles.</td></tr>
 <tr><td>1 · Ordering</td><td>The <a href="#history">event merge</a> uses timestamps. Two facts within one second can appear in the wrong order.</td><td>Give committed events one installation order and test pagination across restart and clock skew.</td></tr>
 <tr><td>1 · Authority</td><td><a href="#end">End</a> can join before the last liveness check. The <a href="#cost">precommit check</a> can precede other jobs in a group. These are race risks from source inspection.</td><td>Test revocation and writer failure at each boundary. Preserve the v3 join before a terminal result and the one-check budget.</td></tr>
 <tr><td>1 · Durable outcomes</td><td><a href="#change">Codec policy</a> lacks the aggregate operation reference. <a href="#decision">Operation decisions</a> can edit journal JSON.</td><td>Preserve the original, link child outcomes and use append-only terminal and reconciliation facts.</td></tr>
 <tr><td>1 · Scope</td><td><a href="#repair">ICE restart</a> duplicates SDP outside dedicated custody. <a href="#signal">DTMF</a> stores the raw payload.</td><td>Keep the required private restart evidence. Bind general operations to references or digests and test retention separately.</td></tr>
 <tr><td>2 · Rule ownership</td><td><a href="#room">Explicit close</a> rejects live Sessions. <a href="#control">Control</a> and <a href="#select">selection</a> can commit before validating an applied result.</td><td>Resolve these paths against the exact v3 rows. Require failure and uncertainty cases through the normal server entry.</td></tr>
 <tr><td>2 · Runtime ownership</td><td><a href="#offer">Media</a>, <a href="#consult">consultation</a>, <a href="#handoff">handoff</a>, <a href="#member">membership</a> and other domain flows retain SQL owners. <a href="#read">Warm reads</a> still access credentials in SQLite.</td><td>Move remaining live state and admission indexes to Rust. Meter each real commit separately from its journal batch.</td></tr>
-<tr><td>2 · Contract drift</td><td><a href="#notice">Timer retries</a> remain in SDK readers and <a href="#room">idle closure</a>. The operation contract itself specifies polling. Some writer inventories describe retired schemas.</td><td>Align the recovery contract with events and actual deadlines, preserving loss recovery. Rebind <a href="#checks">stale checks</a> without removing their assertions.</td></tr>
+<tr><td>2 · Contract drift</td><td>SDK readers and idle closure still use timer retries.</td><td>Follow the updated event and deadline contract. Prove liveness after a dropped hint.</td></tr>
 </tbody></table></div>
 <p class="small">Audited product <code>@@PRODUCT@@</code> · Local integration branch. All results have the scope stated under <a href="#checks">evidence and limits</a>.</p>
 </section>

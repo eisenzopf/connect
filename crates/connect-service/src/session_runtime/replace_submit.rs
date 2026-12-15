@@ -433,20 +433,34 @@ pub(crate) fn stored_record(operation: &str, record: &DurableRecord) -> Operatio
     }
 }
 
-/// The reply to a cancel of a replace: only that the cancel was requested
-/// (strict gate 2). The original's outcome comes from its finish record.
+/// A cancel decision reports the authorized observation, never the outcome of
+/// a later physical release. Use the same wire shape for offers and controls.
 pub(crate) fn cancel_reply(
     cancel_operation: &str,
     target: &OperationRecord,
     now: i64,
-) -> OperationRecord {
-    OperationRecord {
+) -> Result<OperationRecord> {
+    let disposition = if target.state.terminal() {
+        "already_terminal"
+    } else if target.state == OperationState::Unknown {
+        "reconciliation_required"
+    } else if target.cancel_requested {
+        "cancel_requested"
+    } else if target.state == OperationState::Committing {
+        "reconciliation_required"
+    } else {
+        return Err(Error::new(
+            "authority-busy",
+            "Cancellation was not registered by the original owner",
+        ));
+    };
+    Ok(OperationRecord {
         operation_id: cancel_operation.to_owned(),
         record_id: target.record_id.clone(),
         command_type: "operation.cancel".into(),
         conversation_id: target.conversation_id.clone(),
         session_id: target.session_id.clone(),
-        connection_id: target.connection_id.clone(),
+        connection_id: None,
         expected_revision: None,
         subscription_record_id: None,
         state: OperationState::Completed,
@@ -455,12 +469,16 @@ pub(crate) fn cancel_reply(
         created_at: now,
         updated_at: now,
         cancel_requested: false,
-        result: Some(serde_json::json!({ "disposition": "cancel_requested" })),
+        result: Some(serde_json::json!({
+            "target_operation_id": target.operation_id,
+            "state_at_decision": target.state,
+            "disposition": disposition,
+        })),
         problem: None,
         effects: Vec::new(),
         causal_event_ids: Vec::new(),
         events_omitted: 0,
-    }
+    })
 }
 
 #[cfg(test)]

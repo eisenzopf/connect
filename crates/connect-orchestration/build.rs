@@ -78,20 +78,33 @@ fn main() -> Result<(), Box<dyn Error>> {
     );
     let active: std::collections::BTreeSet<String> =
         chart.transitions.iter().map(|row| row.id.clone()).collect();
+    let manifest = read_input(root, "orchestration/superseded-v2-rows.json")?;
     let superseded = superseded::validate(
-        &read_input(root, "orchestration/superseded-v2-rows.json")?,
+        &manifest,
         &v2_row_ids(&read_input(root, "orchestration/history/v2.yaml")?)?,
         &active,
         predecessors.iter().any(|(v, _)| matches!(v, 1 | 2)),
     )?;
-    let output = generate::generate_with(&chart, &digest, &superseded)?;
+    let historical = superseded::history_only(&manifest, &active)?;
+    let mut excluded = superseded.clone();
+    excluded.extend(
+        historical
+            .iter()
+            .filter(|id| !superseded.contains(id))
+            .cloned(),
+    );
+    let output = generate::generate_with(&chart, &digest, &excluded)?;
     let dir = PathBuf::from(env::var_os("OUT_DIR").ok_or("missing Cargo OUT_DIR")?);
     fs::write(dir.join("model.rs"), output.dispatch)?;
     fs::write(dir.join("typed.rs"), output.typed)?;
     fs::write(dir.join("native_handoff_recovery.rs"), policy)?;
     fs::write(
         dir.join("runtime_groups.rs"),
-        format!("pub const SUPERSEDED_V2_ROWS: &[&str] = &{superseded:?};\n"),
+        format!(
+            "pub const SUPERSEDED_V2_ROWS: &[&str] = &{superseded:?};\n\
+             pub const HISTORY_ONLY_ROWS: &[&str] = &{historical:?};\n\
+             pub const RUNTIME_EXCLUDED_ROWS: &[&str] = &{excluded:?};\n"
+        ),
     )?;
     fs::write(dir.join("registry.json"), output.registry)?;
     fs::write(dir.join("transitions.md"), output.table)?;

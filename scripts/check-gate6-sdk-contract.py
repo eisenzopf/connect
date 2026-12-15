@@ -32,7 +32,15 @@ def main():
              'crates/connect-protocol/src/events.rs', 'crates/connect-service/src/canonical_membership.rs',
              'crates/connect-service/src/canonical.rs', 'crates/connect-protocol/src/conversations.rs',
              'crates/connect-store/src/transitions/native_consultations.rs',
-             'crates/connect-store/src/session_control.rs', 'crates/connect-store/src/session_decisions.rs', 'crates/connect-store/src/transitions/actions.rs',
+             'crates/connect-store/src/transitions/consultation_source/join.rs',
+             'crates/connect-session-runtime/src/membership/lifecycle/state.rs',
+             'crates/connect-session-runtime/src/membership/lifecycle/changes.rs',
+             'crates/connect-session-runtime/src/membership/lifecycle/replies.rs',
+             'crates/connect-service/src/session_runtime/membership_journal/projection.rs',
+             'crates/connect-store/src/transitions/actions.rs',
+             'crates/connect-protocol/src/receipts.rs', 'crates/connect-protocol/src/conversations.rs',
+             'crates/connect-client/src/canonical/calls.rs', 'crates/connect-client/src/sdk/sessions.rs',
+             'crates/connect-client/src/sdk/capabilities.rs', 'crates/connect-client/src/sdk/raw.rs',
              'crates/connect-client/src/sdk/connections.rs', 'crates/connect-client/src/sdk/connection_updates.rs',
              'crates/connect-client/src/sdk/connection_controls.rs', 'crates/connect-client/src/sdk/selections.rs',
              'crates/connect-client/examples/native_receipts.rs']
@@ -54,6 +62,8 @@ def main():
                for language, minimum in approved_minima.items()), 'Runtime targets differ from approved decision 015'
     methods = contract['methods']; assert len({m['id'] for m in methods}) == len(methods)
     available = {v['envelope']['type'] for v in json.loads((ROOT / names[3]).read_text())['vectors'] if v['valid']}
+    assert contract['revision'] == 6 and len(methods) == 28
+    assert len({m['canonical_type'] for m in methods}) == len(methods)
     assert all(m['canonical_type'] in available and m['implementation_qualified'] is False for m in methods)
     assert set(contract['required_application_outlines']) >= {'private-send','consultation','handoff','device-move','recovery'}
     # Parse real TypeScript declarations so every advertised method path exists.
@@ -98,11 +108,23 @@ process.stdout.write(JSON.stringify(paths));
         if semantic and e['type'] == 'message.send':
             semantic = 'sid' not in e and 'connid' not in e
 
-        if rule == 'private-audience': semantic = semantic and isinstance(e['payload']['to'], list) and bool(e['payload']['to'])
+        if rule == 'shared-conversation-command':
+            semantic = semantic and 'cid' in e and not {'sid','connid','in_reply_to'}.intersection(e)
+            semantic = semantic and ('operation_id' in e) == (e['type'] != 'message.history')
+            if e['type'] == 'message.read':
+                semantic = semantic and 'by_participant' not in e['payload'] and 'expected_revision' not in e
+            elif e['type'] == 'message.history':
+                semantic = semantic and 'expected_revision' not in e
+            else:
+                assert e['type'] == 'conversation.close'
+        elif rule == 'private-audience': semantic = semantic and isinstance(e['payload']['to'], list) and bool(e['payload']['to'])
         elif rule == 'decision-id': semantic = semantic and e.get('operation_id') != e['payload']['operation_id']
         elif rule == 'recovery-query-only': semantic = semantic and e['type'] == 'operation.get' and 'operation_id' not in e
         assert semantic == row['contract_valid'], row['id']
         checked.append({'id':row['id'],'schema_valid':valid,'contract_valid':semantic})
+    for command in ('conversation.close', 'message.history', 'message.read'):
+        assert {r['contract_valid'] for r in vectors if r.get('rule') == 'shared-conversation-command'
+                and r['envelope']['type'] == command and r['schema_valid']} == {False, True}, command
     rust = (ROOT / names[4]).read_text(); fields = re.findall(r'pub (\w+):', re.search(r'pub struct SessionView \{(.*?)\n\}',rust,re.S)[1])
     ts = (ROOT / names[6]).read_text(); ts_fields = re.findall(r'^\s+(\w+)\??:',re.search(r'export interface SessionSnapshot \{(.*?)\n\}',ts,re.S)[1],re.M)
     assert fields == contract['session_snapshot']['fields'] == ts_fields
@@ -130,7 +152,46 @@ process.stdout.write(JSON.stringify(paths));
     ts_kinds = set(re.findall(r'readonly (\w+): OperationKind<',re.search(r'export interface OperationKinds \{(.*?)\n\}',target_ts,re.S)[1]))
     py_kinds = {n.name for n in classes['OperationKinds'].body if isinstance(n,ast.FunctionDef)}
     rust_kinds = set(re.findall(r'pub (\w+): OperationKind<',re.search(r'pub struct OperationKinds<A: Api> \{(.*?)\n\}',target_rust,re.S)[1]))
-    assert expected_kinds == ts_kinds == py_kinds == rust_kinds and len(expected_kinds) == 22
+    assert expected_kinds == ts_kinds == py_kinds == rust_kinds and len(expected_kinds) == 24
+    # Distinguish the new shared targets from the existing lower-level calls.
+    additions = {
+        'conversation.close': ('close', 'close_conversation', 'Operation<Conversation>'),
+        'message.history': ('history', 'history', 'CanonicalHistoryPage'),
+        'message.read': ('report_read', 'report_read', 'Operation<ReceiptAcknowledgement>'),
+    }
+    shared = {m['id']: m for m in methods}
+    conversation = re.search(r'pub trait Conversation<A: Api>.*?\n\}',target_rust,re.S)[0]
+    calls = (ROOT/'crates/connect-client/src/canonical/calls.rs').read_text()
+    for command,(method,canonical,result) in additions.items():
+        entry = shared[command]
+        assert entry['canonical_type'] == command and entry['await_result'] == result
+        assert entry['logical_operation_id_required'] == (command != 'message.history')
+        assert command.replace('.','_') in contract['wire_rules']
+        assert 'pub async fn '+canonical+'(' in calls
+        decl = next(n for n in classes['Conversation'].body if isinstance(n,ast.AsyncFunctionDef) and n.name == method)
+        assert ast.unparse(decl.returns) == result.replace('<','[').replace('>',']')
+        rust_result = result.replace('Operation<', 'impl Operation<').replace('<Conversation>', '<A::Conversation>')
+        assert 'Result<'+rust_result+'>' in conversation.split('fn '+method+'(',1)[1].split(';',1)[0]
+    for name in ('ConversationCloseOptions', 'MessageHistoryQuery', 'HistoryMessage', 'CanonicalHistoryPage',
+                 'ReceiptAcknowledgement', 'SessionDecision'):
+        py_names = [n.target.id for n in classes[name].body if isinstance(n,ast.AnnAssign)]
+        rust_names = re.findall(r'pub (\w+):',re.search(r'pub struct '+name+r'(?:<S>)? \{(.*?)\n\}',target_rust,re.S)[1])
+        ts_names = [to_snake(k) for k in re.findall(r'readonly (\w+)\??:',re.search(
+            r'export interface '+name+r' \{(.*?)\n\}',target_ts,re.S)[1])]
+        assert py_names == rust_names == ts_names, name
+        if name in ('SessionDecision', 'ReceiptAcknowledgement'):
+            source = 'client/src/sdk/sessions' if name=='SessionDecision' else 'protocol/src/receipts'
+            original = (ROOT/('crates/connect-'+source+'.rs')).read_text()
+            assert rust_names == re.findall(r'pub (\w+):',re.search(
+                r'pub struct '+name+r' \{(.*?)\n\}',original,re.S)[1]), name
+    assert 'pub capabilities_offer: Option<Json>' in target_rust
+    assert 'fn capabilities(&self) -> impl Capabilities;' in target_rust
+    assert 'fn raw(&self) -> impl RawCanonical;' in target_rust
+    continuations = contract['saved_reference']['continuation']['commands']
+    assert {k:v['kind'] for k,v in continuations.items()} == {
+        'connection.replace':'replacement', 'session.handoff':'handoff',
+        'session.consult':'consultation', 'session.consult.return':'consultation-return'}
+    assert all({'kind','retained_connection_id'} <= set(v['required']) for v in continuations.values())
     # Revision 3 records the implemented native receipts. Nullable captures are
     # historical observations, never invented Stream handles or local custody.
     native_types = {
@@ -179,7 +240,10 @@ process.stdout.write(JSON.stringify(paths));
     completion = re.findall(r'pub (\w+):',re.search(r'pub struct TransitionCompletion \{(.*?)\n\}',transitions,re.S)[1])
     assert completion == ['retained_connection_ids','admitted_connection_ids','retired_connection_ids','session_revision','conversation_revision']
     native_consult = (ROOT/'crates/connect-store/src/transitions/native_consultations.rs').read_text()
-    assert 'SET topology_revision=?2' in native_consult and 'session_revision,' in native_consult
+    join = (ROOT/'crates/connect-store/src/transitions/consultation_source/join.rs').read_text()
+    assert 'live.session.topology_revision != effective' in join
+    assert 'effective_revision(&tx, &row)?' in native_consult and 'let session_revision = base_revision' in native_consult
+    assert 'self.stage_confirmed_topology(' in native_consult and 'session_revision,' in native_consult
     controls = ['accept','reject','cancel_invitation','update','end','invite_participants']
     for name in controls:
         method = next(n for n in classes['Session'].body if isinstance(n,ast.AsyncFunctionDef) and n.name == name)
@@ -191,12 +255,20 @@ process.stdout.write(JSON.stringify(paths));
     rust_session = re.search(r'pub trait Session<A: Api>.*?\n\}',target_rust,re.S)[0]
     assert rust_session.count('expected_topology_revision: TopologyRevision') == 6
     assert 'expected_revision: SessionRevision' not in rust_session
-    source_control = (ROOT/'crates/connect-store/src/session_control.rs').read_text()
-    source_decision = (ROOT/'crates/connect-store/src/session_decisions.rs').read_text()
-    assert '.is_some_and(|v| v != old.topology_revision)' in source_control
-    assert 'SET topology_revision=topology_revision+1' in source_control
-    assert 'SELECT state,topology_revision FROM sessions' in source_decision
-    assert 'r.expected_revision.is_some_and(|v| v != revision)' in source_decision
+    # The membership owner replaced the old Session-control and decision SQL.
+    lifecycle = ROOT/'crates/connect-session-runtime/src/membership/lifecycle'
+    state = (lifecycle/'state.rs').read_text()
+    changes = (lifecycle/'changes.rs').read_text()
+    replies = (lifecycle/'replies.rs').read_text()
+    projection = (ROOT/'crates/connect-service/src/session_runtime/membership_journal/projection.rs').read_text()
+    assert 'expected_revision: e.expected_revision()' in sessions
+    assert 'self.begin(command, expected, false)?' in changes
+    assert 'self.begin(command, expected, optional)?' in replies
+    assert 'Some(v) if v == self.revision()' in state and 'Err(Refusal::StaleRevision)' in state
+    assert 'self.revision = session.topology_revision() + 1' in state
+    assert 'session.install_topology_revision(self.revision)' in state
+    assert 'current.session.topology_revision.checked_add(1)' in projection
+    assert 'Some(proposal.session.topology_revision)' in projection
     assert contract['revision'] >= 2 and 'Session accept/reject/cancel/update/end' in contract['revision_families']['topology']
     target_annotation = next(n.annotation for n in classes['DecisionReceipt'].body if isinstance(n,ast.AnnAssign) and n.target.id == 'target')
     assert isinstance(target_annotation,ast.Name) and target_annotation.id == 'OperationId'
@@ -207,13 +279,13 @@ process.stdout.write(JSON.stringify(paths));
     assert all('"'+key+'"' in result for key in ['target_operation_id','state_at_decision','disposition','evidence_id'])
     assert 'target_command' not in result and 'target_scope' not in result
     report = {'schema':'connect-gate6-sdk-contract/1','task':'G6-059',
-              'scope':'Frozen shared public contract, current canonical schema/refusal vectors, per-language target Session fields and 22 operation-kind witnesses, current source review. Declaration compilation is recorded separately. No SDK runtime/parity/package ownership or Gate6 acceptance qualification.',
+              'scope':'Frozen shared public contract, current canonical schema/refusal vectors, per-language target Session fields and 24 operation-kind witnesses, current source review. Declaration compilation is recorded separately. No SDK runtime/parity/package ownership or Gate6 acceptance qualification.',
               'passed':True,'candidate_finalized':True,'handles':len(contract['handles']),'mapped_methods':len(methods),
               'approved_runtime_minima':approved_minima,'operation_kind_witnesses':len(expected_kinds),
               'mapped_method_paths_and_returns_verified':len(methods),
               'native_receipt_fields_match_implemented_rust_and_all_declarations':native_fields,
               'native_receipt_nullability_and_lifecycle_inputs_audited':True,
-              'session_control_precondition':'topology_revision; audited against both Store paths and all three declarations',
+              'session_control_precondition':'topology_revision compared in the membership owner and checked across three declarations',
               'vectors':checked,'session_view_fields':fields,'target_session_fields_match_all_languages':True,
               'current_typescript_snapshot_matches':True,'current_python_event_snapshot_matches':True,
               'legacy_python_generic_session_result_still_differs':legacy_generic,

@@ -803,6 +803,9 @@
                 "minLength": 1,
                 "maxLength": 128,
                 "pattern": "^[A-Za-z0-9._~-]+$"
+              },
+              "video": {
+                "$ref": "#/components/schemas/Ledger_ReplacementVideo"
               }
             },
             "required": [
@@ -1777,6 +1780,69 @@
           }
         ]
       },
+      "Ledger_ReplacementVideoStream": {
+        "type": "object",
+        "properties": {
+          "previous": {
+            "$ref": "#/components/schemas/Ledger_Identifier"
+          },
+          "replacement": {
+            "$ref": "#/components/schemas/Ledger_Identifier"
+          }
+        },
+        "required": [
+          "previous",
+          "replacement"
+        ],
+        "additionalProperties": false
+      },
+      "Ledger_ReplacementVideo": {
+        "type": "object",
+        "properties": {
+          "publications": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Ledger_ReplacementVideoStream"
+            },
+            "maxItems": 32
+          },
+          "receivers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Ledger_ReplacementVideoStream"
+            },
+            "maxItems": 32
+          }
+        },
+        "required": [
+          "publications",
+          "receivers"
+        ],
+        "additionalProperties": false,
+        "anyOf": [
+          {
+            "properties": {
+              "publications": {
+                "minItems": 1
+              }
+            }
+          },
+          {
+            "properties": {
+              "receivers": {
+                "minItems": 1
+              }
+            }
+          }
+        ],
+        "description": "At most 32 mappings in total. Previous IDs unique within each list; replacement IDs unique across both lists. Transfers existing selections only; exact negotiated resources and current authorization required."
+      },
+      "Ledger_Identifier": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9._~-]+$"
+      },
       "Session": {
         "type": "object",
         "additionalProperties": false,
@@ -2089,6 +2155,7 @@
             "enum": [
               "explicit-leave",
               "all-connections-ended",
+              "disconnected",
               "kicked",
               "transferred-out"
             ]

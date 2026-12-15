@@ -13,6 +13,7 @@ MessageId = NewType('MessageId', str)
 EndpointId = NewType('EndpointId', str)
 IdentityId = NewType('IdentityId', str)
 Cursor = NewType('Cursor', str)
+HistoryCursor = NewType('HistoryCursor', str)
 SessionRevision = NewType('SessionRevision', int)
 TopologyRevision = NewType('TopologyRevision', int)
 ConversationRevision = NewType('ConversationRevision', int)
@@ -217,6 +218,41 @@ class StreamSelectionReceipt:
     bindings: Sequence[CodecObservation] | None
 
 @dataclass(frozen=True)
+class ConversationCloseOptions:
+    expected_revision: ConversationRevision | None = None
+    reason_code: int | None = None
+    reason: str | None = None
+
+@dataclass(frozen=True)
+class MessageHistoryQuery:
+    since: str | None = None
+    until: str | None = None
+    since_msg_id: MessageId | None = None
+    cursor: HistoryCursor | None = None
+    limit: int | None = None
+    include_attachments: bool = False
+
+@dataclass(frozen=True)
+class HistoryMessage:
+    message_id: MessageId
+    sender: ParticipantId
+    recipients: NonEmpty[ParticipantId]
+    payload: Json
+
+@dataclass(frozen=True)
+class CanonicalHistoryPage:
+    messages: Sequence[HistoryMessage]
+    next_cursor: HistoryCursor | None
+
+@dataclass(frozen=True)
+class ReceiptAcknowledgement:
+    conversation_id: ConversationId
+    message_id: MessageId
+    participant_id: ParticipantId
+    membership_epoch: int
+    recorded: Literal['queued', 'accepted', 'delivered', 'read', 'failed', 'unknown'] | None
+
+@dataclass(frozen=True)
 class MessageAcceptance:
     message_id: MessageId
     operation: OperationKey
@@ -258,6 +294,8 @@ class SessionDecision:
     session: Session
     state: str
     topology_revision: TopologyRevision
+    reason_code: int
+    reason: str
 
 @dataclass(frozen=True)
 class EventSource:
@@ -531,6 +569,9 @@ class Conversation(Protocol):
     def sessions(self) -> Sessions: ...
     async def refresh(self, options: RequestOptions) -> ConversationSnapshot: ...
     async def send(self, message_id: MessageId, to: NonEmpty[ParticipantId], text: str, options: MutationOptions) -> Operation[MessageAcceptance]: ...
+    async def close(self, input: ConversationCloseOptions, options: MutationOptions) -> Operation[Conversation]: ...
+    async def history(self, query: MessageHistoryQuery, options: RequestOptions) -> CanonicalHistoryPage: ...
+    async def report_read(self, message_id: MessageId, read_at: str, options: MutationOptions) -> Operation[ReceiptAcknowledgement]: ...
     async def receipts(self, message_id: MessageId, options: RequestOptions) -> Sequence[DeliveryObservation]: ...
     def events(self, after: Cursor | None, options: RequestOptions) -> EventStream: ...
 
@@ -547,6 +588,10 @@ class OperationKind(Protocol[T]):
 class OperationKinds(Protocol):
     @property
     def conversation_create(self) -> OperationKind[Conversation]: ...
+    @property
+    def conversation_close(self) -> OperationKind[Conversation]: ...
+    @property
+    def message_read(self) -> OperationKind[ReceiptAcknowledgement]: ...
     @property
     def message_send(self) -> OperationKind[MessageAcceptance]: ...
     @property

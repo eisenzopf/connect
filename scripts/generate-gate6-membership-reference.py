@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """Closed schema-34 shared membership control HTTP reference."""
-import json,pathlib
+import argparse,json,pathlib,runpy
 def obj(properties,required=None):return dict(type='object',additionalProperties=False,properties=properties,required=list(properties) if required is None else required)
 def ref(name):return {'$ref':'#/components/schemas/'+name}
 def nullable(value):return {'anyOf':[value,{'type':'null'}]}
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 def main():
+ parser=argparse.ArgumentParser(description=__doc__)
+ parser.add_argument('--check',action='store_true')
+ args=parser.parse_args()
+ family=runpy.run_path(str(ROOT/'scripts/generate-application-family-references.py'))
  identifier=dict(type='string',minLength=1,maxLength=128,pattern='^[A-Za-z0-9._~-]+$')
  integer=dict(type='integer',minimum=0,maximum=9007199254740991)
  epoch=dict(type='integer',minimum=1,maximum=9007199254740991)
@@ -26,7 +30,7 @@ def main():
   if action=='share_history':fields.update(resources=dict(type='array',minItems=1,maxItems=100,uniqueItems=True,items=ref('ContentRef')),participants=dict(type='array',minItems=1,maxItems=100,uniqueItems=True,items=identifier),provenance=text(512))
   if action=='revoke_history_share':fields['sharing_id']=identifier
   required=[k for k in fields if k!='reason'];actions.append(obj(fields,required))
- base=json.loads((ROOT/'contracts/openapi-operations.json').read_text())
+ base=family['operation_template']()
  receipt=json.loads((ROOT/'contracts/openapi-conversations.json').read_text())['components']['schemas']['MutationReceipt']
  schemas=dict(Member=member,Invitation=invitation,ContentRef=content,MembershipAction={'oneOf':actions},MembershipRequest=obj(dict(operation_id=identifier,conversation_id=identifier,expected_revision=dict(type='integer',minimum=0,maximum=9007199254740990),change=ref('MembershipAction'))),MutationReceipt=receipt)
  schemas['MembershipOutcome']={'oneOf':[obj(dict(kind={'const':'participant'},participant=ref('Member'),revision=integer,receipt=ref('MutationReceipt'))),obj(dict(kind={'const':'invitation'},invitation=ref('Invitation'),receipt=ref('MutationReceipt'))),obj(dict(kind={'const':'sharing'},sharing_id=identifier,conversation_id=identifier,revision=integer,active={'type':'boolean'},receipt=ref('MutationReceipt')))]}
@@ -39,5 +43,5 @@ def main():
  route=api['paths']['/v1/operations']['post'];route['operationId']='membershipControl';route['description']='Membership requires the action-specific named scope, current manager/member or invitation-target authority, same tenant and recipient ceilings. Preserve operation_id, expected_revision and normalized action for identical replay. A changed intent conflicts. Original member epoch is immutable; current authorization is required for status and replay. Only the original same-epoch self-removal receipt is readable while inactive. Query snapshots require current membership. Personal invitations are pending/live/unexpired only, count <=100 and encoded page <=384KiB, using a 30-second identity/credential/tenant/scope-bound opaque fixed-high-water cursor. New inserts require a fresh query; it is not a retained immutable snapshot.'
  route['responses']['200']['description']='Typed current membership projection with exact local-mutation receipt, bounded membership query, or typed business refusal. Storage and other infrastructure refusals create no logical operation ID.'
  route['responses'].update({'413':{'description':'Encoded request exceeds configured body budget.'},'422':{'description':'Malformed JSON or unknown closed typed field is refused before service execution.'}})
- (ROOT/'contracts/openapi-membership.json').write_text(json.dumps(api,indent=2)+'\n')
+ family['publish_family'](api,'openapi-membership.json',args.check)
 if __name__=='__main__':main()

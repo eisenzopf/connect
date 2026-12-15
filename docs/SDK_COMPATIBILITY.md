@@ -1,12 +1,48 @@
 # Gate 6 public SDK contract
 
-G6-059 freezes the shared public contract on October 25, 2026. The inventory
+G6-059 first froze the shared public contract on October 25, 2026. Revision 6
+updates that contract on December 14, 2026. The inventory
 and current canonical boundary vectors are in `contracts/sdk-gate-6-api.json`
 and `contracts/uctp-vectors/gate6-sdk-api.json`. Declaration-only Rust,
 browser/Node TypeScript and Python proofs are in `contracts/sdk-api/`.
 They define the implementation target for G6-060 through G6-070. Compilation
 qualifies contract usability; SDK runtime behavior, packages and Gate 6
 acceptance require their own evidence.
+
+## Revision 6 · Shared methods
+
+The 25 existing IDs keep their original meanings. Three additional shared
+methods bring the total to 28. These are implementation targets. Existing
+[canonical calls](../crates/connect-client/src/canonical/calls.rs) provide wire
+precedents. Each typed binding and server path still needs behavior tests.
+
+| Command | TypeScript target | Rust and Python target | Awaited result |
+| --- | --- | --- | --- |
+| `conversation.close` | `Conversation.close` | `Conversation.close` | `Operation<Conversation>` |
+| `message.history` | `Conversation.history` | `Conversation.history` | `CanonicalHistoryPage` |
+| `message.read` | `Conversation.reportRead` | `Conversation.report_read` | `Operation<ReceiptAcknowledgement>` |
+
+Close supplies a stable logical ID and optional Conversation revision, reason
+code and reason. Fence new work and wait for owned Sessions to retire before
+reporting completion. Idle expiry separately requires an empty Session set.
+Replay after lost acknowledgment must preserve the original reason and outcome
+under current access. Closing a client disconnects its transport.
+
+History takes a read query without a mutation ID. Pass optional RFC 3339
+`since` and `until` bounds, `since_msg_id`, history cursor, positive page limit
+and attachment selection. Keep a history cursor separate from the event cursor.
+The page carries validated `message.send` payloads, each with its original
+`msg_id`, `from` and concrete `to` projected as message ID, sender and
+recipients. A later member cannot expand this audience. Return the opaque
+`ack.next_cursor` or null. Recheck current access on each page. Reading
+history or subscribing to events never generates a read report.
+
+Read reporting submits a saved ID, message ID and RFC 3339 `read_at` under
+the caller's Conversation. The server determines the Participant and current
+membership epoch. A client cannot assert a different Participant or a provider
+outcome. Preserve the receipt's identity and `recorded` value, including null
+when preferences suppress a report. Compare the completed receipt to the
+acknowledgment. Reject mismatches. Replay cannot advance the receipt twice.
 
 ## Handles and authority
 
@@ -70,14 +106,44 @@ const acceptance = await sending.wait(boundedWait);
 ```
 
 `referenceJson()` produces `connect-operation-reference/1` JSON with the original
-`operation_id`, expected `command` and original optional `scope`. It contains no
+`operation_id`, expected `command` and a required `scope` object with the original
+assertions. Four commands also require `continuation` below. It contains no
 credential or authority. `operations.restore(saved, client.operationKinds.<kind>)`
 validates that schema, IDs, scopes and command-kind match before producing the
-typed local Operation. SDK-owned kind witnesses cover all 22 mapped mutations;
-foreign witnesses refuse. `recover` accepts an already typed reference. Neither
+typed local Operation. SDK-owned kind witnesses cover all 24 mapped mutations.
+Reject foreign witnesses. `recover` accepts an already typed reference with
+independent SDK provenance. Neither
 restoration method performs I/O or submits work. The first application action is
 `status`, with current authorization. A saved expected command is intent context,
 not a claim that the current status response echoes command type.
+
+All bindings use snake_case properties for operation kinds, including
+`connection_replace` and `session_cancel`. Node and browser use the same
+names. Validate against the caller's independently selected kind before IO,
+even if an altered command has a compatible scope or result. Never select the
+expected decoder solely from the untrusted saved command.
+
+### Required saved continuations
+
+All four cases require Conversation, Session and Connection scope. The
+retained Connection differs from the scoped Connection. Reject missing,
+extra or incompatible continuation data locally. Every other shared mutation
+excludes `continuation`. The [machine contract](../contracts/sdk-gate-6-api.json)
+specifies exact field names and allowed keys.
+
+| Command | `kind` | Fields in addition to `kind` and `retained_connection_id` |
+| --- | --- | --- |
+| `session.consult` | `consultation` | Optional opaque `record_id` |
+| `session.consult.return` | `consultation-return` | `consultation_record_id` |
+| `session.handoff` | `handoff` | Distinct `source_participant` and `target_participant`, `role`, `outgoing` and optional `candidate` |
+| `connection.replace` | `replacement` | `target` with `kind` equal to `endpoint` or `candidate` and exactly one corresponding `id` |
+
+A candidate must differ from both scoped and retained Connections. Handoff
+outgoing is `leave` or `observe`. A Conversation role includes the expected
+Conversation revision. A Session role carries only its scope. A record ID
+allows correlation and grants no rights.
+
+### Decision results
 
 A canonical `operation.updated` supplies ID, state and revision with optional
 result/problem and opaque record correlation. Optional expiry/cancellation
@@ -87,7 +153,15 @@ errors separately preserve their numeric code/category/reason. Cancellation and
 reconciliation receipts preserve target ID, state at decision, disposition and
 optional evidence. The decision reference uses its own recorded scope: current
 Store decisions retain cid/sid but omit the target connid. A cancellation receipt
-is not proof that every possible effect was rolled back.
+does not prove that every possible effect was rolled back. Offer and replacement
+decisions must also include `target_operation_id` and `state_at_decision`. Refuse
+a malformed result without changing the original or inventing a target state.
+
+Session rejection and invitation cancellation retain `reason_code` and
+`reason` in their `SessionDecision`. Absent snapshot capability offers remain
+absent or null and grant no capability. Rust models this with `Option<Json>`.
+Its `capabilities()` and `raw()` accessors return owned handles. Every raw
+request still requires validation and current authorization.
 
 ## Required application outlines
 
@@ -218,11 +292,12 @@ migration work, not an alternative compatibility promise.
 ## Verification and implementation handoff
 
 `check-gate6-sdk-contract.py` checks canonical schema/refusal vectors, current
-source boundaries, all 13 Session fields and 22 command-kind witnesses across
+source boundaries, all 13 Session fields and 24 command-kind witnesses across
 languages. `check-gate6-sdk-outlines.py` checks the same full application outline
 in Rust, browser TypeScript, Node TypeScript and Python 3.12 typing, including
 unsuppressed negative compilations. Reports bind inputs and logs by SHA256.
-The evidence is `docs/evidence/gate-6/sdk-contract-final.json`.
+The original evidence in `docs/evidence/gate-6/sdk-contract-final.json`
+retains the scope of its original revision.
 
 G6-060 implements the Rust handles, async Operations and current typed event/result
 mapping; G6-061 implements native programmatic I/O. G6-062/063 implement the
@@ -233,8 +308,10 @@ claims current runtime parity, receipt availability after expiry, media readines
 Linux/remote/provider qualification, package ownership or publication.
 
 The revision 2 Store-source audit corrects the original contract's assignment of
-Session command preconditions to the state revision. Both `session_control.rs`
-and `session_decisions.rs` compare and increment `topology_revision`. Declaration
+Session command preconditions to the state revision. The former Store paths in
+`session_control.rs` and `session_decisions.rs` compared and incremented
+`topology_revision`. The current verifier checks the Rust membership owner,
+its invitation replies, its control changes and the journal projection. Declaration
 proofs retain distinct state/topology types and use the latter for these calls.
 The original freeze evidence remains historical; the correction and new evidence
 are recorded in `docs/evidence/gate-6/sdk-session-revision-contract.json`.

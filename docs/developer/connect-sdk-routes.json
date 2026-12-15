@@ -1120,7 +1120,7 @@
       {
         "layer": "runtime",
         "fn": "SessionMembership::open_phase",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/invitations.rs:46",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/invitations.rs:49",
         "note": "A solo session starts Accepted. Targeted invitations use reserve_invitation."
       },
       {
@@ -1382,7 +1382,7 @@
         "note": "Verify the session command identity and decode the scoped session handle."
       }
     ],
-    "gap": "A solo open returns Accepted locally. The typed open-solo selector and later observed readiness need separate verification.",
+    "gap": "The Rust owner selects solo or addressed intent. Verify the normal SDK and server entry points, replay and public readiness with real media.",
     "managed": "crates/connect-client/src/sdk/helper/session.rs:180"
   },
   "session.accept": {
@@ -6011,7 +6011,7 @@
         "layer": "runtime",
         "fn": "offer_journal::Observation::respond",
         "ref": "crates/connect-service/src/session_runtime/offer_journal/observation.rs:153",
-        "note": "Offer branch returns a disposition. A control also returns the target ID and observed state."
+        "note": "Offer and control use the same decision shape. An unregistered cancellation must not claim success."
       },
       {
         "layer": "service",
@@ -6023,7 +6023,7 @@
         "layer": "runtime",
         "fn": "replace_submit::cancel_reply",
         "ref": "crates/connect-service/src/session_runtime/replace_submit.rs:438",
-        "note": "Construct a cancellation acknowledgment for the replacement. The SQL decision path below is separate."
+        "note": "Report the target ID and state with the observed disposition. Omit target connection scope. The separate decision still needs its own durable record."
       },
       {
         "layer": "store",
@@ -6074,7 +6074,7 @@
         "note": "Require the target operation, observed state and disposition in the completed decision result."
       }
     ],
-    "gap": "Rust decisions::decode requires target_operation_id and state_at_decision. The replacement and offer-only responses omit both, so those replies cannot satisfy the typed decoder.",
+    "gap": "The shared receipt fields and CID/SID scope agree. The target record is still reused. Prove separate durable decision identity, replay after target progress, revocation and recovery.",
     "managed": "crates/connect-client/src/sdk/helper.rs:477"
   },
   "operation.reconcile": {
@@ -6370,5 +6370,173 @@
     ],
     "gap": "The Rust live route shares the signed connection. An expired boundary can require resynchronization. HTTP and language-helper event handling are separate.",
     "managed": "crates/connect-client/src/sdk/helper/managed/events.rs:30"
+  },
+  "conversation.close": {
+    "chain": [
+      {
+        "layer": "client",
+        "fn": "CanonicalClient::close_conversation",
+        "ref": "crates/connect-client/src/canonical/calls.rs:140",
+        "note": "Lower-level canonical call. The shared SDK handle still needs implementation."
+      },
+      {
+        "layer": "server",
+        "fn": "command",
+        "ref": "crates/connect-server/src/transports/canonical_http.rs:69",
+        "note": "Bearer HTTP ingress."
+      },
+      {
+        "layer": "service",
+        "fn": "Service::execute_canonical_http",
+        "ref": "crates/connect-service/src/canonical_http.rs:12",
+        "note": "Validate HTTP scope and authorization."
+      },
+      {
+        "layer": "service",
+        "fn": "CanonicalHandler::handle_replies_body",
+        "ref": "crates/connect-service/src/canonical.rs:455",
+        "note": "Common canonical dispatch with the authorized owner."
+      },
+      {
+        "layer": "service",
+        "fn": "operation",
+        "ref": "crates/connect-service/src/canonical_conversations.rs:5",
+        "note": "Parse a close command and its scoped assertions."
+      },
+      {
+        "layer": "service",
+        "fn": "Service::canonical_conversation_held",
+        "ref": "crates/connect-service/src/canonical_conversations.rs:101",
+        "note": "Select authorized signed or HTTP execution."
+      },
+      {
+        "layer": "store",
+        "fn": "Store::execute_conversation_with_peer",
+        "ref": "crates/connect-store/src/conversations.rs:56",
+        "note": "Check current peer custody on the signed path."
+      },
+      {
+        "layer": "store",
+        "fn": "conversation_control::close",
+        "ref": "crates/connect-store/src/conversation_control.rs:234",
+        "note": "Compare the original, check retirement and publish to the frozen audience."
+      },
+      {
+        "layer": "store",
+        "fn": "ensure_conversation_closable",
+        "ref": "crates/connect-store/src/sessions.rs:338",
+        "note": "Currently refuses owned live Sessions before writing. Replace this with joined shutdown in the Rust owner."
+      }
+    ],
+    "managed": null,
+    "gap": "Close the Conversation only after releases join. Canonical Rust source exists. Shared Rust, Node, browser and Python methods are specified and await implementation."
+  },
+  "message.history": {
+    "chain": [
+      {
+        "layer": "client",
+        "fn": "CanonicalClient::history",
+        "ref": "crates/connect-client/src/canonical/calls.rs:252",
+        "note": "Lower-level canonical call. The shared SDK handle still needs implementation."
+      },
+      {
+        "layer": "server",
+        "fn": "command",
+        "ref": "crates/connect-server/src/transports/canonical_http.rs:69",
+        "note": "Bearer HTTP ingress."
+      },
+      {
+        "layer": "service",
+        "fn": "Service::execute_canonical_http",
+        "ref": "crates/connect-service/src/canonical_http.rs:12",
+        "note": "Validate HTTP scope and authorization."
+      },
+      {
+        "layer": "service",
+        "fn": "CanonicalHandler::handle_replies_body",
+        "ref": "crates/connect-service/src/canonical.rs:455",
+        "note": "Common canonical dispatch with the authorized owner."
+      },
+      {
+        "layer": "service",
+        "fn": "Service::canonical_message_history_held",
+        "ref": "crates/connect-service/src/messages.rs:97",
+        "note": "Validate query and bind the caller."
+      },
+      {
+        "layer": "store",
+        "fn": "Store::message_history_with_peer",
+        "ref": "crates/connect-store/src/messages.rs:324",
+        "note": "Check active membership and the peer authority when applicable."
+      },
+      {
+        "layer": "store",
+        "fn": "history_query",
+        "ref": "crates/connect-store/src/conversation_queries.rs:55",
+        "note": "Read only the authorized page. Migrate to journal history with a stable cursor."
+      },
+      {
+        "layer": "service",
+        "fn": "history_payload",
+        "ref": "crates/connect-service/src/canonical.rs:966",
+        "note": "Encode the authorized history result without publishing a read observation."
+      }
+    ],
+    "managed": null,
+    "gap": "Use a bounded page under current authority and original audience. Canonical Rust source exists. Shared Rust, Node, browser and Python methods are specified and await implementation."
+  },
+  "message.read": {
+    "chain": [
+      {
+        "layer": "client",
+        "fn": "CanonicalClient::report_read",
+        "ref": "crates/connect-client/src/canonical/calls.rs:353",
+        "note": "Lower-level canonical call. The shared SDK handle still needs implementation."
+      },
+      {
+        "layer": "server",
+        "fn": "command",
+        "ref": "crates/connect-server/src/transports/canonical_http.rs:69",
+        "note": "Bearer HTTP ingress."
+      },
+      {
+        "layer": "service",
+        "fn": "Service::execute_canonical_http",
+        "ref": "crates/connect-service/src/canonical_http.rs:12",
+        "note": "Validate HTTP scope and authorization."
+      },
+      {
+        "layer": "service",
+        "fn": "CanonicalHandler::handle_replies_body",
+        "ref": "crates/connect-service/src/canonical.rs:455",
+        "note": "Common canonical dispatch with the authorized owner."
+      },
+      {
+        "layer": "service",
+        "fn": "command",
+        "ref": "crates/connect-service/src/canonical_receipts.rs:6",
+        "note": "Parse the explicit receipt request."
+      },
+      {
+        "layer": "service",
+        "fn": "Service::canonical_read_receipt_held",
+        "ref": "crates/connect-service/src/canonical_receipts.rs:32",
+        "note": "Select the signed or HTTP path with the current authority."
+      },
+      {
+        "layer": "store",
+        "fn": "Store::execute_read_receipt_with_peer",
+        "ref": "crates/connect-store/src/peer_authority/read_receipts.rs:82",
+        "note": "Verify the recipient epoch and signed source."
+      },
+      {
+        "layer": "store",
+        "fn": "Store::execute_canonical_read_receipt",
+        "ref": "crates/connect-store/src/canonical_control.rs:81",
+        "note": "The bearer alternative verifies the same current claim under its own authority."
+      }
+    ],
+    "managed": null,
+    "gap": "Report an opted-in client observation against a stable original. Canonical Rust source exists. Shared Rust, Node, browser and Python methods are specified and await implementation."
   }
 }

@@ -6,10 +6,10 @@ operations on the six nouns, not new primary communication nouns.
 
 ## State and readiness
 
-Legal operation states: accepted, preparing, ready, committing, completed,
-cancelled, failed, interrupted, unknown. Admission failure returns a typed error
-without accepting work. Legal state edges are defined in the operation schema;
-terminal results never regress after duplicate or late callbacks.
+Legal operation states include accepted, preparing, ready, committing, completed,
+cancelled, failed, interrupted and unknown. Admission failure returns a typed
+error without accepting work. The [v3 chart](../orchestration/connect.yaml)
+selects transitions within the contract. Terminal results never regress.
 
 Accepted optional transition payload fields remain part of the original business
 digest, preserving nested values, array order and explicit nulls. A changed or
@@ -260,10 +260,10 @@ authority. Configured jobs are bounded, once-only and owned through shutdown.
 Their original handles drain before installation retirement; incomplete drains
 retain those handles. No new HTTP/wire command or model tool is introduced.
 
-Schema53 records configured AI Session invitation and acceptance as two ordinary
-authorized child receipts, their journal events and an immutable parent binding
-in one transaction before private physical IO. Both `session.invite`/management
-and independent `session.accept`/recipient authority are required. The original
+An authorized configured AI join commits distinct invitation and acceptance
+child receipts with their immutable parent binding and events in one journal
+append before private physical IO. Require both `session.invite`/management
+and independent `session.accept`/recipient authority. The original
 consultation command and digest remain unchanged. Only the exact recorded
 two-revision delta is recognized for that parent's execution/completion; an
 unrelated topology mutation still conflicts. The result reports the resulting
@@ -279,10 +279,10 @@ provider is known closed. Lost creation response and unconfirmed termination
 remain `unknown`, including on cancellation/replay; no new creation or export is
 authorized. Captured creation/termination recording retries never repeat IO.
 
-The invitation revision lookup on current media reads binds the original complete
-intent and digest, owner, tenant and runtime directly to the immutable child delta.
-It caches only the SQL program. It does not cache current permission results or
-load unrelated operation effects/journal history on each packet interval.
+The Rust owner binds the consultation's complete original intent, digest,
+principal, tenant and runtime to the immutable child revision delta. Enforce
+current permission on media use. Never read SQLite, cache SQL query results or
+reload the historical operation on a packet path.
 
 Completed private work retains its primary, candidate and held remote against
 competing consultation admission while the context is active or uncertain.
@@ -318,3 +318,19 @@ receipt or permission grant. Fresh bootstrap and authenticated media epochs are
 separate Gate 6 requirements. Rust, Node, browser and Python movement inputs
 carry the same explicit mappings. The HTTP canonical schema describes the wire
 shape; endpoint/session media capabilities still constrain actual negotiation.
+
+### Joined termination and loss of authority
+
+Accept explicit Conversation close only with current authority and revision.
+Fence new work in the closing scope, end owned Sessions and join the actual
+resource releases before publishing closure. Idle expiry additionally requires
+an empty Session set. Ending one Session preserves its Conversation. Confirm
+the original generations, release evidence, cause and record obligation before
+reporting a clean Session end. An unresolved release remains in recovery.
+
+Withdrawal fences the affected participant, assistant, writer or route
+immediately. Do not await the next journal append or let a replayed admission
+recreate access. Before commit a superseded grant cannot authorize the original
+decision. Preserve known release observations under independent recording
+authority. On restart rebuild outstanding custody before serving the scope.
+A stored acceptance never proves a live attachment or completed cleanup.

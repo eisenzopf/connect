@@ -4,7 +4,23 @@ use std::collections::BTreeSet;
 
 /// Rule IDs the owner approved into the chart.
 pub const APPROVED_RULES: &[&str] = &[
-    "D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10", "D11", "D12", "D13", "D14", "C2",
+    "D1",
+    "D2",
+    "D3",
+    "D4",
+    "D5",
+    "D6",
+    "D7",
+    "D8",
+    "D9",
+    "D10",
+    "D11",
+    "D12",
+    "D13",
+    "D14",
+    "C2",
+    "ALIGN-004",
+    "ALIGN-018",
 ];
 
 #[derive(Deserialize)]
@@ -13,6 +29,7 @@ struct List {
     #[allow(dead_code)]
     description: String,
     rows: Vec<Row>,
+    history_only: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -63,4 +80,25 @@ pub fn validate(
         }
     }
     Ok(list.rows.into_iter().map(|row| row.id).collect())
+}
+
+/// The December 14 correction also retires one V3 selector. These exact
+/// reviewed inputs may remain in the historical tables but no caller of the
+/// service interpreter or typed steps may dispatch them.
+pub fn history_only(list: &[u8], active: &BTreeSet<String>) -> Result<Vec<String>, String> {
+    let list: List = serde_json::from_slice(list).map_err(|e| e.to_string())?;
+    let reviewed = [
+        "ORCH-CLOSE/conversation.close",
+        "ORCH-CLOSE/idle-expiry",
+        "ORCH-INVITE/first",
+        "ORCH-INVITE/additional",
+        "ORCH-SESSION-START/open-solo",
+    ];
+    if list.history_only != reviewed
+        || !reviewed.iter().all(|id| active.contains(*id))
+        || !active.contains("ORCH-INVITE/solo")
+    {
+        return Err("unreviewed historical close or invitation selectors".into());
+    }
+    Ok(list.history_only)
 }

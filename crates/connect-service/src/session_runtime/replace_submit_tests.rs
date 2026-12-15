@@ -190,16 +190,54 @@ fn records_carry_the_state_and_a_cancel_reply_only_says_requested() {
         expires_at: Some(20),
         underlying: OperationState::Preparing,
     };
-    let named = Named::default();
+    let named = Named {
+        conversation_id: Some("cid".into()),
+        session_id: Some("sid".into()),
+        connection_id: Some("target-connection".into()),
+        ..Named::default()
+    };
     let pending = live_record("op-1", &named, &view, &ReplaceStatus::CancelRequested);
     assert_eq!(pending.state, OperationState::Preparing);
     assert!(pending.cancel_requested);
-    let reply = cancel_reply("op-cancel", &pending, 11);
+    let reply = cancel_reply("op-cancel", &pending, 11).unwrap();
     assert_eq!(
         reply.result,
-        Some(serde_json::json!({"disposition": "cancel_requested"}))
+        Some(serde_json::json!({
+            "disposition": "cancel_requested",
+            "target_operation_id": "op-1",
+            "state_at_decision": "preparing",
+        }))
     );
     assert!(reply.problem.is_none());
+    assert_eq!(reply.operation_id, "op-cancel");
+    assert_eq!(reply.conversation_id, pending.conversation_id);
+    assert_eq!(reply.session_id, pending.session_id);
+    assert!(reply.connection_id.is_none());
+    assert_eq!(pending.connection_id.as_deref(), Some("target-connection"));
+    let mut unregistered = pending.clone();
+    unregistered.cancel_requested = false;
+    assert_eq!(
+        cancel_reply("lost-owner", &unregistered, 12)
+            .unwrap_err()
+            .code,
+        "authority-busy"
+    );
+    for (state, disposition) in [
+        (OperationState::Committing, "reconciliation_required"),
+        (OperationState::Unknown, "reconciliation_required"),
+        (OperationState::Cancelled, "already_terminal"),
+        (OperationState::Failed, "already_terminal"),
+        (OperationState::Completed, "already_terminal"),
+    ] {
+        let mut target = pending.clone();
+        target.state = state;
+        target.cancel_requested = false;
+        let decision = cancel_reply("later-cancel", &target, 12).unwrap();
+        let receipt = decision.result.unwrap();
+        assert_eq!(receipt["target_operation_id"], "op-1");
+        assert_eq!(receipt["state_at_decision"], state.as_str());
+        assert_eq!(receipt["disposition"], disposition);
+    }
     let failed = stored_record(
         "op-1",
         &DurableRecord {

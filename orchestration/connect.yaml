@@ -10,7 +10,9 @@
         "creating",
         "open",
         "closing",
-        "closed"
+        "closed",
+        "admittingClose",
+        "joining"
       ],
       "scope": "ConversationId/incarnation"
     },
@@ -1832,6 +1834,113 @@
         "binding": "token",
         "subscription": "token"
       }
+    },
+    "session.invite:addressed": {
+      "origin": "normalized",
+      "source": "session.invite",
+      "fields": {
+        "revision": "u64"
+      }
+    },
+    "session.invite:solo": {
+      "origin": "normalized",
+      "source": "session.invite",
+      "fields": {
+        "revision": "u64"
+      }
+    },
+    "conversation.close:empty": {
+      "origin": "normalized",
+      "source": "conversation.close",
+      "fields": {
+        "revision": "u64"
+      }
+    },
+    "idle-expiry:empty": {
+      "origin": "normalized",
+      "source": "idle-expiry",
+      "fields": {
+        "custody": "token",
+        "timer": "token",
+        "now": "u64"
+      }
+    },
+    "conversation.close:owned": {
+      "origin": "normalized",
+      "source": "conversation.close",
+      "fields": {
+        "revision": "u64"
+      }
+    },
+    "close.admitted": {
+      "origin": "normalized",
+      "source": "close.admitted",
+      "fields": {
+        "custody": "token",
+        "appliedWitness": "bool"
+      }
+    },
+    "close.admission-refused": {
+      "origin": "normalized",
+      "source": "close.admission-refused",
+      "fields": {
+        "custody": "token",
+        "definitelyNotApplied": "bool"
+      }
+    },
+    "close.children-joined": {
+      "origin": "normalized",
+      "source": "close.children-joined",
+      "fields": {
+        "custody": "token",
+        "appliedWitness": "bool"
+      }
+    },
+    "return.refused": {
+      "origin": "normalized",
+      "source": "return.refused",
+      "fields": {
+        "custody": "token",
+        "definitelyNotApplied": "bool"
+      }
+    },
+    "stream.program-unresolved": {
+      "origin": "normalized",
+      "source": "stream.program-unresolved",
+      "fields": {
+        "custody": "token"
+      }
+    },
+    "parameter-batch.unresolved": {
+      "origin": "normalized",
+      "source": "parameter-batch.unresolved",
+      "fields": {
+        "custody": "token"
+      }
+    },
+    "quality.applied": {
+      "origin": "normalized",
+      "source": "quality.applied",
+      "fields": {
+        "custody": "token",
+        "appliedWitness": "bool",
+        "binding": "token"
+      }
+    },
+    "quality.refused": {
+      "origin": "normalized",
+      "source": "quality.refused",
+      "fields": {
+        "custody": "token",
+        "definitelyNotApplied": "bool"
+      }
+    },
+    "quality.unresolved": {
+      "origin": "normalized",
+      "source": "quality.unresolved",
+      "fields": {
+        "custody": "token"
+      }
     }
   },
   "guards": {
@@ -2194,6 +2303,36 @@
       "left": "event.subscription",
       "right": "fact.subscription",
       "meaning": "The internal plan names the last committed explicit selector on this physical connection."
+    },
+    "soloIssuerOnly": {
+      "operator": "true",
+      "left": "fact.soloIssuerOnly",
+      "right": null,
+      "meaning": "The initial invitation has no target and exactly one present, authorized issuer. The original intent creates no outbound issue."
+    },
+    "hasInvitees": {
+      "operator": "true",
+      "left": "fact.hasInvitees",
+      "right": null,
+      "meaning": "The normalized invitation names at least one target. Empty reinvitations cannot reserve capacity or issue an invitation."
+    },
+    "ownedSetEmpty": {
+      "operator": "true",
+      "left": "fact.ownedSetEmpty",
+      "right": null,
+      "meaning": "The owner has no remaining Session, pending resource retirement or unjoined provider work in this Conversation incarnation."
+    },
+    "ownedSetNonempty": {
+      "operator": "true",
+      "left": "fact.ownedSetNonempty",
+      "right": null,
+      "meaning": "The owner resolved a nonempty set of live children for this Conversation incarnation at this revision."
+    },
+    "ownedSetJoined": {
+      "operator": "true",
+      "left": "fact.ownedSetJoined",
+      "right": null,
+      "meaning": "Every obligation retained by the accepted close is joined and released. No pending private or external ownership is treated as a successful join."
     }
   },
   "effects": {
@@ -2712,6 +2851,18 @@
       "args_type": "BoundFenceChange",
       "completion": "Withdraw a participant's Session send or receive permit by direction and fence the affected routes. original effect identity and Applied(witness), NotApplied(reason), or Unknown(custody), returned to scheduled control owner",
       "symbol": "withdrawSessionPermit"
+    },
+    "journal.acceptSoloIntent": {
+      "owner": "journal",
+      "args_type": "BoundJournalMutation",
+      "completion": "Commit accepted intent, the one present issuer, its epoch, original receipt and creator audience atomically. Issue no invitations and publish no Session activation. The completion carries the exact custody and an applied witness, definite refusal or unresolved outcome.",
+      "symbol": "acceptSoloIntent"
+    },
+    "journal.reserveClose": {
+      "owner": "journal",
+      "args_type": "BoundJournalMutation",
+      "completion": "Persist the original, revision, reason, actor, fence and complete child obligations before dispatch. A lost reply requires inspection of that original before any shutdown work. The completion carries the exact custody and an applied witness, definite refusal or unresolved outcome.",
+      "symbol": "reserveClose"
     }
   },
   "transitions": [
@@ -9116,6 +9267,409 @@
         "contracts/connect-operations.md"
       ],
       "proof": "COS-T03"
+    },
+    {
+      "id": "ORCH-INVITE/first-addressed",
+      "family": "ORCH-INVITE",
+      "on": "session.invite:addressed",
+      "from": {
+        "Session.engagement": [
+          "absent"
+        ]
+      },
+      "guards": [
+        "currentAuthority",
+        "currentRevision",
+        "finiteCapacity",
+        "hasInvitees"
+      ],
+      "assign": {
+        "Session.engagement": "inviting"
+      },
+      "emit": [
+        "journal.reserveInvitation"
+      ],
+      "contract_paths": [
+        "contracts/connect-uctp.md",
+        "contracts/connect-events.md",
+        "contracts/openapi-canonical-http.json"
+      ],
+      "proof": "COS-T02"
+    },
+    {
+      "id": "ORCH-INVITE/additional-accepted",
+      "family": "ORCH-INVITE",
+      "on": "session.invite:addressed",
+      "from": {
+        "Session.engagement": [
+          "negotiating",
+          "active"
+        ]
+      },
+      "guards": [
+        "currentAuthority",
+        "currentRevision",
+        "finiteCapacity",
+        "hasInvitees"
+      ],
+      "assign": {},
+      "emit": [
+        "journal.reserveInvitation"
+      ],
+      "contract_paths": [
+        "contracts/connect-uctp.md",
+        "contracts/connect-events.md",
+        "contracts/openapi-canonical-http.json"
+      ],
+      "proof": "COS-T02"
+    },
+    {
+      "id": "ORCH-INVITE/solo",
+      "family": "ORCH-INVITE",
+      "on": "session.invite:solo",
+      "from": {
+        "Session.engagement": [
+          "absent"
+        ]
+      },
+      "guards": [
+        "currentAuthority",
+        "currentRevision",
+        "finiteCapacity",
+        "soloIssuerOnly"
+      ],
+      "assign": {
+        "Session.engagement": "negotiating"
+      },
+      "emit": [
+        "journal.acceptSoloIntent"
+      ],
+      "contract_paths": [
+        "contracts/connect-uctp.md",
+        "contracts/connect-events.md",
+        "contracts/openapi-canonical-http.json"
+      ],
+      "proof": "COS-T02"
+    },
+    {
+      "id": "ORCH-CLOSE/empty",
+      "family": "ORCH-CLOSE",
+      "on": "conversation.close:empty",
+      "from": {
+        "Conversation.lifecycle": [
+          "open"
+        ]
+      },
+      "guards": [
+        "currentAuthority",
+        "currentRevision",
+        "finiteCapacity",
+        "ownedSetEmpty"
+      ],
+      "assign": {
+        "Conversation.lifecycle": "closing"
+      },
+      "emit": [
+        "authority.closeScope",
+        "journal.close"
+      ],
+      "contract_paths": [
+        "contracts/connect-uctp.md",
+        "contracts/connect-events.md",
+        "contracts/connect-operations.md",
+        "contracts/connect-audiences.md"
+      ],
+      "proof": "COS-T02"
+    },
+    {
+      "id": "ORCH-CLOSE/idle-empty",
+      "family": "ORCH-CLOSE",
+      "on": "idle-expiry:empty",
+      "from": {
+        "Conversation.lifecycle": [
+          "open"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "idleTimerMatches",
+        "idleExpired",
+        "remainingSessionEmpty",
+        "ownedSetEmpty",
+        "finiteCapacity"
+      ],
+      "assign": {
+        "Conversation.lifecycle": "closing"
+      },
+      "emit": [
+        "authority.closeScope",
+        "journal.close"
+      ],
+      "contract_paths": [
+        "contracts/connect-uctp.md",
+        "contracts/connect-events.md",
+        "contracts/connect-operations.md",
+        "contracts/connect-audiences.md"
+      ],
+      "proof": "COS-T02"
+    },
+    {
+      "id": "ORCH-CLOSE/accept-owned",
+      "family": "ORCH-CLOSE",
+      "on": "conversation.close:owned",
+      "from": {
+        "Conversation.lifecycle": [
+          "open"
+        ]
+      },
+      "guards": [
+        "currentAuthority",
+        "currentRevision",
+        "finiteCapacity",
+        "ownedSetNonempty"
+      ],
+      "assign": {
+        "Conversation.lifecycle": "admittingClose"
+      },
+      "emit": [
+        "journal.reserveClose"
+      ],
+      "contract_paths": [
+        "contracts/connect-uctp.md",
+        "contracts/connect-events.md",
+        "contracts/connect-operations.md",
+        "contracts/connect-audiences.md"
+      ],
+      "proof": "COS-T02"
+    },
+    {
+      "id": "ORCH-CLOSE/admitted-owned",
+      "family": "ORCH-CLOSE",
+      "on": "close.admitted",
+      "from": {
+        "Conversation.lifecycle": [
+          "admittingClose"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "appliedWitness"
+      ],
+      "assign": {
+        "Conversation.lifecycle": "joining"
+      },
+      "emit": [
+        "authority.closeScope",
+        "worker.endOwnedSessions"
+      ],
+      "contract_paths": [
+        "contracts/connect-uctp.md",
+        "contracts/connect-events.md",
+        "contracts/connect-operations.md",
+        "contracts/connect-audiences.md"
+      ],
+      "proof": "COS-T02"
+    },
+    {
+      "id": "ORCH-CLOSE/admission-refused",
+      "family": "ORCH-CLOSE",
+      "on": "close.admission-refused",
+      "from": {
+        "Conversation.lifecycle": [
+          "admittingClose"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "notApplied"
+      ],
+      "assign": {
+        "Conversation.lifecycle": "open"
+      },
+      "emit": [],
+      "contract_paths": [
+        "contracts/connect-uctp.md",
+        "contracts/connect-events.md",
+        "contracts/connect-operations.md",
+        "contracts/connect-audiences.md"
+      ],
+      "proof": "COS-T02"
+    },
+    {
+      "id": "ORCH-CLOSE/children-joined",
+      "family": "ORCH-CLOSE",
+      "on": "close.children-joined",
+      "from": {
+        "Conversation.lifecycle": [
+          "joining"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "appliedWitness",
+        "ownedSetJoined"
+      ],
+      "assign": {
+        "Conversation.lifecycle": "closing"
+      },
+      "emit": [
+        "journal.close"
+      ],
+      "contract_paths": [
+        "contracts/connect-uctp.md",
+        "contracts/connect-events.md",
+        "contracts/connect-operations.md",
+        "contracts/connect-audiences.md"
+      ],
+      "proof": "COS-T02"
+    },
+    {
+      "id": "ORCH-RETURN/refused",
+      "family": "ORCH-RETURN",
+      "on": "return.refused",
+      "from": {
+        "Session.consultation": [
+          "restoring"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "notApplied"
+      ],
+      "assign": {
+        "Session.consultation": "private"
+      },
+      "emit": [
+        "journal.settleOriginal"
+      ],
+      "contract_paths": [
+        "contracts/connect-transitions.md",
+        "contracts/private-consultation.md",
+        "contracts/connect-operations.md"
+      ],
+      "proof": "COS-T02"
+    },
+    {
+      "id": "ORCH-STREAM-INTENT/unresolved",
+      "family": "ORCH-STREAM-INTENT",
+      "on": "stream.program-unresolved",
+      "from": {
+        "Stream.program": [
+          "changing"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "possibleSubmission"
+      ],
+      "assign": {},
+      "emit": [
+        "executor.reconcileOriginalEffect"
+      ],
+      "contract_paths": [
+        "contracts/native-control-profile.md",
+        "contracts/native-codec-profile.md",
+        "contracts/connect-operations.md",
+        "contracts/atomic-media-subscriptions.md"
+      ],
+      "proof": "COS-T03"
+    },
+    {
+      "id": "ORCH-RENEGOTIATE/unresolved",
+      "family": "ORCH-RENEGOTIATE",
+      "on": "parameter-batch.unresolved",
+      "from": {
+        "Connection.transport": [
+          "renegotiating"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "possibleSubmission"
+      ],
+      "assign": {},
+      "emit": [
+        "executor.reconcileOriginalEffect"
+      ],
+      "contract_paths": [
+        "contracts/native-control-profile.md",
+        "contracts/native-codec-profile.md",
+        "contracts/connect-operations.md"
+      ],
+      "proof": "COS-T07"
+    },
+    {
+      "id": "ORCH-SIGNAL/quality-applied",
+      "family": "ORCH-SIGNAL",
+      "on": "quality.applied",
+      "from": {
+        "Operation.effect": [
+          "pending"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "appliedWitness",
+        "currentBinding"
+      ],
+      "assign": {
+        "Operation.effect": "applied"
+      },
+      "emit": [],
+      "contract_paths": [
+        "contracts/native-control-profile.md",
+        "contracts/native-codec-profile.md",
+        "contracts/connect-operations.md"
+      ],
+      "proof": "COS-T07"
+    },
+    {
+      "id": "ORCH-SIGNAL/quality-refused",
+      "family": "ORCH-SIGNAL",
+      "on": "quality.refused",
+      "from": {
+        "Operation.effect": [
+          "pending"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "notApplied"
+      ],
+      "assign": {
+        "Operation.effect": "failed"
+      },
+      "emit": [],
+      "contract_paths": [
+        "contracts/native-control-profile.md",
+        "contracts/native-codec-profile.md",
+        "contracts/connect-operations.md"
+      ],
+      "proof": "COS-T07"
+    },
+    {
+      "id": "ORCH-SIGNAL/quality-unresolved",
+      "family": "ORCH-SIGNAL",
+      "on": "quality.unresolved",
+      "from": {
+        "Operation.effect": [
+          "pending"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "possibleSubmission"
+      ],
+      "assign": {},
+      "emit": [
+        "executor.reconcileOriginalEffect"
+      ],
+      "contract_paths": [
+        "contracts/native-control-profile.md",
+        "contracts/native-codec-profile.md",
+        "contracts/connect-operations.md"
+      ],
+      "proof": "COS-T07"
     }
   ],
   "facts": {
@@ -9167,7 +9721,12 @@
     "leaseDeadline": "u64",
     "leaseTimer": "token",
     "credentialCurrent": "bool",
-    "subscription": "token"
+    "subscription": "token",
+    "soloIssuerOnly": "bool",
+    "hasInvitees": "bool",
+    "ownedSetEmpty": "bool",
+    "ownedSetNonempty": "bool",
+    "ownedSetJoined": "bool"
   },
   "wire_bindings": {
     "codegen_target": "crates/connect-orchestration",

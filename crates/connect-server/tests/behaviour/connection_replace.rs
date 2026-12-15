@@ -889,7 +889,7 @@ async fn strict_replace_allocation_is_accepted_as_soon_as_status_says_preparing(
 /// (`reconciliation_required`, `state_at_decision`) and finishes the replace
 /// as `unknown`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "strict replace contract: fails on f3caf222 (cancel reply carries a decision; finish is unknown)"]
+#[ignore = "strict replacement finish remains unqualified. Decision receipt updated for shared SDK revision 6"]
 async fn strict_replace_cancel_replies_only_requested_and_finishes_cancelled() {
     let host = Host::start("EdDSA").await;
     let mut call = establish_call(&host).await;
@@ -922,21 +922,17 @@ async fn strict_replace_cancel_replies_only_requested_and_finishes_cancelled() {
         .await
         .unwrap();
     reply.ack().unwrap();
-    for frame in &reply.frames {
-        if frame.kind() != "operation.updated" {
-            continue;
-        }
-        let payload = &frame.original()["payload"];
-        let result = &payload["result"];
-        assert!(
-            result.is_null() || result["disposition"] == "cancel_requested",
-            "cancel reply must only say cancel requested, got {payload}"
-        );
-        assert!(
-            result.get("state_at_decision").is_none(),
-            "cancel reply must not report the original's outcome, got {payload}"
-        );
-    }
+    let decision = reply
+        .frames
+        .iter()
+        .find(|frame| frame.kind() == "operation.updated")
+        .expect("a cancellation decision must accompany the ACK");
+    let payload = &decision.original()["payload"];
+    let result = &payload["result"];
+    assert_eq!(payload["operation_id"], "replace-strict-cancel-request");
+    assert_eq!(result["target_operation_id"], command.operation_id);
+    assert_eq!(result["disposition"], "cancel_requested");
+    assert_eq!(result["state_at_decision"], "preparing");
     let done = wait_terminal(&mut controller, &command).await;
     assert_eq!(
         state_of(&done),

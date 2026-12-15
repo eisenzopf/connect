@@ -12,6 +12,7 @@ export type MessageId = Id<"message">;
 export type EndpointId = Id<"endpoint">;
 export type IdentityId = Id<"identity">;
 export type Cursor = Id<"cursor">;
+export type HistoryCursor = Id<"history-cursor">;
 export type Revision<K extends string> = number & { readonly [identity]: K };
 export type Json =
     | null
@@ -200,6 +201,36 @@ export interface StreamSelectionReceipt {
     // null is unavailable capture; [] is a known empty binding set.
     readonly bindings: readonly CodecObservation[] | null;
 }
+export interface ConversationCloseOptions {
+    readonly expectedRevision?: Revision<"conversation">;
+    readonly reasonCode?: number;
+    readonly reason?: string;
+}
+export interface MessageHistoryQuery {
+    readonly since?: string;
+    readonly until?: string;
+    readonly sinceMsgId?: MessageId;
+    readonly cursor?: HistoryCursor;
+    readonly limit?: number;
+    readonly includeAttachments?: boolean;
+}
+export interface HistoryMessage {
+    readonly messageId: MessageId;
+    readonly sender: ParticipantId;
+    readonly recipients: NonEmpty<ParticipantId>;
+    readonly payload: Json;
+}
+export interface CanonicalHistoryPage {
+    readonly messages: readonly HistoryMessage[];
+    readonly nextCursor: HistoryCursor | null;
+}
+export interface ReceiptAcknowledgement {
+    readonly conversationId: ConversationId;
+    readonly messageId: MessageId;
+    readonly participantId: ParticipantId;
+    readonly membershipEpoch: number;
+    readonly recorded: DeliveryObservation["state"] | null;
+}
 export interface MessageAcceptance {
     readonly messageId: MessageId;
     readonly operation: OperationKey;
@@ -234,6 +265,8 @@ export interface SessionDecision {
     readonly session: Session;
     readonly state: string;
     readonly topologyRevision: Revision<"topology">;
+    readonly reasonCode: number;
+    readonly reason: string;
 }
 export interface EventSource {
     readonly kind: string;
@@ -539,6 +572,19 @@ export interface Conversation {
         },
         options: MutationOptions,
     ): Promise<Operation<MessageAcceptance>>;
+    close(
+        input: ConversationCloseOptions,
+        options: MutationOptions,
+    ): Promise<Operation<Conversation>>;
+    history(
+        query: MessageHistoryQuery,
+        options: RequestOptions,
+    ): Promise<CanonicalHistoryPage>;
+    reportRead(
+        messageId: MessageId,
+        readAt: string,
+        options: MutationOptions,
+    ): Promise<Operation<ReceiptAcknowledgement>>;
     receipts(
         messageId: MessageId,
         options: RequestOptions,
@@ -585,6 +631,8 @@ export interface OperationKind<T> {
 }
 export interface OperationKinds {
     readonly conversation_create: OperationKind<Conversation>;
+    readonly conversation_close: OperationKind<Conversation>;
+    readonly message_read: OperationKind<ReceiptAcknowledgement>;
     readonly message_send: OperationKind<MessageAcceptance>;
     readonly conversation_participant_add: OperationKind<Participant>;
     readonly conversation_participant_update: OperationKind<Participant>;
