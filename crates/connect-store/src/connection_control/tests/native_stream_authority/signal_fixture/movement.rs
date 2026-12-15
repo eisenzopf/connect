@@ -1,0 +1,222 @@
+//! Store admission only. Two controlled observations establish the origins.
+//! The separate lifecycle publication comes from the Session owner in production.
+use super::*;
+use crate::{NativeMediaOrigin, RuntimeController, RuntimeReplacement};
+use connect_protocol::transitions::{TransitionCommand, TransitionIntent};
+
+struct Pair {
+    room: Room,
+    origins: [Arc<NativeMediaOrigin>; 2],
+}
+
+impl Pair {
+    fn accepted() -> Self {
+        let room = open_room(RoomKind::Movement, EndpointTransport::Quic);
+        let f = &room.f;
+        let mut retained = f.native_request_for(1, 600, "retained");
+        let PeerCommand::NativeConnectionOffer(offer) = &mut retained.command else {
+            panic!("expected an offer")
+        };
+        offer.expected_revision = None;
+        offer.offer["streams_offered"][0]["codec_preferences"] = json!(["g.711-mu", "opus"]);
+        let origins = [(0, &room.request), (1, &retained)].map(|(actor, request)| {
+            native_wire::offer_statements::complete_offer(f, actor, request, &mut |_| {}).1
+        });
+        Self { room, origins }
+    }
+
+    fn publish(&self, state: &str, revision: u64, reconnect_deadline: Option<i64>) {
+        let f = &self.room.f;
+        let proof = f
+            .store
+            .admit_runtime_session(&f.keys[0], &self.room.invite, None)
+            .unwrap();
+        let mut roster = self
+            .room
+            .owner
+            .lock()
+            .unwrap()
+            .projection(&proof, crate::now())
+            .unwrap();
+        assert_eq!(roster.session.state, "accepted");
+        assert_eq!(roster.members.len(), 2);
+        assert!(roster.members.iter().all(|m| m.state == "present"));
+        // Preserve both original appearances to isolate the engagement
+        // check, including during a terminal publication before cleanup.
+        roster.session.state = state.into();
+        roster.session.revision = revision;
+        roster.reconnect_deadline = reconnect_deadline;
+        if state == "ended" {
+            roster.session.ended_reason = Some("completed".into());
+        }
+        f.store.publish_runtime_roster(roster).unwrap();
+    }
+}
+
+impl Fixture {
+    fn replacement_endpoint(&self) -> String {
+        let identity_id = self.store.revalidate(&self.keys[0]).unwrap().identity_id;
+        let ProvisioningOutcome::Endpoint {
+            endpoint_id,
+            revision,
+            ..
+        } = self
+            .store
+            .execute_provisioning(
+                &self.admin,
+                ProvisioningCommand::Endpoint {
+                    operation_id: "provision-replacement".into(),
+                    identity_id,
+                    device: DeviceSpec {
+                        id: "device-replacement".into(),
+                        kind: "desktop".into(),
+                        platform: "isolated-store-fixture".into(),
+                    },
+                    transport: EndpointTransport::Quic,
+                    address: "quic://localhost:4555".into(),
+                    capabilities: vec!["audio".into()],
+                    secret_ref: None,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("expected an endpoint")
+        };
+        self.store
+            .execute_provisioning(
+                &self.admin,
+                ProvisioningCommand::VerifyEndpoint {
+                    operation_id: "verify-replacement".into(),
+                    endpoint_id: endpoint_id.clone(),
+                    expected_revision: revision,
+                    evidence_ref: "controlled-store-fixture".into(),
+                },
+            )
+            .unwrap();
+        endpoint_id
+    }
+}
+
+#[test]
+fn only_active_engagement_admits_a_new_signed_or_http_move_and_replay_stays_separate() {
+    let pair = Pair::accepted();
+    let f = &pair.room.f;
+    let store = &f.store;
+    let metadata = store.credential_metadata(&f.keys[0]).unwrap();
+    let actor = &metadata.actor;
+    let endpoint = f.replacement_endpoint();
+    let controller = RuntimeController {
+        source: pair.origins[0].clone(),
+        retained: pair.origins[1].clone(),
+        target: store
+            .endpoint_directory()
+            .unwrap()
+            .verified(&endpoint)
+            .unwrap(),
+        candidate: None,
+        tenant: metadata.tenant_id.clone(),
+        durable_keys: metadata.durable_keys.unwrap(),
+        initiator: actor.identity_id.clone(),
+        retained_owner: store.revalidate(&f.keys[1]).unwrap().identity_id,
+    };
+    let command = TransitionCommand {
+        operation_id: "move".into(),
+        conversation_id: f.cid.clone(),
+        session_id: pair.room.invite.session_id.clone(),
+        connection_id: Some(controller.source.connection_id().into()),
+        expected_revision: 1,
+        intent: TransitionIntent::Replace {
+            endpoint_id: Some(endpoint),
+            candidate_connid: None,
+            retained_connid: controller.retained.connection_id().into(),
+            video: None,
+        },
+        payload_extensions: Default::default(),
+    };
+    let request = PeerAuthorityRequest {
+        command: PeerCommand::Transition(command.clone()),
+        ..pair.room.request.clone()
+    };
+    let wait = || AuthorityWait::new(Duration::from_secs(1));
+    let signed = || store.admit_runtime_controller_peer(&request, &wait(), &controller);
+    let http = || store.runtime_controller_membership(actor, &command, &controller);
+    // The Store path pins this same generation for standalone or linked
+    // handoff before reserving capacity on either transport.
+    let movement = |cid: &str| {
+        let connection = store.connection().unwrap();
+        crate::runtime_membership::adapters::movement(&connection, cid, &command.session_id)
+    };
+    let refused = || {
+        assert!(matches!(movement(&f.cid), Err(e) if e.code == "forbidden"));
+        assert!(matches!(signed(), Err(e) if e.code == "forbidden"));
+        assert!(matches!(http(), Err(e) if e.code == "forbidden"));
+    };
+    let counts = || ["journal", "operations", "connections"].map(|t| f.count(t));
+    let before = counts();
+    refused();
+    pair.publish("ready", 2, None);
+    refused();
+    pair.publish("active", 3, None);
+    let handoff = movement(&f.cid).unwrap();
+    assert!(handoff.current());
+    assert!(matches!(movement("other"), Err(e) if e.code == "forbidden"));
+    let proof = signed().unwrap();
+    let membership = http().unwrap();
+    assert_eq!(proof.controller_record(&f.keys[0], &command).unwrap(), None);
+    assert!(proof.current() && membership.current());
+    // Last loss enters grace even while the previous public status says
+    // active. An elapsed deadline cannot authorize a new move either.
+    let now = chrono::Utc::now().timestamp_millis();
+    // Simulate a target waiter armed just before grace. A later waiter
+    // must also see the same withdrawal, even after a same-epoch rejoin.
+    use std::future::Future;
+    let mut pending = std::pin::pin!(membership.invalidated());
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(pending.as_mut().poll(&mut cx).is_pending());
+    pair.publish("active", 4, Some(now + 30_000));
+    assert!(pending.as_mut().poll(&mut cx).is_ready());
+    assert!(!proof.current() && !membership.current() && !handoff.current());
+    refused();
+    pair.publish("active", 5, None);
+    assert!(signed().unwrap().current() && http().unwrap().current());
+    assert!(!proof.current() && !membership.current() && !handoff.current());
+    assert!(std::pin::pin!(membership.invalidated())
+        .poll(&mut cx)
+        .is_ready());
+    drop(proof);
+    pair.publish("active", 6, Some(now - 1));
+    refused();
+    pair.publish("ended", 7, None);
+    refused();
+
+    // A retained original can still be observed under the exact epoch.
+    let original = RuntimeReplacement {
+        tenant: controller.tenant.clone(),
+        owner: actor.identity_id.clone(),
+        durable_keys: controller.durable_keys,
+        operation: command.operation_id.clone(),
+        record: "historical".into(),
+        conversation: command.conversation_id.clone(),
+        session: command.session_id.clone(),
+        source: controller.source.connection_id().into(),
+        retained: controller.retained.connection_id().into(),
+        candidate: None,
+        participant: controller.source.participant_id().into(),
+        epoch: controller.source.membership_epoch(),
+        initiator: controller.initiator.clone(),
+        retained_owner: controller.retained_owner.clone(),
+        target: None,
+    };
+    let replay = store
+        .admit_runtime_replay_peer(&request, &wait(), &original)
+        .unwrap();
+    assert_eq!(
+        replay.controller_record(&f.keys[0], &command).unwrap(),
+        Some("historical")
+    );
+    let replay = store
+        .admit_runtime_replay(&f.keys[0], actor.expires_at, &command, &original, &wait())
+        .unwrap();
+    assert_eq!(replay.replacement_record(), "historical");
+    assert_eq!(counts(), before);
+}

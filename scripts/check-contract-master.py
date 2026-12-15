@@ -120,6 +120,8 @@ def declarations():
                 match=re.match(r'^    (?:async )?def (\w+)',line)
             else:
                 match=re.match(r'^    fn (\w+)',line)
+            if owner=='OperationKinds' and ext in ('rs','ts'):
+                match=re.match(r'^    (?:pub|readonly) (\w+): OperationKind<',line)
             if match and match[1] not in ('clone','_result_type'):
                 name=match[1]
                 if group and line.startswith('        '):
@@ -163,6 +165,22 @@ def supplemental():
        'Stream.receive_video_feedback':('notice',[(SDK+'worker.rs:568','receive_video_feedback')]),
        'Stream.receive_packet':('notice',[(SDK+'worker.rs:512','receive_media')]),
     }
+
+
+# The aggregate is created atomically with a live codec policy, never by an
+# SDK request. Its handle may observe or cancel, but cannot issue a policy.
+AGGREGATE_METHODS=['session.update','operation.status','operation.cancel']
+AGGREGATE_BINDINGS={
+    'sdk/python/connect_sdk/sdk_sessions.py:123':'def codec_reconciliation(',
+    'sdk/typescript/src/node_sessions.ts:194':'codecReconciliation(',
+    'sdk/typescript/src/browser_sdk.ts:3229':'codecReconciliation(',
+    SDK+'operation.rs:182':'session_codec_reconcile:',
+    'sdk/python/connect_sdk/client.py:357':'session_codec_reconcile:',
+    'sdk/typescript/src/node_sdk.ts:837':'session_codec_reconcile:',
+    'sdk/typescript/src/browser_sdk.ts:846':'session_codec_reconcile:',
+    SERVICE+'canonical_session_codecs/aggregate.rs:369':'fn record(',
+    SERVICE+'canonical_session_codecs/aggregate/journal.rs:402':'fn cancel(',
+}
 
 
 def sdk_scope(key, direct):
@@ -270,11 +288,11 @@ def graph():
             add(f'{key}/{i:02d}','Call · '+x['layer'],x['fn'],x['ref'],[key],[flow],
                 'Source',x['note'],[x['ref']])
     for label,refs in [
-        ('Node managed',['sdk/typescript/src/node_sdk.ts:924','sdk/typescript/src/sdk_helper.ts:102']),
-        ('Python managed',['sdk/python/connect_sdk/client.py:596','sdk/python/connect_sdk/_sdk_helper.py:131']),
-        ('Managed IPC',['crates/connect-server/src/cli/sdk_stdio.rs:96',SDK+'helper/managed.rs:67',SDK+'helper/managed.rs:242',SDK+'helper.rs:255']),
-        ('Browser peer',['sdk/typescript/src/browser_sdk.ts:2156','sdk/typescript/src/browser_sdk.ts:2181','sdk/typescript/src/browser_sdk.ts:1200']),
-        ('Local wait and transport close',['sdk/python/connect_sdk/client.py:633','sdk/typescript/src/browser_sdk.ts:3747']),
+        ('Node managed',['sdk/typescript/src/node_sdk.ts:952','sdk/typescript/src/sdk_helper.ts:102']),
+        ('Python managed',['sdk/python/connect_sdk/client.py:636','sdk/python/connect_sdk/_sdk_helper.py:131']),
+        ('Managed IPC',['crates/connect-server/src/cli/sdk_stdio.rs:96',SDK+'helper/managed.rs:67',SDK+'helper/managed.rs:242',SDK+'helper.rs:256']),
+        ('Browser peer',['sdk/typescript/src/browser_sdk.ts:2214','sdk/typescript/src/browser_sdk.ts:2239','sdk/typescript/src/browser_sdk.ts:1235']),
+        ('Local wait and transport close',['sdk/python/connect_sdk/client.py:673','sdk/typescript/src/browser_sdk.ts:3833']),
         ('Explicit Python HTTP',['sdk/python/connect_sdk/sdk_http.py:103'])]:
         add('Adapter/'+label,'SDK transport',label,refs[0],[],['transport'],'Boundary',
             'Check transport-specific support before using the signed native path as evidence.',refs)
@@ -304,6 +322,24 @@ def graph():
             add(row['id'],'Historical rule',row['on'],'orchestration/connect.yaml:'+str(number),[],flows,
                 'Boundary','Superseded for current dispatch. Retained for historical interpretation only.')
             continue
+        # Movement is selected by two command families. The shared
+        # executor also drives physical publication and Session end.
+        # Handoff never enters the receiver drain specific to replacement.
+        selection = set(row['from'].get('Connection.selection', []))
+        if selection & {'reserving', 'cancellingReservation', 'preparing', 'publishPending', 'uncertain'}:
+            if row['on'].startswith('move.') or row['on'].startswith('physical-publication'):
+                if 'replace' not in flows:
+                    flows.append('replace')
+                if row['on'] != 'physical-publication' and 'handoff' not in flows:
+                    flows.append('handoff')
+            elif row['on'].startswith('consult.handoff-revoked-at-cut'):
+                flows.append('handoff')
+        elif (row['on'].startswith('consult.handoff-')
+              or row['id'] in ('ORCH-NOTIFY/repeat-notice','ORCH-NOTIFY/ack','ORCH-NOTIFY/expire')
+              or row['on'] == 'move.target-withdrawn' and 'successor' in selection):
+            flows.append('handoff')
+        elif row['on'] == 'move.session-ended' and 'draining' in selection:
+            flows.append('replace')
         add(row['id'],'YAML v3',row['on'],'orchestration/connect.yaml:'+str(number),match or related(flows),flows,
             'Scope',row['proof']+' · '+', '.join(row['guards'])+' → '+', '.join(row['emit'])+
             ' · '+', '.join(row['contract_paths'])+'. Verify actual dispatch in the transaction audit.')
@@ -321,7 +357,7 @@ def graph():
         'Stream.receive_data':('notice',[(SDK+'worker/data.rs:357','receive_data')]),
         'Client.connect':('transport',[(CLIENT+'canonical.rs:184','CanonicalClient::open')]),
         'Client.connect_configured':('transport',[(SDK[:-1]+'.rs:152','Client::connect')]),
-        'Client.restore':('read',[(SDK+'operation.rs:242','OperationReference::parse')])
+        'Client.restore':('read',[(SDK+'operation.rs:249','OperationReference::parse')])
     })
     shared_alias={
         'Client.operations':'Client.recover','Client.conversations':'Client.conversation_by_id',
@@ -363,7 +399,14 @@ def graph():
             flows=[]
             state='Local'
             note='SDK-local value, validation, accessor or handle. No independent server mutation assigned.'
-        add('Rust/'+key,'Rust SDK',key,src,[method] if method else [],flows,state,note,refs)
+        bound=[method] if method else []
+        if key=='Session.codec_reconciliation':
+            bound=AGGREGATE_METHODS
+            flows=sorted({f for m in bound for f in rows['SDK/'+m]['flows']})
+            refs.extend(AGGREGATE_BINDINGS)
+            state='Boundary'
+            note='Read a server-created operation from the original policy receipt. This local accessor creates no work.'
+        add('Rust/'+key,'Rust SDK',key,src,bound,flows,state,note,refs)
     for lang,owner,name,ref in declarations():
         path=lang+'/'+owner
         if not name:
@@ -384,28 +427,43 @@ def graph():
             flows=dest['flows']
             state=dest['status']
             if owner=='OperationKinds':
-                bound=[by_wire[name.replace('_','.')]] if name.replace('_','.') in by_wire else []
-                flows=rows['SDK/'+bound[0]]['flows'] if bound else []
-                note='Saved command descriptor on Client.operation_kinds. No command is issued by reading this property.'
+                if name=='session_codec_reconcile':
+                    handle=rows['Rust/Session.codec_reconciliation']
+                    bound,flows=handle['methods'],handle['flows']
+                    refs=refs+handle['refs']
+                    note='Descriptor for an existing policy aggregate. Restore under the saved Session scope and check current authority on observation.'
+                else:
+                    bound=[by_wire[name.replace('_','.')]]
+                    flows=rows['SDK/'+bound[0]]['flows']
+                    note='Saved command descriptor on Client.operation_kinds. No command is issued by reading this property.'
         elif owner=='Cancellation':
             note='CancellationToken is re-exported by the Rust crate. Cancelling a local wait cannot cancel a durable operation.'
-            refs=[CLIENT+'sdk.rs:117']
+            refs=[CLIENT+'sdk.rs:119']
             bound,flows,state=[],[],'Local'
         elif name=='__aenter__':
             note='Python context-manager entry has no independent wire command.'
-            refs=['sdk/python/connect_sdk/client.py:651']
+            refs=['sdk/python/connect_sdk/client.py:691']
             bound,flows,state=[],[],'Local'
         else:
             note='No verified counterpart in the Rust handle index.'
             refs=[]
             bound,flows,state=[],[],'Open'
         add('Decl/'+path+'.'+name,'SDK declaration',owner+'.'+name,ref,bound,flows,state,note,refs)
-    for name,ref in [('BrowserConnection','browser_sdk.ts:3769'),('BrowserVoiceSession','browser_voice.ts:488'),
+    for name,ref in [('BrowserConnection','browser_sdk.ts:3854'),('BrowserVoiceSession','browser_voice.ts:488'),
                      ('BrowserVideoSession','browser_video.ts:34')]:
         add('ICE/'+name,'SDK variant',name+'.restartIce',FROZEN+'#/webrtc_ice_restart',[],['repair'],'Boundary',
             'Browser adapter signals a restart. Historical result decoding in other bindings does not grant restart capability.',
             ['sdk/typescript/src/'+ref,'sdk/typescript/src/browser_webrtc_signaling.ts:252',
              STORE+'transitions/native_streams/ice.rs:53',STORE+'transitions/native_streams/ice.rs:285'])
+    # Two public inputs share the same operation kind and wire command.
+    variants=routes['session.invite']['variants']
+    require(set(variants)=={'open','extend'} and master['methods'][6]['id']=='session.invite'
+            and master['existing_session_invitation']['canonical_type']=='session.invite'
+            and master['existing_session_invitation']['result']==methods['session.invite']['await_result'],
+            'Review invitation variants against the frozen SDK')
+    for name,item in variants.items():
+        add('Invite/'+name,'SDK variant',item['title'],FROZEN+'#'+item['source'],
+            ['session.invite'],['invite'],'Source',item['description'])
     # Frozen SDK specification properties. Link the review scope without
     # claiming that a referenced function enforces every field in an object.
     topics={'conversation_close':['conversation.close'],'message_history':['message.history'],
@@ -441,12 +499,15 @@ def graph():
             elif group=='existing_session_invitation':
                 bound=['session.invite']
                 refs=audit['actions'][9]['refs']
+            elif group=='session_codec_reconciliation':
+                bound=AGGREGATE_METHODS
+                refs=rows['Rust/Session.codec_reconciliation']['refs']
             elif group=='webrtc_ice_restart':
                 flows=['repair']
-                refs=['sdk/typescript/src/browser_sdk.ts:3772']
+                refs=['sdk/typescript/src/browser_sdk.ts:3858']
             elif group in ('saved_reference','operation_states','operation_semantics','operation_scope'):
                 bound=['operation.status','operation.cancel','operation.reconcile']
-                refs=[SDK+'operation.rs:242',SDK+'operation.rs:518',SDK+'decisions.rs:56']
+                refs=[SDK+'operation.rs:249',SDK+'operation.rs:562',SDK+'decisions.rs:56']
             elif group=='rules':
                 dest=rows.get('Rust/'+policy.get(k,''))
                 if dest:
@@ -473,7 +534,10 @@ def graph():
             for n,(start,h) in enumerate([(1,'Preamble'),*heads]):
                 end=heads[n][0]-1 if n<len(heads) else len(body)
                 old=prior.get(h,{})
-                key=old.get('id','Section/'+p[10:]+'/'+str(start))
+                # Preserve allocated IDs when an earlier section grows.
+                # Source locations below always use the actual heading position.
+                anchors={('contracts/connect-operations.md','Runtime ownership and journal checkpoints'):166}
+                key=old.get('id','Section/'+p[10:]+'/'+str(anchors.get((p,h),start)))
                 linked=[k for k,x in tx.items() if any(r.startswith(p+':') and
                         start<=int(r.split(':')[1])<=end for r in x['refs'])]
                 proposed=sorted({family[f.removeprefix('ORCH-')] for f in old.get('transition_refs',[])})
@@ -608,8 +672,8 @@ def graph():
                         record(filename+':'+str(pos+1),item['methods'])
                 break
     for t,ref,targets in [
-        ('durable_journal_facts',DURABLE+'session_journal.rs:660',['invite','reply','change','handoff','consult','decision']),
-        ('durable_journal_deliveries',DURABLE+'session_journal.rs:698',['invite','reply','change','handoff','consult']),
+        ('durable_journal_facts',DURABLE+'session_journal.rs:624',['invite','reply','change','handoff','consult','decision']),
+        ('durable_journal_deliveries',DURABLE+'session_journal.rs:662',['invite','reply','change','handoff','consult']),
         ('durable_operations',DURABLE+'operations.rs:578',['offer','control','select','replace']),
         ('durable_operation_outcomes',DURABLE+'operations.rs:305',['offer','control','select','replace']),
         ('durable_external_effects',DURABLE+'external_effects.rs:216',['offer','control','select','replace']),
@@ -628,7 +692,7 @@ def graph():
             '. Candidate SQL sites only. A branch or shared helper can mention unrelated tables. Absence cannot prove disuse.',sorted(sites))
     findings=DOC/'connect-contract-gaps.json'
     gaps=read(findings)
-    require({g['id'] for g in gaps if g.get('source_corrected')}=={'ALIGN-001','ALIGN-003','ALIGN-007','ALIGN-009','ALIGN-031','ALIGN-032','ALIGN-038','ALIGN-039','ALIGN-040','ALIGN-044','ALIGN-047','ALIGN-048','ALIGN-053'},
+    require({g['id'] for g in gaps if g.get('source_corrected')}=={'ALIGN-001','ALIGN-003','ALIGN-005','ALIGN-006','ALIGN-007','ALIGN-009','ALIGN-010','ALIGN-014','ALIGN-031','ALIGN-032','ALIGN-038','ALIGN-039','ALIGN-040','ALIGN-042','ALIGN-043','ALIGN-044','ALIGN-047','ALIGN-048','ALIGN-053'},
             'Review finding dispositions and their evidence')
     for n,g in enumerate(gaps):
         require(g['id']==f'ALIGN-{n+1:03d}', 'Keep finding IDs stable')
@@ -658,6 +722,37 @@ def verify(rows):
             rust[ref].add(key)
     wanted={m['id'] for m in read(FROZEN)['methods']}
     require(sdk==wanted,'Incomplete SDK IDs')
+    contract=read(FROZEN)
+    kinds={m['canonical_type'].replace('.','_'):[m['id']] for m in contract['methods']
+           if m['logical_operation_id_required']}
+    aggregate=contract['session_codec_reconciliation']
+    require(len(kinds)==24 and aggregate['command']=='session.codec-reconcile'
+            and aggregate['descriptor']=='session_codec_reconcile','Unreviewed operation descriptor')
+    kinds[aggregate['descriptor']]=AGGREGATE_METHODS
+    aggregate_flows={f for m in AGGREGATE_METHODS for f in rows['SDK/'+m]['flows']}
+    accessor_row=rows['Rust/Session.codec_reconciliation']
+    for ref,needle in AGGREGATE_BINDINGS.items():
+        require(needle in location(ref),'Wrong aggregate source '+ref)
+    def verify_aggregate(key):
+        entry=rows[key]
+        require(entry['methods']==AGGREGATE_METHODS and set(entry['flows'])==aggregate_flows
+                and set(entry['refs']) >= {accessor_row['source'],*AGGREGATE_BINDINGS},
+                'Incorrect aggregate binding '+key)
+    verify_aggregate('Rust/Session.codec_reconciliation')
+    for language in ('rust','python','typescript'):
+        prefix=f'Decl/{language}/OperationKinds.'
+        fields={key[len(prefix):]:v for key,v in rows.items() if key.startswith(prefix)}
+        require(fields.keys()==kinds.keys(),'Incomplete operation descriptors in '+language)
+        for name,methods in kinds.items():
+            flows={f for method in methods for f in rows['SDK/'+method]['flows']}
+            field=fields[name]
+            require(field['methods']==methods and set(field['flows'])==flows and field['refs'],
+                    'Wrong descriptor binding '+prefix+name)
+        accessor='codecReconciliation' if language=='typescript' else 'codec_reconciliation'
+        verify_aggregate(f'Decl/{language}/Session.{accessor}')
+        verify_aggregate(prefix+aggregate['descriptor'])
+    for field in aggregate:
+        verify_aggregate('Spec/session_codec_reconciliation/'+field)
     for key in wanted:
         targets=[rows[k] for k in index[key]]
         types={q['kind'] for q in targets}
@@ -694,7 +789,7 @@ def verify(rows):
                 token=token.replace('~1','/').replace('~0','~')
                 node=node[int(token)] if isinstance(node,list) else node[token]
     counts=Counter(q['kind'] for q in rows.values())
-    for kind,n in {'SDK declaration':240,'SDK method':28,'SDK type':278,'Wire':70,'SQL table':168,
+    for kind,n in {'SDK declaration':294,'SDK method':28,'SDK type':284,'Wire':70,'SQL table':168,
                    'Rust SDK':142,'Action':21,'Requirement':63,'YAML v3':230,'Historical rule':19,'Artifact':168,
                    'UCTP clause':207,'HTTP variant':100,'Transaction':27,'Contract section':164}.items():
         require(counts[kind]==n,f'Review {kind} count {counts[kind]} vs {n}')
@@ -706,6 +801,13 @@ def negative_checks(rows):
     for key,change in [('SDK/session.accept',{'refs':[]}),('SDK/participant.add',{'flows':['unowned']}),
                        ('session.end/01',{'methods':['session.accept']}),('Bridge/events',{'refs':['missing.rs:1']}),
                        ('SDK/message.history',{'status':'Open'}),('Decl/python/Conversation.close',None),
+                       ('Rust/Session.codec_reconciliation',{'flows':[]}),
+                       ('Decl/typescript/Session.codecReconciliation',{'refs':[]}),
+                       ('Spec/session_codec_reconciliation/observation',{'refs':[]}),
+                       ('Decl/rust/OperationKinds.session_codec_reconcile',{'methods':['operation.reconcile']}),
+                       ('Decl/typescript/OperationKinds.message_send',{'methods':['message.read']}),
+                       ('Decl/python/Session.codec_reconciliation',{'methods':['session.update']}),
+                       ('Spec/session_codec_reconciliation/command',{'methods':['operation.reconcile']}),
                        ('UCTP/session.end',None),('SDK/message.private',None)]:
         altered=rows.copy()
         if change is None:
@@ -717,7 +819,7 @@ def negative_checks(rows):
         except (ValueError,FileNotFoundError,KeyError):
             continue
         raise ValueError('Adversarial check accepted '+key)
-    print('Eight induced errors detected, including false SDK coverage and a missing declaration: incomplete surface, missing owner, wrong reverse route, absent source, missing envelope and missing method.')
+    print('Fifteen induced errors detected, including crossed operation descriptors and false aggregate coverage.')
 
 
 def csv_table(rows):
@@ -1066,6 +1168,19 @@ def verify_actions(expected, rows, mapping, journal, paths):
         resolved=(DOC/ref).resolve().relative_to(ROOT).as_posix()
         if re.fullmatch(r'L\d+',anchor):
             location(resolved+':'+anchor[1:])
+        elif ref=='validation/sdk.html' and re.fullmatch(r'(SDK|VAR)-[0-9]{3,}',anchor):
+            prefix,number=anchor.split('-')
+            keys=read('docs/developer/connect-validation-ids.json')[prefix]
+            pos=int(number)-1
+            kind='SDK method' if prefix=='SDK' else 'SDK variant'
+            require(0<=pos<len(keys) and rows.get(keys[pos],{}).get('kind')==kind,
+                    'Unknown or retired plan entry '+anchor)
+        elif ref=='validation/rules.html' and re.fullmatch(r'YAML-[0-9]{3,}',anchor):
+            # The browser builds deep links from the immutable ID register.
+            keys=read('docs/developer/connect-validation-ids.json')['YAML']
+            pos=int(anchor[5:])-1
+            require(0<=pos<len(keys) and rows.get(keys[pos],{}).get('kind')=='YAML v3',
+                    'Unknown or retired plan selector '+anchor)
         elif ref=='connect-contract-master.html' and '=' in anchor:
             view,key=anchor.split('=',1)
             require(view in ('route','review') and ('SDK/' if view=='route' else 'TX/')+key in rows,

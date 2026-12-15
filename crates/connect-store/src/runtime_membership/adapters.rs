@@ -38,6 +38,17 @@ fn inspect<T>(c: &Connection, sid: &str, read: impl FnOnce(&Session) -> Result<T
         .ok_or_else(Error::forbidden)
 }
 
+/// Pin the admission generation, including the interval before a target
+/// has its own physical grant. Rejoining cannot revive the original.
+pub(crate) fn movement(c: &Connection, cid: &str, sid: &str) -> Result<Generation> {
+    inspect(c, sid, |s| {
+        if !s.movement_active() || s.view.session.conversation_id != cid {
+            return Err(Error::forbidden());
+        }
+        Ok(s.generation.clone())
+    })
+}
+
 pub(crate) fn live(c: &Connection, sid: &str) -> Result<Arc<SessionProjection>> {
     inspect(c, sid, |s| Ok(s.view.clone()))
 }
@@ -121,6 +132,41 @@ pub(crate) fn permit_offer(c: &Connection, cid: &str, sid: &str) -> Result<()> {
 }
 
 impl Index {
+    /// A pilot hint requires one current, present original appearance.
+    /// Check the recipient ceiling and capture its revocation latch under
+    /// the same directory read. A history share cannot supply presence.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn session_update_generation(
+        &self,
+        metadata: &crate::CredentialMetadata,
+        cid: &str,
+        sid: &str,
+        participant: &str,
+        epoch: u64,
+    ) -> Result<Generation> {
+        let actor = &metadata.actor;
+        actor.require("session_get")?;
+        self.inspect(sid, |live| {
+            let session = &live.view.session;
+            if live.tenant != metadata.tenant_id
+                || session.conversation_id != cid
+                || !live.view.is_open()
+                || !matches!(session.state.as_str(), "accepted" | "ready" | "active")
+                || !actor.permits_recipient(&live.view.initiator_identity)
+                || !live.original.get(participant).is_some_and(|member| {
+                    member.active
+                        && member.present_role.is_some()
+                        && member.identity == actor.identity_id
+                        && member.epoch == epoch
+                })
+            {
+                return Err(Error::forbidden());
+            }
+            Ok(live.generation.clone())
+        })?
+        .ok_or_else(Error::forbidden)
+    }
+
     /// A confirmed policy, not just a matching list of codec names, owns
     /// every physical child. Supersession invalidates all unissued work.
     pub(crate) fn codec_generation(

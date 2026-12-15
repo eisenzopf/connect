@@ -278,6 +278,7 @@ impl Store {
             tx.commit().map_err(|_| Error::storage())?;
             return Ok(Some(row.record));
         }
+        let tx = connect_durable::MovementTransaction::new(tx);
         if !matches!(
             row.record.state,
             OperationState::Preparing | OperationState::Unknown
@@ -379,8 +380,7 @@ impl Store {
             return Err(Error::forbidden());
         }
         let result = rows::by_record(&tx, &receipt.record)?.record;
-        tx.commit().map_err(|_| Error::storage())?;
-        pending.committed()?;
+        pending.commit(tx, || {})?;
         Ok(Some(result))
     }
     /// Actual sealed-handle failure after audience application preserves known

@@ -221,6 +221,7 @@ createInterface({input:process.stdin}).on('line',line=>{
  else if(a.type==='conversation_refresh')result={Ok:{id:a.conversation_id,closed:false,revision:1,participants:[]}};
  else {
    const snap={key:key(a.reference),state:config.state??'completed',revision:1,recordId:'record-original',cancelRequested:null,expiresAt:null,problem:null};
+   if(a.kind==='session_codec_reconcile')snap.recordId=config.codec?.recordId??'record-aggregate';
    if(a.action.type==='wait') {
      const value=a.kind==='administrative'?{kind:'identity',identity_id:'created',created:true}:a.kind==='message_send'?{messageId:'message',operation:key(a.reference),boundary:'local-mutation'}:
        a.kind==='message_read'?{messageId:'message',participantId:'recipient',conversationId:a.reference.scope.conversation_id,membershipEpoch:config.mode==='wrong-epoch'?0:2,recorded:null}:
@@ -235,6 +236,11 @@ createInterface({input:process.stdin}).on('line',line=>{
       if(config.mode==='changed-state')value.recorded='read';
      }
      let actual=value;
+     if(config.codec){
+      if(a.kind==='session_update')actual.codecReconciliation=config.codec.saved;
+      if(a.kind==='session_codec_reconcile')actual=config.codec.result;
+      if(a.kind==='operation_cancel')actual.target='aggregate';
+     }
      if(a.kind==='session_handoff'||a.kind==='connection_replace'){
       const c=a.reference.continuation,handoff=a.kind==='session_handoff',id=handoff?c.candidate??'admitted':c.target.kind==='candidate'?c.target.id:'admitted';
       const handle=id=>({...conn(a),id});

@@ -241,6 +241,7 @@ pub(crate) fn seed(
     keys: &mut Keys,
     tally: &mut Tally,
     out: &mut Vec<Period>,
+    transition: Option<&crate::TransitionJournal>,
 ) -> Result<()> {
     let mut found = periods(c)?;
     if found.iter().all(|p| p.last_seq.is_some()) {
@@ -256,8 +257,9 @@ pub(crate) fn seed(
             .map(|_| ())
             .map_err(storage)
         });
-        match opened {
-            Ok(()) => c.execute_batch("COMMIT").map_err(storage)?,
+        match opened.and_then(|()| crate::transition_capacity::installation_lease(transition, None))
+        {
+            Ok(_installation) => c.execute_batch("COMMIT").map_err(storage)?,
             Err(error) => {
                 let _ = c.execute_batch("ROLLBACK");
                 return Err(error);
@@ -586,8 +588,10 @@ impl State {
     ) -> Result<R> {
         let c = &self.connection;
         c.execute_batch("BEGIN IMMEDIATE").map_err(storage)?;
-        match body(c, &self.tally, &self.keys) {
-            Ok(value) => match c.execute_batch("COMMIT") {
+        let result = body(c, &self.tally, &self.keys)
+            .and_then(|value| self.installation_lease().map(|lease| (value, lease)));
+        match result {
+            Ok((value, _installation)) => match c.execute_batch("COMMIT") {
                 Ok(()) => Ok(value),
                 Err(_) => {
                     self.fenced |= !Self::rollback_proven(c, true);

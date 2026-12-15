@@ -175,3 +175,9 @@ historyRoom.history({cursor:cursor},{timeoutMs:1000});
 // @ts-expect-error A topology revision cannot assert the conversation revision.
 historyRoom.close({expectedRevision:topology},{timeoutMs:1000,operationId});
 void [report,closure];
+
+type CodecOutcome=import('../typescript/dist/index.js').SdkCodecReconciliationOutcome;
+const codec:SdkOperation<CodecOutcome>|undefined=session.codecReconciliation();
+const codecRestored:SdkOperation<CodecOutcome>=client.operations.restore(saved,client.operationKinds.session_codec_reconcile);
+// @ts-expect-error Applying a codec policy and following its physical work have distinct results.
+const policyAsCodec:SdkOperation<CodecOutcome>=client.operations.restore(saved,client.operationKinds.session_update);

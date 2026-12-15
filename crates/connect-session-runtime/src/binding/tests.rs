@@ -481,6 +481,7 @@ fn fixture() -> (Session, BindingIndex<Entry>) {
 
 fn replace() -> MoveRequest {
     MoveRequest {
+        engagement: crate::SessionEngagement::Active,
         expected_revision: 1,
         original: o("r1"),
         digest: "r1".into(),

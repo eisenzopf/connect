@@ -181,6 +181,10 @@ async fn a_held_observation_sees_success_only_after_the_stream_or_quality_receip
         open.attempt
             .lose_finish
             .store(true, std::sync::atomic::Ordering::Release);
+        let (send, notices) = std::sync::mpsc::sync_channel(2);
+        let listener: Arc<dyn connect_store::StoreChangeSignal> =
+            Arc::new(super::super::Notices(send));
+        store.register_store_changes(&listener).unwrap();
         let row = open
             .retry_selected(store.clone())
             .unwrap()
@@ -238,6 +242,7 @@ async fn a_held_observation_sees_success_only_after_the_stream_or_quality_receip
                 OperationState::Committing
             );
         }
+        assert!(notices.try_recv().is_err(), "no wake before publication");
         active
             .publish_control(row.clone(), &plan, &mut slot)
             .unwrap();
@@ -245,6 +250,19 @@ async fn a_held_observation_sees_success_only_after_the_stream_or_quality_receip
             .publish_control(row.clone(), &plan, &mut slot)
             .is_err());
         let seen = held.respond(&query).unwrap();
+        let notice = notices
+            .try_recv()
+            .expect("one wake after exact publication");
+        assert_eq!(notice.owner_id, key.owner);
+        assert_eq!(notice.operation_id, name);
+        assert_eq!(notice.record_id, id);
+        assert_eq!(notice.state, seen.state.as_str());
+        assert_eq!(notice.revision, seen.revision);
+        assert!(!notice.progress);
+        assert!(
+            notices.try_recv().is_err(),
+            "a replay cannot emit a second wake"
+        );
         assert_eq!(racing.respond(&query).unwrap().state, seen.state);
         drop(active);
         assert_eq!(held.respond(&query).unwrap().state, seen.state);

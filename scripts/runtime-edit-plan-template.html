@@ -17,7 +17,7 @@ label{display:block;margin:12px 0}input{max-width:100%;width:450px;margin-left:1
 details{border-top:1px solid var(--rule);padding:10px 0;margin:5px 0}
 summary{font-weight:650;cursor:pointer;color:var(--teal);overflow-wrap:anywhere}
 summary:hover{text-decoration:underline}
-#transactions tr[hidden]{display:none}table{width:100%;background:white;border-collapse:collapse;font-size:14px}
+#gaps tr[hidden], #transactions tr[hidden]{display:none}table{width:100%;background:white;border-collapse:collapse;font-size:14px}
 th,td{text-align:left;vertical-align:top;padding:10px 12px;border-bottom:1px solid var(--rule);overflow-wrap:anywhere}
 th{color:white;background:var(--navy)}td:first-child{font-weight:600}tr:target{background:var(--aqua)}
 small{display:block}code{font:600 .91em ui-monospace,Menlo,monospace;overflow-wrap:anywhere}
@@ -27,7 +27,9 @@ a.ref:hover{background:#cce4df;text-decoration:underline}
 .files{font-size:13px;overflow-wrap:anywhere;margin:8px 0}ol,ul{padding-left:22px}li{margin:6px 0}
 footer{padding:20px 0 48px}.ledger{background:#e2f1eb;padding:16px;border-left:4px solid var(--teal)}
 @media(max-width:760px){.grid{grid-template-columns:1fr}table,tbody,tr,td{display:block}tr{margin:10px 0;border:1px solid var(--rule)}td{border:0;padding:5px 10px}thead{position:absolute;clip-path:inset(100%);height:1px;width:1px;overflow:hidden}input{margin:6px 0}body{font-size:15px}}
-@media print{nav,label{display:none}article{break-inside:avoid}details>*{display:block}a{color:inherit}}
+#gaps select,#gaps button{font:inherit;max-width:100%;color:var(--navy);padding:.4em .5em;background:white;border:1px solid #8ca49f;border-radius:4px}
+#gaps button{cursor:pointer}#gaps .grid article{min-width:0}#gaps .meta label{margin:0}
+@media print{#gaps tr[hidden]{display:table-row}nav,label{display:none}article{break-inside:avoid}details>*{display:block}a{color:inherit}}
 </style>
 </head>
 <body>
@@ -36,7 +38,7 @@ footer{padding:20px 0 48px}.ledger{background:#e2f1eb;padding:16px;border-left:4
 <h1>Runtime and journal edit plan</h1>
 <p>Proposed edits for the Rust libraries, server and SDKs · 27 transactions · 65 journal paths</p>
 </div></header>
-<nav aria-label="Plan sections"><div class="shell"><a href="#transactions">Transaction map</a><a href="#changes">Change review</a><a href="#order">Crate changes</a><a href="#waits">Event waits</a><a href="#gaps">Findings</a><a href="#proof">Acceptance</a><a href="session-runtime-migration-status.html">Results</a></div></nav>
+<nav aria-label="Plan sections"><div class="shell"><a href="#transactions">Transaction map</a><a href="#changes">Change review</a><a href="#order">Crate changes</a><a href="#waits">Event waits</a><a href="#gaps">Completion tracker</a><a href="#proof">Acceptance</a><a href="session-runtime-migration-status.html">Results</a></div></nav>
 <main class="shell">
 <section id="boundary">
 <div class="grid">
@@ -61,6 +63,7 @@ footer{padding:20px 0 48px}.ledger{background:#e2f1eb;padding:16px;border-left:4
 <p class="ledger"><b>@@coverage@@</b> · <a href="connect-runtime-change-review.json">Review manifest and file hashes</a> · <a href="connect-journal-validation-plan.md#service-verification">Executed checks and exclusions</a></p>
 <p>Follow a transaction to the VoIP action, UCTP, contract clauses, YAML v3 selectors, SDK route and journal profile. Each transaction links back to its change groups. Function numbers open the definition and reverse links in the <a href="connect-top-down-validation.html">master index</a>.</p>
 <p>Run <code>python3 -B scripts/check-runtime-edit-plan.py --diff --self-test</code> from the repository. It compares tracked and new product files with the reviewed baseline, including tests and generated SDK files. A changed hash requires review of the affected group, its test bindings and remaining evidence. Add new paths explicitly. Rerun the master checks before regenerating this page.</p>
+<p>To review a batch, run <code>python3 -B scripts/check-runtime-edit-plan.py --diff --batch CHANGE-21 CHANGE-30</code>. It prints the selected test IDs and commands, grouping shared cases once. See the <a href="connect-top-down-validation.md#checking-a-batch">execution guide</a> for scope and exclusions.</p>
 <p><b>Named regression references</b> · @@results@@. Expand a group to see each reference. A parameterized test counts once. Each result links to its execution scope. The <a href="connect-top-down-validation.md">maintenance guide</a> explains how to check the private log digests.</p>
 <p>A mapped file or named test establishes traceability only. Open findings stay open until behavior, failure recovery and independent reviews are recorded.</p>
 @@changes@@
@@ -94,8 +97,17 @@ footer{padding:20px 0 48px}.ledger{background:#e2f1eb;padding:16px;border-left:4
 @@waits@@
 </section>
 <section id="gaps">
-<h2>Findings and first corrections</h2>
-<p>Start at the stated authority and follow each affected transaction. A source correction still requires behavioral evidence. The first linked transaction is a navigation starting point. Review all listed scopes before closing the finding.</p>
+<h2>Migration completion tracker</h2>
+<div class="grid">@@tracker@@</div>
+<p><b>Open P1s</b> · @@priority@@</p>
+<p>Each finding keeps its original ALIGN number. Source corrections await verification. Test counts describe linked change groups and can overlap. A passing group alone cannot close a finding. Check behavior, recovery, and <a href="connect-journal-validation-plan.md#independent-review">both independent reviews</a> before sign-off.</p>
+<div class="meta">
+<label>Scope <select id="scope"><option value="">All findings</option><option value="original">Original 50</option><option value="added">Added in review</option></select></label>
+<label>Stage <select id="stage"><option value="">All stages</option><option value="P1">Open P1</option><option value="P2">Open P2</option><option value="corrected">Source corrected</option></select></label>
+<label>Tests <select id="test"><option value="">All results</option><option value="failed">Any failure</option><option value="unrun">Awaiting run</option><option value="unmapped">No linked tests</option><option value="passed">All linked tests passed</option></select></label>
+<button type="button" id="reset-gaps">Clear filters</button>
+</div>
+<p id="gap-count" role="status"></p>
 @@gaps@@
 </section>
 <section id="proof">
@@ -134,6 +146,24 @@ function filter(){
 }
 input.addEventListener('input',filter);
 filter();
+const findings = [...document.querySelectorAll('#gaps tbody tr')];
+const selectors = ['scope','stage','test'].map(k => document.getElementById(k));
+function showFindings(){
+    for(const row of findings) row.hidden = selectors.some(s => s.value && row.dataset[s.id] !== s.value);
+    document.getElementById('gap-count').textContent = findings.filter(r => !r.hidden).length+' of '+findings.length+' findings';
+}
+function clearFilters(){
+    for(const s of selectors) s.value = '';
+    showFindings();
+}
+function revealFinding(){
+    const target = findings.find(r => '#'+r.id === location.hash);
+    if(target?.hidden){ clearFilters(); target.scrollIntoView(); }
+}
+for(const select of selectors) select.addEventListener('change', showFindings);
+document.getElementById('reset-gaps').addEventListener('click', clearFilters);
+window.addEventListener('hashchange', revealFinding);
+showFindings();
 </script>
 </body>
 </html>

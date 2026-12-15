@@ -171,6 +171,14 @@ export function createSessions(context: Context): SdkSessions {
         },
     });
 }
+type CodecOperation = SdkOperation<import("./sdk_codec_reconciliation.js").SdkCodecReconciliationOutcome>;
+const codecWork = new WeakMap<SdkSession, CodecOperation>();
+
+/** Bind only the new Session instance decoded from this policy receipt. */
+export function bindCodecWork(session: SdkSession, operation: CodecOperation) {
+    codecWork.set(session, operation);
+}
+
 /** Stable IDs and typed control; creation of a handle never acquires media. */
 export class SdkSession {
     readonly connections: SdkConnections;
@@ -182,6 +190,9 @@ export class SdkSession {
         this.conversationId = context.cid;
         this.connections = context.connections(id);
         Object.freeze(this);
+    }
+    codecReconciliation(): CodecOperation | undefined {
+        return codecWork.get(this);
     }
     refresh(options: CanonicalRequestOptions): Promise<SdkSessionSnapshot> {
         return this.context.refresh(this.id, options);

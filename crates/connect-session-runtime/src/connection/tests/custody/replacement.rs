@@ -55,6 +55,7 @@ fn release_of_a_published_incumbent_cannot_retire_its_live_successor() {
             })
             .collect();
         let request = MoveRequest {
+            engagement: crate::SessionEngagement::Active,
             expected_revision: revision,
             original: original.clone(),
             digest: format!("move-{name}"),

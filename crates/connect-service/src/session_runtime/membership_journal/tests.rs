@@ -628,32 +628,75 @@ async fn expiry_before_admission_never_opens_a_session() {
 }
 
 /// Invoked by the service startup test on its actual installation handle.
-pub(crate) async fn exercise_owner(w: &Writer) {
-    let d = room();
-    first(w, &d).await;
-    w.execute(
-        admission(&d, 2, false),
-        req("accept", Some(0), accept()),
-        || true,
-        |_, _| {},
-    )
-    .await
-    .unwrap();
+pub(crate) async fn exercise_owner(
+    w: &Writer,
+    world: &crate::session_runtime::durable_open::TestStore,
+) {
+    // Shared installations require the real tenant and principal keys. The
+    // Conversation already owns "create", so use a distinct Session original.
+    let input = world
+        .store
+        .runtime_session_directory(&world.conversation)
+        .unwrap();
+    let peer = input
+        .members
+        .iter()
+        .find(|m| m.member.identity_id != world.owner)
+        .unwrap();
+    let tenant = TenantId::new(world.store.installation_id().unwrap()).unwrap();
+    let d = Arc::new(Directory::test_provisioned(&tenant, &input).unwrap());
+    let session = SessionId::new("call").unwrap();
+    let session_k = Writer::allocate(&d, &session);
+    for (identity, operation, revision, action) in [
+        (
+            &world.owner,
+            "session-invite",
+            None,
+            invite(&[&peer.member.participant_id]),
+        ),
+        (
+            &peer.member.identity_id,
+            "session-accept",
+            Some(0),
+            accept(),
+        ),
+    ] {
+        let mut grant = admission(&d, 1, revision.is_none());
+        grant.session_k = session_k;
+        grant.actor = Actor::member(IdentityId::new(identity).unwrap());
+        let mut request = req(operation, revision, action);
+        request.conversation_id = world.conversation.clone();
+        let pin = input.clone();
+        let result = w
+            .execute(grant, request, move || pin.current(), |_, _| {})
+            .await
+            .unwrap();
+        assert!(
+            matches!(result, Outcome::Applied { revision: actual, seq, .. }
+            if actual == revision.map_or(0, |r| r + 1) && seq == actual as i64 + 1)
+        );
+    }
     assert_eq!(
         w.runtime
-            .read_membership(slot(w), |m| m.revision())
+            .read_membership(
+                w.runtime.resolve(&SessionKey { tenant, session }).unwrap(),
+                |m| m.revision()
+            )
             .unwrap(),
         1
     );
-    assert_eq!(
-        w.journal
-            .read(|read| read.session_subject(9, SUBJECT_SESSION, 101, 0, 64))
-            .await
-            .unwrap()
-            .value
-            .len(),
-        2
-    );
+    let tenant_k = input.tenant_k;
+    let facts = w
+        .journal
+        .read(move |read| read.session_subject(tenant_k, SUBJECT_SESSION, session_k, 0, 64))
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(facts.len(), 2);
+    assert!(facts
+        .iter()
+        .all(|entry| entry.fact.conversation_k == Some(world.conversation_k)));
+    assert_eq!(facts[1].fact.actor_k, peer.principal_k);
 }
 
 #[tokio::test]

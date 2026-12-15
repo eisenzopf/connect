@@ -905,6 +905,10 @@ fn remote_error(code: u64) -> ClientError {
             "conflict",
             "The canonical operation conflicts with current state",
         ),
+        410 => (
+            "gone",
+            "The original operation result is no longer available",
+        ),
         429 => ("capacity-exceeded", "Canonical capacity is unavailable"),
         488 => (
             "incompatible-capabilities",

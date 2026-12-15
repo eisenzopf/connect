@@ -14,8 +14,8 @@
     "crates/connect-durable/migrations/013_session_journal.sql:40",
     "crates/connect-durable/src/session_journal.rs:386",
     "crates/connect-durable/src/session_journal.rs:452",
-    "crates/connect-durable/src/session_journal.rs:659",
-    "crates/connect-durable/src/session_journal.rs:698"
+    "crates/connect-durable/src/session_journal.rs:623",
+    "crates/connect-durable/src/session_journal.rs:662"
   ],
   "flows": {
     "invite": {
@@ -157,7 +157,7 @@
         "orchestration/connect.yaml:5356",
         "orchestration/connect.yaml:5537",
         "contracts/connect-records.md:3",
-        "crates/connect-service/src/session_runtime/membership_journal.rs:575"
+        "crates/connect-service/src/session_runtime/membership_journal.rs:578"
       ],
       "variants": [
         {
@@ -519,7 +519,7 @@
         "orchestration/connect.yaml:4232",
         "docs/decisions/018-orchestration-handoff-and-file-contracts.md:49",
         "crates/connect-store/src/transitions/native_replacements/allocation/start/commit.rs:975",
-        "crates/connect-store/src/transitions/native_replacements/allocation/start/commit.rs:1573"
+        "crates/connect-store/src/transitions/native_replacements/allocation/start/commit.rs:1574"
       ],
       "variants": [
         {

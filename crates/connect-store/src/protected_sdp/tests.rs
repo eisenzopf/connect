@@ -141,3 +141,231 @@ pub(super) fn writer(store: &Store) -> Arc<connect_durable::Durable> {
         .unwrap(),
     )
 }
+
+fn description(version: u64, tag: &str, local: bool) -> String {
+    let (id, setup) = if local {
+        (222, "active")
+    } else {
+        (111, "actpass")
+    };
+    format!(
+        "v=0\r\no=- {id} {version} IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n\
+         m=audio 9 UDP/TLS/RTP/SAVPF 0\r\nc=IN IP4 0.0.0.0\r\n\
+         a=ice-ufrag:{tag}U\r\na=ice-pwd:{tag}ControlledIcePassword123456789\r\n\
+         a=fingerprint:sha-256 SAME-IDENTITY-{id}\r\na=setup:{setup}\r\n\
+         a=mid:0\r\na=sendrecv\r\na=rtcp-mux\r\na=rtpmap:0 PCMU/8000\r\n"
+    )
+}
+
+// Only the observed engine outcome is controlled. The Store admits the peer,
+// takes the actual attempt and commits all metadata through its normal path.
+fn committed_ice() -> (tempfile::TempDir, IdCodec, String) {
+    use crate::PeerCommand;
+    use connect_protocol::native_streams::{Command, Intent};
+    let original = description(1, "initial", false);
+    let answer = description(2, "answer", true);
+    Store::with_webrtc_custody_fixture(&original, |store, credential, mut request| {
+        let PeerCommand::NativeConnectionOffer(offer) = &request.command else {
+            panic!("expected a WebRTC offer")
+        };
+        request.command = PeerCommand::NativeStream(Intent {
+            operation_id: "ice-custody".into(),
+            conversation_id: offer.conversation_id.clone(),
+            session_id: offer.session_id.clone(),
+            connection_id: offer.connection_id.clone(),
+            expected_revision: Some(1),
+            by_participant: None,
+            command: Command::Update,
+            payload: json!({"action":"ice-restart","details":{
+                "expected_ice_generation":0,
+                "setup":{"kind":"websocket+webrtc","sdp":description(2, "proposal", false)}
+            }}),
+        });
+        let admit = |request: &crate::PeerAuthorityRequest| {
+            store
+                .admit_peer_authority(
+                    request,
+                    &crate::AuthorityWait::new(std::time::Duration::from_secs(1)),
+                )
+                .unwrap()
+        };
+        let proof = admit(&request);
+        let accepted = store
+            .accept_native_stream_with_peer(credential, &proof)
+            .unwrap();
+        let mut lease = store
+            .begin_native_stream_with_peer(credential, &proof)
+            .unwrap()
+            .unwrap()
+            .0;
+        drop(proof);
+        store
+            .capture_native_ice_baseline(&mut lease, &description(1, "baseline", true), &original)
+            .unwrap();
+        store
+            .capture_native_ice_answer(&mut lease, &answer)
+            .unwrap();
+        let completed = store
+            .complete_native_stream(&lease.ice_committed(1).unwrap())
+            .unwrap();
+        assert_eq!(completed.record_id, accepted.record_id);
+        assert_eq!(
+            completed.state,
+            connect_protocol::transitions::OperationState::Completed
+        );
+        assert_eq!(completed.result.as_ref().unwrap()["ice_generation"], 1);
+        assert!(!serde_json::to_string(&completed)
+            .unwrap()
+            .contains("ControlledIcePassword"));
+        let current = admit(&request);
+        assert_eq!(
+            store
+                .native_ice_answer_with_peer(credential, &current)
+                .unwrap(),
+            Some(answer)
+        );
+        drop(current);
+
+        // The same identity and mutation ID cannot retrieve the answer for a
+        // different proposal or change the committed public status.
+        let PeerCommand::NativeStream(update) = &mut request.command else {
+            panic!("expected the original ICE update")
+        };
+        update.payload["details"]["setup"]["sdp"] = json!(description(2, "changed", false));
+        let changed = admit(&request);
+        assert_eq!(
+            store
+                .native_ice_answer_with_peer(credential, &changed)
+                .err()
+                .unwrap()
+                .code,
+            "conflict"
+        );
+        drop(changed);
+        let status = store
+            .execute_operation_action(
+                credential,
+                connect_protocol::transitions::OperationAction::Get {
+                    operation_id: completed.operation_id.clone(),
+                },
+            )
+            .unwrap();
+        assert_eq!(status, completed);
+        assert_eq!(status.result.as_ref().unwrap()["ice_generation"], 1);
+        let public = serde_json::to_string(&status).unwrap();
+        for marker in [
+            "ControlledIcePassword",
+            "a=ice-ufrag:",
+            "a=fingerprint:sha-256",
+        ] {
+            assert!(!public.contains(marker));
+        }
+        completed.record_id
+    })
+}
+
+fn assert_committed_ice(c: &Connection, vault: &Vault, record: &str) {
+    let saved = ice::evidence(c, vault, record).unwrap();
+    assert_eq!(saved.expected, 0);
+    assert_eq!(saved.previous, description(1, "initial", false));
+    assert_eq!(saved.proposed, description(2, "proposal", false));
+    assert_eq!(saved.local, Some(description(1, "baseline", true)));
+    assert_eq!(saved.answer, Some(description(2, "answer", true)));
+    let current: String = c
+        .query_row(
+            "SELECT s.remote_offer FROM native_webrtc_ice_state s
+         JOIN native_webrtc_ice_operations i ON s.last_record_id=i.operation_record_id
+         WHERE i.operation_record_id=?1 AND i.committed=1 AND s.ice_generation=1",
+            [record],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(current, saved.proposed_ref);
+}
+
+#[test]
+fn protected_sdp_committed_ice_backup_restores_exact_proposal_and_answer_and_cleans_orphans() {
+    let (source, ids, record) = committed_ice();
+    let database = source.path().join("state.sqlite3");
+    let extra = json!(["ice-answer", "abandoned"]);
+    let staged = Vault::new(&ids, Storage::Disk(inventory::root(&database)))
+        .unwrap()
+        .stage(&extra, DESCRIPTION)
+        .unwrap();
+    let backup_dir = tempfile::tempdir().unwrap();
+    let backup = backup_dir.path().join("backup.sqlite3");
+    Store::backup_database(&database, &backup).unwrap();
+    Store::protected_sdp_snapshot(&database, Some(&ids), Some(&backup)).unwrap();
+    assert!(!inventory::root(&backup).join(&staged).exists());
+    assert!(inventory::root(&database).join(&staged).exists());
+    drop(source);
+    Store::protected_sdp_snapshot(&backup, Some(&ids), None).unwrap();
+    let bytes = fs::read(&backup).unwrap();
+    for marker in [
+        "ControlledIcePassword",
+        "a=ice-ufrag:",
+        "a=fingerprint:sha-256",
+    ] {
+        assert!(!bytes
+            .windows(marker.len())
+            .any(|part| part == marker.as_bytes()));
+    }
+    let restored_dir = tempfile::tempdir().unwrap();
+    let restored = restored_dir.path().join("restored.sqlite3");
+    Store::backup_database(&backup, &restored).unwrap();
+    Store::protected_sdp_snapshot(&backup, Some(&ids), Some(&restored)).unwrap();
+    drop(backup_dir);
+    Store::protected_sdp_snapshot(&restored, Some(&ids), None).unwrap();
+    let path = inventory::root(&restored);
+    let vault = Vault::new(&ids, Storage::Disk(path.clone())).unwrap();
+    assert_eq!(vault.stage(&extra, DESCRIPTION).unwrap(), staged);
+    drop(vault);
+    assert!(Store::protected_sdp_snapshot(&restored, Some(&ids), None).is_err());
+    let store = Store::open(&restored, connect_protocol::Limits::default()).unwrap();
+    let c = store.connection().unwrap();
+    let reopened = Vault::activate(&store, &ids, &c).unwrap();
+    assert!(!path.join(staged).exists());
+    assert_committed_ice(&c, &reopened, &record);
+    Store::protected_sdp_snapshot(&restored, Some(&ids), None).unwrap();
+}
+
+#[test]
+fn protected_sdp_committed_ice_rejects_crossed_and_missing_objects_before_cleanup() {
+    let (source, ids, record) = committed_ice();
+    let db = source.path().join("state.sqlite3");
+    let root = inventory::root(&db);
+    Store::protected_sdp_snapshot(&db, Some(&ids), None).unwrap();
+    let wrong = IdCodec::new(&[77; 32]).unwrap();
+    assert!(Store::protected_sdp_snapshot(&db, Some(&wrong), None).is_err());
+    assert!(Store::protected_sdp_snapshot(&db, None, None).is_err());
+    let store = Store::open(&db, connect_protocol::Limits::default()).unwrap();
+    let c = store.connection().unwrap();
+    let (proposal, answer): (String, String) = c
+        .query_row(
+            "SELECT proposed_remote_offer, answer_sdp FROM native_webrtc_ice_operations
+         WHERE operation_record_id=?1 AND committed=1",
+            [&record],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    let proposal = root.join(proposal);
+    let answer = root.join(answer);
+    let bytes = fs::read(&answer).unwrap();
+    fs::write(&answer, fs::read(&proposal).unwrap()).unwrap();
+    assert!(Store::protected_sdp_snapshot(&db, Some(&ids), None).is_err());
+    let vault = Vault::new(&ids, Storage::Disk(root.clone())).unwrap();
+    let orphan = root.join(vault.stage(&json!(["uncommitted"]), DESCRIPTION).unwrap());
+    assert!(Vault::activate(&store, &ids, &c).is_err());
+    assert!(orphan.exists());
+    fs::write(&answer, bytes).unwrap();
+    let held = source.path().join("held");
+    fs::rename(&proposal, &held).unwrap();
+    assert!(Vault::activate(&store, &ids, &c).is_err());
+    assert!(orphan.exists());
+    assert!(answer.exists());
+    fs::rename(held, proposal).unwrap();
+    let reopened = Vault::activate(&store, &ids, &c).unwrap();
+    assert!(!orphan.exists());
+    assert_committed_ice(&c, &reopened, &record);
+    Store::protected_sdp_snapshot(&db, Some(&ids), None).unwrap();
+}

@@ -79,7 +79,18 @@ impl Dispatch {
             })
             .await
             .map_err(rejected)?;
-        Ok(done.value.0)
+        let (row, unit) = done.value;
+        drop(unit);
+        // The attempted teardown is durably unresolved. Wake readers only
+        // after this commit, without claiming a release or another attempt.
+        runtime.media.store.announce(
+            &self.key.owner,
+            &self.key.operation,
+            &runtime.durable.ids().encode(row.op),
+            OperationState::Unknown,
+            row.revision,
+        );
+        Ok(row)
     }
 
     async fn execute(

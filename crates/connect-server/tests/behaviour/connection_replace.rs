@@ -322,6 +322,60 @@ async fn replace_preparation_never_interrupts_established_media() {
 // Permission refusal
 // ---------------------------------------------------------------------------
 
+/// Both controllers are permitted and the public streams negotiated. Neither
+/// can reserve the original until the two accepted participants have flowed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn replace_before_session_start_is_refused_on_http_and_signed_native_without_reservation() {
+    use connect_client::{canonical::CanonicalClient, ClientError};
+    let host = Host::start("EdDSA").await;
+    let mut call = negotiate_call(&host).await;
+    let (config, _) = host.device(&host.owner.identity_id, "start-controller", REPLACE_OPS);
+    let (device, endpoint) = host.device(
+        &host.owner.identity_id,
+        "start-target",
+        &["stream.subscribe"],
+    );
+    let mut signed = CanonicalClient::open(config).await.unwrap();
+    let mut controller = Controller::open(&host, REPLACE_OPS).await;
+    let before = signed_session(&mut call).await;
+    assert!(matches!(before.state.as_str(), "accepted" | "ready"));
+    let command = replace_command(
+        "replace-before-start",
+        &call.cid,
+        before.topology_revision,
+        &endpoint,
+    );
+    for refused in [
+        controller.http.transition(command.clone()).await,
+        signed.transition(command.clone()).await,
+    ] {
+        assert!(
+            matches!(&refused, Err(ClientError::Application(problem)) if problem.code == "forbidden"),
+            "negotiation alone permitted replacement or lost its refusal: {refused:?}"
+        );
+    }
+    assert!(matches!(
+        controller.status(&command).await,
+        Err(ClientError::Application(problem)) if matches!(problem.code.as_str(), "not-found" | "forbidden")
+    ));
+
+    // The exact same command and ID must now reserve one original. The
+    // target's first signed allocation needs no retry or extra status read.
+    activate_call(&mut call).await;
+    let root = signed.transition(command.clone()).await.unwrap();
+    let prepared = wait_preparing(&mut controller, &command).await;
+    assert_eq!(root.record_id, prepared.record_id);
+    let mut target = Target::open(&device).await;
+    target
+        .allocate_when_prepared(&mut controller, &command, &prepared)
+        .await;
+    let _ = target.client.shutdown().await;
+    let _ = signed.shutdown().await;
+    let _ = call.old.client.shutdown().await;
+    let _ = call.remote.client.shutdown().await;
+    host.finish().await;
+}
+
 /// A controller without `connection.replace` is refused before anything is
 /// recorded or reserved; the call is untouched.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -562,12 +616,7 @@ async fn replace_retry_with_same_operation_id_returns_original_and_moves_once() 
     let lost = first.http.transition(command.clone()).await.unwrap();
     drop(first);
     // Retry on a brand-new connection with the same credential and ID.
-    let mut retry = Controller {
-        http: connect_client::canonical::CanonicalHttpClient::open(host.http_config(&token))
-            .await
-            .unwrap(),
-        token: token.clone(),
-    };
+    let mut retry = Controller::resume(&host, token.clone()).await;
     let again = retry.http.transition(command.clone()).await.unwrap();
     assert_eq!(
         again.record_id, lost.record_id,
@@ -677,12 +726,7 @@ async fn replace_interrupted_by_restart_does_not_complete_and_clients_rejoin() {
         "live state must end at restart"
     );
     // The original operation is still known by its ID and never completed.
-    let mut controller = Controller {
-        http: connect_client::canonical::CanonicalHttpClient::open(host.http_config(&token))
-            .await
-            .unwrap(),
-        token,
-    };
+    let mut controller = Controller::resume(&host, token).await;
     let after = wait_terminal(&mut controller, &command).await;
     eprintln!(
         "CONTRACT-OBSERVATION restart-mid-prepare state={}",
@@ -812,12 +856,7 @@ async fn replace_completed_result_survives_restart() {
     let token = controller.token.clone();
     drop(controller);
     host.restart().await;
-    let mut controller = Controller {
-        http: connect_client::canonical::CanonicalHttpClient::open(host.http_config(&token))
-            .await
-            .unwrap(),
-        token,
-    };
+    let mut controller = Controller::resume(&host, token).await;
     let after = controller.status(&command).await.unwrap();
     assert_eq!(state_of(&after), "completed");
     assert_eq!(after.record_id, done.record_id);
@@ -832,16 +871,13 @@ async fn replace_completed_result_survives_restart() {
 }
 
 // ---------------------------------------------------------------------------
-// Strict contract (ignored until the replace switch): the acceptance gate for
-// the runtime path. Each documents where f3caf222 differs from the ruling.
+// Strict acceptance checks for the installed replacement path. Each remaining
+// ignored case records the behavior that still needs verification.
 // ---------------------------------------------------------------------------
 
-/// Ruling: once the public status says `preparing`, the new device's
-/// allocation is accepted on the first try. f3caf222 reports `preparing`
-/// before the server will accept it and refuses an early allocation with
-/// `invalid-request`, so the tolerant tests retry that refusal.
+/// The first allocation after public preparing status must succeed. The
+/// incumbent remains ready throughout all five independent preparations.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "strict replace contract: fails on f3caf222 (early allocation refused while status says preparing)"]
 async fn strict_replace_allocation_is_accepted_as_soon_as_status_says_preparing() {
     for attempt in 0..5 {
         let host = Host::start("EdDSA").await;

@@ -254,7 +254,11 @@ pub(super) async fn execute(
     })
 }
 pub(super) fn handle_json(value: Session) -> Value {
-    json!({"id":value.id(),"conversationId":value.conversation_id()})
+    let mut handle = json!({"id":value.id(),"conversationId":value.conversation_id()});
+    if let Some(operation) = value.codec_reconciliation() {
+        handle["codecReconciliation"] = operation.reference_json();
+    }
+    handle
 }
 pub(super) fn decision_json(value: SessionDecision) -> Value {
     json!({"session":handle_json(value.session),"state":value.state,

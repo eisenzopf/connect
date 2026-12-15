@@ -23,6 +23,22 @@ VIEWS = {
 }
 
 
+def check_append_sql(writer):
+    """Reject mutation clauses even when an UPSERT starts as a valid INSERT."""
+    templates = re.findall(r'"INSERT INTO (durable_journal_\w+)', writer)
+    if templates != ['durable_journal_facts', 'durable_journal_deliveries']:
+        raise ValueError(f'Unexpected Session journal inserts {templates}')
+    # This checks the writer source as well as the runtime destination and
+    # order check. Bound payloads are never inspected or logged.
+    # This module only appends and reads. Disallow the mutation keywords
+    # regardless of the spelling or qualification of the destination.
+    literals = '\n'.join(re.findall(r'"([^"]*)"', writer))
+    sql = re.sub(r'/\*.*?\*/|--[^\n]*', ' ', literals, flags=re.S)
+    if re.search(r'\b(?:CONFLICT|REPLACE|UPDATE|DELETE|INSERT\s+OR)\b', sql, re.I):
+        raise ValueError('Unexpected mutable Session journal SQL')
+    return templates
+
+
 def check_sdp_custody(db):
     """Exercise the installed predicates in isolation from admission data."""
     sql = dict(db.execute("SELECT name,sql FROM sqlite_schema WHERE type='trigger'"))
@@ -144,9 +160,19 @@ def verify():
         # Validate the two statement templates independently of the runtime
         # cost trace. This does not constitute a measured statement count.
         writer = (durable / 'src/session_journal.rs').read_text()
-        templates = re.findall(r'"INSERT INTO (durable_journal_\w+)', writer)
-        if templates != ['durable_journal_facts', 'durable_journal_deliveries']:
-            raise ValueError(f'Unexpected Session journal inserts {templates}')
+        templates = check_append_sql(writer)
+        for suffix in ('ON CONFLICT(seq) DO UPDATE SET body=excluded.body',
+                       'On /* bypass */ Conflict DO NOTHING', 'UPDATE durable_journal_facts SET body=?',
+                       '-- audit"\n"ON CONFLICT(seq) DO UPDATE SET body=excluded.body',
+                       'UPDATE [durable_journal_facts] SET body=?',
+                       'UPDATE main . durable_journal_facts SET body=?',
+                       'DELETE FROM `durable_journal_facts`',
+                       'INSERT OR REPLACE INTO durable_journal_deliveries VALUES (?)'):
+            try:
+                check_append_sql(writer + f'\n"{suffix}"')
+            except ValueError:
+                continue
+            raise ValueError('The mutable journal counterexample was accepted')
         if db.execute("SELECT name FROM sqlite_schema WHERE type='trigger' AND tbl_name IN (?,?)",
                       templates).fetchone():
             raise ValueError('Unexpected Session journal trigger')

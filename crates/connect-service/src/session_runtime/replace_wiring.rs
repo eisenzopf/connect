@@ -234,9 +234,10 @@ mod tests {
     async fn the_service_opens_once_recovers_and_starts_the_routed_owner() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.sqlite3");
-        let store =
-            Arc::new(Store::initialize(&path, connect_protocol::Limits::default()).unwrap());
+        let world = super::super::durable_open::TestStore::create(&path);
+        let store = world.store.clone();
         let (durable, recovered) = open_and_recover(&store).unwrap();
+        store.bind_session_writer(&durable).unwrap();
         assert!(recovered.closed.is_empty());
         assert!(recovered.rehold.is_empty());
         let stop = CancellationToken::new();
@@ -256,7 +257,7 @@ mod tests {
         assert!(Arc::ptr_eq(&writer.journal, &same_journal));
         assert_eq!(writer.limits.participants, store.limits().participants);
         assert_eq!(writer.clock, owner.clock);
-        super::super::membership_journal::tests::exercise_owner(writer).await;
+        super::super::membership_journal::tests::exercise_owner(writer, &world).await;
         stop.cancel();
     }
 }

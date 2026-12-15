@@ -27,6 +27,7 @@ async fn finish(call: Call, extra: Vec<CanonicalClient>) {
 /// Old device and retained device speak while `work` runs.
 async fn while_speaking<T>(call: &Call, work: impl std::future::Future<Output = T>) -> T {
     speak(
+        call.audio_epoch,
         &[
             (&call.old, call.old_handle, OLD_SSRC),
             (&call.retained, call.retained_handle, RETAINED_SSRC),
@@ -63,6 +64,7 @@ fn old_kept_playing(heard: &Heard, since: Instant) {
 /// The common successful replace. Returns the completed record.
 async fn replace_to_completion(
     call: &Call,
+    heard: &Heard,
     operation: &str,
     device_index: usize,
 ) -> (
@@ -75,10 +77,12 @@ async fn replace_to_completion(
     let (mut controller, _) = controller(&call.f, true).await;
     let revision = topology_revision(&call).await;
     let command = command(call, operation, &endpoint, revision);
+    let speaking = Instant::now();
     let (done, prepared) = while_speaking(call, async {
-        let (_root, mut prepared) = prepare(&mut controller, device, &command).await;
-        confirm(&mut prepared).await;
+        let (_root, mut prepared) = prepare(&call.f, &mut controller, device, &command).await;
+        confirm(&mut prepared, call.audio_epoch).await;
         let done = wait_state(
+            (&call.f, &call.f.client.identity_id),
             &mut controller,
             &call.cid,
             Some("codec-target"),
@@ -91,6 +95,20 @@ async fn replace_to_completion(
     })
     .await;
     assert_eq!(done["state"], "completed", "{done}");
+    // Exclude the signed activation exchange from the switch window.
+    let old = heard.of(OLD_SSRC);
+    let during = &old[old.partition_point(|arrival| *arrival < speaking)..];
+    let first = during
+        .first()
+        .expect("no original audio during preparation");
+    let startup = first.duration_since(speaking);
+    assert!(startup <= CLEAN_GAP, "original startup gap {startup:?}");
+    let gap = during
+        .windows(2)
+        .map(|w| w[1] - w[0])
+        .max()
+        .unwrap_or_default();
+    assert!(gap <= CLEAN_GAP, "original gap during preparation {gap:?}");
     (done, prepared, controller, command)
 }
 
@@ -99,7 +117,7 @@ async fn replace_native_success_switches_device_without_a_gap_beyond_the_bound()
     let call = call().await;
     let (heard, listener) = listen(&call.retained);
     let (done, prepared, _controller, _) =
-        replace_to_completion(&call, "replace-success", 301).await;
+        replace_to_completion(&call, &heard, "replace-success", 301).await;
     assert_eq!(done["result"]["generation"], 2, "{done}");
     assert_eq!(
         done["result"]["connection_id"],
@@ -117,6 +135,7 @@ async fn replace_native_success_switches_device_without_a_gap_beyond_the_bound()
     // Every device keeps speaking; the retained listener must hear only the
     // successor, and the switch must stay within the existing cut bound.
     speak(
+        call.audio_epoch,
         &[
             (&call.old, call.old_handle, OLD_SSRC),
             (&call.retained, call.retained_handle, RETAINED_SSRC),
@@ -167,10 +186,11 @@ async fn replace_native_target_lost_before_the_switch_keeps_the_old_device() {
     let revision = topology_revision(&call).await;
     let command = command(&call, "replace-target-lost-early", &endpoint, revision);
     let (state, since) = while_speaking(&call, async {
-        let (_root, prepared) = prepare(&mut controller, device, &command).await;
+        let (_root, prepared) = prepare(&call.f, &mut controller, device, &command).await;
         prepared.device.shutdown().await.unwrap();
         let since = Instant::now();
         let state = wait_state(
+            (&call.f, &call.f.client.identity_id),
             &mut controller,
             &call.cid,
             Some("codec-target"),
@@ -198,8 +218,9 @@ async fn replace_native_target_lost_after_the_switch_keeps_the_completed_outcome
     let call = call().await;
     let (heard, listener) = listen(&call.retained);
     let (done, prepared, mut controller, command) =
-        replace_to_completion(&call, "replace-target-lost-late", 305).await;
+        replace_to_completion(&call, &heard, "replace-target-lost-late", 305).await;
     speak(
+        call.audio_epoch,
         &[(&prepared.device, prepared.handle, NEW_SSRC)],
         tokio::time::sleep(Duration::from_millis(500)),
     )
@@ -216,6 +237,7 @@ async fn replace_native_target_lost_after_the_switch_keeps_the_completed_outcome
         "retired device came back after the successor was lost"
     );
     let after = wait_state(
+        (&call.f, &call.f.client.identity_id),
         &mut controller,
         &call.cid,
         Some("codec-target"),

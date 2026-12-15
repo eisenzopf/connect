@@ -138,6 +138,7 @@ declare const operationKinds: Readonly<{
     session_invite: SdkOperationKind<SdkSession>;
     session_accept: SdkOperationKind<SdkSession>;
     session_update: SdkOperationKind<SdkSession>;
+    session_codec_reconcile: SdkOperationKind<import("./sdk_codec_reconciliation.js").SdkCodecReconciliationOutcome>;
     session_end: SdkOperationKind<SdkSession>;
     session_reject: SdkOperationKind<SdkSessionDecision>;
     session_cancel: SdkOperationKind<SdkSessionDecision>;
@@ -170,6 +171,7 @@ export declare class NodeClient {
         session_invite: SdkOperationKind<SdkSession>;
         session_accept: SdkOperationKind<SdkSession>;
         session_update: SdkOperationKind<SdkSession>;
+        session_codec_reconcile: SdkOperationKind<import("./sdk_codec_reconciliation.js").SdkCodecReconciliationOutcome>;
         session_end: SdkOperationKind<SdkSession>;
         session_reject: SdkOperationKind<SdkSessionDecision>;
         session_cancel: SdkOperationKind<SdkSessionDecision>;

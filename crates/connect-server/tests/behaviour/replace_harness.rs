@@ -2,8 +2,8 @@
 //!
 //! Everything here goes through the public client interfaces (signed native
 //! QUIC client, HTTP application client, Rust SDK) and the server's own
-//! start/stop and credential administration. It never opens the database,
-//! never names a table and never arms a fault trigger, so the same tests keep
+//! start/stop and credential administration. Store wakes only schedule public
+//! reads. The harness never opens the database or arms fault triggers, so tests keep
 //! working when live Session state moves out of SQLite.
 #![allow(dead_code)]
 
@@ -386,11 +386,46 @@ impl Host {
 
 /// Wait for one control reply, skipping passive lifecycle facts and journal hints.
 pub async fn receive_control(client: &mut CanonicalClient) -> connect_client::Result<Envelope> {
-    let until = Instant::now() + Duration::from_secs(8);
+    control_or_wake(client, None, Instant::now() + Duration::from_secs(8)).await
+}
+
+/// The signed reader is the only consumer of this peer. Retain notices
+/// for the active subscription even when they race its reply or ACK.
+async fn control_or_wake(
+    client: &mut CanonicalClient,
+    watched: Option<&CommandScope>,
+    until: Instant,
+) -> connect_client::Result<Envelope> {
+    use rvoip_uctp::v2::Scope;
     loop {
+        if Instant::now() >= until {
+            return Err(ClientError::Timeout);
+        }
         let frame = tokio::time::timeout_at(until, client.receive())
             .await
             .map_err(|_| ClientError::Timeout)??;
+        if frame.kind() == "operation.updated"
+            && frame.scope(Scope::Reply).is_none()
+            && frame.expected_revision().is_none()
+        {
+            if watched.is_some_and(|scope| {
+                frame.scope(Scope::Operation).is_some_and(|id| {
+                    scope.operation_id.as_deref() == Some(id)
+                        && frame.original()["payload"]["operation_id"] == id
+                }) && frame
+                    .scope(Scope::Conversation)
+                    .is_none_or(|id| scope.conversation_id.as_deref() == Some(id))
+                    && frame
+                        .scope(Scope::Session)
+                        .is_none_or(|id| scope.session_id.as_deref() == Some(id))
+                    && frame
+                        .scope(Scope::Connection)
+                        .is_none_or(|id| scope.connection_id.as_deref() == Some(id))
+            }) {
+                return Ok(frame);
+            }
+            continue;
+        }
         let passive = matches!(
             frame.kind(),
             "session.started"
@@ -402,9 +437,7 @@ pub async fn receive_control(client: &mut CanonicalClient) -> connect_client::Re
                 | "stream.opened"
                 | "stream.closed"
                 | "connection.quality"
-        ) || (frame.kind() == "operation.updated"
-            && frame.scope(rvoip_uctp::v2::Scope::Reply).is_none()
-            && frame.expected_revision().is_none());
+        );
         if !passive {
             return Ok(frame);
         }
@@ -498,64 +531,107 @@ pub async fn subscribe(
         operation_id: Some(operation.into()),
         expected_revision: Some(revision),
     };
-    let mut reply_to = client
-        .send_value(
-            "stream.subscribe",
-            json!({"subscriptions":[{"strm_id":stream}]}),
-            scope.clone(),
-        )
-        .await
-        .unwrap();
-    let mut completed = false;
-    loop {
-        assert!(Instant::now() < until, "subscription {operation} timed out");
-        let frame = receive_control(client).await.unwrap();
-        match frame.kind() {
-            "connection.offer" => {
-                client
-                    .answer_connection_offer(
-                        &frame,
-                        serde_json::from_value(mirrored_answer(&frame, &pcmu_capabilities()))
-                            .unwrap(),
-                        &scope,
-                    )
-                    .await
-                    .unwrap();
-            }
-            "operation.updated" => {
-                let state = frame.original()["payload"]["state"].as_str().unwrap();
-                assert!(
-                    matches!(
-                        state,
-                        "accepted" | "preparing" | "ready" | "committing" | "completed"
-                    ),
-                    "subscription failed: {:?}",
-                    frame.original()
-                );
-                completed = state == "completed";
-            }
-            "ack" => {
-                assert_eq!(frame.original()["in_reply_to"], reply_to);
-                if completed {
-                    return;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
+    use rvoip_uctp::v2::{OperationState, Payload, Scope};
+    tokio::time::timeout_at(until, async {
+        let mut reply_to = Some(
+            client
+                .send_value(
+                    "stream.subscribe",
+                    json!({"subscriptions":[{"strm_id":stream}]}),
+                    scope.clone(),
+                )
+                .await
+                .unwrap(),
+        );
+        let mut record = None;
+        let mut last_revision = None;
+        let mut state = None;
+        // A pending submission gets one signed Get to arm the route.
+        // A subsequent Get requires a matching notice from that route.
+        let mut read_due = true;
+        loop {
+            assert!(Instant::now() < until, "subscription {operation} timed out");
+            if reply_to.is_none() && read_due {
+                read_due = false;
                 let read = CommandScope {
                     operation_id: None,
                     expected_revision: None,
                     ..scope.clone()
                 };
-                reply_to = client
-                    .send_value("operation.get", json!({"operation_id":operation}), read)
-                    .await
-                    .unwrap();
+                reply_to = Some(
+                    client
+                        .send_value("operation.get", json!({"operation_id":operation}), read)
+                        .await
+                        .unwrap(),
+                );
             }
-            other => panic!(
-                "unexpected subscription reply {other}: {:?}",
-                frame.original()
-            ),
+            let frame = control_or_wake(client, Some(&scope), until).await.unwrap();
+            match frame.payload() {
+                Payload::ConnectionOffer(_) => {
+                    client
+                        .answer_connection_offer(
+                            &frame,
+                            serde_json::from_value(mirrored_answer(&frame, &pcmu_capabilities()))
+                                .unwrap(),
+                            &scope,
+                        )
+                        .await
+                        .unwrap();
+                }
+                Payload::OperationUpdated(update) if frame.scope(Scope::Reply).is_none() => {
+                    assert_eq!(frame.scope(Scope::Operation), Some(operation));
+                    assert_eq!(update.operation_id.as_str(), operation);
+                    read_due = true;
+                }
+                Payload::OperationUpdated(update) => {
+                    let request = reply_to.as_deref().expect("unsolicited subscription reply");
+                    assert_eq!(frame.scope(Scope::Reply), Some(request));
+                    assert_eq!(update.operation_id.as_str(), operation);
+                    assert_eq!(update.command_type.as_deref(), Some("stream.subscribe"));
+                    assert_eq!(update.expected_revision, Some(revision));
+                    let id = update
+                        .record_id
+                        .as_ref()
+                        .expect("missing subscription record");
+                    assert_eq!(
+                        record.get_or_insert_with(|| id.clone()).as_str(),
+                        id.as_str()
+                    );
+                    assert!(last_revision.is_none_or(|last| update.revision >= last));
+                    last_revision = Some(update.revision);
+                    assert!(state.replace(update.state).is_none(), "duplicate receipt");
+                    assert!(
+                        matches!(
+                            update.state,
+                            OperationState::Accepted
+                                | OperationState::Preparing
+                                | OperationState::Ready
+                                | OperationState::Committing
+                                | OperationState::Completed
+                        ),
+                        "subscription failed: {:?}",
+                        frame.original()
+                    );
+                }
+                Payload::Ack(_) => {
+                    let request = reply_to.take().expect("unsolicited ACK");
+                    assert_eq!(frame.scope(Scope::Reply), Some(request.as_str()));
+                    if state.take().expect("ACK without subscription receipt")
+                        == OperationState::Completed
+                    {
+                        return;
+                    }
+                }
+                _ => panic!(
+                    "unexpected subscription reply {}: {:?}",
+                    frame.kind(),
+                    frame.original()
+                ),
+            }
         }
-    }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("subscription {operation} exceeded its deadline"));
 }
 
 /// An established native audio party.
@@ -630,6 +706,13 @@ pub struct Call {
 }
 
 pub async fn establish_call(host: &Host) -> Call {
+    let mut call = negotiate_call(host).await;
+    activate_call(&mut call).await;
+    call
+}
+
+/// Signed offer and subscription receipts alone do not start a Session.
+pub async fn negotiate_call(host: &Host) -> Call {
     let mut old = CanonicalClient::open(host.owner.clone()).await.unwrap();
     let (remote_config, _) = host.device(
         &host.peer.identity_id,
@@ -739,26 +822,240 @@ pub async fn establish_call(host: &Host) -> Call {
     }
 }
 
-/// Poll one operation through the public HTTP interface until it completes.
-pub async fn wait_completed(host: &Host, credential: &str, cid: &str, operation: &str) {
-    let mut http = CanonicalHttpClient::open(host.http_config(credential))
+pub async fn signed_session(call: &mut Call) -> connect_protocol::events::SessionSnapshot {
+    use connect_protocol::events::SnapshotItem;
+    let page = call
+        .old
+        .client
+        .conversation_snapshot(
+            &call.cid,
+            serde_json::from_value(json!({"limit":100})).unwrap(),
+        )
         .await
         .unwrap();
+    assert!(!page.has_more && page.next_page.is_none());
+    let mut sessions = page.items.into_iter().filter_map(|item| {
+        match serde_json::from_value::<SnapshotItem>(item).unwrap() {
+            SnapshotItem::Session(s) if s.id == SESSION => Some(s),
+            _ => None,
+        }
+    });
+    let session = sessions.next().expect("missing signed Session view");
+    assert!(sessions.next().is_none());
+    assert_eq!(session.conversation_id, call.cid);
+    session
+}
+
+/// ORCH-SESSION-START/commit-start must precede ORCH-REPLACE/begin.
+/// Send actual public audio before measuring the switch. Both signed peers
+/// are already connected and can queue the start while media is in flight.
+pub async fn activate_call(call: &mut Call) {
+    use rvoip_uctp::v2::{Payload, Scope};
+    let before = signed_session(call).await;
+    assert!(
+        matches!(before.state.as_str(), "accepted" | "ready"),
+        "fresh Session must await public media before activation, got {}",
+        before.state
+    );
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let mut old = call.old.client.claim_native_datagrams().unwrap();
+        let mut remote = call.remote.client.claim_native_datagrams().unwrap();
+        let mut tick = tokio::time::interval(Duration::from_millis(20));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let (mut old_heard, mut remote_heard) = (false, false);
+        while !old_heard || !remote_heard {
+            tokio::select! {
+                _ = tick.tick() => {
+                    call.old.speak().unwrap();
+                    call.remote.speak().unwrap();
+                }
+                bytes = old.receive() => {
+                    old_heard |= pcmu_payload(&bytes.unwrap()).is_some_and(|(_, p, _)| audible(&p));
+                }
+                bytes = remote.receive() => {
+                    remote_heard |= pcmu_payload(&bytes.unwrap()).is_some_and(|(_, p, _)| audible(&p));
+                }
+            }
+        }
+        drop((old, remote));
+        loop {
+            let frame = call.old.client.receive().await.unwrap();
+            let Payload::SessionStarted(start) = frame.payload() else {
+                assert!(
+                    frame.scope(Scope::Reply).is_none()
+                        && matches!(
+                            frame.kind(),
+                            "session.participant.joined"
+                                | "connection.ready"
+                                | "stream.opened"
+                                | "connection.quality"
+                                | "operation.updated"
+                        ),
+                    "unexpected frame before activation: {}",
+                    frame.kind()
+                );
+                continue;
+            };
+            assert_eq!(frame.scope(Scope::Conversation), Some(call.cid.as_str()));
+            assert_eq!(frame.scope(Scope::Session), Some(SESSION));
+            for field in [Scope::Connection, Scope::Operation, Scope::Reply] {
+                assert!(frame.scope(field).is_none());
+            }
+            assert_eq!(start.participants_present.len(), 2);
+            assert_eq!(start.active_connections.len(), 2);
+            for (id, pid) in [
+                (OLD, call.owner_participant.as_str()),
+                (REMOTE, call.remote_participant.as_str()),
+            ] {
+                assert!(start.participants_present.iter().any(|p| p.as_str() == pid));
+                assert!(start.active_connections.iter().any(|c| {
+                    c.connid.as_str() == id && c.participant_id.as_str() == pid && c.transport == "quic"
+                }));
+            }
+            break;
+        }
+        let committed = signed_session(call).await;
+        assert_eq!(committed.state, "active");
+        assert_eq!(committed.topology_revision, before.topology_revision);
+    })
+    .await
+    .expect("public audio and signed Session start deadline");
+}
+
+// A Store notification only schedules an HTTP read. Runtime offers omit
+// conversation/session on the hint, so match the immutable public record
+// before reading again, even if another actor used the same operation ID.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Preparation,
+    Settlement,
+}
+
+struct OperationSignal {
+    operation: String,
+    cid: String,
+    owner: Option<String>,
+    phase: Phase,
+    sender: tokio::sync::broadcast::Sender<(String, bool)>,
+}
+impl connect_store::StoreChangeSignal for OperationSignal {
+    fn changed(&self, change: &connect_store::StoreChange) {
+        use connect_store::StoreChange;
+        let (row, lost) = match change {
+            StoreChange::Operation(row)
+                if (self.phase == Phase::Preparation
+                    && row.state == "preparing"
+                    && row.progress)
+                    || matches!(
+                        row.state.as_str(),
+                        "completed" | "cancelled" | "failed" | "unknown" | "interrupted"
+                    ) =>
+            {
+                (row, false)
+            }
+            StoreChange::OperationLost(row) => (row, true),
+            _ => return,
+        };
+        if row.operation_id == self.operation
+            && self.owner.as_ref().is_none_or(|id| id == &row.owner_id)
+            && row
+                .conversation_id
+                .as_ref()
+                .is_none_or(|id| id == &self.cid)
+            && row.session_id.as_deref().is_none_or(|id| id == SESSION)
+        {
+            let _ = self.sender.send((row.record_id.clone(), lost));
+        }
+    }
+}
+
+struct OperationWake {
+    _signal: Arc<dyn connect_store::StoreChangeSignal>,
+    receiver: tokio::sync::broadcast::Receiver<(String, bool)>,
+}
+impl OperationWake {
+    fn arm(
+        store: &connect_store::Store,
+        owner: Option<&str>,
+        cid: &str,
+        operation: &str,
+        phase: Phase,
+    ) -> Self {
+        let (sender, receiver) = tokio::sync::broadcast::channel(8);
+        let signal: Arc<dyn connect_store::StoreChangeSignal> = Arc::new(OperationSignal {
+            operation: operation.into(),
+            cid: cid.into(),
+            owner: owner.map(str::to_owned),
+            phase,
+            sender,
+        });
+        store.register_store_changes(&signal).unwrap();
+        Self {
+            _signal: signal,
+            receiver,
+        }
+    }
+
+    async fn published(&mut self, original: &str) {
+        loop {
+            let (record, lost) = self
+                .receiver
+                .recv()
+                .await
+                .expect("operation wake lost or closed");
+            if record == original {
+                assert!(!lost, "unconfirmed publication of {original}");
+                return;
+            }
+        }
+    }
+}
+
+/// Confirm a setup offer through the public HTTP interface. Retain any
+/// settlement during the first read and stop on loss or uncertainty.
+pub async fn wait_completed(host: &Host, credential: &str, cid: &str, operation: &str) {
+    use rvoip_uctp::v2::payloads::OperationState;
+
     let until = Instant::now() + Duration::from_secs(8);
-    loop {
-        let r = http
+    let mut wake = OperationWake::arm(
+        &host.server().store,
+        None,
+        cid,
+        operation,
+        Phase::Settlement,
+    );
+    tokio::time::timeout_at(until, async {
+        let mut http = CanonicalHttpClient::open(host.http_config(credential))
+            .await
+            .unwrap();
+        let first = http
             .operation_get(operation, conversation_scope(cid))
             .await
             .unwrap();
-        if r.state == rvoip_uctp::v2::payloads::OperationState::Completed {
-            return;
+        assert_eq!(first.operation_id.as_str(), operation);
+        assert_eq!(first.command_type.as_deref(), Some("connection.offer"));
+        let original = first.record_id.as_ref().expect("missing offer record");
+        match first.state {
+            OperationState::Completed => return,
+            OperationState::Accepted
+            | OperationState::Preparing
+            | OperationState::Ready
+            | OperationState::Committing => {}
+            other => panic!("offer {operation} did not complete: {other:?}"),
         }
-        assert!(
-            Instant::now() < until,
-            "operation {operation} did not complete"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+        wake.published(original.as_str()).await;
+        let final_read = http
+            .operation_get(operation, conversation_scope(cid))
+            .await
+            .unwrap();
+        assert_eq!(final_read.operation_id, first.operation_id);
+        assert_eq!(final_read.record_id, first.record_id);
+        assert_eq!(final_read.command_type, first.command_type);
+        assert!(final_read.revision >= first.revision);
+        assert_eq!(final_read.state, OperationState::Completed);
+    })
+    .await
+    .unwrap_or_else(|_| panic!("offer {operation} did not complete before its deadline"));
 }
 
 pub fn conversation_scope(cid: &str) -> CommandScope {
@@ -840,16 +1137,65 @@ pub fn replace_command(
 pub struct Controller {
     pub http: CanonicalHttpClient,
     pub token: String,
+    store: std::sync::Weak<connect_store::Store>,
+    owner: String,
 }
 impl Controller {
     pub async fn open(host: &Host, operations: &[&str]) -> Self {
         let key = host.issue(&host.owner.identity_id, operations);
+        Self::resume(host, key.token).await
+    }
+    /// Reopen the original credential against this installation incarnation.
+    pub async fn resume(host: &Host, token: String) -> Self {
         Self {
-            http: CanonicalHttpClient::open(host.http_config(&key.token))
+            http: CanonicalHttpClient::open(host.http_config(&token))
                 .await
                 .unwrap(),
-            token: key.token,
+            token,
+            store: Arc::downgrade(&host.server().store),
+            owner: host.owner.identity_id.clone(),
         }
+    }
+    /// One public read after a preparation wake. The typed status alone
+    /// omits the extension that distinguishes an allocatable target.
+    pub async fn prepared_status(&mut self, command: &TransitionCommand) -> OperationUpdated {
+        let record = self.preparation_status(command).await;
+        assert_eq!(state_of(&record), "preparing");
+        record
+    }
+    async fn preparation_status(&mut self, command: &TransitionCommand) -> OperationUpdated {
+        use rvoip_uctp::v2::Payload;
+        let batch = self
+            .http
+            .request_value(
+                "operation.get",
+                json!({"operation_id":command.operation_id}),
+                source_scope(&command.conversation_id),
+            )
+            .await
+            .unwrap();
+        batch.ack().unwrap();
+        let mut prepared = None;
+        for frame in &batch.frames {
+            match frame.payload() {
+                Payload::OperationUpdated(record) if prepared.is_none() => {
+                    assert_eq!(record.operation_id.as_str(), command.operation_id);
+                    // A first Preparing without its marker must fail here.
+                    // Waiting for a second Preparing would conceal a premature release.
+                    if state_of(record) == "preparing" {
+                        assert_eq!(
+                            frame.original()["payload"]["native_replacement_prepared"],
+                            true,
+                            "target allocation is not yet authorized"
+                        );
+                    }
+                    prepared = Some(record.clone());
+                }
+                Payload::Ack(_) => {}
+                _ => panic!("unexpected replacement status reply"),
+            }
+        }
+        prepared.expect("missing preparation status")
     }
     pub async fn status(
         &mut self,
@@ -872,50 +1218,104 @@ pub fn state_of(update: &OperationUpdated) -> String {
         .to_owned()
 }
 
+/// Arm the phase before the first authorized read. A matching publication
+/// during that read remains queued. Loss, refusal or an uncertain response
+/// must never cause an implicit mutation or another allocation.
+async fn wait_phase(
+    controller: &mut Controller,
+    command: &TransitionCommand,
+    phase: Phase,
+    within: Duration,
+) -> OperationUpdated {
+    let until = Instant::now() + within;
+    let mut wake = OperationWake::arm(
+        &controller
+            .store
+            .upgrade()
+            .expect("controller installation stopped"),
+        Some(&controller.owner),
+        &command.conversation_id,
+        &command.operation_id,
+        phase,
+    );
+    tokio::time::timeout_at(until, async {
+        let mut previous: Option<OperationUpdated> = None;
+        loop {
+            let current = match phase {
+                Phase::Preparation => controller.preparation_status(command).await,
+                Phase::Settlement => controller.status(command).await.unwrap(),
+            };
+            assert_eq!(current.operation_id.as_str(), command.operation_id);
+            assert_eq!(current.command_type.as_deref(), Some("connection.replace"));
+            let original = current
+                .record_id
+                .as_ref()
+                .expect("missing replacement record");
+            if let Some(first) = &previous {
+                assert_eq!(current.record_id, first.record_id);
+                assert!(current.revision >= first.revision);
+            }
+            let state = state_of(&current);
+            match phase {
+                Phase::Preparation => {
+                    if state == "preparing" {
+                        return current;
+                    }
+                    assert!(
+                        matches!(state.as_str(), "accepted"),
+                        "replace left preparation early in state {state}: {:?}",
+                        serde_json::to_value(&current).unwrap()
+                    );
+                    assert!(Instant::now() < until, "replace never reached preparing");
+                }
+                Phase::Settlement => {
+                    if matches!(
+                        state.as_str(),
+                        "completed" | "failed" | "cancelled" | "unknown" | "expired" | "rejected"
+                    ) {
+                        return current;
+                    }
+                    assert!(
+                        Instant::now() < until,
+                        "replace stayed in {state}: {:?}",
+                        serde_json::to_value(&current).unwrap()
+                    );
+                }
+            }
+            wake.published(original.as_str()).await;
+            previous = Some(current);
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("replacement {} exceeded its deadline", command.operation_id))
+}
+
 /// Wait until the original operation leaves accepted and is preparing.
 pub async fn wait_preparing(
     controller: &mut Controller,
     command: &TransitionCommand,
 ) -> OperationUpdated {
-    let until = Instant::now() + Duration::from_secs(10);
-    loop {
-        let current = controller.status(command).await.unwrap();
-        let state = state_of(&current);
-        if state == "preparing" {
-            return current;
-        }
-        assert!(
-            matches!(state.as_str(), "accepted"),
-            "replace left preparation early in state {state}: {:?}",
-            serde_json::to_value(&current).unwrap()
-        );
-        assert!(Instant::now() < until, "replace never reached preparing");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    wait_phase(
+        controller,
+        command,
+        Phase::Preparation,
+        Duration::from_secs(10),
+    )
+    .await
 }
 
-/// Wait for a terminal state through the public status interface.
+/// Wait for a terminal state or an unresolved outcome through public status.
 pub async fn wait_terminal(
     controller: &mut Controller,
     command: &TransitionCommand,
 ) -> OperationUpdated {
-    let until = Instant::now() + Duration::from_secs(20);
-    loop {
-        let current = controller.status(command).await.unwrap();
-        let state = state_of(&current);
-        if matches!(
-            state.as_str(),
-            "completed" | "failed" | "cancelled" | "unknown" | "expired" | "rejected"
-        ) {
-            return current;
-        }
-        assert!(
-            Instant::now() < until,
-            "replace stayed in {state}: {:?}",
-            serde_json::to_value(&current).unwrap()
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    wait_phase(
+        controller,
+        command,
+        Phase::Settlement,
+        Duration::from_secs(20),
+    )
+    .await
 }
 
 /// The new device as a public signed native client. It goes through the
@@ -946,42 +1346,24 @@ impl Target {
             clock: Instant::now(),
         }
     }
-    /// Allocate as a real client must today: the public status reports
-    /// `preparing` before the server will accept the allocation, and an early
-    /// allocation is refused with `invalid-request`. Retry only that refusal,
-    /// only while the original is still preparing, within a bounded window.
-    /// Returns the number of early refusals (reported as a finding).
+    /// wait_preparing verified the public marker on the first Preparing.
+    /// Make one signed offer. Even an invalid-request refusal fails this test.
     pub async fn allocate_when_prepared(
         &mut self,
-        controller: &mut Controller,
+        _controller: &mut Controller,
         command: &TransitionCommand,
         root: &OperationUpdated,
-    ) -> usize {
-        let until = Instant::now() + Duration::from_secs(5);
-        let mut refusals = 0;
-        loop {
-            match self.allocate(command, root).await {
-                Ok(_) => {
-                    if refusals > 0 {
-                        eprintln!("replace target allocation refused early {refusals} time(s) while status said preparing");
-                    }
-                    return refusals;
-                }
-                Err(ClientError::Application(problem))
-                    if problem.code == "invalid-request" && Instant::now() < until =>
-                {
-                    let current = controller.status(command).await.unwrap();
-                    assert_eq!(
-                        state_of(&current),
-                        "preparing",
-                        "allocation refused and original left preparing"
-                    );
-                    refusals += 1;
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
-                Err(error) => panic!("target allocation refused: {error:?}"),
-            }
-        }
+    ) {
+        assert_eq!(root.operation_id.as_str(), command.operation_id);
+        assert!(root.record_id.is_some());
+        assert_eq!(state_of(root), "preparing");
+        let allocated = tokio::time::timeout(Duration::from_secs(5), self.allocate(command, root))
+            .await
+            .expect("target allocation deadline")
+            .unwrap_or_else(|error| panic!("target allocation refused: {error:?}"));
+        assert_eq!(allocated.operation_id, root.operation_id);
+        assert_eq!(allocated.record_id, root.record_id);
+        assert_eq!(state_of(&allocated), "preparing");
     }
     /// Consume the reserved candidate once against the original root.
     pub async fn allocate(

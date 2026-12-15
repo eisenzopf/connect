@@ -124,12 +124,12 @@ impl Fixture {
         )
     }
     fn with_identity_kinds(capabilities: Vec<String>, kinds: [IdentityKind; 3]) -> Self {
-        Self::provisioned(capabilities, kinds, false)
+        Self::provisioned(capabilities, kinds, None)
     }
     fn provisioned(
         capabilities: Vec<String>,
         kinds: [IdentityKind; 3],
-        signal_owner: bool,
+        signal_transport: Option<EndpointTransport>,
     ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store =
@@ -181,8 +181,12 @@ impl Fixture {
                             kind: "desktop".into(),
                             platform: "isolated-store-fixture".into(),
                         },
-                        transport: EndpointTransport::Quic,
-                        address: format!("quic://localhost:{}", 4444 + index),
+                        transport: signal_transport.clone().unwrap_or(EndpointTransport::Quic),
+                        address: if signal_transport == Some(EndpointTransport::Webrtc) {
+                            format!("https://localhost:{}/connect", 4444 + index)
+                        } else {
+                            format!("quic://localhost:{}", 4444 + index)
+                        },
                         capabilities: capabilities.clone(),
                         secret_ref: None,
                     },
@@ -191,7 +195,7 @@ impl Fixture {
             else {
                 panic!()
             };
-            if signal_owner {
+            if signal_transport.is_some() {
                 store
                     .execute_provisioning(
                         &admin,
@@ -249,7 +253,7 @@ impl Fixture {
                     .clone()
             })
             .collect::<Vec<_>>();
-        if signal_owner {
+        if signal_transport.is_some() {
             // Signal cases stage the real Rust owner after provisioning.
             // A telephone answer must consume its own pending invitation.
             store.load_runtime_memberships().unwrap();

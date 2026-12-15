@@ -9,19 +9,9 @@ const STREAM: &str = "held-voice";
 #[tokio::test]
 async fn pending_offer_replay_preserves_the_callback_record_scope_and_fifo() {
     let mut r = room(guest_scope(), vec![]).await;
-    // The guest acceptance is an independent signed response to the invite.
-    // Account for it before asserting the FIFO order of offer replies.
-    let acceptance = next_control(&mut r.host).await;
-    assert_eq!(acceptance.kind(), "session.accept");
-    let accepted = acceptance.original();
-    assert_eq!(accepted["operation_id"], "offer-invite");
-    assert_eq!(accepted["cid"], r.cid);
-    assert_eq!(accepted["sid"], SESSION);
-    assert_eq!(
-        accepted["payload"]["by"],
-        r.participants[&r.f.peer.identity_id]
-    );
-    assert!(accepted["in_reply_to"].is_string());
+    // room_with_audio has already consumed and verified the signed acceptance,
+    // including its request, operation, participant, Session and capabilities.
+    // A second receive here would wait for a duplicate that must never arrive.
     let first = begin_offer(&mut r.host, &r.cid, CONNECTION, OP, STREAM).await;
     let before = operation_record(&r.f, &r.f.client.credential, &r.cid, OP)
         .await

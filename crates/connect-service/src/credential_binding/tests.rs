@@ -103,3 +103,29 @@ fn signed_principal_requires_the_admitted_bearer_floor_assurance_and_lifetime() 
     assert!(proof.limit_expiry(now).is_err());
     assert!(binding.authorize_held(&proof, &principal).is_err());
 }
+
+#[tokio::test]
+async fn subscription_release_remembers_early_ack_and_wakes_only_its_own_waiter() {
+    use tokio::sync::Notify;
+    let lane = || {
+        let release = SubscriptionRelease::default();
+        let signal = release.0.get_or_init(|| Arc::new(Notify::new())).clone();
+        (release, signal)
+    };
+    let (ack, first) = lane();
+    let (later, second) = lane();
+    drop(ack);
+    let next = second.notified();
+    tokio::pin!(next);
+    next.as_mut().enable();
+    tokio::select! {
+        biased;
+        _ = &mut next => panic!("another ACK released this registration"),
+        _ = first.notified() => (),
+        _ = tokio::time::sleep(Duration::from_secs(1)) => panic!("lost the early ACK"),
+    }
+    drop(later);
+    tokio::time::timeout(Duration::from_secs(1), next)
+        .await
+        .expect("registered reader missed release");
+}

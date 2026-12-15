@@ -100,29 +100,51 @@ pub(crate) fn high_watermark(c: &Connection) -> Result<i64> {
     .map_err(|_| Error::storage())
 }
 fn position(
-    c: &Connection,
+    tokens: &cursor::EventKey<'_>,
     actor: &Actor,
     cid: &str,
     epoch: u64,
     ceiling: &str,
     through: Through,
 ) -> Result<String> {
-    cursor::seal(
-        c,
-        &Position {
-            purpose: "journal".into(),
-            identity: actor.identity_id.clone(),
-            conversation: cid.into(),
-            epoch,
-            ceiling: ceiling.into(),
-            through,
-        },
-    )
+    tokens.seal(&Position {
+        purpose: "journal".into(),
+        identity: actor.identity_id.clone(),
+        conversation: cid.into(),
+        epoch,
+        ceiling: ceiling.into(),
+        through,
+    })
 }
 fn limit(store: &Store, requested: Option<u32>) -> Result<usize> {
     let value = requested.unwrap_or(100.min(store.limits.page_size));
     crate::conversations::page_limit(value, store.limits.page_size.min(500))?;
     Ok(value as usize)
+}
+/// Compare the held page with its one fresh actor check, including the
+/// exact participant incarnation and the credential’s complete ceiling.
+fn check_page_actor(
+    c: &Connection,
+    cid: &str,
+    actor: &Actor,
+    fresh: &Actor,
+    participant: &str,
+    epoch: u64,
+) -> Result<()> {
+    let member = audience::member(c, &fresh.identity_id, cid, true)?;
+    // Both actors come from this SQL snapshot. Equal vectors avoid
+    // sorting, serializing and hashing two identical scope lists.
+    let exact = fresh.scope.operations == actor.scope.operations
+        && fresh.scope.recipients == actor.scope.recipients;
+    if fresh.credential_id != actor.credential_id
+        || fresh.identity_id != actor.identity_id
+        || (!exact && scope(fresh)? != scope(actor)?)
+        || member.participant_id != participant
+        || member.membership_epoch != epoch
+    {
+        return Err(Error::forbidden());
+    }
+    Ok(())
 }
 fn current(c: &Connection, actor: &Actor) -> Result<()> {
     let fresh = actor_from_connection(c, &actor.credential_id)?;
@@ -157,13 +179,11 @@ impl Store {
         peer: Option<&crate::PeerAuthorityGuard>,
     ) -> Result<SnapshotPage> {
         let wait = crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT);
-        loop {
-            wait.check()?;
-            let result = self.snapshot_attempt(credential, cid, query.clone(), peer, &wait);
-            if peer.is_some() || !matches!(&result, Err(error) if error.code == "authority-busy") {
-                return result;
-            }
-        }
+        wait.check()?;
+        // Authority and reader admission wait for their own release signals.
+        // A suspended roster has no such signal here. Return the refusal to
+        // the caller without repeatedly rediscovering the same sources.
+        self.snapshot_attempt(credential, cid, query, peer, &wait)
     }
     fn snapshot_attempt(
         &self,
@@ -196,51 +216,85 @@ impl Store {
             .snapshot_reader
             .take(if peer.is_none() { Some(wait) } else { None })?;
         let _facts = crate::authority_facts::Interval::begin(&c, owner.as_ref());
-        let result = crate::authority_facts::steady(&c, |tx| {
-            if let Some(peer) = peer {
-                self.require_peer_snapshot_source(tx, peer, credential, cid, &query)?;
-            }
-            let actor = actor_from_connection(tx, credential)?;
-            let epoch = authorize(tx, &actor, cid, "conversation.get")?;
+        let sources = owner
+            .as_ref()
+            .map(|o| o.memberships.event_read())
+            .transpose()?;
+        let (result, pending, deadline) = crate::authority_facts::steady(&c, |tx| {
+            let read_actor = || match peer {
+                Some(proof) => self.snapshot_page_actor(tx, proof, credential, cid, &query),
+                None => actor_from_connection(tx, credential),
+            };
+            let actor = read_actor()?;
+            connect_protocol::transitions::id(cid)?;
+            actor.require("conversation.get")?;
+            let member = audience::member(tx, &actor.identity_id, cid, true)?;
+            let epoch = member.membership_epoch;
             let size = limit(self, query.limit)?;
             // One read-only deferred snapshot freezes the SQL projection while current
             // source fences exclude authority changes. Validate the very items we
             // return instead of capturing the entire topology three times. The
             // final actor/key/peer checks and both coverage checks remain current.
-            let (result, scopes) = if let Some(page) = &query.page {
+            let (result, pending, scopes) = if let Some(page) = &query.page {
                 let result = snapshots::page(tx, &actor, cid, epoch, page, size, self)?;
                 let scopes = admission::snapshot_projection_scopes(tx, &actor, cid, &result.items)?;
                 if !self.authority_covers(held, &scopes) {
                     return Err(admission::changed());
                 }
-                (result, scopes)
+                (result, None, scopes)
             } else {
                 let captured = snapshots::capture(tx, &actor, cid)?;
                 let scopes = admission::snapshot_projection_scopes(tx, &actor, cid, &captured.1)?;
                 if !self.authority_covers(held, &scopes) {
                     return Err(admission::changed());
                 }
-                let result =
-                    snapshots::create_captured(tx, &actor, cid, epoch, size, self, captured)?;
-                (result, scopes)
+                let (result, pending) = snapshots::create_captured(
+                    tx,
+                    &actor,
+                    cid,
+                    epoch,
+                    size,
+                    self,
+                    captured,
+                    &cursor::EventKey::new(tx),
+                )?;
+                (result, pending, scopes)
             };
+            let fresh = read_actor()?;
+            check_page_actor(tx, cid, &actor, &fresh, &member.participant_id, epoch)?;
             if !self.authority_covers(held, &scopes) {
                 return Err(admission::changed());
             }
-            current(tx, &actor)?;
-            if let Some(peer) = peer {
-                self.require_peer_snapshot_source(tx, peer, credential, cid, &query)?;
-            }
-            if let Some(owner) = &owner {
-                owner.check(&self.path)?;
-            }
             #[cfg(test)]
             snapshot_test_probe::checkpoint();
-            Ok(result)
+            Ok((result, pending, actor.expires_at.min(fresh.expires_at)))
         })?;
+        // Check file custody after the read transaction as well as at
+        // admission. A retired owner cannot publish a continuation.
         if let Some(owner) = &owner {
             owner.check(&self.path)?;
+            if owner.session_media.get().is_some_and(|source| {
+                !source
+                    .upgrade()
+                    .is_some_and(|media| media.snapshot_ready(cid))
+            }) {
+                return Err(Error::new(
+                    "unavailable",
+                    "Session publication is in progress",
+                ));
+            }
         }
+        if let Some(sources) = sources {
+            sources.verify()?;
+        }
+        let now = crate::now();
+        if now >= deadline || peer.is_some_and(|proof| !proof.current()) {
+            return Err(Error::forbidden());
+        }
+        if result.expires_at <= now {
+            return Err(resync());
+        }
+        snapshots::publish(self, pending)?;
         Ok(result)
     }
     /// One bounded catch-up page. A live transport can long-poll this same read;
@@ -252,19 +306,15 @@ impl Store {
         query: EventQuery,
     ) -> Result<EventPage> {
         let wait = crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT);
-        loop {
-            wait.check()?;
-            let held = self.stable_authority(&wait, || {
-                let c = self.connection()?;
-                let actor = actor_from_connection(&c, credential)?;
-                admission::event_scopes(&c, &actor, cid, &query, self)
-            })?;
-            let result = self.events_held(credential, cid, query.clone(), &held, None);
-            drop(held);
-            if !matches!(&result, Err(error) if error.code == "authority-busy") {
-                return result;
-            }
-        }
+        wait.check()?;
+        let held = self.stable_authority(&wait, || {
+            let c = self.connection()?;
+            let actor = actor_from_connection(&c, credential)?;
+            admission::event_scopes(&c, &actor, cid, &query, self)
+        })?;
+        // A changed source refuses this page. Only the caller can resume
+        // from the same cursor after a change or a new explicit request.
+        self.events_held(credential, cid, query, &held, None)
     }
     pub fn conversation_events_with_authority(
         &self,
@@ -301,43 +351,64 @@ impl Store {
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
-        if let Some((command, peer)) = peer {
-            self.require_peer_subscription(&tx, peer, credential, command)?;
-        }
-        let actor = actor_from_connection(&tx, credential)?;
+        // Scope discovery preceded the held guard. Under this immediate
+        // transaction project exactly one page and check *its* source set.
+        // No projection or derived cursor key crosses a read boundary.
+        let owner = crate::authority_facts::active_owner(&tx);
+        let sources = owner
+            .as_ref()
+            .map(|o| o.memberships.event_read())
+            .transpose()?;
+        let read_actor = || match peer {
+            Some((command, proof)) => self.subscription_page_actor(&tx, proof, credential, command),
+            None => actor_from_connection(&tx, credential),
+        };
+        let actor = read_actor()?;
+        let tokens = cursor::EventKey::new(&tx);
         let admission::Prepared {
+            participant,
             epoch,
             size,
             maximum,
             after,
             lease,
             needs_resync,
-        } = admission::prepare(&tx, &actor, cid, &query, self)?;
-        let scopes = admission::event_scopes(&tx, &actor, cid, &query, self)?;
-        if !self.authority_covers(held, &scopes) {
-            return Err(admission::changed());
-        }
-        let result = if after.is_none() || needs_resync {
+        } = admission::prepare(
+            &tx,
+            &actor,
+            cid,
+            &query,
+            self,
+            &tokens,
+            peer.map(|(command, _)| command),
+        )?;
+        let (result, pending, scopes) = if after.is_none() || needs_resync {
             actor.require("conversation.get")?;
-            let snapshot = snapshots::create(&tx, &actor, cid, epoch, size, self)?;
-            EventPage {
-                conversation_id: cid.into(),
-                events: vec![],
-                cursor: snapshot.cursor.clone(),
-                has_more: snapshot.has_more,
-                lease: if needs_resync {
-                    None
-                } else {
-                    Some(cursor::seal(&tx, &lease)?)
-                },
-                expires_at: if needs_resync {
-                    None
-                } else {
-                    Some(lease.expires_at)
-                },
-                resync_required: needs_resync,
-                snapshot: Some(snapshot),
+            let captured = snapshots::capture(&tx, &actor, cid)?;
+            let scopes = admission::snapshot_projection_scopes(&tx, &actor, cid, &captured.1)?;
+            if !self.authority_covers(held, &scopes) {
+                return Err(admission::changed());
             }
+            let (snapshot, pending) =
+                snapshots::create_captured(&tx, &actor, cid, epoch, size, self, captured, &tokens)?;
+            (
+                EventPage {
+                    conversation_id: cid.into(),
+                    events: vec![],
+                    cursor: snapshot.cursor.clone(),
+                    has_more: snapshot.has_more,
+                    lease: if needs_resync {
+                        None
+                    } else {
+                        Some(tokens.seal(&lease)?)
+                    },
+                    expires_at: (!needs_resync).then_some(lease.expires_at),
+                    resync_required: needs_resync,
+                    snapshot: Some(snapshot),
+                },
+                pending,
+                scopes,
+            )
         } else {
             let (events, through, has_more) = journal::page(
                 &tx,
@@ -347,17 +418,29 @@ impl Store {
                 after.ok_or_else(invalid)?,
                 maximum,
                 size,
+                &tokens,
             )?;
-            EventPage {
-                conversation_id: cid.into(),
-                events,
-                cursor: position(&tx, &actor, cid, epoch, &lease.ceiling, through)?,
-                has_more,
-                lease: Some(cursor::seal(&tx, &lease)?),
-                expires_at: Some(lease.expires_at),
-                resync_required: false,
-                snapshot: None,
+            let scopes = admission::event_projection_scopes(&tx, &actor, cid, &events)?;
+            if !self.authority_covers(held, &scopes) {
+                return Err(admission::changed());
             }
+            (
+                EventPage {
+                    conversation_id: cid.into(),
+                    events: events
+                        .into_iter()
+                        .map(|projection| projection.event)
+                        .collect(),
+                    cursor: position(&tokens, &actor, cid, epoch, &lease.ceiling, through)?,
+                    has_more,
+                    lease: Some(tokens.seal(&lease)?),
+                    expires_at: Some(lease.expires_at),
+                    resync_required: false,
+                    snapshot: None,
+                },
+                None,
+                scopes,
+            )
         };
         if serde_json::to_vec(&result)
             .map_err(|_| Error::storage())?
@@ -369,15 +452,49 @@ impl Store {
                 "Event page exceeds encoded byte budget",
             ));
         }
-        let scopes = admission::event_scopes(&tx, &actor, cid, &query, self)?;
+        // SQL sources cannot change beneath the read, but installation,
+        // peer, live Session generation and time can. Reauthorize without
+        // regenerating ciphertext or substituting a different page.
+        let fresh = read_actor()?;
+        check_page_actor(&tx, cid, &actor, &fresh, &participant, epoch)?;
         if !self.authority_covers(held, &scopes) {
             return Err(admission::changed());
         }
-        current(&tx, &actor)?;
-        if let Some((command, peer)) = peer {
-            self.require_peer_subscription(&tx, peer, credential, command)?;
-        }
         tx.commit().map_err(|_| Error::storage())?;
+        if let Some(owner) = &owner {
+            owner.check(&self.path)?;
+            if (result.snapshot.is_some()
+                || (actor.permits("session_get") && maximum.session_after < maximum.session_end))
+                && owner.session_media.get().is_some_and(|source| {
+                    !source
+                        .upgrade()
+                        .is_some_and(|media| media.snapshot_ready(cid))
+                })
+            {
+                return Err(Error::new(
+                    "unavailable",
+                    "Session publication is in progress",
+                ));
+            }
+        }
+        if let Some(sources) = sources {
+            sources.verify()?;
+        }
+        let now = crate::now();
+        if now >= actor.expires_at.min(fresh.expires_at)
+            || peer.is_some_and(|(_, proof)| !proof.current())
+        {
+            return Err(Error::forbidden());
+        }
+        if result.expires_at.is_some_and(|expiry| expiry <= now)
+            || result
+                .snapshot
+                .as_ref()
+                .is_some_and(|s| s.expires_at <= now)
+        {
+            return Err(resync());
+        }
+        snapshots::publish(self, pending)?;
         Ok(result)
     }
     /// Keep at least 30 days on the persistent profile. The existing

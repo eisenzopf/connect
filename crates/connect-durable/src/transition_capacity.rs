@@ -9,6 +9,17 @@ use rusqlite::Connection;
 use std::sync::Arc;
 
 pub trait TransitionCapacity: Send + Sync {
+    /// Opening supplies (database path or URI, uses private memory VFS).
+    /// At activation and transaction commit, None requests a current owner
+    /// using only live process state, with no I/O or blocking. Custody lasts
+    /// through setup or transaction settlement.
+    fn installation_lease(
+        &self,
+        _opening: Option<(&std::path::Path, bool)>,
+    ) -> Result<Option<Arc<dyn Send + Sync>>> {
+        Ok(None)
+    }
+
     /// Session ends use the membership journal. A writer must not admit an
     /// alternate end path without its own explicit reservation authority.
     fn reserve_end(
@@ -52,6 +63,16 @@ pub trait TransitionCapacity: Send + Sync {
     fn release(&self, op: OpKey);
     fn committed(&self, finished: &[OperationRecord], covered: u64, retiring: Option<OpKey>);
     fn rolled_back(&self, covered: u64, retiring: Option<OpKey>);
+}
+
+pub(crate) fn installation_lease(
+    journal: Option<&TransitionJournal>,
+    opening: Option<(&std::path::Path, bool)>,
+) -> Result<Option<Arc<dyn Send + Sync>>> {
+    match journal.and_then(|j| j.capacity.as_ref()) {
+        Some(budget) => budget.installation_lease(opening),
+        None => Ok(None),
+    }
 }
 
 impl TransitionJournal {

@@ -477,7 +477,28 @@ class OfferedStream:
     direction: Literal['sendonly', 'recvonly', 'sendrecv', 'inactive']
     codecs: NonEmpty[str]
 
+@dataclass(frozen=True)
+class CodecReconciliationCounts:
+    targets: int
+    queued: int
+    preparing: int
+    updated: int
+    unchanged: int
+    refused: int
+    unavailable: int
+    cancelled: int
+    superseded: int
+    unknown: int
+
+@dataclass(frozen=True)
+class CodecReconciliationOutcome:
+    session_id: SessionId
+    policy_operation_id: OperationId
+    policy_revision: TopologyRevision
+    counts: CodecReconciliationCounts
+
 class Session(Protocol):
+    def codec_reconciliation(self) -> Operation[CodecReconciliationOutcome] | None: ...
     async def invite_participants(self, to: NonEmpty[ParticipantId], medium: Literal['voice', 'video', 'voice+video', 'screen-share', 'text-chat', 'mixed'], intent: str, capabilities: Json, expected_topology_revision: TopologyRevision, options: MutationOptions) -> Operation[Session]: ...
     @property
     def id(self) -> SessionId: ...
@@ -616,6 +637,8 @@ class OperationKinds(Protocol):
     def session_handoff(self) -> OperationKind[HandoffResult]: ...
     @property
     def session_update(self) -> OperationKind[Session]: ...
+    @property
+    def session_codec_reconcile(self) -> OperationKind[CodecReconciliationOutcome]: ...
     @property
     def session_end(self) -> OperationKind[Session]: ...
     @property

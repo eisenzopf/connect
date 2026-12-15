@@ -1,8 +1,10 @@
 """Typed public Session control over the original synthetic SDK child."""
 import asyncio
+import json
+from pathlib import Path
 from dataclasses import FrozenInstanceError
 from connect_sdk import (
-    CodecRenegotiate, MediumUpgrade, NonEmpty, OperationId, MutationOptions,
+    CodecReconciliationOutcome, CodecRenegotiate, MediumUpgrade, NonEmpty, OperationId, MutationOptions,
     ParticipantId, ParticipantLeave, RequestOptions, RoleChange, SdkError,
     Session, SessionDecision, SessionId, TopologyRevision,
 )
@@ -22,7 +24,68 @@ def reference(command='session.invite',scope=None):
             'scope':{'conversation_id':'room','session_id':'session'} if scope is None else scope}
 
 
+CODEC = json.loads(Path(__file__).with_name('codec_reconciliation.json').read_text())
+
+
 class TypedPythonSessions(PythonSdkFixture):
+    async def test_codec_policy_receipt_and_independent_operation_across_helpers(self):
+        client=self.client({'codec':CODEC})
+        session=client.conversations.by_id('room').sessions.by_id('session')
+        self.assertIsNone(session.codec_reconciliation())
+        policy=await session.update(CodecRenegotiate(NonEmpty('opus')),REVISION,mutation('policy'))
+        work=(await policy.wait(OPTIONS)).value.codec_reconciliation()
+        self.assertEqual((await work.status(OPTIONS)).record_id,'record-aggregate')
+        saved=work.reference_json()
+        self.assertEqual(saved,CODEC['saved'])
+        await client.close(OPTIONS)
+        fresh=self.client({'codec':CODEC})
+        work=fresh.operations.restore(saved,fresh.operation_kinds.session_codec_reconcile)
+        outcome=(await work.wait(OPTIONS)).value
+        self.assertIsInstance(outcome,CodecReconciliationOutcome)
+        self.assertEqual((outcome.policy_operation_id,outcome.policy_revision),('policy',3))
+        self.assertEqual((outcome.counts.updated,outcome.counts.refused),(1,1))
+        decision=await work.cancel(mutation('decision'))
+        self.assertEqual((await decision.wait(OPTIONS)).value.target,'aggregate')
+        with self.assertRaises(SdkError) as rejected:
+            await work.reconcile('completed','e',mutation('forged'))
+        self.assertEqual((rejected.exception.kind,rejected.exception.certainty),('unsupported','not-submitted'))
+        actions=[q['request']['action'] for q in self.calls()]
+        self.assertEqual([a['action']['type'] for a in actions],['wait','cancel','wait'])
+        self.assertEqual(actions[1]['reference'],saved)
+
+    async def test_codec_rejects_crossed_references_and_changed_aggregate_evidence(self):
+        client=self.client()
+        saved=CODEC['saved']
+        context=saved['continuation']
+        result=CODEC['result']
+        for continuation in (None,{},dict(context,record_id=''),dict(context,policy_revision=True),
+                             dict(context,policy_operation_id='aggregate'),dict(context,extra=True)):
+            with self.assertRaises(SdkError):
+                client.operations.restore(dict(saved,continuation=continuation),client.operation_kinds.session_codec_reconcile)
+        with self.assertRaises(SdkError):
+            client.operations.restore(saved,client.operation_kinds.session_update)
+        self.assertEqual(self.calls(),[])
+        for patch in ({'recordId':'other'}, {'result':dict(result,policy_operation_id='other')},
+                      {'result':dict(result,policy_revision=4)}, {'result':dict(result,connection_id='private')},
+                      {'result':dict(result,counts=dict(result['counts'],updated=True))}):
+            fresh=self.client({'codec':dict(CODEC,**patch)})
+            work=fresh.operations.restore(saved,fresh.operation_kinds.session_codec_reconcile)
+            with self.assertRaises(SdkError) as observed:
+                await work.wait(OPTIONS)
+            self.assertEqual(observed.exception.kind,'protocol')
+
+    async def test_codec_rejects_aggregate_from_a_different_policy_scope_or_command(self):
+        saved=CODEC['saved']
+        for forged in (None,dict(saved,scope=dict(saved['scope'],session_id='other')),
+                       dict(saved,continuation=dict(saved['continuation'],policy_operation_id='other')),
+                       dict(saved,command='session.update')):
+            client=self.client({'codec':{'saved':forged}})
+            session=client.conversations.by_id('room').sessions.by_id('session')
+            policy=await session.update(CodecRenegotiate(NonEmpty('opus')),REVISION,mutation('policy'))
+            with self.assertRaises(SdkError) as observed:
+                await policy.wait(OPTIONS)
+            self.assertEqual(observed.exception.kind,'protocol')
+
     async def test_nullable_session_capabilities_refuse_non_objects(self):
         for mode in ['null-offer','bad-offer']:
             session=self.client({'mode':mode}).conversations.by_id('room').sessions.by_id('session')
@@ -35,6 +98,9 @@ class TypedPythonSessions(PythonSdkFixture):
         client=self.client();room=client.conversations.by_id('room')
         operation=await room.sessions.invite(SessionId('session'),[],'voice','synthetic',CAPS,mutation())
         self.assertEqual(operation.reference_json(),reference())
+        original=self.calls()[-1]['request']['action']['action']
+        self.assertEqual(original['to'],[])
+        self.assertNotIn('expected_revision',original)
         session=(await operation.wait(OPTIONS)).value
         self.assertIsInstance(session,Session);self.assertEqual((session.id,session.conversation_id),('session','room'))
         current=await session.refresh(OPTIONS)
@@ -43,10 +109,12 @@ class TypedPythonSessions(PythonSdkFixture):
         self.assertEqual(current.capabilities_offer,{'audio':('g.711-mu',)})
         with self.assertRaises(TypeError):current.capabilities_offer['audio']=[]
         with self.assertRaises(FrozenInstanceError):session.id='foreign'
-        extended=await session.invite_participants(NonEmpty(ParticipantId('peer')),'voice','join',CAPS,REVISION,mutation('extend'))
+        extended=await session.invite_participants(NonEmpty(ParticipantId('peer')),'voice','synthetic',CAPS,REVISION,mutation('extend'))
         self.assertEqual((await extended.wait(OPTIONS)).value.id,'session')
         action=self.calls()[-2]['request']['action']['action']
         self.assertEqual((action['to'],action['expected_revision']),(['peer'],2))
+        for field in ('medium','intent','capabilities'):
+            self.assertEqual(action[field],original[field])
         restored=client.operations.restore(operation.reference_json(),client.operation_kinds.session_invite)
         self.assertEqual((await restored.status(OPTIONS)).record_id,'record-original')
 

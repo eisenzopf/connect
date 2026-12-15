@@ -2,33 +2,68 @@
 use super::*;
 
 impl Store {
+    fn require_peer_origin(&self, proof: &PeerAuthorityGuard, credential: &str) -> Result<()> {
+        let owner = self.require_runtime_owner()?;
+        if !Arc::ptr_eq(&owner, &proof._owner)
+            || !proof.current()
+            || proof.request.credentials.last().map(String::as_str) != Some(credential)
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(())
+    }
+
+    fn peer_page_actor(
+        &self,
+        c: &Connection,
+        proof: &PeerAuthorityGuard,
+        credential: &str,
+    ) -> Result<crate::Actor> {
+        self.require_peer_origin(proof, credential)?;
+        let (metadata, scopes) = self.checked_page_sources(c, &proof.request)?;
+        if !proof.current() {
+            return Err(Error::forbidden());
+        }
+        if !self.authority_covers(&proof._scopes, &scopes) {
+            return Err(crate::events::admission::changed());
+        }
+        Ok(metadata.actor)
+    }
+
     /// Bind the exact snapshot request and revalidate current credentials,
-    /// devices and keys. The snapshot executor independently recomputes and
-    /// checks projection scopes before and after reading in its one immediate
-    /// transaction. For one credential those are exactly this actor's scopes;
-    /// repeating full topology capture here adds no authority check. Multiple
-    /// credentials still require each credential's snapshot admission below.
-    pub(crate) fn require_peer_snapshot_source(
+    /// devices and keys. The snapshot executor checks the returned actor's
+    /// projected sources in the same transaction.
+    pub(crate) fn snapshot_page_actor(
         &self,
         c: &Connection,
         proof: &PeerAuthorityGuard,
         credential: &str,
         cid: &str,
         query: &connect_protocol::events::SnapshotQuery,
-    ) -> Result<()> {
-        self.require_peer_source(c, proof, credential)?;
+    ) -> Result<crate::Actor> {
         if !matches!(&proof.request.command,PeerCommand::Snapshot{conversation_id,query:q} if conversation_id==cid && q==query)
         {
             return Err(Error::forbidden());
         }
-        if proof.request.credentials.len() != 1 {
-            let (_, _, scopes, _) = checked(self, c, &proof.request)?;
-            if !self.authority_covers(&proof._scopes, &scopes) {
-                return Err(crate::events::admission::changed());
-            }
-        }
-        Ok(())
+        self.peer_page_actor(c, proof, credential)
     }
+    /// The page executor derives exact source scopes under the same
+    /// transaction. Recheck the signed binding and continuation here.
+    /// A delegated credential still needs independent admission, as does
+    /// any caller outside that executor (require_peer_subscription).
+    pub(crate) fn subscription_page_actor(
+        &self,
+        c: &Connection,
+        proof: &PeerAuthorityGuard,
+        credential: &str,
+        command: &PeerSubscriptionCommand,
+    ) -> Result<crate::Actor> {
+        if !matches!(&proof.request.command,PeerCommand::Subscription(bound) if bound==command) {
+            return Err(Error::forbidden());
+        }
+        self.peer_page_actor(c, proof, credential)
+    }
+
     pub(crate) fn require_peer_subscription(
         &self,
         c: &Connection,
@@ -36,11 +71,14 @@ impl Store {
         credential: &str,
         command: &PeerSubscriptionCommand,
     ) -> Result<()> {
-        self.require_peer_source(c, proof, credential)?;
+        self.require_peer_origin(proof, credential)?;
         if !matches!(&proof.request.command,PeerCommand::Subscription(bound) if bound==command) {
             return Err(Error::forbidden());
         }
         let (_, _, scopes, _) = checked(self, c, &proof.request)?;
+        if !proof.current() {
+            return Err(Error::forbidden());
+        }
         if !self.authority_covers(&proof._scopes, &scopes) {
             return Err(crate::events::admission::changed());
         }
@@ -84,13 +122,7 @@ impl Store {
         proof: &PeerAuthorityGuard,
         credential: &str,
     ) -> Result<CredentialMetadata> {
-        let owner = self.require_runtime_owner()?;
-        if !Arc::ptr_eq(&owner, &proof._owner)
-            || !proof.current()
-            || proof.request.credentials.last().map(String::as_str) != Some(credential)
-        {
-            return Err(Error::forbidden());
-        }
+        self.require_peer_origin(proof, credential)?;
         let request = &proof.request;
         let binding = PeerAuthorityRequest {
             credentials: request.credentials.clone(),

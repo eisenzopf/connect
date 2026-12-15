@@ -90,6 +90,8 @@ impl CapacityBudgets for FixedBudgets {
 /// What the service already holds in memory about the submitter.
 #[derive(Clone, Debug)]
 pub(crate) struct ReplaceGrant {
+    /// An authenticated controller must observe the published Session.
+    pub(crate) engagement: connect_session_runtime::SessionEngagement,
     /// Core scopes live Sessions by authenticated installation. Durable
     /// operations remain scoped by the independent business tenant.
     pub(crate) session: connect_session_runtime::SessionKey,

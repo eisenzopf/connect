@@ -75,63 +75,96 @@ pub(crate) fn decode(
 /// a client that inspects its token. Existing inbox/history cursor formats are
 /// independent APIs; these tokens are never accepted as legacy aliases.
 pub(crate) fn seal<T: Serialize>(c: &rusqlite::Connection, value: &T) -> Result<String> {
-    use base64::Engine;
-    use rand::RngCore;
-    let key = event_key(c)?;
-    let mut nonce = [0u8; 12];
-    rand::thread_rng().fill_bytes(&mut nonce);
-    let json = serde_json::to_vec(value).map_err(|_| Error::storage())?;
-    // Fixed plaintext size hides positions, index digit lengths and scope size.
-    if json.len() > 1020 {
-        return Err(Error::storage());
-    }
-    let mut data = (json.len() as u32).to_be_bytes().to_vec();
-    data.extend(json);
-    data.resize(1024, 0);
-    key.seal_in_place_append_tag(
-        ring::aead::Nonce::assume_unique_for_key(nonce),
-        ring::aead::Aad::from(b"connect-events/1"),
-        &mut data,
-    )
-    .map_err(|_| Error::storage())?;
-    let mut bytes = nonce.to_vec();
-    bytes.extend(data);
-    Ok(format!(
-        "ev1_{}",
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
-    ))
+    EventKey::new(c).seal(value)
 }
 pub(crate) fn open<T: serde::de::DeserializeOwned>(
     c: &rusqlite::Connection,
     value: &str,
 ) -> Result<T> {
-    use base64::Engine;
-    let invalid = || Error::new("invalid-request", "Invalid event or snapshot cursor");
-    if value.len() > 2048 {
-        return Err(invalid());
+    EventKey::new(c).open(value)
+}
+
+/// A single bounded read derives its event key once. The borrowed
+/// connection pins the read interval. Each seal still has its own nonce.
+/// No credential, installation row or projected page is retained here.
+pub(crate) struct EventKey<'c> {
+    connection: &'c rusqlite::Connection,
+    derived: std::cell::OnceCell<ring::aead::LessSafeKey>,
+}
+
+impl<'c> EventKey<'c> {
+    pub(crate) fn new(connection: &'c rusqlite::Connection) -> Self {
+        Self {
+            connection,
+            derived: std::cell::OnceCell::new(),
+        }
     }
-    let mut bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(value.strip_prefix("ev1_").ok_or_else(invalid)?)
-        .map_err(|_| invalid())?;
-    if bytes.len() < 28 {
-        return Err(invalid());
+
+    fn key(&self) -> Result<&ring::aead::LessSafeKey> {
+        if let Some(key) = self.derived.get() {
+            return Ok(key);
+        }
+        let key = event_key(self.connection)?;
+        Ok(self.derived.get_or_init(|| key))
     }
-    let nonce: [u8; 12] = bytes[..12].try_into().map_err(|_| invalid())?;
-    let data = event_key(c)?
-        .open_in_place(
+
+    pub(crate) fn seal<T: Serialize>(&self, value: &T) -> Result<String> {
+        use base64::Engine;
+        use rand::RngCore;
+        let key = self.key()?;
+        let mut nonce = [0u8; 12];
+        rand::thread_rng().fill_bytes(&mut nonce);
+        let json = serde_json::to_vec(value).map_err(|_| Error::storage())?;
+        // Fixed plaintext size hides positions, index digit lengths and scope size.
+        if json.len() > 1020 {
+            return Err(Error::storage());
+        }
+        let mut data = (json.len() as u32).to_be_bytes().to_vec();
+        data.extend(json);
+        data.resize(1024, 0);
+        key.seal_in_place_append_tag(
             ring::aead::Nonce::assume_unique_for_key(nonce),
             ring::aead::Aad::from(b"connect-events/1"),
-            &mut bytes[12..],
+            &mut data,
         )
-        .map_err(|_| invalid())?;
-    if data.len() != 1024 {
-        return Err(invalid());
+        .map_err(|_| Error::storage())?;
+        let mut bytes = nonce.to_vec();
+        bytes.extend(data);
+        Ok(format!(
+            "ev1_{}",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+        ))
     }
-    let length = u32::from_be_bytes(data[..4].try_into().map_err(|_| invalid())?) as usize;
-    if length > 1020 || data[4 + length..].iter().any(|byte| *byte != 0) {
-        return Err(invalid());
+    pub(crate) fn open<T: serde::de::DeserializeOwned>(&self, value: &str) -> Result<T> {
+        use base64::Engine;
+        let invalid = || Error::new("invalid-request", "Invalid event or snapshot cursor");
+        if value.len() > 2048 {
+            return Err(invalid());
+        }
+        let mut bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(value.strip_prefix("ev1_").ok_or_else(invalid)?)
+            .map_err(|_| invalid())?;
+        if bytes.len() < 28 {
+            return Err(invalid());
+        }
+        let nonce: [u8; 12] = bytes[..12].try_into().map_err(|_| invalid())?;
+        let data = self
+            .key()?
+            .open_in_place(
+                ring::aead::Nonce::assume_unique_for_key(nonce),
+                ring::aead::Aad::from(b"connect-events/1"),
+                &mut bytes[12..],
+            )
+            .map_err(|_| invalid())?;
+        if data.len() != 1024 {
+            return Err(invalid());
+        }
+        let length = u32::from_be_bytes(data[..4].try_into().map_err(|_| invalid())?) as usize;
+        if length > 1020 || data[4 + length..].iter().any(|byte| *byte != 0) {
+            return Err(invalid());
+        }
+        serde_json::from_slice(&data[4..4 + length]).map_err(|_| invalid())
     }
-    serde_json::from_slice(&data[4..4 + length]).map_err(|_| invalid())
 }
 fn event_key(c: &rusqlite::Connection) -> Result<ring::aead::LessSafeKey> {
     let (_, secret) = crate::authority_facts::installation(c)?;

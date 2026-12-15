@@ -2,6 +2,7 @@
 use super::*;
 use crate::{AuthorityMode, AuthorityScope};
 pub(super) struct Prepared {
+    pub participant: String,
     pub epoch: u64,
     pub size: usize,
     pub maximum: Window,
@@ -15,8 +16,13 @@ pub(super) fn prepare(
     cid: &str,
     query: &EventQuery,
     store: &Store,
+    tokens: &cursor::EventKey<'_>,
+    bound: Option<&crate::PeerSubscriptionCommand>,
 ) -> Result<Prepared> {
-    let epoch = authorize(c, &actor, cid, "conversation.subscribe")?;
+    connect_protocol::transitions::id(cid)?;
+    actor.require("conversation.subscribe")?;
+    let member = audience::member(c, &actor.identity_id, cid, true)?;
+    let epoch = member.membership_epoch;
     let size = limit(store, query.limit)?.min(EVENT_QUEUE_LIMIT);
     if query.wait_ms > 30_000
         || query
@@ -26,12 +32,24 @@ pub(super) fn prepare(
         return Err(invalid());
     }
     let ceiling = scope(actor)?;
+    if bound.is_some_and(|command| {
+        command
+            .actor_epoch
+            .as_ref()
+            .is_some_and(|(id, expected)| id != &member.participant_id || *expected != epoch)
+            || command
+                .ceiling
+                .as_ref()
+                .is_some_and(|expected| expected != &ceiling)
+    }) {
+        return Err(Error::forbidden());
+    }
     let mut ceiling_changed = false;
     let after = query
         .after
         .as_deref()
         .map(|value| {
-            let p: Position = cursor::open(c, value)?;
+            let p: Position = tokens.open(value)?;
             if p.purpose != "journal"
                 || p.identity != actor.identity_id
                 || p.conversation != cid
@@ -46,7 +64,7 @@ pub(super) fn prepare(
     let maximum = Window::capture(c, after)?;
     let mut expired = false;
     let mut lease = if let Some(value) = &query.lease {
-        let lease: Lease = cursor::open(c, value)?;
+        let lease: Lease = tokens.open(value)?;
         if lease.purpose != "subscription"
             || lease.identity != actor.identity_id
             || lease.credential != actor.credential_id
@@ -77,6 +95,7 @@ pub(super) fn prepare(
     lease.expires_at = lease.expires_at.min(actor.expires_at);
     let needs_resync = expired || maximum.lost || ceiling_changed;
     Ok(Prepared {
+        participant: member.participant_id,
         epoch,
         size,
         maximum,
@@ -176,11 +195,8 @@ pub(crate) fn snapshot_scopes(
     authorize(c, actor, cid, "conversation.get")?;
     limit(store, query.limit)?;
     let mut scopes = base(c, actor, cid)?;
-    let mut source_bytes = 0;
+    // This traversal enforces the source-byte limit before each visit.
     snapshots::visit_sources(c, actor, cid, |item| {
-        // Stop oversized source histories under the original snapshot budget,
-        // without visiting or serializing Connection/Stream descendants.
-        snapshots::charge(&mut source_bytes, &item)?;
         snapshot_items(c, actor, cid, std::slice::from_ref(&item), &mut scopes)
     })?;
     AuthorityScope::merged(&scopes)
@@ -204,135 +220,147 @@ pub(crate) fn event_scopes(
     query: &EventQuery,
     store: &Store,
 ) -> Result<Vec<AuthorityScope>> {
-    use connect_protocol::membership::ContentKind;
-    let plan = prepare(c, actor, cid, query, store)?;
-    let mut scopes = base(c, actor, cid)?;
-    if plan.after.is_none() || plan.needs_resync {
-        actor.require("conversation.get")?;
-        let items = snapshots::capture(c, actor, cid)?.1;
-        snapshot_items(c, actor, cid, &items, &mut scopes)?;
-    } else {
+    // Discovery has its own SQL snapshot and key. Never carry either
+    // across acquisition of the authority readers.
+    crate::authority_facts::steady(c, |tx| {
+        let tokens = cursor::EventKey::new(tx);
+        let plan = prepare(tx, actor, cid, query, store, &tokens, None)?;
+        if plan.after.is_none() || plan.needs_resync {
+            return snapshot_scopes(
+                tx,
+                actor,
+                cid,
+                &SnapshotQuery {
+                    page: None,
+                    limit: Some(plan.size as u32),
+                },
+                store,
+            );
+        }
         let (events, _, _) = journal::page(
-            c,
+            tx,
             actor,
             cid,
             &plan.lease,
             plan.after.ok_or_else(invalid)?,
             plan.maximum,
             plan.size,
+            &tokens,
         )?;
-        for event in events {
-            let owner:Option<String>=c.query_row("SELECT source_owner FROM visible_journal WHERE id=?1 AND recipient=?2 AND conversation_id=?3",params![event.event_id,actor.identity_id,cid],|r|r.get(0)).optional().map_err(|_|Error::storage())?.flatten();
-            if let Some(owner) = owner {
-                identity(&mut scopes, &owner)?;
+        event_projection_scopes(tx, actor, cid, &events)
+    })
+}
+
+/// Compute coverage from the selected, byte-bounded prefix. No SQL lookup
+/// by event ID can switch the source or its operation owner after projection.
+pub(super) fn event_projection_scopes(
+    c: &Connection,
+    actor: &Actor,
+    cid: &str,
+    events: &[journal::Projection],
+) -> Result<Vec<AuthorityScope>> {
+    use connect_protocol::membership::ContentKind;
+    let mut scopes = base(c, actor, cid)?;
+    for selected in events {
+        let event = &selected.event;
+        if let Some(owner) = &selected.owner {
+            identity(&mut scopes, owner)?;
+        }
+        match &event.data {
+            JournalData::NativeDataWrite(value) => {
+                operation(
+                    c,
+                    actor,
+                    event.operation_id.as_deref().ok_or_else(Error::storage)?,
+                    &mut scopes,
+                )?;
+                resource(c, cid, ContentKind::Message, &value.message_id, &mut scopes)?;
+                let target: String = c
+                    .query_row(
+                        "SELECT identity_id FROM participants WHERE participant_id=?1",
+                        [&value.participant_id],
+                        |r| r.get(0),
+                    )
+                    .map_err(|_| Error::storage())?;
+                identity(&mut scopes, &target)?;
             }
-            match &event.data {
-                JournalData::NativeDataWrite(value) => {
-                    operation(
-                        c,
-                        actor,
-                        event.operation_id.as_deref().ok_or_else(Error::storage)?,
-                        &mut scopes,
-                    )?;
-                    resource(c, cid, ContentKind::Message, &value.message_id, &mut scopes)?;
-                    let target: String = c
-                        .query_row(
-                            "SELECT identity_id FROM participants WHERE participant_id=?1",
-                            [&value.participant_id],
-                            |r| r.get(0),
-                        )
-                        .map_err(|_| Error::storage())?;
-                    identity(&mut scopes, &target)?;
+            JournalData::ConnectionPrepared(value) => {
+                resource(c, cid, ContentKind::Session, &value.session_id, &mut scopes)?;
+            }
+            JournalData::ConnectionRetired(value) | JournalData::ConnectionReady(value) => {
+                resource(c, cid, ContentKind::Session, &value.session_id, &mut scopes)?;
+            }
+            JournalData::Message(value) => {
+                identity(&mut scopes, &value.sender)?;
+                resource(c, cid, ContentKind::Message, &value.id, &mut scopes)?;
+                for attachment in &value.attachments {
+                    resource(c, cid, ContentKind::Artifact, &attachment.id, &mut scopes)?;
                 }
-                JournalData::ConnectionPrepared(value) => {
-                    resource(c, cid, ContentKind::Session, &value.session_id, &mut scopes)?;
+                if let Some(parent) = &value.in_reply_to_msg {
+                    resource(c, cid, ContentKind::Message, parent, &mut scopes)?;
                 }
-                JournalData::ConnectionRetired(value) | JournalData::ConnectionReady(value) => {
-                    resource(c, cid, ContentKind::Session, &value.session_id, &mut scopes)?;
-                }
-                JournalData::Message(value) => {
-                    identity(&mut scopes, &value.sender)?;
-                    resource(c, cid, ContentKind::Message, &value.id, &mut scopes)?;
-                    for attachment in &value.attachments {
-                        resource(c, cid, ContentKind::Artifact, &attachment.id, &mut scopes)?;
-                    }
-                    if let Some(parent) = &value.in_reply_to_msg {
-                        resource(c, cid, ContentKind::Message, parent, &mut scopes)?;
-                    }
-                }
-                JournalData::Artifact(value) => identity(&mut scopes, &value.owner_id)?,
-                JournalData::ProviderCall(value) => {
-                    resource(c, cid, ContentKind::Session, &value.session_id, &mut scopes)?
-                }
-                JournalData::Record(value) => {
-                    resource(
-                        c,
-                        cid,
-                        ContentKind::Session,
-                        value.session_id(),
-                        &mut scopes,
-                    )?;
-                }
-                JournalData::SessionParticipantJoined(value) => {
-                    resource(c, cid, ContentKind::Session, &value.session.id, &mut scopes)?;
-                    identity(&mut scopes, &value.participant.identity_id)?;
-                }
-                JournalData::SessionParticipantLeft(value) => {
-                    resource(c, cid, ContentKind::Session, &value.session.id, &mut scopes)?;
+            }
+            JournalData::Artifact(value) => identity(&mut scopes, &value.owner_id)?,
+            JournalData::ProviderCall(value) => {
+                resource(c, cid, ContentKind::Session, &value.session_id, &mut scopes)?
+            }
+            JournalData::Record(value) => {
+                resource(
+                    c,
+                    cid,
+                    ContentKind::Session,
+                    value.session_id(),
+                    &mut scopes,
+                )?;
+            }
+            JournalData::SessionParticipantJoined(value) => {
+                resource(c, cid, ContentKind::Session, &value.session.id, &mut scopes)?;
+                identity(&mut scopes, &value.participant.identity_id)?;
+            }
+            JournalData::SessionParticipantLeft(value) => {
+                resource(c, cid, ContentKind::Session, &value.session.id, &mut scopes)?;
+                let who: String = c
+                    .query_row(
+                        "SELECT identity_id FROM participants WHERE participant_id=?1",
+                        [&value.participant_id],
+                        |r| r.get(0),
+                    )
+                    .map_err(|_| Error::storage())?;
+                identity(&mut scopes, &who)?;
+            }
+            JournalData::SessionStarted(value) => {
+                resource(c, cid, ContentKind::Session, &value.session.id, &mut scopes)?;
+                for p in &value.participants_present {
                     let who: String = c
                         .query_row(
                             "SELECT identity_id FROM participants WHERE participant_id=?1",
-                            [&value.participant_id],
+                            [p],
                             |r| r.get(0),
                         )
                         .map_err(|_| Error::storage())?;
                     identity(&mut scopes, &who)?;
                 }
-                JournalData::SessionStarted(value) => {
-                    resource(c, cid, ContentKind::Session, &value.session.id, &mut scopes)?;
-                    for p in &value.participants_present {
-                        let who: String = c
-                            .query_row(
-                                "SELECT identity_id FROM participants WHERE participant_id=?1",
-                                [p],
-                                |r| r.get(0),
-                            )
-                            .map_err(|_| Error::storage())?;
-                        identity(&mut scopes, &who)?;
-                    }
-                }
-                JournalData::SessionEnded(value) => {
-                    resource(c, cid, ContentKind::Session, &value.session.id, &mut scopes)?;
-                }
-                JournalData::SessionControl(value) => {
-                    resource(c, cid, ContentKind::Session, &value.id, &mut scopes)?;
-                }
-                JournalData::Session(value) => {
-                    identity(&mut scopes, &value.initiator_id)?;
-                    identity(&mut scopes, &value.participant_id)?;
-                }
-                JournalData::Membership {
-                    identity_id: Some(id),
-                    ..
-                } => identity(&mut scopes, id)?,
-                JournalData::Operation { operation_id, .. } => {
-                    // A runtime-owned command (boundary entry 6) lives in
-                    // connect-durable: it has no connect-store sources to
-                    // fence, and its entry is already limited to its
-                    // recipient.
-                    let runtime: bool = c
-                        .query_row(
-                            "SELECT COALESCE(json_extract(data_json,?2),0) FROM journal WHERE id=?1",
-                            params![event.event_id, format!("$.{}", crate::runtime_journal::MARKER)],
-                            |r| r.get(0),
-                        )
-                        .map_err(|_| Error::storage())?;
-                    if !runtime {
-                        operation(c, actor, operation_id, &mut scopes)?
-                    }
-                }
-                _ => (),
             }
+            JournalData::SessionEnded(value) => {
+                resource(c, cid, ContentKind::Session, &value.session.id, &mut scopes)?;
+            }
+            JournalData::SessionControl(value) => {
+                resource(c, cid, ContentKind::Session, &value.id, &mut scopes)?;
+            }
+            JournalData::Session(value) => {
+                identity(&mut scopes, &value.initiator_id)?;
+                identity(&mut scopes, &value.participant_id)?;
+            }
+            JournalData::Membership {
+                identity_id: Some(id),
+                ..
+            } => identity(&mut scopes, id)?,
+            JournalData::Operation { operation_id, .. } => {
+                if !selected.runtime_operation {
+                    operation(c, actor, operation_id, &mut scopes)?
+                }
+            }
+            _ => (),
         }
     }
     AuthorityScope::merged(&scopes)

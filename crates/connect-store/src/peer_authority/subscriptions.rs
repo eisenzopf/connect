@@ -46,6 +46,16 @@ impl Store {
         session: &str,
         proof: &PeerAuthorityGuard,
     ) -> Result<()> {
+        self.session_update_generation(source, session, proof)
+            .map(drop)
+    }
+
+    fn session_update_generation(
+        &self,
+        source: &PeerSubscriptionSource,
+        session: &str,
+        proof: &PeerAuthorityGuard,
+    ) -> Result<crate::runtime_membership::Generation> {
         let request = &source.request;
         let PeerCommand::Subscription(bound) = &request.command else {
             return Err(Error::forbidden());
@@ -73,22 +83,14 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
-        proof.metadata.actor.require("session_get")?;
         let (id, epoch) = source.pilot_membership().ok_or_else(Error::forbidden)?;
-        let c = self.connection()?;
-        crate::audience::require_original(
-            &c,
-            &proof.metadata.actor,
+        source.owner.memberships.session_update_generation(
+            &proof.metadata,
             &bound.conversation_id,
-            connect_protocol::membership::ContentKind::Session,
             session,
-        )?;
-        crate::runtime_membership::adapters::ready(&c, &bound.conversation_id, session)?;
-        let appearance = crate::runtime_membership::adapters::require(&c, session, id, epoch)?;
-        if appearance.identity != proof.metadata.actor.identity_id {
-            return Err(Error::forbidden());
-        }
-        Ok(())
+            id,
+            epoch,
+        )
     }
 
     pub fn session_update_authority(
@@ -98,8 +100,20 @@ impl Store {
         wait: &AuthorityWait,
     ) -> Result<PeerAuthorityGuard> {
         let mut proof = self.admit_peer_authority(&source.request, wait)?;
+        let generation = self.session_update_generation(source, session, &proof)?;
+        // PeerAuthorityGuard::current is checked by the physical writer.
+        // A withdrawal after enqueue invalidates this particular delivery,
+        // including when the same participant and epoch later reappear.
+        if proof
+            .membership
+            .as_ref()
+            .is_some_and(|prior| !prior.same(&generation))
+        {
+            return Err(Error::forbidden());
+        }
+        proof.membership = Some(generation);
+        wait.check()?;
         proof.limit_expiry(source.expires_at.min(source.source_expiry))?;
-        self.check_session_update_member(source, session, &proof)?;
         Ok(proof)
     }
 }
@@ -172,13 +186,10 @@ impl Store {
         source: &PeerSubscriptionSource,
         wait: &AuthorityWait,
     ) -> Result<PeerSubscriptionRead> {
-        loop {
-            wait.check()?;
-            match self.read_peer_subscription_attempt(source, wait) {
-                Err(error) if error.code == "authority-busy" => continue,
-                result => return result,
-            }
-        }
+        wait.check()?;
+        // The live transport arms its wake before requesting a page. It
+        // retains this cursor on refusal and resumes on change or expiry.
+        self.read_peer_subscription_attempt(source, wait)
     }
     fn read_peer_subscription_attempt(
         &self,

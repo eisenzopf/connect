@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
+mod continuation;
 use crate::{AuthorityMode, AuthorityScope, Scope};
 use connect_protocol::{membership::*, messages::*, Limits, Operation, Outcome};
 struct Fixture {
@@ -44,6 +45,9 @@ impl Fixture {
         else {
             panic!()
         };
+        // Operator snapshots include session_get. Install the same empty
+        // in-memory directory a running service has before its first opening.
+        store.load_runtime_memberships().unwrap();
         Self {
             dir,
             store,
@@ -2105,25 +2109,32 @@ fn owned_initial_snapshot_page_survives_same_identity_eviction_but_continuation_
 }
 
 #[test]
-fn an_unchanged_topology_is_captured_once_and_a_commit_captures_it_again() {
+fn every_new_snapshot_captures_once_and_observes_runtime_publication() {
     let f = Fixture::new();
-    let captured = || {
+    let capture = || {
         let before = snapshot_capture_count();
-        let page = f.snapshot(0, 100);
-        (snapshot_capture_count() - before, page)
+        let page = f.snapshot(1, 100);
+        assert_eq!(snapshot_capture_count() - before, 1);
+        page
     };
-    captured();
-    // A new second or a test beside this one may cost a capture, never always.
-    let (_, old) = (0..50).map(|_| captured()).find(|(n, _)| *n == 0).unwrap();
-    let (session, _) = f.live_source();
-    let (count, new) = captured();
-    assert_eq!(count, 1);
+    let first = capture();
+    let old = capture();
+    assert_eq!(first.items, old.items);
+    assert_ne!(first.snapshot_id, old.snapshot_id);
     let shows = |page: &SnapshotPage| {
         page.items
             .iter()
-            .any(|item| matches!(item, SnapshotItem::Session(value) if value.id == session))
+            .any(|item| matches!(item, SnapshotItem::Session(value) if value.id == "fresh"))
     };
-    assert!(!shows(&old) && shows(&new));
+    assert!(!shows(&old));
+
+    // A runtime publication can change topology without a SQL commit.
+    f.store
+        .publish_runtime_roster(event_roster(&f, "fresh"))
+        .unwrap();
+    assert!(shows(&capture()));
+    f.store.withdraw_runtime_roster("fresh").unwrap();
+    assert!(!shows(&capture()));
 }
 
 mod publications;
@@ -2131,7 +2142,6 @@ mod publications;
 #[test]
 fn changed_ceiling_on_a_valid_lease_resyncs_but_wrong_credential_is_denied() {
     let f = Fixture::new();
-    f.store.load_runtime_memberships().unwrap();
     let first = f
         .store
         .conversation_events(&f.keys[1], &f.cid, EventQuery::default())
@@ -2169,4 +2179,436 @@ fn changed_ceiling_on_a_valid_lease_resyncs_but_wrong_credential_is_denied() {
             .code,
         "forbidden"
     );
+}
+
+#[test]
+fn held_event_page_reads_one_prefix_and_derives_one_key_for_all_cursors() {
+    thread_local! {
+        static READS: std::cell::Cell<[usize;3]> = const { std::cell::Cell::new([0;3]) };
+    }
+    fn trace(sql: &str) {
+        let mut reads = READS.get();
+        if sql.contains(" FROM visible_journal WHERE recipient=") {
+            reads[0] += 1;
+        }
+        if sql.contains("SELECT id,cursor_key FROM installation") {
+            reads[1] += 1;
+        }
+        if sql.contains("SELECT source_owner FROM visible_journal")
+            || sql.contains("SELECT COALESCE(json_extract(data_json,")
+        {
+            reads[2] += 1;
+        }
+        READS.set(reads);
+    }
+    let f = Fixture::new();
+    let first = f
+        .store
+        .conversation_events(&f.keys[1], &f.cid, EventQuery::default())
+        .unwrap();
+    f.send("first", 1, "one");
+    f.send("hidden", 2, "private");
+    f.send("second", 1, "two");
+    let query = EventQuery {
+        after: Some(first.cursor),
+        lease: first.lease,
+        limit: Some(2),
+        ..Default::default()
+    };
+    let scopes = {
+        let c = f.store.connection().unwrap();
+        let actor = actor_from_connection(&c, &f.keys[1]).unwrap();
+        admission::event_scopes(&c, &actor, &f.cid, &query, &f.store).unwrap()
+    };
+    let held = f.store.try_acquire_authority(&scopes).unwrap();
+    f.store.connection().unwrap().trace(Some(trace));
+    READS.set([0; 3]);
+    let page = f
+        .store
+        .conversation_events_with_authority(&f.keys[1], &f.cid, query, &held)
+        .unwrap();
+    let reads = READS.get();
+    f.store.connection().unwrap().trace(None);
+    assert_eq!(reads, [1, 1, 0]);
+    drop(held);
+    assert_eq!(page.events.len(), 2);
+    assert!(!page.has_more);
+    assert!(matches!(&page.events[0].data,JournalData::Message(m) if m.body=="one"));
+    assert!(matches!(&page.events[1].data,JournalData::Message(m) if m.body=="two"));
+    // The last event and the page can end at the same rank. They must
+    // never share ciphertext, even when sealed with the same derived key.
+    assert_ne!(page.events[1].cursor, page.cursor);
+    assert_ne!(page.lease.as_deref(), Some(page.cursor.as_str()));
+    let resumed = f.events(1, &page.events[0].cursor, 2);
+    assert_eq!(resumed.events.len(), 1);
+    assert_eq!(resumed.events[0].event_id, page.events[1].event_id);
+    assert_ne!(resumed.events[0].cursor, page.events[1].cursor);
+}
+
+#[test]
+fn event_snapshot_and_expired_lease_each_capture_one_fresh_topology() {
+    let f = Fixture::new();
+    let before = snapshot_capture_count();
+    let first = f
+        .store
+        .conversation_events(&f.keys[1], &f.cid, EventQuery::default())
+        .unwrap();
+    assert_eq!(snapshot_capture_count() - before, 1);
+    let expired = {
+        let c = f.store.connection().unwrap();
+        let mut lease: Lease = cursor::open(&c, first.lease.as_deref().unwrap()).unwrap();
+        lease.expires_at = crate::now();
+        cursor::seal(&c, &lease).unwrap()
+    };
+    f.send("after-lease", 1, "needs resync");
+    let before = snapshot_capture_count();
+    let reset = f
+        .store
+        .conversation_events(
+            &f.keys[1],
+            &f.cid,
+            EventQuery {
+                after: Some(first.cursor),
+                lease: Some(expired),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(snapshot_capture_count() - before, 1);
+    assert!(reset.resync_required && reset.lease.is_none() && reset.events.is_empty());
+    assert_ne!(
+        first.snapshot.unwrap().snapshot_id,
+        reset.snapshot.unwrap().snapshot_id
+    );
+    let fresh = f.events(1, &reset.cursor, 1);
+    assert!(fresh.events.is_empty() && fresh.lease.is_some() && !fresh.resync_required);
+}
+
+#[test]
+fn bound_event_page_rejects_changed_appearance_ceiling_and_revocation() {
+    let f = Fixture::new();
+    let first = f
+        .store
+        .conversation_events(&f.keys[1], &f.cid, EventQuery::default())
+        .unwrap();
+    let query = EventQuery {
+        after: Some(first.cursor),
+        lease: first.lease,
+        ..Default::default()
+    };
+    {
+        let c = f.store.connection().unwrap();
+        let a = actor_from_connection(&c, &f.keys[1]).unwrap();
+        let m = audience::member(&c, &a.identity_id, &f.cid, true).unwrap();
+        let mut bound = crate::PeerSubscriptionCommand {
+            actor_epoch: Some((m.participant_id, m.membership_epoch)),
+            ceiling: Some(scope(&a).unwrap()),
+            query: query.clone(),
+            conversation_id: f.cid.clone(),
+            live: true,
+        };
+        let prepare = |command: &crate::PeerSubscriptionCommand| {
+            admission::prepare(
+                &c,
+                &a,
+                &f.cid,
+                &query,
+                &f.store,
+                &cursor::EventKey::new(&c),
+                Some(command),
+            )
+            .map(|_| ())
+        };
+        prepare(&bound).unwrap();
+        bound.actor_epoch.as_mut().unwrap().1 += 1;
+        assert_eq!(prepare(&bound).unwrap_err().code, "forbidden");
+        bound.actor_epoch.as_mut().unwrap().1 -= 1;
+        bound.ceiling = Some("crossed".into());
+        assert_eq!(prepare(&bound).unwrap_err().code, "forbidden");
+    }
+    let narrow = f
+        .store
+        .try_acquire_authority(&[
+            AuthorityScope::identity(&f.ids[1], AuthorityMode::Read).unwrap(),
+            AuthorityScope::conversation(&f.cid, AuthorityMode::Read).unwrap(),
+        ])
+        .unwrap();
+    assert_eq!(
+        f.store
+            .conversation_events_with_authority(&f.keys[1], &f.cid, query.clone(), &narrow)
+            .unwrap_err()
+            .code,
+        "authority-busy"
+    );
+    drop(narrow);
+    f.store
+        .execute_provisioning(
+            &f.keys[0],
+            connect_protocol::provisioning::ProvisioningCommand::RevokeCredential {
+                operation_id: "event-revoke-bob".into(),
+                credential_id: f.keys[1].clone(),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        f.store
+            .conversation_events(&f.keys[1], &f.cid, query)
+            .unwrap_err()
+            .code,
+        "unauthorized"
+    );
+}
+
+fn event_roster(f: &Fixture, sid: &str) -> crate::RuntimeRoster {
+    let c = f.store.connection().unwrap();
+    let (conversation_k, tenant) = c
+        .query_row(
+            "SELECT conversation_k,tenant_id FROM conversations WHERE id=?1",
+            [&f.cid],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    crate::RuntimeRoster {
+        closed: false,
+        codec_policy: None,
+        record_retention: None,
+        terminal_reason_code: None,
+        record_connections: vec![],
+        counterpart_identity: f.ids[1].clone(),
+        session: connect_protocol::session_control::SessionView {
+            id: sid.into(),
+            conversation_id: f.cid.clone(),
+            state: "accepted".into(),
+            media: vec!["audio".into()],
+            intent: None,
+            capabilities_offer: None,
+            codec_preferences: vec![],
+            is_main: false,
+            revision: 1,
+            topology_revision: 1,
+            created_at: crate::now(),
+            updated_at: crate::now(),
+            ended_reason: None,
+        },
+        reconnect_deadline: None,
+        initiator_identity: f.ids[0].clone(),
+        conversation_k,
+        conversation_revision: 0,
+        tenant,
+        members: f.ids[..2]
+            .iter()
+            .map(|id| crate::RuntimeRosterMember {
+                invitation: None,
+                member: audience::member(&c, id, &f.cid, true).unwrap(),
+                state: "present".into(),
+                role: "participant".into(),
+                accepted: None,
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn message_catch_up_ignores_unrelated_suspended_sessions_but_topology_does_not() {
+    use crate::media_authorization::established::Key;
+    let f = Fixture::new();
+    let first = f
+        .store
+        .conversation_events(&f.keys[1], &f.cid, EventQuery::default())
+        .unwrap();
+    f.send("catch-up", 1, "unaffected");
+    f.store
+        .publish_runtime_roster(event_roster(&f, "changing"))
+        .unwrap();
+    let owner = f.store.require_runtime_owner().unwrap();
+    let sessions = &owner.memberships;
+    let mut pending = Default::default();
+    sessions
+        .suspend(
+            &[Key::new("conversation", &f.cid, None)].into(),
+            &mut pending,
+        )
+        .unwrap();
+    assert_eq!(pending.len(), 1);
+    assert!(sessions.snapshot_sessions(&f.cid).is_err());
+    let page = f.events(1, &first.cursor, 2);
+    assert!(
+        matches!(page.events.as_slice(), [e] if matches!(&e.data, JournalData::Message(m) if m.body == "unaffected"))
+    );
+    assert!(f.events(1, &page.cursor, 2).events.is_empty());
+}
+
+#[test]
+fn suspended_topology_refuses_snapshot_and_events_after_one_admission() {
+    use crate::media_authorization::established::Key;
+    thread_local! {
+        static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    fn trace(sql: &str) {
+        if sql.contains("SELECT c.id,c.identity_id,c.operations,c.recipients,c.expires_at,") {
+            READS.set(READS.get() + 1);
+        }
+    }
+
+    let f = Fixture::new();
+    f.store
+        .publish_runtime_roster(event_roster(&f, "blocked"))
+        .unwrap();
+    let owner = f.store.require_runtime_owner().unwrap();
+    let sessions = &owner.memberships;
+    let mut pending = Default::default();
+    sessions
+        .suspend(
+            &[Key::new("conversation", &f.cid, None)].into(),
+            &mut pending,
+        )
+        .unwrap();
+    assert_eq!(pending.len(), 1);
+    let refusal = sessions.snapshot_sessions(&f.cid).err().unwrap();
+    assert_eq!(refusal.code, "authority-busy");
+
+    // Keep the same ticket suspended. Count real actor lookups, independent
+    // of wall-clock speed, and require the original refusal, not a timeout.
+    let before = snapshot_capture_count();
+    f.store
+        .snapshot_reader
+        .take(None)
+        .unwrap()
+        .trace(Some(trace));
+    READS.set(0);
+    let snapshot = f
+        .store
+        .conversation_snapshot(&f.keys[1], &f.cid, SnapshotQuery::default());
+    f.store.snapshot_reader.take(None).unwrap().trace(None);
+    assert_eq!(snapshot.unwrap_err(), refusal);
+    assert_eq!(READS.get(), 1);
+
+    f.store.connection().unwrap().trace(Some(trace));
+    READS.set(0);
+    let events = f
+        .store
+        .conversation_events(&f.keys[1], &f.cid, EventQuery::default());
+    f.store.connection().unwrap().trace(None);
+    assert_eq!(events.unwrap_err(), refusal);
+    assert_eq!(READS.get(), 1);
+    assert_eq!(snapshot_capture_count(), before);
+    assert!(f.store.events.snapshots.lock().unwrap().is_empty());
+
+    // After settlement and publication, a new request can see the roster.
+    sessions.settle(&f.store.connection().unwrap(), pending, true);
+    f.store
+        .publish_runtime_roster(event_roster(&f, "blocked"))
+        .unwrap();
+    assert!(f
+        .snapshot(1, 100)
+        .items
+        .iter()
+        .any(|item| matches!(item, SnapshotItem::Session(s) if s.id == "blocked")));
+}
+
+#[test]
+fn event_read_tracks_the_actual_session_even_if_it_is_withdrawn_and_republished() {
+    let f = Fixture::new();
+    let owner = f.store.require_runtime_owner().unwrap();
+    let sessions = &owner.memberships;
+    f.store
+        .publish_runtime_roster(event_roster(&f, "watched"))
+        .unwrap();
+    let read = sessions.event_read().unwrap();
+    assert!(sessions
+        .session_access(&f.cid, "watched", None)
+        .unwrap()
+        .is_some());
+    f.store
+        .publish_runtime_roster(event_roster(&f, "unrelated"))
+        .unwrap();
+    read.verify().unwrap();
+    f.store.withdraw_runtime_roster("watched").unwrap();
+    f.store
+        .publish_runtime_roster(event_roster(&f, "watched"))
+        .unwrap();
+    assert_eq!(read.verify().unwrap_err().code, "authority-busy");
+    drop(read);
+    let read = sessions.event_read().unwrap();
+    assert!(sessions
+        .session_access(&f.cid, "missing", None)
+        .unwrap()
+        .is_none());
+    f.store
+        .publish_runtime_roster(event_roster(&f, "missing"))
+        .unwrap();
+    assert_eq!(read.verify().unwrap_err().code, "authority-busy");
+}
+
+#[test]
+fn event_snapshot_rejects_an_opening_after_capture_and_releases_its_read() {
+    let f = std::sync::Arc::new(Fixture::new());
+    let query = EventQuery::default();
+    let scopes = {
+        let c = f.store.connection().unwrap();
+        let actor = actor_from_connection(&c, &f.keys[1]).unwrap();
+        admission::event_scopes(&c, &actor, &f.cid, &query, &f.store).unwrap()
+    };
+    let held = f.store.try_acquire_authority(&scopes).unwrap();
+    let next = event_roster(&f, "appeared");
+    let publisher = f.clone();
+    let before = snapshot_capture_count();
+    let err = snapshot_test_probe::with_before_validation(
+        move || publisher.store.publish_runtime_roster(next).unwrap(),
+        || {
+            f.store
+                .conversation_events_with_authority(&f.keys[1], &f.cid, query, &held)
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "authority-busy");
+    assert_eq!(snapshot_capture_count() - before, 1);
+    drop(held);
+    let page = f
+        .store
+        .conversation_events(&f.keys[1], &f.cid, EventQuery::default())
+        .unwrap();
+    assert!(page
+        .snapshot
+        .unwrap()
+        .items
+        .iter()
+        .any(|item| matches!(item, SnapshotItem::Session(s) if s.id == "appeared")));
+}
+
+#[test]
+fn standalone_snapshot_refuses_a_session_withdrawn_after_the_final_actor_read() {
+    let f = std::sync::Arc::new(Fixture::new());
+    f.store
+        .publish_runtime_roster(event_roster(&f, "withdrawn"))
+        .unwrap();
+    let publisher = f.clone();
+    let before = snapshot_capture_count();
+    let error = snapshot_test_probe::with_checkpoint(
+        move || {
+            publisher
+                .store
+                .withdraw_runtime_roster("withdrawn")
+                .unwrap()
+        },
+        || {
+            f.store.conversation_snapshot(
+                &f.keys[1],
+                &f.cid,
+                SnapshotQuery {
+                    page: None,
+                    limit: Some(1),
+                },
+            )
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "authority-busy");
+    assert_eq!(snapshot_capture_count() - before, 1);
+    assert!(f.store.events.snapshots.lock().unwrap().is_empty());
+    let current = f.snapshot(1, 100);
+    assert!(!current
+        .items
+        .iter()
+        .any(|item| matches!(item, SnapshotItem::Session(s) if s.id == "withdrawn")));
 }

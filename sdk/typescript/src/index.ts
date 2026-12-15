@@ -5,6 +5,7 @@ export { HttpClient } from "./http.js";
 export { CanonicalNativeClient } from "./canonical_native.js";
 export { CanonicalHttpClient } from "./canonical_http.js";
 export { CanonicalError } from "./canonical_error.js";
+export type { SdkCodecReconciliationCounts, SdkCodecReconciliationOutcome } from "./sdk_codec_reconciliation.js";
 export { NodeClient, sdkId, sdkRevision } from "./node_sdk.js";
 export type {
     SdkId,

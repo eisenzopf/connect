@@ -1,13 +1,56 @@
 #![recursion_limit = "256"]
 //! Run as a separate test binary. The probes are process-wide so background
 //! work on the same installation is included, even on another thread.
+//! The HTTP controller submits the move and reads its status. The target
+//! is a signed native client. In-process wakes schedule public reads only.
 #![allow(clippy::unwrap_used)]
 #[path = "behaviour/replace_harness.rs"]
 mod replace_harness;
 use connect_store::native_handoff_pilot_for_test::{
     snapshot, statement_probe, PilotRun, SqlCounts,
 };
+use connect_store::{StoreChange, StoreChangeSignal};
 use replace_harness::*;
+use std::{sync::Arc, time::Duration};
+use tokio::sync::mpsc;
+
+// Register before HTTP admission so an early publication cannot be lost.
+// Retain one wake per phase and never wait or enter Store in this callback.
+// A mismatched record fails the sample before the signed client can act.
+struct MoveWakes {
+    owner: String,
+    operation: String,
+    prepared: mpsc::Sender<String>,
+    settled: mpsc::Sender<String>,
+}
+
+impl StoreChangeSignal for MoveWakes {
+    fn changed(&self, change: &StoreChange) {
+        let StoreChange::Operation(op) = change else {
+            return;
+        };
+        if op.owner_id != self.owner || op.operation_id != self.operation {
+            return;
+        }
+        let wake = match op.state.as_str() {
+            "preparing" if op.progress => &self.prepared,
+            "completed" | "failed" | "cancelled" | "unknown" | "expired" | "rejected" => {
+                &self.settled
+            }
+            _ => return,
+        };
+        // A full channel already holds this phase's hint.
+        let _ = wake.try_send(op.record_id.clone());
+    }
+}
+
+async fn wait_for_move(mut wake: mpsc::Receiver<String>, record: &str, limit: Duration) {
+    let observed = tokio::time::timeout(limit, wake.recv())
+        .await
+        .expect("replacement progress deadline")
+        .expect("replacement wake channel closed");
+    assert_eq!(observed, record);
+}
 
 // SQLite reports every executed VM instruction, including trigger programs,
 // through its period-one progress hook. Complex statement preparation can
@@ -39,6 +82,8 @@ impl Interval<'_> {
         self.durable.triggers += delta.triggers;
         self.durable.commits += delta.commits;
         self.durable.controls += delta.controls;
+        self.durable.top_level_reads += delta.top_level_reads;
+        self.durable.top_level_writes += delta.top_level_writes;
         self.durable.reads += delta.reads;
         self.durable.writes += delta.writes;
         self.durable.journal_writes += delta.journal_writes;
@@ -84,6 +129,11 @@ async fn signed_device_move_counts_store_and_durable_statements_through_terminal
         "cost-target",
         &["stream.subscribe"],
     );
+    let db = rusqlite::Connection::open_with_flags(
+        &host.config.database,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
     let revision = topology_revision(&reader, &call.cid).await;
     let command = replace_command("replace-cost", &call.cid, revision, &endpoint);
     let mut controller = Controller::open(&host, &["connection.replace", "operation.cancel"]).await;
@@ -116,7 +166,24 @@ async fn signed_device_move_counts_store_and_durable_statements_through_terminal
         durable: Default::default(),
         samples: Vec::with_capacity(8),
     };
-    let (shapes, done, during) = audio::while_moving(
+    let (prepared, preparation) = mpsc::channel(1);
+    let (settled, settlement) = mpsc::channel(1);
+    let wakes: Arc<dyn StoreChangeSignal> = Arc::new(MoveWakes {
+        owner: host.owner.identity_id.clone(),
+        operation: command.operation_id.clone(),
+        prepared,
+        settled,
+    });
+    host.server().store.register_store_changes(&wakes).unwrap();
+    // Outside the measured command. This separate reader has no write access.
+    let floor: i64 = db
+        .query_row(
+            "SELECT coalesce(max(seq), 0) FROM durable_journal_facts",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let ((shapes, appends), done, during) = audio::while_moving(
         &mut call.remote,
         &mut call.old,
         &mut target,
@@ -124,16 +191,23 @@ async fn signed_device_move_counts_store_and_durable_statements_through_terminal
             // Exclude the initial marked waveform from the original cost
             // interval, while continuously receiving it across the cut.
             let _ = probe.take();
+            let _ = probe.take_appends();
             window.durable_base = probe.vm_progress();
             pilot.reset_after_calibration();
             let root = controller.http.transition(command.clone()).await.unwrap();
             window.checkpoint("submit");
-            let prepared = wait_preparing(&mut controller, &command).await;
+            let record = root
+                .record_id
+                .as_ref()
+                .expect("missing move record")
+                .as_str();
+            wait_for_move(preparation, record, Duration::from_secs(10)).await;
+            let prepared = controller.prepared_status(&command).await;
             assert_eq!(root.record_id, prepared.record_id);
             window.checkpoint("preparing");
-            target
-                .allocate_when_prepared(&mut controller, &command, &prepared)
-                .await;
+            // One allocation against a confirmed prepared operation. No
+            // status loop or retry of a rejected target enters this sample.
+            target.allocate(&command, &prepared).await.unwrap();
             window.checkpoint("allocated");
             target.begin_media(&command, &prepared).await;
             window.checkpoint("media");
@@ -143,7 +217,8 @@ async fn signed_device_move_counts_store_and_durable_statements_through_terminal
             window.checkpoint("decoded");
             span.confirm_ready(target).await;
             window.checkpoint("ready");
-            let done = wait_terminal(&mut controller, &command).await;
+            wait_for_move(settlement, record, Duration::from_secs(20)).await;
+            let done = controller.status(&command).await.unwrap();
             assert_eq!(done.record_id, root.record_id);
             let terminal = span.terminal();
             window.checkpoint("result");
@@ -151,27 +226,38 @@ async fn signed_device_move_counts_store_and_durable_statements_through_terminal
             // audio proof continues independently for a full 1.2 second tail.
             tokio::time::sleep_until(terminal + std::time::Duration::from_millis(200)).await;
             window.checkpoint("tail");
-            (pilot.report().all_shapes, done)
+            let appends = probe.take_appends();
+            ((pilot.report().all_shapes, appends), done)
         },
     )
     .await;
+    drop(wakes);
     window.report();
     let tail = window.samples.last().unwrap();
     let reply = window.samples.iter().find(|s| s.phase == "result").unwrap();
     let total = tail.store.statements - tail.store_triggers + tail.durable.executed();
     let vm_progress = tail.store_vm_progress + tail.durable_vm_progress;
+    let other_writes = tail.durable.writes - tail.durable.journal_writes;
     eprintln!(
-        "replace executed={total} heard={} max_gap={:?} vm_progress={vm_progress} reply_us={} elapsed_us={} Store shapes={:?}",
-        during.heard, during.max_gap, reply.elapsed_us, tail.elapsed_us, shapes
+        "replace controller=http target=signed-native appends={appends:?} durable_outside_append_writes={other_writes} store_unclassified_ctes={} executed={total} heard={} max_gap={:?} vm_progress={vm_progress} reply_us={} elapsed_us={} Store shapes={:?}",
+        tail.store.with_cte, during.heard, during.max_gap, reply.elapsed_us, tail.elapsed_us, shapes
     );
     assert_eq!(
         tail.durable.executed(),
         tail.durable.controls + tail.durable.reads + tail.durable.writes
     );
-    assert!(
-        (1..=2).contains(&tail.durable.journal_writes),
-        "missing or excessive journal writes"
+    // JRN-022 limits each append, including an independent retirement.
+    assert!(appends.observed > 0 && appends.max_writes <= 2);
+    assert_eq!(appends.over_limit, 0);
+    assert_eq!(
+        appends.without_writes, 0,
+        "unmeasured or refused journal append"
     );
+    assert_eq!(appends.writes, tail.durable.journal_writes);
+    // Check committed rows before later observation and cleanup. A trace
+    // alone includes attempted statements and cannot establish commit.
+    let verified = reserved_move(&db, floor, &command.operation_id);
+    drop(db);
     assert_eq!(state_of(&done), "completed");
     assert!(during.heard >= 10 && during.max_gap <= MAX_PRE_CUT_GAP);
     let current = target.connection_id();
@@ -192,7 +278,21 @@ async fn signed_device_move_counts_store_and_durable_statements_through_terminal
         tail.store.dml, 0,
         "a legacy Store write invalidates the count"
     );
+    // Only these read-only version probes are expected. Compare the
+    // complete shape, so assignments or arguments never count as reads.
+    let version_reads: u64 = shapes
+        .iter()
+        .filter(|(sql, _)| {
+            matches!(
+                sql.as_str(),
+                "PRAGMA data_version" | "PRAGMA schema_version"
+            )
+        })
+        .map(|(_, count)| *count)
+        .sum();
+    assert_eq!(version_reads, tail.store.pragma, "unexpected Store PRAGMA");
     assert_eq!(tail.store.other, 0, "unclassified Store SQL");
+    assert_eq!(tail.store.with_cte, 0, "unclassified Store CTE");
     assert_eq!(tail.store.nested, 0, "unexpected Store trigger work");
     assert_eq!(tail.store_triggers, 0);
     assert!(tail.store.statements == 0 || tail.store_vm_progress > 0);
@@ -206,4 +306,175 @@ async fn signed_device_move_counts_store_and_durable_statements_through_terminal
         total < 100,
         "expected fewer than 100 statements, observed {total}"
     );
+    // Keep the whole-command cutover visible even when every reported
+    // append individually fits the two-write ceiling.
+    assert_eq!(
+        appends.noncanonical, 0,
+        "wrong journal destination or INSERT order"
+    );
+    assert_eq!(appends.fact_inserts, appends.observed);
+    assert_eq!(
+        appends.fact_inserts + appends.delivery_inserts,
+        appends.writes
+    );
+    assert_eq!(other_writes, 0, "durable writes outside the journal");
+    let (setup_facts, retirement) = verified.expect("missing or unrelated reserved move evidence");
+    // JRN-022 excludes the separately witnessed target setup in JRN-025.
+    // Count private setup batches separately. A settlement and the next
+    // issue may share a commit only where the contract permits it.
+    let before = |phase| {
+        window
+            .samples
+            .iter()
+            .find(|s| s.phase == phase)
+            .unwrap()
+            .durable
+    };
+    let prepared = before("preparing");
+    let allocated = before("allocated");
+    let media = before("media");
+    let decoded = before("decoded");
+    assert!(
+        prepared.journal_writes >= 2,
+        "missing durable preparation ticket"
+    );
+    assert!(
+        allocated.commits > prepared.commits && allocated.journal_writes > prepared.journal_writes
+    );
+    assert!(media.commits > allocated.commits && media.journal_writes > allocated.journal_writes);
+    assert!(
+        setup_facts >= 6,
+        "missing prepare, allocation or start attempt and settlement"
+    );
+    let setup_batches = decoded.journal_writes - 1;
+    assert!(setup_batches <= setup_facts);
+    assert_eq!(appends.observed, 3 + setup_batches + retirement);
+    assert_eq!(appends.delivery_inserts, 1 + retirement);
+    assert_eq!(appends.writes, 4 + setup_batches + 2 * retirement);
+}
+
+// This fixture has one old offer and one move. Never allow an extra
+// checkpoint on the strength of its count alone. Check the linked original,
+// attempt, settlement and exact old offer in the same snapshot. A drain
+// is a new addressed event on the retired subject (JRN-027). No phase
+// may attach to a terminal original. This SQL verifies the envelope only,
+// not the typed reason or generation encoded by the publication owner.
+fn reserved_move(db: &rusqlite::Connection, floor: i64, operation: &str) -> Option<(u64, u64)> {
+    let (total, linked, setup, retirements): (u64, u64, u64, u64) = db.query_row(
+        "WITH recent AS (
+            SELECT f.*, EXISTS(SELECT 1 FROM durable_journal_deliveries d
+                                WHERE d.seq=f.seq) AS addressed,
+                   EXISTS(SELECT 1 FROM durable_journal_deliveries d
+                          WHERE d.seq=f.seq AND d.recipient_k=f.actor_k
+                            AND d.membership_epoch>0) AS to_owner
+            FROM durable_journal_facts f WHERE f.seq>?1
+         ), moves AS (
+            SELECT a.tenant_k,a.actor_k,a.conversation_k,a.session_k,s.seq,a.seq AS root,i.seq AS cut
+            FROM recent a
+            JOIN recent i ON i.original_seq=a.seq AND i.seq>a.seq
+            JOIN recent s ON s.original_seq=a.seq AND s.attempt_seq=i.seq AND s.seq>i.seq
+            WHERE a.mutation_id=?2 AND length(a.digest)=32
+              AND EXISTS (SELECT 1 FROM durable_journal_facts old
+                 WHERE old.seq<=?1 AND old.mutation_id='replace-old-offer'
+                   AND old.original_seq=old.seq AND old.kind IN (1,2)
+                   AND (old.tenant_k,old.actor_k,old.conversation_k,old.session_k)
+                     = (a.tenant_k,a.actor_k,a.conversation_k,a.session_k)
+                   AND EXISTS (SELECT 1 FROM durable_journal_facts t
+                               WHERE t.original_seq=old.seq AND t.terminal=1 AND t.seq<=?1))
+              AND a.format_version=1 AND i.format_version=1 AND s.format_version=1
+              AND i.mutation_id IS NULL AND i.digest IS NULL
+              AND s.mutation_id IS NULL AND s.digest IS NULL
+              AND a.kind=2 AND a.original_seq=a.seq
+              AND a.terminal=0 AND a.addressed=0 AND a.attempt_seq IS NULL
+              AND i.kind=4 AND i.attempt_seq=i.seq AND i.terminal=0 AND i.addressed=0
+              AND s.kind=5 AND s.terminal=1 AND s.to_owner=1
+              AND (a.tenant_k,a.actor_k,a.conversation_k,a.session_k,a.subject_kind,a.subject_k)
+                = (i.tenant_k,i.actor_k,i.conversation_k,i.session_k,i.subject_kind,i.subject_k)
+              AND (a.tenant_k,a.actor_k,a.conversation_k,a.session_k,a.subject_kind,a.subject_k)
+                = (s.tenant_k,s.actor_k,s.conversation_k,s.session_k,s.subject_kind,s.subject_k)
+         )
+         SELECT (SELECT count(*) FROM recent), (SELECT count(*) FROM moves),
+                (SELECT count(*) FROM recent x JOIN moves m ON x.original_seq=m.root
+                  WHERE x.seq>m.root AND x.seq<m.cut AND x.terminal=0 AND x.addressed=0
+                    AND x.format_version=1 AND x.mutation_id IS NULL AND x.digest IS NULL
+                    AND (x.tenant_k,x.actor_k,x.conversation_k,x.session_k)
+                      = (m.tenant_k,m.actor_k,m.conversation_k,m.session_k)
+                    AND EXISTS (SELECT 1 FROM recent issue JOIN recent done
+                        ON done.attempt_seq=issue.seq AND done.kind=5 AND done.seq>issue.seq
+                        WHERE issue.kind=4 AND issue.attempt_seq=issue.seq
+                          AND issue.original_seq=m.root AND done.original_seq=m.root
+                          AND done.seq<m.cut AND x.seq IN (issue.seq,done.seq)
+                          AND (issue.subject_kind,issue.subject_k)=(done.subject_kind,done.subject_k))),
+                (SELECT count(*) FROM recent r
+                 JOIN durable_journal_facts old ON old.seq=old.original_seq
+                 JOIN moves m ON r.seq>m.seq AND (r.tenant_k,r.actor_k,r.conversation_k,r.session_k)
+                       = (m.tenant_k,m.actor_k,m.conversation_k,m.session_k)
+                 WHERE old.seq<=?1 AND old.mutation_id='replace-old-offer'
+                   AND (r.tenant_k,r.actor_k,r.conversation_k,r.session_k,r.subject_kind,r.subject_k)
+                     = (old.tenant_k,old.actor_k,old.conversation_k,old.session_k,old.subject_kind,old.subject_k)
+                   AND EXISTS (SELECT 1 FROM durable_journal_facts t
+                               WHERE t.original_seq=old.seq AND t.terminal=1 AND t.seq<=?1)
+                   AND r.kind=1 AND r.terminal=1 AND r.to_owner=1 AND r.original_seq=r.seq
+                   AND r.attempt_seq IS NULL AND r.format_version=1
+                   AND length(r.mutation_id)>0 AND length(r.digest)=32
+                   AND r.revision>(SELECT t.revision FROM durable_journal_facts t
+                                   WHERE t.original_seq=old.seq AND t.terminal=1))",
+        rusqlite::params![floor, operation],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    ).unwrap();
+    (linked == 1 && retirements <= 1 && total == 3 + setup + retirements)
+        .then_some((setup, retirements))
+}
+
+#[test]
+fn reserved_move_rejects_an_unrelated_or_unaddressed_checkpoint() {
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    db.execute_batch(include_str!(
+        "../../connect-durable/migrations/013_session_journal.sql"
+    ))
+    .unwrap();
+    db.execute_batch(
+        "INSERT INTO durable_journal_facts VALUES
+         (1,1,2,3,4,5,1,1,1,1,9,'replace-old-offer',zeroblob(32),1,NULL,1,x'01'),
+         (2,1,2,3,4,6,1,2,1,2,9,'move',zeroblob(32),2,NULL,0,x'01'),
+         (3,1,2,3,4,6,2,4,1,3,9,NULL,NULL,2,3,0,x'01'),
+         (4,1,2,3,4,6,3,5,1,4,9,NULL,NULL,2,3,1,x'01');",
+    )
+    .unwrap();
+    assert_eq!(reserved_move(&db, 1, "move"), None);
+    db.execute_batch("INSERT INTO durable_journal_deliveries VALUES (4,9,1,1);")
+        .unwrap();
+    assert_eq!(reserved_move(&db, 1, "move"), Some((0, 0)));
+    assert_eq!(reserved_move(&db, 1, "different"), None);
+    db.execute_batch("UPDATE durable_journal_deliveries SET recipient_k=999 WHERE seq=4;")
+        .unwrap();
+    assert_eq!(reserved_move(&db, 1, "move"), None);
+    db.execute_batch(
+        "UPDATE durable_journal_deliveries SET recipient_k=9 WHERE seq=4;
+                     UPDATE durable_journal_facts SET tenant_k=99 WHERE seq>1;",
+    )
+    .unwrap();
+    assert_eq!(reserved_move(&db, 1, "move"), None);
+    db.execute_batch("UPDATE durable_journal_facts SET tenant_k=1 WHERE seq>1;")
+        .unwrap();
+    db.execute_batch(
+        "INSERT INTO durable_journal_facts VALUES
+        (5,1,2,3,4,5,2,7,1,5,9,NULL,NULL,1,NULL,0,x'01');",
+    )
+    .unwrap();
+    assert_eq!(reserved_move(&db, 1, "move"), None);
+    db.execute_batch("INSERT INTO durable_journal_deliveries VALUES (5,9,1,1);")
+        .unwrap();
+    // An observation after a terminal result would rewrite its history.
+    assert_eq!(reserved_move(&db, 1, "move"), None);
+    db.execute_batch(
+        "DELETE FROM durable_journal_facts WHERE seq=5;
+        INSERT INTO durable_journal_facts VALUES
+        (5,1,2,3,4,5,2,1,1,5,9,'drain',zeroblob(32),5,NULL,1,x'01');",
+    )
+    .unwrap();
+    assert_eq!(reserved_move(&db, 1, "move"), Some((0, 1)));
+    db.execute_batch("UPDATE durable_journal_facts SET actor_k=12 WHERE seq=5;")
+        .unwrap();
+    assert_eq!(reserved_move(&db, 1, "move"), None);
 }

@@ -39,6 +39,11 @@ pub struct ConsultationReturnReceipt {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub(super) enum Continuation {
+    CodecReconciliation {
+        record_id: OperationRecordId,
+        policy_operation_id: OperationId,
+        policy_revision: TopologyRevision,
+    },
     Handoff {
         retained_connection_id: ConnectionId,
         source_participant: ParticipantId,

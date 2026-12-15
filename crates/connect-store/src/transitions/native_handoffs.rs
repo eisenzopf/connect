@@ -469,6 +469,7 @@ impl Store {
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
+        let tx = connect_durable::MovementTransaction::new(tx);
         let row = rows::by_record(&tx, &receipt.record)?;
         admission::require_row(self, &held, &row)?;
         let saved:Option<(String,String)>=tx.query_row("SELECT n.plan_json,n.selection_json FROM native_handoffs n JOIN operation_effects e ON e.id=n.effect_id AND e.state='confirmed' WHERE n.operation_record_id=?1 AND n.attempt_id=?2 AND n.effect_id=?3 AND n.plan_digest=?4 AND n.runtime_epoch=?5 AND n.started=1 AND n.applied_json=?6",params![receipt.record,receipt.attempt,receipt.effect,receipt.hash,receipt.runtime,receipt.observation],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|Error::storage())?;
@@ -696,8 +697,7 @@ impl Store {
             return Err(Error::forbidden());
         }
         let result = rows::by_record(&tx, &receipt.record)?.record;
-        tx.commit().map_err(|_| Error::storage())?;
-        pending.committed()?;
+        pending.commit(tx, || {})?;
         Ok(Some(result))
     }
 }
@@ -895,6 +895,9 @@ impl Store {
             else {
                 return Ok(None);
             };
+            if !selection.origin.movement.current() {
+                return Err(Error::forbidden());
+            }
             tx.commit().map_err(|_| Error::storage())?;
             return Ok(Some(NativeHandoffLease {
                 session_owner: None,
@@ -965,10 +968,15 @@ impl Store {
             if runtime != self.runtime_epoch() || started || !preparing || expires <= crate::now() {
                 return Ok(None);
             }
+            // A caller can hold an origin from before a concurrent reserve.
+            // Match its generation again against the actual reserved effect.
+            if origin.attempt_id(&effect)? != attempt {
+                return Err(Error::forbidden());
+            }
             return Ok(Some((attempt, effect, expires)));
         }
-        let attempt = format!("nha_{}", uuid::Uuid::new_v4());
         let effect = format!("nhe_{}", uuid::Uuid::new_v4());
+        let attempt = origin.attempt_id(&effect)?;
         let expires = (crate::now() + 60).min(origin.request.expires_at);
         let reserved = tx
             .execute(
@@ -1117,10 +1125,12 @@ impl Store {
         issue_begin: impl FnOnce() -> Result<()>,
     ) -> Result<Option<(NativeHandoffAttempt, NativeHandoffRead)>> {
         read.limit(lease.expires_at)?;
+        let original = &read.selection().origin;
         if !read.current()
             || read.selection().snapshot() != lease.selection.snapshot()
-            || read.selection().origin.record_id() != lease.record_id()
-            || read.selection().origin.credential != lease.selection.origin.credential
+            || original.record_id() != lease.record_id()
+            || original.credential != lease.selection.origin.credential
+            || !original.movement.same(&lease.selection.origin.movement)
         {
             return Err(Error::forbidden());
         }
@@ -1310,6 +1320,10 @@ impl Store {
         // Never queue a Writer behind a live reader or retain a SQL transaction
         // across admission. A genuine conflicting grant still returns Busy.
         let mut reader = self.snapshot_reader.take_for_handoff_cut(Some(&wait))?;
+        // The cut reader keeps its zero busy timeout and uses the same
+        // installation-scoped Rust projections as ordinary planning reads.
+        let owner = self.require_runtime_owner()?;
+        let _facts = crate::authority_facts::Interval::begin(&reader, Some(&owner));
         let scopes = {
             let tx = reader.transaction().map_err(|_| Error::storage())?;
             let scopes = lease.selection.scopes_for_attempt(self, &tx, attempt)?;

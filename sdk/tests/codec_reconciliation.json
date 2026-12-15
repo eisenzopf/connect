@@ -1,0 +1,23 @@
+{
+  "saved": {
+    "schema": "connect-operation-reference/1",
+    "operation_id": "aggregate",
+    "command": "session.codec-reconcile",
+    "scope": {"conversation_id": "room", "session_id": "session"},
+    "continuation": {
+      "kind": "codec-reconciliation",
+      "record_id": "record-aggregate",
+      "policy_operation_id": "policy",
+      "policy_revision": 3
+    }
+  },
+  "result": {
+    "session_id": "session",
+    "policy_operation_id": "policy",
+    "policy_revision": 3,
+    "counts": {
+      "targets": 2, "queued": 0, "preparing": 0, "updated": 1, "unchanged": 0,
+      "refused": 1, "unavailable": 0, "cancelled": 0, "superseded": 0, "unknown": 0
+    }
+  }
+}

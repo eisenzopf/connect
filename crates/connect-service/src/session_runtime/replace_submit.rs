@@ -234,6 +234,7 @@ pub(crate) fn admission(
     Ok(Admission {
         slot: old.slot,
         grant: ReplaceGrant {
+            engagement: connect_session_runtime::SessionEngagement::Negotiating,
             session,
             tenant: caller.tenant.clone(),
             credential: caller.credential.clone(),

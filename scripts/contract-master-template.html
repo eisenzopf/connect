@@ -303,7 +303,7 @@ function sdkIntro(){
  const primary=new Set(sdk.flatMap(r=>r.flows));
  const extra=tx.filter(t=>!primary.has(t.flows[0]));
  return '<p>'+L('contracts/sdk-gate-6-api.json','Frozen SDK contract')+' · '+jump('bindings','','SDK declarations')+jump('checkpoints','','Journal checkpoints')+'</p>'+
- '<p>'+sdk.length+' methods map to '+primary.size+' primary groups. Follow a method to inspect its server and Rust call sites. Select a group for its journal plan. Revision 6 adds close, history and read reporting. All 28 methods link to Rust, Node, browser and Python source. Behavior qualification remains open. The transaction filter uses the primary group.</p>'+
+ '<p>'+sdk.length+' methods map to '+primary.size+' primary groups. Follow a method to inspect its server and Rust call sites. Select a group for its journal plan. Revision 7 adds a server-created codec operation to the 24 shared mutation descriptors. All 28 methods link to Rust, Node, browser and Python source. Behavior qualification remains open. The transaction filter uses the primary group.</p>'+
  '<details><summary>'+extra.length+' groups without a dedicated frozen method</summary><p>'+extra.map(t=>jump('review',t.flows[0],t.title)).join('')+'</p>Some use specialized SDK calls or share a command. Others are adapter or server work.</details>';
 }
 function sdkCells(r){

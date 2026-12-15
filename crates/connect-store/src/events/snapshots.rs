@@ -42,19 +42,16 @@ fn push(items: &mut Vec<SnapshotItem>, bytes: &mut usize, item: SnapshotItem) ->
     items.push(item);
     Ok(())
 }
-pub(super) fn create(
-    c: &Connection,
-    actor: &Actor,
-    cid: &str,
-    epoch: u64,
-    size: usize,
-    store: &Store,
-) -> Result<SnapshotPage> {
-    create_captured(c, actor, cid, epoch, size, store, capture(c, actor, cid)?)
+/// Unpublished paging data. Losing the read or its authority discards this
+/// value without consuming a slot or evicting another reader.
+#[must_use]
+pub(super) struct Continuation {
+    id: String,
+    entry: Cached,
 }
-/// Freeze a projection captured and source-validated under the caller's current
-/// SQL transaction and authority readers. The paging cache retains frozen data,
-/// never the current transaction's authorization.
+
+/// Freeze the first page under the caller's SQL snapshot. A later page must
+/// still check the current caller, epoch, ceiling and visible sources.
 pub(super) fn create_captured(
     c: &Connection,
     actor: &Actor,
@@ -63,26 +60,18 @@ pub(super) fn create_captured(
     size: usize,
     store: &Store,
     captured: Captured,
-) -> Result<SnapshotPage> {
+    tokens: &cursor::EventKey<'_>,
+) -> Result<(SnapshotPage, Option<Continuation>)> {
     let (revision, mut items, mut bytes, watermark, key) = captured;
     let projected = store
         .events
         .publications
         .merge(store, c, actor, key, cid, &mut items, &mut bytes)?;
     let id = format!("snap_{}", uuid::Uuid::new_v4());
-    let sequence = store
-        .events
-        .snapshot_sequence
-        .fetch_update(
-            std::sync::atomic::Ordering::Relaxed,
-            std::sync::atomic::Ordering::Relaxed,
-            |value| value.checked_add(1),
-        )
-        .map_err(|_| Error::new("capacity-exceeded", "Snapshot sequence exhausted"))?;
     let ceiling = scope(actor)?;
-    let cursor = position(c, actor, cid, epoch, &ceiling, watermark)?;
+    let cursor = position(tokens, actor, cid, epoch, &ceiling, watermark)?;
     let cached = Cached {
-        sequence,
+        sequence: 0, // Eviction order is assigned at publication.
         identity: actor.identity_id.clone(),
         credential: actor.credential_id.clone(),
         ceiling,
@@ -101,33 +90,72 @@ pub(super) fn create_captured(
     // on a later cache lookup: another lawful capture may already evict it.
     // SQLite sources share the capture transaction. Session authority can
     // change independently of that transaction and is rechecked on page one.
-    let first = render_page(c, actor, cid, epoch, &id, 0, size, store, &cached, true);
+    let first = render_page(
+        c, actor, cid, epoch, &id, 0, size, store, &cached, true, tokens,
+    )?;
+    let pending = first
+        .next
+        .is_some()
+        .then_some(Continuation { id, entry: cached });
+    #[cfg(test)]
+    super::snapshot_test_probe::before_validation();
+    Ok((first, pending))
+}
+
+/// Publish only after successful authorization, validation and SQL commit.
+/// A fully returned page has no successor, so it needs no shared state.
+pub(super) fn publish(store: &Store, pending: Option<Continuation>) -> Result<()> {
+    let Some(Continuation { id, mut entry }) = pending else {
+        return Ok(());
+    };
     {
+        // A continuation reader may still hold this lock during source
+        // validation. Never park a freshly authorized publisher behind it.
         let mut cache = store
             .events
             .snapshots
-            .lock()
-            .map_err(|_| Error::storage())?;
-        cache.retain(|_, entry| entry.expires_at > crate::now());
+            .try_lock()
+            .map_err(|error| match error {
+                std::sync::TryLockError::WouldBlock => {
+                    Error::new("unavailable", "Snapshot continuation slots are in use")
+                }
+                std::sync::TryLockError::Poisoned(_) => Error::storage(),
+            })?;
+        let now = crate::now();
+        if entry.expires_at <= now {
+            return Err(resync());
+        }
+        if entry.bytes > MAX_CACHE_BYTES || cache.contains_key(&id) {
+            return Err(Error::storage());
+        }
+        entry.sequence = store
+            .events
+            .snapshot_sequence
+            .fetch_update(
+                std::sync::atomic::Ordering::Relaxed,
+                std::sync::atomic::Ordering::Relaxed,
+                |value| value.checked_add(1),
+            )
+            .map_err(|_| Error::new("capacity-exceeded", "Snapshot sequence exhausted"))?;
+        cache.retain(|_, item| item.expires_at > now);
         // Two snapshots per stable identity prevent credential churn from pinning
         // all slots. Eviction is explicit resync, never an apparently empty page.
         while cache
             .values()
-            .filter(|entry| entry.identity == actor.identity_id)
+            .filter(|item| item.identity == entry.identity)
             .count()
             >= 2
         {
             let key = cache
                 .iter()
-                .filter(|(_, entry)| entry.identity == actor.identity_id)
+                .filter(|(_, item)| item.identity == entry.identity)
                 .min_by_key(|(_, entry)| entry.sequence)
                 .map(|(key, _)| key.clone())
                 .ok_or_else(Error::storage)?;
             cache.remove(&key);
         }
         while cache.len() >= MAX_SNAPSHOTS
-            || cache.values().map(|entry| entry.bytes).sum::<usize>() + cached.bytes
-                > MAX_CACHE_BYTES
+            || cache.values().map(|item| item.bytes).sum::<usize>() + entry.bytes > MAX_CACHE_BYTES
         {
             let key = cache
                 .iter()
@@ -136,11 +164,11 @@ pub(super) fn create_captured(
                 .ok_or_else(Error::storage)?;
             cache.remove(&key);
         }
-        cache.insert(id.clone(), cached);
+        cache.insert(id.clone(), entry);
     }
     #[cfg(test)]
     super::snapshot_test_probe::cache_inserted(&id);
-    first
+    Ok(())
 }
 pub(super) fn page(
     c: &Connection,
@@ -151,7 +179,8 @@ pub(super) fn page(
     size: usize,
     store: &Store,
 ) -> Result<SnapshotPage> {
-    let token: PageToken = cursor::open(c, token)?;
+    let tokens = cursor::EventKey::new(c);
+    let token: PageToken = tokens.open(token)?;
     if token.purpose != "snapshot-page" {
         return Err(invalid());
     }
@@ -175,6 +204,7 @@ pub(super) fn page(
         store,
         entry,
         false,
+        &tokens,
     )
 }
 
@@ -192,6 +222,7 @@ fn render_page(
     store: &Store,
     entry: &Cached,
     just_captured: bool,
+    tokens: &cursor::EventKey<'_>,
 ) -> Result<SnapshotPage> {
     if entry.identity != actor.identity_id
         || entry.credential != actor.credential_id
@@ -265,15 +296,12 @@ fn render_page(
     }
     if index < entry.items.len() {
         result.has_more = true;
-        result.next = Some(cursor::seal(
-            c,
-            &PageToken {
-                purpose: "snapshot-page".into(),
-                runtime: store.link_epoch.clone(),
-                id: id.to_owned(),
-                index,
-            },
-        )?);
+        result.next = Some(tokens.seal(&PageToken {
+            purpose: "snapshot-page".into(),
+            runtime: store.link_epoch.clone(),
+            id: id.to_owned(),
+            index,
+        })?);
     }
     Ok(result)
 }

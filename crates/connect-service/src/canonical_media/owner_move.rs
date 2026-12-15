@@ -1,9 +1,9 @@
 //! Native device replacement under the Session owner. Preparation is local
 //! to Core. Only the executor can promote a still-current preparation.
-#[path = "owner_candidate.rs"]
-mod candidate;
 #[path = "owner_admission.rs"]
 mod admission;
+#[path = "owner_candidate.rs"]
+mod candidate;
 use super::*;
 use crate::canonical_runtime::Runtime;
 use crate::session_runtime::replace_submit::Admission;
@@ -35,6 +35,7 @@ pub(crate) struct NativeMove {
     pub(crate) provisional: Option<Arc<crate::canonical_native::workers::Pending>>,
     pub(crate) credential: crate::StoreCredentialBinding,
     pub(super) controller: connect_store::RuntimeCredentialWitness,
+    pub(super) membership: Arc<connect_store::RuntimeControllerMembership>,
     pub(super) edges: super::owner_routes::Directions,
     pub(crate) slot: SlotRef,
     pub(crate) original: OriginalId,
@@ -88,7 +89,9 @@ impl NativeMove {
         }
         use connect_durable::ReplacementTransport;
         authority.transport = Some(match endpoint.transport {
-            EndpointTransport::Quic | EndpointTransport::Webtransport => ReplacementTransport::Native,
+            EndpointTransport::Quic | EndpointTransport::Webtransport => {
+                ReplacementTransport::Native
+            }
             EndpointTransport::Webrtc => ReplacementTransport::Webrtc,
             EndpointTransport::Telephone => ReplacementTransport::Telephone,
             _ => return Err(Error::forbidden()),
@@ -124,12 +127,13 @@ impl NativeMove {
             }
         }
         let original = submit.key.replacement_id().ok_or_else(Error::forbidden)?;
+        let membership = membership.ok_or_else(Error::forbidden)?;
         let telephone = super::owner_telephone::Destination::resolve(
             runtime,
             &endpoint,
             &request.intent,
             &authority.retained_identity,
-            membership,
+            Some(membership.clone()),
         )?;
         // The installed route supplies its own policy deadline.
         let window = telephone
@@ -149,6 +153,7 @@ impl NativeMove {
             provisional,
             credential: credential.clone(),
             controller,
+            membership,
             edges: super::owner_routes::Directions::capture(
                 runtime,
                 admission.slot,
@@ -181,12 +186,32 @@ impl NativeMove {
         Ok(())
     }
 
+    /// The writer must not enter Core, acquire the endpoint directory, or
+    /// refresh authority. Keep only the original admission's revocation pins.
+    pub(crate) fn intent_guard(
+        &self,
+        route: Option<connect_store::RuntimeCredentialWitness>,
+    ) -> impl Fn() -> bool + Send + Sync + 'static {
+        let controller = self.controller.clone();
+        let membership = self.membership.clone();
+        let endpoint = self.endpoint.clone();
+        let deadline = self.deadline;
+        move || {
+            Instant::now() < deadline
+                && controller.current()
+                && membership.current()
+                && !endpoint.withdrawn()
+                && route.as_ref().is_none_or(|pin| pin.current())
+        }
+    }
+
     pub(crate) fn current(&self) -> Result<Arc<Runtime>> {
         let runtime = self.runtime.upgrade().ok_or_else(Error::forbidden)?;
         if self.cancel.is_cancelled()
             || Instant::now() >= self.deadline
             || self.credential.actor.expires_at <= chrono::Utc::now().timestamp()
             || !self.controller.current()
+            || !self.membership.current()
             || !runtime.endpoints.current(&self.endpoint)
             || self.allocated.get().is_some_and(|a| {
                 !a.session.current()

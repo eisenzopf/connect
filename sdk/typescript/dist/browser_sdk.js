@@ -2,6 +2,7 @@ import { closeInput, historyInput, historyPage, reportInput, reportOutcome, clos
 import { createBrowserRaw, } from "./browser_sdk_raw.js";
 import { BrowserTasks } from "./browser_tasks.js";
 import { OperationNews } from "./operation_watch.js";
+import { codecCommand, codecOutcome } from "./sdk_codec_reconciliation.js";
 import { WebRtcReceiveReservationIntentOwner } from "./browser_webrtc_receive_reservation.js";
 import { preserveRenderRetirement, } from "./browser_render_retirement.js";
 import { handoffIntent, moveIntent, movementCompletion, } from "./browser_sdk_movements.js";
@@ -129,8 +130,7 @@ function sessionView(v, cid, malformed) {
         endedReason: v.ended_reason,
     });
 }
-function sessionResult(value, client, key) {
-    const bad = () => current(client).malformed(key, "recorded");
+function sessionReceipt(value, key, bad) {
     if (!object(value) ||
         value.kind !== "session_control" ||
         !object(value.data))
@@ -150,7 +150,32 @@ function sessionResult(value, client, key) {
     const view = sessionView(d.session, key.scope.conversationId, bad);
     if (view.id !== key.scope.sessionId)
         return bad();
-    return new BrowserSession(client, view.conversationId, view.id, view);
+    const reference = d.codec_reconciliation;
+    if (reference !== undefined &&
+        (key.command !== "session.update" || d.action !== "codec-renegotiate"))
+        return bad();
+    return { view, reference };
+}
+function sessionResult(value, client, key) {
+    const bad = () => current(client).malformed(key, "recorded");
+    const { view, reference } = sessionReceipt(value, key, bad);
+    if (reference === undefined)
+        return new BrowserSession(client, view.conversationId, view.id, view);
+    if (!object(reference) || Object.keys(reference).length !== 2 ||
+        !identifier(reference.operation_id) || !identifier(reference.record_id) ||
+        reference.operation_id === key.operationId || view.topologyRevision < 1)
+        return bad();
+    const work = client.operations.restore({
+        schema: "connect-operation-reference/1",
+        command: codecCommand,
+        operation_id: reference.operation_id,
+        scope: { conversation_id: view.conversationId, session_id: view.id },
+        continuation: {
+            kind: "codec-reconciliation", record_id: reference.record_id,
+            policy_operation_id: key.operationId, policy_revision: view.topologyRevision,
+        },
+    }, client.operationKinds.session_codec_reconcile);
+    return new BrowserSession(client, view.conversationId, view.id, view, undefined, work);
 }
 function decisionResult(value, client, key) {
     const bad = () => current(client).malformed(key, "recorded");
@@ -321,6 +346,13 @@ export const browserOperationKinds = Object.freeze({
     session_invite: kind("session.invite", "session", sessionResult),
     session_accept: kind("session.accept", "session", sessionResult),
     session_update: kind("session.update", "session", sessionResult),
+    session_codec_reconcile: kind(codecCommand, "session", (value, client, key) => {
+        const bad = () => current(client).malformed(key, "recorded");
+        const context = key.continuation;
+        if (context?.kind !== "codec-reconciliation")
+            return bad();
+        return codecOutcome(value, key.scope.sessionId, context, bad);
+    }),
     session_end: kind("session.end", "session", sessionResult),
     session_reject: kind("session.reject", "session", decisionResult),
     session_cancel: kind("session.cancel", "session", decisionResult),
@@ -784,16 +816,25 @@ function news(client, key, wants) {
         }
     }, key.operationId, wants, () => s.operationReconnect.signal);
 }
-const settled = (state) => ["completed", "failed", "cancelled"].includes(String(state));
+// Unknown wakes both waits for a fresh read. It cannot complete either wait.
+const wakesCompletionWait = (state) => state === "completed" || state === "failed" || state === "cancelled" || state === "unknown";
 const operationRetirements = new WeakMap();
 // Only the original authenticated operation observation populates this map.
 // A caller-created snapshot/options object cannot select the additional MID.
 const preparingReceiveReservations = new WeakMap();
+// Only the authenticated submit path can seed the first status comparison.
+// Portable invitation references carry no record provenance.
+let pinInvitationRecord;
 export class BrowserOperation {
     client;
     kind;
     reference;
     #record;
+    static {
+        pinInvitationRecord = (operation, record) => {
+            operation.#record = record;
+        };
+    }
     #revision = -1;
     #receiveReservation;
     /** @internal Instances are supplied by SDK-owned mutation kinds. */
@@ -843,6 +884,20 @@ export class BrowserOperation {
             (this.#record !== undefined && value.record_id !== this.#record) ||
             Number(value.revision) < this.#revision)
             s.malformed(this.reference);
+        const context = this.reference.continuation;
+        if (context?.kind === "codec-reconciliation") {
+            if (value.record_id !== context.record_id ||
+                value.expected_revision !== context.policy_revision ||
+                !["accepted", "preparing", "completed", "unknown", "cancelled"].includes(String(value.state)))
+                s.malformed(this.reference);
+            if (value.state === "completed") {
+                if (value.problem !== undefined)
+                    s.malformed(this.reference);
+                codecOutcome(value.result, this.reference.scope.sessionId, context, () => s.malformed(this.reference, "recorded"));
+            }
+            else if (value.result !== undefined)
+                s.malformed(this.reference);
+        }
         if (transitionCommand(this.reference.command))
             transitionObservation(value, this.reference, undefined, () => s.malformed(this.reference, value.state === "completed" ? "recorded" : "read-only"));
         this.#record = value.record_id;
@@ -925,7 +980,7 @@ export class BrowserOperation {
         }
     }
     async wait(options) {
-        const budget = new Budget(options), moved = news(this.client, this.reference, settled);
+        const budget = new Budget(options), moved = news(this.client, this.reference, wakesCompletionWait);
         try {
             for (;;) {
                 const o = await this.#waitObservation(moved, budget);
@@ -946,7 +1001,7 @@ export class BrowserOperation {
         }
     }
     async waitUntilReady(options) {
-        const budget = new Budget(options), moved = news(this.client, this.reference, (state) => settled(state) || state === "ready" || state === "committing");
+        const budget = new Budget(options), moved = news(this.client, this.reference, (state) => wakesCompletionWait(state) || state === "ready" || state === "committing");
         try {
             for (;;) {
                 const { snapshot: s } = await this.#waitObservation(moved, budget);
@@ -982,7 +1037,7 @@ export class BrowserOperation {
             !Number.isSafeInteger(expectedTopologyRevision) ||
             expectedTopologyRevision < 0 ||
             expectedTopologyRevision >= Number.MAX_SAFE_INTEGER)
-            invalidReturn();
+            return invalidReturn();
         let budget, record;
         try {
             budget = new Budget(options);
@@ -1019,6 +1074,8 @@ export class BrowserOperation {
         return this.decide(browserOperationKinds.operation_cancel, undefined, options);
     }
     reconcile(input, options) {
+        if (this.reference.command === codecCommand)
+            throw new BrowserSdkError("unsupported", "not-submitted");
         fields(input, ["outcome", "evidenceId"], invalid);
         if (!["completed", "cancelled", "failed"].includes(input.outcome) ||
             !identifier(input.evidenceId))
@@ -1408,6 +1465,26 @@ export class BrowserSdkClient {
                         key.operationId)
                     current(this).malformed(key, "uncertain");
             }
+            let invitationRecord;
+            // The signed admission echoes null on creation. An existing
+            // Session advances the asserted revision once, including zero.
+            if (d.command === "session.invite") {
+                const bad = () => s.malformed(key, "uncertain");
+                const update = updates[0].payload;
+                if (frames.length !== 2 ||
+                    frames[0] !== updates[0] ||
+                    !identifier(update.record_id) ||
+                    update.command_type !== key.command ||
+                    update.expected_revision !== (scope.expected_revision ?? null) ||
+                    update.state !== "completed" ||
+                    update.problem !== undefined)
+                    bad();
+                const { view } = sessionReceipt(update.result, key, bad);
+                if (scope.expected_revision !== undefined &&
+                    view.topologyRevision !== scope.expected_revision + 1)
+                    bad();
+                invitationRecord = update.record_id;
+            }
             if (transitionCommand(d.command)) {
                 const bad = () => current(this).malformed(key, "uncertain");
                 if (frames.length !== 2)
@@ -1484,6 +1561,8 @@ export class BrowserSdkClient {
                 }
                 : undefined;
             const operation = new BrowserOperation(this, key, k);
+            if (invitationRecord !== undefined)
+                pinInvitationRecord(operation, invitationRecord);
             if (verify)
                 referenceKinds.get(operation.reference).verify = verify;
             if (completed)
@@ -1652,6 +1731,7 @@ export class BrowserSession {
     id;
     receiptSnapshot;
     receiptConsultationReturn;
+    codecWork;
     connections = {
         /** Target-owned physical preparation for an existing endpoint move.
          * Start capture and render the returned Connection while completion is
@@ -1978,13 +2058,17 @@ export class BrowserSession {
             }
         },
     };
-    constructor(client, conversationId, id, receiptSnapshot, receiptConsultationReturn) {
+    constructor(client, conversationId, id, receiptSnapshot, receiptConsultationReturn, codecWork) {
         this.client = client;
         this.conversationId = conversationId;
         this.id = id;
         this.receiptSnapshot = receiptSnapshot;
         this.receiptConsultationReturn = receiptConsultationReturn;
+        this.codecWork = codecWork;
         Object.freeze(this);
+    }
+    codecReconciliation() {
+        return this.codecWork;
     }
     async refresh(options) {
         const snapshot = await current(this.client).snapshot(this.conversationId, options), s = snapshot.sessions.get(this.id);

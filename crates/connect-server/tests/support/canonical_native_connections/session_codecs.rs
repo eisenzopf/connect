@@ -118,9 +118,11 @@ async fn scenario(algorithm: &str, mode: &str) {
     let mut target = CanonicalClient::open(f.client.clone()).await.unwrap();
     let mut source = CanonicalClient::open(config.clone()).await.unwrap();
     let both = json!({"audio":["g.711-mu","g.711-a"]});
-    let cid = session_with_acceptance(
+    let cid = session_with_peer(
         &f,
         &mut target,
+        Some(&mut source),
+        "native",
         "voice",
         both.clone(),
         if mode == "accepted-fallback" {

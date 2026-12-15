@@ -18,6 +18,8 @@ use connect_session_runtime::{
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, Mutex};
 
+mod movement;
+
 pub(super) struct Setup {
     pub f: Arc<Fixture>,
     pub native: Arc<crate::NativeMediaOrigin>,
@@ -27,6 +29,43 @@ pub(super) struct Setup {
 }
 
 pub(super) fn setup(telephone: bool) -> Setup {
+    setup_offer(telephone, None)
+}
+
+impl Store {
+    // Keep the exact negotiated offer and Rust roster alive through completion.
+    // Return only the stopped installation for offline backup verification.
+    pub(crate) fn with_webrtc_custody_fixture<T>(
+        original: &str,
+        exercise: impl FnOnce(&Store, &str, PeerAuthorityRequest) -> T,
+    ) -> (tempfile::TempDir, connect_durable::IdCodec, T) {
+        let Setup {
+            f, request, native, ..
+        } = setup_offer(false, Some(original));
+        let result = exercise(&f.store, &f.keys[0], request);
+        drop(native);
+        let ids = f.signal_writer.as_ref().unwrap().ids().clone();
+        let Fixture { _dir, .. } = Arc::try_unwrap(f).ok().unwrap();
+        (_dir, ids, result)
+    }
+}
+
+enum RoomKind {
+    Signal { telephone: bool },
+    Movement,
+}
+
+struct Room {
+    f: Arc<Fixture>,
+    owner: Arc<Mutex<Owner>>,
+    request: PeerAuthorityRequest,
+    invite: Request,
+    phone: Option<String>,
+}
+
+fn open_room(kind: RoomKind, transport: EndpointTransport) -> Room {
+    let telephone = matches!(kind, RoomKind::Signal { telephone: true });
+    let movement = matches!(kind, RoomKind::Movement);
     let mut f = Fixture::provisioned(
         vec!["audio".into(), "video".into()],
         [
@@ -34,7 +73,7 @@ pub(super) fn setup(telephone: bool) -> Setup {
             IdentityKind::External,
             IdentityKind::System,
         ],
-        true,
+        Some(transport),
     );
     f.signal_writer = Some(open_signal_writer(&f.store));
     provision_keys(&f);
@@ -48,6 +87,9 @@ pub(super) fn setup(telephone: bool) -> Setup {
     if telephone {
         scope.operations.push("dtmf.receive".into());
     }
+    if movement {
+        scope.operations.push("connection.replace".into());
+    }
     let issuer = f.store.revalidate(&f.keys[0]).unwrap().identity_id;
     f.keys[0] = f
         .store
@@ -56,6 +98,7 @@ pub(super) fn setup(telephone: bool) -> Setup {
         .id;
     let phone = telephone.then(|| provision_phone(&mut f));
     let mut request = f.native_request(600);
+    let participants = if movement { 2 } else { f.pids.len() };
     let mut invite = Request {
         operation_id: "invite".into(),
         conversation_id: f.cid.clone(),
@@ -63,7 +106,7 @@ pub(super) fn setup(telephone: bool) -> Setup {
         by_participant: None,
         expected_revision: None,
         action: Action::Invite {
-            participants: f.pids[1..].to_vec(),
+            participants: f.pids[1..participants].to_vec(),
             medium: "voice".into(),
             intent: "conference".into(),
             capabilities: json!({"audio":["opus","g.711-mu"],"video":["vp8"]}),
@@ -74,6 +117,7 @@ pub(super) fn setup(telephone: bool) -> Setup {
     let fixture = Arc::downgrade(&f);
     let owner = Arc::new(Mutex::new(Owner::new(&invite)));
     observe(&f.store, &owner);
+    let commands = owner.clone();
     f.store
         .install_runtime_session_commands(move |credential, request, implicit| {
             if implicit.is_some() {
@@ -84,7 +128,7 @@ pub(super) fn setup(telephone: bool) -> Setup {
                 .store
                 .admit_runtime_session(&credential, &request, None)?;
             let record_id = format!("opr_{}", uuid::Uuid::new_v4().simple());
-            let answer = owner.lock().unwrap().apply(
+            let answer = commands.lock().unwrap().apply(
                 &fixture.store,
                 &proof,
                 &request,
@@ -104,7 +148,7 @@ pub(super) fn setup(telephone: bool) -> Setup {
         .store
         .run_routed_session_command(&f.keys[0], invite.clone())
         .unwrap();
-    for actor in 1..f.keys.len() {
+    for actor in 1..participants {
         if telephone && actor == 1 {
             continue;
         }
@@ -115,7 +159,11 @@ pub(super) fn setup(telephone: bool) -> Setup {
             by_participant: None,
             expected_revision: Some(view.topology_revision),
             action: Action::Accept {
-                capabilities: json!({"audio":["opus"]}),
+                capabilities: if movement {
+                    json!({"audio":["opus","g.711-mu"]})
+                } else {
+                    json!({"audio":["opus"]})
+                },
             },
         };
         accept.normalize().unwrap();
@@ -129,13 +177,44 @@ pub(super) fn setup(telephone: bool) -> Setup {
         panic!()
     };
     offer.offer["streams_offered"][0]["codec_preferences"] = json!(["g.711-mu", "opus"]);
+    Room {
+        f,
+        owner,
+        request,
+        invite,
+        phone,
+    }
+}
+
+fn setup_offer(telephone: bool, original_sdp: Option<&str>) -> Setup {
+    let transport = if original_sdp.is_some() {
+        EndpointTransport::Webrtc
+    } else {
+        EndpointTransport::Quic
+    };
+    let Room {
+        f,
+        mut request,
+        invite,
+        phone,
+        ..
+    } = open_room(RoomKind::Signal { telephone }, transport);
+    let writer = f.signal_writer.as_ref().unwrap();
+    if let Some(sdp) = original_sdp {
+        let PeerCommand::NativeConnectionOffer(offer) = &mut request.command else {
+            panic!()
+        };
+        offer.offer["substrate"] = json!("websocket+webrtc");
+        offer.offer["substrate_setup"] = json!({"kind":"websocket+webrtc","sdp":sdp});
+        // The first WebRTC preparation already needs protected custody.
+        f.store.bind_session_writer(writer).unwrap();
+    }
     let (_, native) = native_wire::offer_statements::complete_offer(&f, 0, &request, &mut |_| {});
-    // This controlled Store offer is the incumbent. Do not route the
-    // resumption of that same attempt into the Service offer namespace.
-    // Activate the same writer before the first signal, as on restart.
-    f.store
-        .bind_session_writer(f.signal_writer.as_ref().unwrap())
-        .unwrap();
+    if original_sdp.is_none() {
+        // This controlled QUIC offer is the incumbent. Do not route resumption
+        // of that same attempt into the Service offer namespace.
+        f.store.bind_session_writer(writer).unwrap();
+    }
     Setup {
         f,
         native,
@@ -341,7 +420,9 @@ impl Owner {
         };
         self.accepted
             .insert(issuer.participant_id.clone(), capabilities.clone());
-        let view = self.publish(store, proof, now)?;
+        let roster = self.projection(proof, now)?;
+        let view = roster.session.clone();
+        store.publish_runtime_roster(roster)?;
         let result = Outcome::SessionControl(ControlOutcome {
             action: request.action.name().into(),
             operation_id: request.operation_id.clone(),
@@ -372,12 +453,7 @@ impl Owner {
         Ok((receipt, view))
     }
 
-    fn publish(
-        &self,
-        store: &Store,
-        proof: &RuntimeSessionAdmission,
-        now: i64,
-    ) -> Result<SessionView> {
+    fn projection(&self, proof: &RuntimeSessionAdmission, now: i64) -> Result<RuntimeRoster> {
         let invitation = self.invitation.as_ref().unwrap();
         let Action::Invite {
             medium,
@@ -433,7 +509,7 @@ impl Owner {
         if !proof.current() {
             return Err(Error::forbidden());
         }
-        store.publish_runtime_roster(RuntimeRoster {
+        Ok(RuntimeRoster {
             closed: false,
             codec_policy: None,
             record_retention: None,
@@ -444,15 +520,14 @@ impl Owner {
                 .member
                 .identity_id
                 .clone(),
-            session: view.clone(),
+            session: view,
             reconnect_deadline: None,
             initiator_identity: invitation.issuer.clone(),
             conversation_k: proof.conversation_k,
             conversation_revision: proof.revision,
             tenant: proof.tenant.clone(),
             members,
-        })?;
-        Ok(view)
+        })
     }
 }
 

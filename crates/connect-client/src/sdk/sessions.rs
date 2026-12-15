@@ -114,7 +114,7 @@ pub struct Session {
     id: SessionId,
     conversation_id: ConversationId,
     receipt: Option<Arc<SessionSnapshot>>,
-    reconciliation: Option<connect_protocol::session_codecs::ReconciliationReference>,
+    reconciliation: Option<Operation<CodecReconciliationOutcome>>,
     pub(super) consultation_return: Option<Arc<ConsultationReturnReceipt>>,
 }
 impl Session {
@@ -146,10 +146,8 @@ impl Session {
         self.receipt.as_deref()
     }
     /// Separate reconciliation work, when supplied; local policy receipt is not completion of it.
-    pub fn codec_reconciliation(
-        &self,
-    ) -> Option<&connect_protocol::session_codecs::ReconciliationReference> {
-        self.reconciliation.as_ref()
+    pub fn codec_reconciliation(&self) -> Option<Operation<CodecReconciliationOutcome>> {
+        self.reconciliation.clone()
     }
     pub async fn refresh(&self, options: RequestOptions) -> Result<SessionSnapshot> {
         snapshot::read(&self.client, &self.conversation_id, options)
@@ -413,6 +411,9 @@ pub struct SessionDecision {
 }
 pub(super) fn decode(value: Value, client: &Client, key: &OperationKey) -> Result<Session> {
     let fail = || Error::request(ErrorKind::Protocol, Some(key), true);
+    if !codec_reconciliation::valid_policy_receipt(&value) {
+        return Err(fail());
+    }
     let Outcome::SessionControl(control) = serde_json::from_value(value).map_err(|_| fail())?
     else {
         return Err(fail());
@@ -444,8 +445,14 @@ pub(super) fn decode(value: Value, client: &Client, key: &OperationKey) -> Resul
         snapshot.id.clone(),
         snapshot.conversation_id.clone(),
     );
+    if let Some(reference) = control.codec_reconciliation {
+        if key.command != "session.update" || control.action != "codec-renegotiate" {
+            return Err(fail());
+        }
+        let saved = codec_reconciliation::reference(key, reference, snapshot.topology_revision)?;
+        result.reconciliation = Some(client.recover(saved));
+    }
     result.receipt = Some(Arc::new(snapshot));
-    result.reconciliation = control.codec_reconciliation;
     Ok(result)
 }
 pub(super) fn decode_decision(

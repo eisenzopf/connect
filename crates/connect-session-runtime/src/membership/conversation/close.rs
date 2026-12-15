@@ -9,7 +9,7 @@ use connect_orchestration::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 /// The original digest includes the submitted revision and close reason.
@@ -358,7 +358,26 @@ impl Conversation {
             }
             return Ok(pending.status());
         }
-        if self.fenced || !self.unconfirmed.is_empty() {
+        let pending = self.prepare_close(scope, expected, authorized, children, capacity)?;
+        let ticket = pending.ticket.clone();
+        let action = if pending.children.is_empty() {
+            Action::Append(ticket)
+        } else {
+            Action::Reserve(ticket)
+        };
+        self.close = Some(Box::new(pending));
+        Ok(action)
+    }
+
+    fn prepare_close(
+        &self,
+        scope: Scope,
+        expected: Option<u64>,
+        authorized: bool,
+        children: Vec<Child>,
+        capacity: usize,
+    ) -> Result<Pending, Refusal> {
+        if self.is_fenced() || !self.unconfirmed.is_empty() {
             return Err(Refusal::Unavailable);
         }
         if self
@@ -381,14 +400,7 @@ impl Conversation {
         if !self.covers_sessions(&pending) {
             return Err(Refusal::WrongScope);
         }
-        let ticket = pending.ticket.clone();
-        let action = if pending.children.is_empty() {
-            Action::Append(ticket)
-        } else {
-            Action::Reserve(ticket)
-        };
-        self.close = Some(Box::new(pending));
-        Ok(action)
+        Ok(pending)
     }
 
     /// Only a confirmed journal commit publishes Closed. An uncertain
@@ -406,6 +418,53 @@ impl Conversation {
             _ => {}
         }
         Ok(action)
+    }
+}
+
+/// An empty close has a single journal boundary. Keep its YAML decision
+/// private under the caller's exclusive admission guard until that write
+/// commits or becomes uncertain. A proven rollback discards this proposal
+/// without applying CloseAdmissionRefused, which belongs to owned Sessions.
+pub struct EmptyProposal {
+    owner: Arc<Mutex<Conversation>>,
+    pending: Box<Pending>,
+}
+
+impl EmptyProposal {
+    pub fn stage(
+        owner: &Arc<Mutex<Conversation>>,
+        scope: Scope,
+        expected: Option<u64>,
+        authorized: bool,
+        capacity: usize,
+    ) -> Result<Self, Refusal> {
+        let current = owner.lock().map_err(|_| Refusal::Unavailable)?;
+        if !authorized || !current.active_close_grant(&scope) {
+            return Err(Refusal::Forbidden);
+        }
+        let pending = current.prepare_close(scope, expected, authorized, vec![], capacity)?;
+        Ok(Self {
+            owner: owner.clone(),
+            pending: Box::new(pending),
+        })
+    }
+
+    pub fn ticket(&self) -> &Ticket {
+        &self.pending.ticket
+    }
+
+    pub fn install(self) -> Result<(), Refusal> {
+        let mut owner = self.owner.lock().map_err(|_| Refusal::Unavailable)?;
+        if owner.is_fenced()
+            || owner.revision != self.pending.ticket.plan().revision
+            || !owner.unconfirmed.is_empty()
+            || !owner.covers_sessions(&self.pending)
+        {
+            owner.fenced = true;
+            return Err(Refusal::Unavailable);
+        }
+        owner.close = Some(self.pending);
+        Ok(())
     }
 }
 

@@ -166,10 +166,10 @@ impl Session {
             (false, false, true) => Event::SessionHandoff,
             (false, false, false) => Event::SessionHandoffEphemeral,
         };
-        // Both attachments are resolved on this Session and were checked
-        // active above. Linked transfers own their private floor.
+        // Attachments can carry negotiation media before the Session
+        // starts. Select the chart row from the owner's lifecycle fact.
         let state = State {
-            session_engagement: SessionEngagement::Active,
+            session_engagement: request.engagement,
             session_consultation: if linked {
                 SessionConsultation::Private
             } else {

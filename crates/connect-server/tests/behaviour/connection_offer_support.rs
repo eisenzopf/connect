@@ -300,6 +300,31 @@ pub(super) async fn run_control(
     kind: &str,
     input: Value,
 ) -> Value {
+    run_control_after(
+        client,
+        cid,
+        connection,
+        operation,
+        revision,
+        kind,
+        input,
+        async || tokio::time::sleep(Duration::from_millis(20)).await,
+    )
+    .await
+}
+
+/// A measured exchange can supply its own notification boundary. Retain the
+/// same command, re-offer handling and signed terminal assertions.
+pub(super) async fn run_control_after(
+    client: &mut CanonicalClient,
+    cid: &str,
+    connection: &str,
+    operation: &str,
+    revision: Option<u64>,
+    kind: &str,
+    input: Value,
+    mut before_status: impl std::ops::AsyncFnMut(),
+) -> Value {
     let until = tokio::time::Instant::now() + Duration::from_secs(10);
     let scope = CommandScope {
         conversation_id: Some(cid.into()),
@@ -326,6 +351,7 @@ pub(super) async fn run_control(
                     .unwrap();
             }
             "operation.updated" => {
+                assert_eq!(frame.original()["in_reply_to"], reply_to);
                 let payload = frame.original()["payload"].clone();
                 assert_eq!(payload["operation_id"], operation);
                 let state = payload["state"].as_str().unwrap().to_owned();
@@ -336,13 +362,14 @@ pub(super) async fn run_control(
                 last = Some(payload);
             }
             "ack" => {
-                let done = last
-                    .as_ref()
-                    .is_some_and(|payload| payload["state"] == "completed");
-                if done {
-                    return last.unwrap();
+                assert_eq!(frame.original()["in_reply_to"], reply_to);
+                if let Some(done) = last
+                    .take()
+                    .filter(|payload| payload["state"] == "completed")
+                {
+                    return done;
                 }
-                tokio::time::sleep(Duration::from_millis(20)).await;
+                before_status().await;
                 reply_to = client
                     .send_value(
                         "operation.get",
@@ -456,17 +483,21 @@ pub(super) async fn room_with_audio(guest: Scope, extras: Vec<Scope>, audio: &[&
     identities::ready_endpoint_with_capabilities(&f, vec!["audio".into()]).await;
     let guest_config =
         identities::party_with_scope(&f, &f.peer.identity_id, 91, vec!["audio".into()], guest);
-    let mut extra_configs = Vec::new();
+    let mut configs = vec![(guest_config, f.peer.identity_id.clone())];
     for (index, scope) in extras.into_iter().enumerate() {
         let identity = create_identity(&f, &format!("offer-extra-{index}")).await;
         let config =
             identities::party_with_scope(&f, &identity, 92 + index, vec!["audio".into()], scope);
-        extra_configs.push((config, identity));
+        configs.push((config, identity));
     }
     let mut host = CanonicalClient::open(f.client.clone()).await.unwrap();
-    let mut guest = CanonicalClient::open(guest_config.clone()).await.unwrap();
-    let mut members = vec![f.peer.identity_id.clone()];
-    members.extend(extra_configs.iter().map(|(_, identity)| identity.clone()));
+    let mut peers = Vec::new();
+    let mut members = Vec::new();
+    for (config, identity) in configs {
+        let client = CanonicalClient::open(config.clone()).await.unwrap();
+        members.push(identity.clone());
+        peers.push((client, config, identity));
+    }
     let mut input = connect_client::conversations::CreateRequest::persistent(members.clone());
     input.tenant_id = Some("tnt_default".into());
     let created = host.create_conversation("offer-room", input).await.unwrap();
@@ -474,63 +505,107 @@ pub(super) async fn room_with_audio(guest: Scope, extras: Vec<Scope>, audio: &[&
     for p in &created.participants {
         participants.insert(p.identity_id.clone(), p.participant_id.clone());
     }
-    let invited = members
+    let mut invited = members
         .iter()
         .map(|identity| participants[identity].clone())
         .collect::<Vec<_>>();
-    host.session_command(Request {
-        operation_id: "offer-invite".into(),
-        conversation_id: created.id.clone(),
-        session_id: SESSION.into(),
-        by_participant: None,
-        expected_revision: None,
-        action: Action::Invite {
-            participants: invited,
-            medium: "voice".into(),
-            intent: "conference".into(),
-            capabilities: json!({"audio":audio}),
-        },
-    })
-    .await
-    .unwrap();
-    guest
-        .session_command(Request {
-            operation_id: "offer-accept-guest".into(),
-            conversation_id: created.id.clone(),
-            session_id: SESSION.into(),
-            by_participant: None,
-            expected_revision: Some(0),
-            action: Action::Accept {
-                capabilities: json!({"audio":audio}),
+    invited.sort();
+    // Keep the signed caller's envelope ID. A decision is a reply to that
+    // request, even when an independent guest command makes the decision.
+    const INVITE: &str = "offer-invite";
+    let capabilities = json!({"audio":audio});
+    let sent = host
+        .request_value(
+            "session.invite",
+            json!({"to":invited,"medium":"voice","intent":"conference","capabilities_offer":capabilities}),
+            CommandScope {
+                operation_id: Some(INVITE.into()),
+                conversation_id: Some(created.id.clone()),
+                session_id: Some(SESSION.into()),
+                ..Default::default()
             },
-        })
+        )
         .await
         .unwrap();
-    let mut extras = Vec::new();
-    for (index, (config, identity)) in extra_configs.into_iter().enumerate() {
-        let mut client = CanonicalClient::open(config.clone()).await.unwrap();
+    sent.ack().unwrap();
+    assert_eq!(sent.frames.len(), 2);
+    assert_eq!(sent.frames[0].original()["in_reply_to"], sent.request_id);
+    let rvoip_uctp::v2::Payload::OperationUpdated(update) = sent.frames[0].payload() else {
+        panic!("expected the signed invitation receipt");
+    };
+    assert_eq!(update.operation_id.as_str(), INVITE);
+    assert_eq!(update.command_type.as_deref(), Some("session.invite"));
+    assert_eq!(update.state, OperationState::Completed);
+    assert!(update.problem.is_none());
+    let connect_protocol::Outcome::SessionControl(receipt) =
+        serde_json::from_value(update.result.clone().unwrap()).unwrap()
+    else {
+        panic!("expected the invitation's Session receipt");
+    };
+    assert_eq!(receipt.operation_id, INVITE);
+    assert_eq!(receipt.action, "session.invite");
+    assert_eq!(receipt.session.id, SESSION);
+    assert_eq!(receipt.session.conversation_id, created.id);
+    assert_eq!(receipt.session.topology_revision, 0);
+
+    // All intended recipients are live before the invite. Receive each
+    // directed frame on its own route before any acceptance can race it.
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(update.record_id.as_ref().unwrap().as_str().as_bytes());
+    let invitation = format!("sinv_{}", hex::encode(&digest[..16]));
+    for (client, _, identity) in &mut peers {
+        let incoming = client.receive_session_invitation().await.unwrap();
+        let wire = incoming.original();
+        assert_eq!(wire["operation_id"], invitation);
+        assert_eq!(wire["cid"], created.id);
+        assert_eq!(wire["sid"], SESSION);
+        assert!(wire.get("in_reply_to").is_none() && wire.get("connid").is_none());
+        assert_eq!(wire["payload"]["from"], participants[&f.client.identity_id]);
+        assert_eq!(
+            wire["payload"]["to"],
+            json!([participants[identity.as_str()]])
+        );
+        assert_eq!(wire["payload"]["medium"], "voice");
+        assert_eq!(wire["payload"]["intent"], "conference");
+        assert_eq!(wire["payload"]["capabilities_offer"], capabilities);
+    }
+    for (index, (client, _, identity)) in peers.iter_mut().enumerate() {
         client
             .session_command(Request {
-                operation_id: format!("offer-accept-extra-{index}"),
+                operation_id: if index == 0 {
+                    "offer-accept-guest".into()
+                } else {
+                    format!("offer-accept-extra-{}", index - 1)
+                },
                 conversation_id: created.id.clone(),
                 session_id: SESSION.into(),
                 by_participant: None,
-                expected_revision: Some(index as u64 + 1),
+                expected_revision: Some(index as u64),
                 action: Action::Accept {
-                    capabilities: json!({"audio":audio}),
+                    capabilities: capabilities.clone(),
                 },
             })
             .await
             .unwrap();
-        extras.push((client, config, identity));
+        let relay = host.receive().await.unwrap();
+        let wire = relay.original();
+        assert_eq!(relay.kind(), "session.accept");
+        assert_eq!(wire["in_reply_to"], sent.request_id);
+        assert_eq!(wire["operation_id"], INVITE);
+        assert_eq!(wire["cid"], created.id);
+        assert_eq!(wire["sid"], SESSION);
+        assert!(wire.get("connid").is_none() && relay.expected_revision().is_none());
+        assert_eq!(wire["payload"]["by"], participants[identity.as_str()]);
+        assert_eq!(wire["payload"]["capabilities_answer"], capabilities);
     }
+    let (guest, guest_config, _) = peers.remove(0);
     Room {
         f,
         cid: created.id,
         host,
         guest,
         guest_config,
-        extras,
+        extras: peers,
         participants,
     }
 }

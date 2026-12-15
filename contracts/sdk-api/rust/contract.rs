@@ -587,7 +587,27 @@ pub enum HoldDirection {
     Recvonly,
     Inactive,
 }
+pub struct CodecReconciliationCounts {
+    pub targets: u64,
+    pub queued: u64,
+    pub preparing: u64,
+    pub updated: u64,
+    pub unchanged: u64,
+    pub refused: u64,
+    pub unavailable: u64,
+    pub cancelled: u64,
+    pub superseded: u64,
+    pub unknown: u64,
+}
+
+pub struct CodecReconciliationOutcome {
+    pub session_id: SessionId,
+    pub policy_operation_id: OperationId,
+    pub policy_revision: TopologyRevision,
+    pub counts: CodecReconciliationCounts,
+}
 pub trait Session<A: Api>: Clone + Send + Sync {
+    fn codec_reconciliation(&self) -> Option<impl Operation<CodecReconciliationOutcome>>;
     fn invite_participants(
         &self,
         to: NonEmpty<ParticipantId>,
@@ -820,6 +840,7 @@ pub struct OperationKinds<A: Api> {
     pub session_consult_return: OperationKind<A::Session>,
     pub session_handoff: OperationKind<HandoffResult<A::Connection>>,
     pub session_update: OperationKind<A::Session>,
+    pub session_codec_reconcile: OperationKind<CodecReconciliationOutcome>,
     pub session_end: OperationKind<A::Session>,
     pub connection_offer: OperationKind<A::Connection>,
     pub connection_update: OperationKind<ConnectionUpdateReceipt<A::Connection>>,

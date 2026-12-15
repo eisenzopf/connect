@@ -129,35 +129,71 @@ impl Writer {
     fn movement(
         &self,
         effect: ConfirmedTopology,
+        server: std::sync::Weak<Server>,
     ) -> connect_protocol::Result<connect_store::MovementPublication> {
         let cell = self.host.room(&effect.conversation)?;
         let room = cell
             .try_lock()
             .map_err(|_| Error::new("authority-busy", "Session directory is changing"))?;
-        let active = room
-            .as_ref()
-            .filter(|r| r.provision.current())
-            .ok_or_else(Error::forbidden)?;
+        let active = room.as_ref().ok_or_else(Error::forbidden)?;
         let dir = active.directory.clone();
         let proof = active.provision.clone();
-        drop(room);
-        if dir.closed
-            || dir.withdrawing.load(MemoryOrder::Acquire) != 0
-            || dir.propagation_failed.load(MemoryOrder::Acquire)
-        {
-            return Err(Error::forbidden());
-        }
         let permit = dir
             .receipts
             .clone()
             .try_read_owned()
             .map_err(|_| Error::forbidden())?;
+        drop(room);
+        self.stage_movement(dir, effect, permit, move || {
+            proof.current() && server.upgrade().is_some_and(|s| !s.stop.is_cancelled())
+        })
+    }
+
+    fn stage_movement(
+        &self,
+        dir: Arc<Directory>,
+        effect: ConfirmedTopology,
+        permit: tokio::sync::OwnedRwLockReadGuard<()>,
+        current: impl Fn() -> bool + Send + 'static,
+    ) -> connect_protocol::Result<connect_store::MovementPublication> {
+        let generation = dir.generation.load(MemoryOrder::Acquire);
+        let pinned = dir.clone();
+        let authorized = move || {
+            !pinned.closed
+                && pinned.withdrawing.load(MemoryOrder::Acquire) == 0
+                && !pinned.propagation_failed.load(MemoryOrder::Acquire)
+                && pinned.generation.load(MemoryOrder::Acquire) == generation
+                && current()
+        };
+        if !authorized() {
+            return Err(Error::forbidden());
+        }
+        let issuer = dir.member(&effect.issuer).map_err(host::refused)?.clone();
+        // An admitted close keeps its owner fence after releasing the cut.
+        // This shared receipt permit excludes a new cut through completion.
+        {
+            let owner = dir
+                .owner
+                .try_lock()
+                .map_err(|_| Error::new("authority-busy", "Conversation authority is changing"))?;
+            let identity = IdentityId::new(&effect.issuer).map_err(|_| Error::forbidden())?;
+            let participant = owner
+                .participant_of(&identity)
+                .ok_or_else(Error::forbidden)?;
+            if owner.is_fenced()
+                || participant.as_str() != issuer.participant
+                || !owner.member(participant).is_some_and(|member| {
+                    member.active && member.identity == identity && member.epoch == issuer.epoch
+                })
+            {
+                return Err(Error::forbidden());
+            }
+        }
         let id = SessionId::new(&effect.session).map_err(|_| Error::forbidden())?;
         let k = self
             .lookup_address(&dir, &id)
             .map_err(host::refused)?
             .ok_or_else(Error::forbidden)?;
-        let issuer = dir.member(&effect.issuer).map_err(host::refused)?.clone();
         let movement = Movement { effect, issuer };
         let at = chrono::Utc::now().timestamp_millis();
         let grants = grants::Grants::acquire(&dir, &id, &[]).map_err(host::refused)?;
@@ -176,21 +212,29 @@ impl Writer {
             .map_err(host::refused)?
             .ok_or_else(|| Error::new("conflict", "Movement already published"))?;
         fact.deliveries.sort_unstable_by_key(|d| d.recipient_k);
-        self.runtime
-            .precommit_membership(&stamp, tick(self.clock), proof.current())
+        // Reserve the owner now, but leave its single approval writable by
+        // an urgent withdrawal until Store reaches the real COMMIT boundary.
+        let approve = self
+            .runtime
+            .reserve_membership_commit(&stamp, tick(self.clock))
             .map_err(host::refused)?;
         let clock = self.clock;
+        let precommit = Box::new(move || approve(tick(clock), authorized()).map_err(host::refused));
         let owner = self.runtime.clone();
         let delivery = self.delivery.clone();
         let host = self.host.clone();
         let views = self.views.clone();
-        let finish = Box::new(move |sequence: Option<i64>| {
+        let finish = Box::new(move |result: connect_protocol::Result<Option<i64>>| {
             let _published = host.publication();
             let _permit = permit;
-            let disposition = if sequence.is_some() {
-                MembershipWrite::Committed
-            } else {
-                MembershipWrite::RolledBack
+            let (sequence, disposition) = match result {
+                Ok(Some(seq)) => (Some(seq), MembershipWrite::Committed),
+                Ok(None) => (None, MembershipWrite::RolledBack),
+                Err(error) => {
+                    dir.propagation_failed.store(true, MemoryOrder::Release);
+                    let _ = owner.finish_membership(&stamp, tick(clock), MembershipWrite::Unknown);
+                    return Err(error);
+                }
             };
             let result = (|| {
                 let settled = owner.finish_membership(&stamp, tick(clock), disposition)?;
@@ -216,6 +260,7 @@ impl Writer {
             session,
             journal: self.journal.clone(),
             fact,
+            precommit: Some(precommit),
             finish: Some(finish),
         })
     }
@@ -227,11 +272,133 @@ impl Server {
         self.media
             .store
             .install_topology_publication(move |effect| {
-                let server = weak
-                    .upgrade()
-                    .filter(|s| !s.stop.is_cancelled())
-                    .ok_or_else(Error::forbidden)?;
-                server.membership_writer()?.movement(effect)
+                let server = weak.upgrade().ok_or_else(Error::forbidden)?;
+                server.membership_writer()?.movement(effect, weak.clone())
             })
+    }
+}
+
+#[cfg(test)]
+mod movement_tests {
+    use super::super::tests::{accept, admission, first, req, room, slot, writer};
+    use super::*;
+    use connect_session_runtime::membership::{close, Revocation};
+
+    async fn accepted(w: &Writer, d: &Arc<Directory>) {
+        first(w, d).await;
+        w.execute(
+            admission(d, 2, false),
+            req("accept", Some(0), accept()),
+            || true,
+            |_, _| {},
+        )
+        .await
+        .unwrap();
+    }
+
+    fn stage(
+        w: &Writer,
+        d: &Arc<Directory>,
+        current: impl Fn() -> bool + Send + 'static,
+    ) -> connect_protocol::Result<connect_store::MovementPublication> {
+        w.stage_movement(
+            d.clone(),
+            ConfirmedTopology {
+                session: "call".into(),
+                conversation: "room".into(),
+                issuer: "id1".into(),
+                record: "move".into(),
+                base: 1,
+                handoff: None,
+            },
+            d.receipts.clone().try_read_owned().unwrap(),
+            current,
+        )
+    }
+
+    #[tokio::test]
+    async fn movement_checks_the_original_pin_and_revocation_at_commit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let w = writer(&tmp.path().join("movement.sqlite"));
+        let d = room();
+        accepted(&w, &d).await;
+
+        let pin = Arc::new(AtomicBool::new(true));
+        let retained = pin.clone();
+        let mut pending = stage(&w, &d, move || retained.load(MemoryOrder::Acquire)).unwrap();
+        assert!(d.receipts.try_write().is_err());
+        pin.store(false, MemoryOrder::Release);
+        assert!(pending.precommit.take().unwrap()().is_err());
+        drop(pending);
+        assert!(d.receipts.try_write().is_ok());
+
+        let mut pending = stage(&w, &d, || true).unwrap();
+        d.generation.fetch_add(1, MemoryOrder::AcqRel);
+        assert!(pending.precommit.take().unwrap()().is_err());
+        drop(pending);
+
+        // The urgent media fence must win even before directory withdrawal
+        // has propagated. A pre-approved stamp would ignore this revocation.
+        let mut pending = stage(&w, &d, || true).unwrap();
+        w.runtime
+            .fence_membership(
+                slot(&w),
+                tick(w.clock),
+                &Revocation {
+                    original: OriginalId::new("revoke").unwrap(),
+                    conversation: d.conversation.clone(),
+                    participant: ParticipantId::new("pid2").unwrap(),
+                    epoch: 1,
+                    sessions: vec![SessionId::new("call").unwrap()],
+                },
+            )
+            .unwrap();
+        assert!(pending.precommit.take().unwrap()().is_err());
+        drop(pending);
+        assert_eq!(w.views.session("call").unwrap().topology_revision, 1);
+        assert!(!d.propagation_failed.load(MemoryOrder::Acquire));
+    }
+
+    #[tokio::test]
+    async fn a_joining_conversation_refuses_a_late_movement() {
+        let tmp = tempfile::tempdir().unwrap();
+        let w = writer(&tmp.path().join("joining.sqlite"));
+        let d = room();
+        accepted(&w, &d).await;
+        // Before the close acquires its cut, rollback releases the permit.
+        let mut pending = stage(&w, &d, || true).unwrap();
+        pending.precommit.take().unwrap()().unwrap();
+        drop(pending);
+        let scope = close::Scope {
+            tenant: d.tenant.clone(),
+            conversation: d.conversation.clone(),
+            conversation_key: d.conversation_k,
+            actor: IdentityId::new("id1").unwrap(),
+            epoch: 1,
+            original: Original {
+                id: OriginalId::new("close").unwrap(),
+                digest: "close-room".into(),
+            },
+        };
+        let child = close::Child {
+            session: SessionId::new("call").unwrap(),
+            generation: 101,
+            operation: OriginalId::new("close-call").unwrap(),
+        };
+        {
+            let _cut = d.receipts.try_write().unwrap();
+            let mut owner = d.owner.lock().unwrap();
+            let close::Action::Reserve(ticket) = owner
+                .start_close(scope, Some(0), true, vec![child], 2)
+                .unwrap()
+            else {
+                panic!("expected a reservation");
+            };
+            owner
+                .observe_close(&ticket, close::Observation::Admitted(3))
+                .unwrap();
+        }
+        assert!(stage(&w, &d, || true).is_err());
+        assert_eq!(w.views.session("call").unwrap().topology_revision, 1);
     }
 }

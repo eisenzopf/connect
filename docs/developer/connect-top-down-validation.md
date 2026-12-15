@@ -23,7 +23,7 @@ Use the same identifier in a review comment, a test description or a link. A doc
 | STEP, RS, TS, PY | Reviewed route positions and actual Rust, TypeScript and Python functions. A historical name points at its replacement. |
 | SQL, DDL | Referenced tables and the migration or inventory that declares each one. A table without a traced caller still requires a writer audit. |
 | PROD, EVID, FAIL | Production bindings, evidence and original failures in the verification ledger. |
-| OPS | [Runtime ownership and journal checkpoints](../../contracts/connect-operations.md#L166) govern every transaction, including internal workers and adapters. |
+| OPS | [Runtime ownership and journal checkpoints](../../contracts/connect-operations.md#L172) govern every transaction, including internal workers and adapters. |
 | G1 … G6 | Gate acceptance items retain their original IDs and historical evidence limits. Require requalification for changed paths. |
 | ALIGN | [Findings](connect-contract-master.html#gaps) point to the earliest layer to correct. Priority and evidence come from the existing review register and orchestration ledger. |
 | CHANGE | [Change review](connect-runtime-edit-plan.html#changes) connects edited files to applicable transactions, requirements, runtime obligations, SDK methods, findings and indexed functions. |
@@ -33,16 +33,16 @@ Use the same identifier in a review comment, a test description or a link. A doc
 
 | Item | Invariant | Counterexample to exercise |
 | --- | --- | --- |
-| [OPS-001](../../contracts/connect-operations.md#L173) | Rust owns live state and indexes. | Remove access to legacy tables during a live read. No result cache may mask a dependency. |
-| [OPS-002](../../contracts/connect-operations.md#L180) | One immutable fact INSERT plus at most one batched delivery INSERT per append, including trigger work. | Fail the second INSERT. Neither batch may persist. Compare one recipient with many. |
-| [OPS-003](../../contracts/connect-operations.md#L191) | Publish the Rust change and issue the receipt after confirmed commit. | Lose the commit acknowledgement and retry the same logical ID. |
-| [OPS-004](../../contracts/connect-operations.md#L198) | Split only at distinct decision or physical evidence boundaries. | Interrupt between issue and observation. Recover without a second dispatch. |
-| [OPS-005](../../contracts/connect-operations.md#L208) | Validate the correlated physical witness and YAML disposition before commit. | Deliver a stale generation, refusal or unknown outcome. |
-| [OPS-006](../../contracts/connect-operations.md#L218) | Authorize at admission, allow at most one fresh precommit check and fence revocation immediately. | Withdraw authority while jobs share a pending commit. |
-| [OPS-007](../../contracts/connect-operations.md#L229) | Rebuild from the ordered journal before admission. | Reopen after eviction, missing evidence or an unsupported version. |
-| [OPS-008](../../contracts/connect-operations.md#L239) | Keep protected bytes out of general journal fields. | Inspect retained facts, receipts and logs after restart. |
-| [OPS-009](../../contracts/connect-operations.md#L247) | Record Sessions, recipients, elapsed time, reads, writes, trigger work and VM steps per append and for the full operation. | Vary fanout and compare distinct paths without summing alternatives. |
-| [OPS-010](../../contracts/connect-operations.md#L157) | Wait on registered wakes and actual deadlines. | Drop a hint or race subscription with publication. No periodic probes or lost completion. |
+| [OPS-001](../../contracts/connect-operations.md#L179) | Rust owns live state and indexes. | Remove access to legacy tables during a live read. No result cache may mask a dependency. |
+| [OPS-002](../../contracts/connect-operations.md#L186) | One immutable fact INSERT plus at most one batched delivery INSERT per append, including trigger work. | Fail the second INSERT. Neither batch may persist. Compare one recipient with many. |
+| [OPS-003](../../contracts/connect-operations.md#L197) | Publish the Rust change and issue the receipt after confirmed commit. | Lose the commit acknowledgement and retry the same logical ID. |
+| [OPS-004](../../contracts/connect-operations.md#L204) | Split only at distinct decision or physical evidence boundaries. | Interrupt between issue and observation. Recover without a second dispatch. |
+| [OPS-005](../../contracts/connect-operations.md#L214) | Validate the correlated physical witness and YAML disposition before commit. | Deliver a stale generation, refusal or unknown outcome. |
+| [OPS-006](../../contracts/connect-operations.md#L224) | Authorize at admission, allow at most one fresh precommit check and fence revocation immediately. | Withdraw authority while jobs share a pending commit. |
+| [OPS-007](../../contracts/connect-operations.md#L235) | Rebuild from the ordered journal before admission. | Reopen after eviction, missing evidence or an unsupported version. |
+| [OPS-008](../../contracts/connect-operations.md#L245) | Keep protected bytes out of general journal fields. | Inspect retained facts, receipts and logs after restart. |
+| [OPS-009](../../contracts/connect-operations.md#L253) | Record Sessions, recipients, elapsed time, reads, writes, trigger work and VM steps per append and for the full operation. | Vary fanout and compare distinct paths without summing alternatives. |
+| [OPS-010](../../contracts/connect-operations.md#L163) | Wait on registered wakes and actual deadlines. | Drop a hint or race subscription with publication. No periodic probes or lost completion. |
 
 ## Validation order
 
@@ -58,11 +58,15 @@ The [transaction map](connect-runtime-edit-plan.html#transactions) gives each nu
 
 For a complete example, follow [VOIP-007](validation/model.html#VOIP-007), [WIRE-013](validation/wire.html#WIRE-013) and [SDK-007](validation/sdk.html#SDK-007). Inspect the same invitation from [Rust](validation/code.html#RS-053), [Node](validation/code.html#TS-013), [browser](validation/code.html#TS-014) or [Python](validation/code.html#PY-007).
 
+[Revision 7](../../contracts/sdk-gate-6-api.json#/session_codec_reconciliation) exposes a separate codec operation on the Session receipt. The [policy](validation/sdk.html#SDK-014) is unchanged by later physical outcomes. Follow the saved reference to [status](validation/sdk.html#SDK-022) or [cancel](validation/sdk.html#SDK-023). The operation has no SDK submission method. All 24 shared mutation descriptors and the server-created descriptor link to each language declaration. The master validator checks each route in both directions.
+
 The three revision 6 additions have separate routes for [close](validation/sdk.html#SDK-026), [history](validation/sdk.html#SDK-027) and [reporting a read](validation/sdk.html#SDK-028). An ordered route includes conditional branches. A browser call does not pass through the Node helper. History does not generate a read receipt.
 
 For a change review, look up the requirement and its counterexample, inspect the active YAML selector and the exact SDK or service entry point, then open its primary transaction. Check each journal path independently. Follow the function links back to the same method and action. Read the [latest recorded results](connect-journal-validation-plan.md#service-verification) before deciding whether the case has behavioral evidence.
 
 ## Reviewing a change
+
+Under [SDK-007](validation/sdk.html#SDK-007), select [VAR-004](validation/sdk.html#VAR-004) to open a Session or [VAR-005](validation/sdk.html#VAR-005) to extend one. Each variant leads to its declarations, public entry points, UCTP command and applicable v3 rules. [CHANGE-32](validation/proof.html#CHANGE-32) links the positive and refusal cases for both. The shared command name alone cannot distinguish an omitted revision from an explicit zero.
 
 Open [CHANGE-09](validation/proof.html#CHANGE-09) to follow a signed operation wake. Start with [Operation.status](validation/sdk.html#SDK-022), inspect the read and notice transactions, then check the admission, delivery and publication functions. Return from any listed function to its change group. The group links to the actual tests. Check the [executed results](connect-journal-validation-plan.md#service-verification) and remaining evidence before making a qualification decision.
 
@@ -71,6 +75,30 @@ The [change manifest](connect-runtime-change-review.json) records the reviewed i
 1. Find each changed path in `git diff --name-status 1150622b5 -- contracts orchestration crates sdk` and check `git ls-files --others --exclude-standard -- contracts orchestration crates sdk`.
 2. Verify applicability from the action through the contract and active selector, including any transaction without an SDK method. Review the reverse path. Use `shasum -a 256 <path>` on the inspected file. List the exact tests and scope still to be verified.
 3. Regenerate the source index and run the checks below. Confirm tests with actual behavior and a second independent review. Keep unexecuted cases, refusals and failures visible.
+
+### Checking a batch
+
+Select change groups in the [edit tracker](connect-runtime-edit-plan.html#changes).
+The following command checks the current source against the index, then prints
+test commands for device movement, handoff and journal sequence ownership.
+
+~~~sh
+python3 -B scripts/check-runtime-edit-plan.py --diff --batch CHANGE-21 CHANGE-30
+~~~
+
+The generator uses the same module, target, class and browser variants as the
+receipt verifier. Shared cases appear once. It groups Rust tests by crate and
+uses exact test names. Review the printed selection before running it on the
+approved host with the configured build directory on D2. Use a single
+build queue for each Cargo target directory. SDK tests use the repository's
+built TypeScript package and the local Python package.
+
+The command only prints a selection. It grants no matrix or provider approval.
+Rust still compiles the complete selected targets. An obsolete Store fixture
+can stop a library test target at compile time. Record any isolated run and
+omitted fixtures separately. Keep release qualifications and full-suite
+results separate from the focused runs. Check every expected ID against its
+test output, including empty filters, ignored cases and failures.
 
 ### Checking recorded results
 

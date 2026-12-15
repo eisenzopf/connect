@@ -199,6 +199,8 @@ impl ShadowReplace {
             })
             .map_err(|_| "stale-slot")??;
         let request = MoveRequest {
+            // This observer follows a move already admitted by its owner.
+            engagement: connect_session_runtime::SessionEngagement::Active,
             expected_revision,
             original: original.clone(),
             digest: match kind {

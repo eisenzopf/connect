@@ -24,6 +24,7 @@ __all__ = [
     'TopologyRevision', 'StreamRevision', 'ConnectionId', 'StreamId', 'EndpointId', 'Cursor',
     'Session', 'SessionDecision', 'Sessions', 'SessionSnapshot', 'ParticipantLeave', 'RoleChange',
     'MediumUpgrade', 'CodecRenegotiate', 'Medium', 'InviteMedium', 'SessionUpdate', 'Connection',
+    'CodecReconciliationCounts', 'CodecReconciliationOutcome',
     'Connections', 'Stream', 'Streams', 'CodecObservation', 'CodecOutcome',
     'ConnectionCodecRenegotiate', 'ConnectionSnapshot', 'ConnectionUpdate',
     'ConnectionUpdateOutcome', 'ConnectionUpdateReceipt', 'Direction', 'GateOutcome',
@@ -98,6 +99,7 @@ _EXPORT_GROUPS = (
         'MediaStats',
     )),
     ('.sdk_types', (
+        'CodecReconciliationCounts', 'CodecReconciliationOutcome',
         'Cancellation', 'CapabilitySnapshot', 'Completion', 'ConversationId',
         'ConversationRevision', 'Json', 'ConversationSnapshot', 'DecisionReceipt',
         'DeliveryObservation', 'IdentityId', 'IdentityKind', 'MessageAcceptance', 'MessageId', 'HistoryCursor', 'MessageHistoryQuery',
@@ -153,6 +155,7 @@ if TYPE_CHECKING:
     from .sdk_media_types import (MediaBinding, MediaNegotiation, NegotiatedMediaStream, NativeVideoFeedback, RtpHeader,
         RtpPacket, SenderClockReport, ClockPacket, MediaGap, MediaPacket, LocalMediaSubmission, MediaStats)
     from .sdk_types import (
+        CodecReconciliationCounts, CodecReconciliationOutcome,
         Cancellation, CapabilitySnapshot, Completion, ConversationId, ConversationRevision, Json,
         ConversationSnapshot, DecisionReceipt, DeliveryObservation, IdentityId, IdentityKind,
         HistoryCursor, MessageHistoryQuery, ConversationCloseOptions, HistoryMessage,

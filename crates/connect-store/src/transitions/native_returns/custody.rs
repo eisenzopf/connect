@@ -790,6 +790,7 @@ impl Store {
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
+        let tx = connect_durable::MovementTransaction::new(tx);
         // Preserve the complete post-admission footprint check, including
         // current membership and typed SIP completion dependencies.
         if !self.authority_covers(&held, &completion_scopes(&tx)?) {
@@ -957,8 +958,7 @@ impl Store {
             return Err(Error::forbidden());
         }
         let result = rows::by_record(&tx, &receipt.record)?.record;
-        tx.commit().map_err(|_| Error::storage())?;
-        pending.committed()?;
+        pending.commit(tx, || {})?;
         Ok(Some(result))
     }
 }

@@ -43,6 +43,12 @@ def main():
              'crates/connect-client/src/sdk/capabilities.rs', 'crates/connect-client/src/sdk/raw.rs',
              'crates/connect-client/src/sdk/connections.rs', 'crates/connect-client/src/sdk/connection_updates.rs',
              'crates/connect-client/src/sdk/connection_controls.rs', 'crates/connect-client/src/sdk/selections.rs',
+             'crates/connect-protocol/src/session_codecs.rs',
+             'crates/connect-service/src/canonical_session_codecs/aggregate.rs',
+             'crates/connect-client/src/sdk/codec_reconciliation.rs',
+             'crates/connect-client/src/sdk/operation.rs', 'crates/connect-client/src/sdk/helper.rs',
+             'sdk/typescript/src/node_sdk.ts', 'sdk/typescript/src/browser_sdk.ts',
+             'sdk/typescript/src/sdk_codec_reconciliation.ts', 'sdk/python/connect_sdk/client.py',
              'crates/connect-client/examples/native_receipts.rs']
     names += sorted(str(p.relative_to(ROOT)) for p in (ROOT/'contracts/sdk-api').rglob('*') if p.is_file())
     digest = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
@@ -62,7 +68,7 @@ def main():
                for language, minimum in approved_minima.items()), 'Runtime targets differ from approved decision 015'
     methods = contract['methods']; assert len({m['id'] for m in methods}) == len(methods)
     available = {v['envelope']['type'] for v in json.loads((ROOT / names[3]).read_text())['vectors'] if v['valid']}
-    assert contract['revision'] == 6 and len(methods) == 28
+    assert contract['revision'] == 7 and len(methods) == 28
     assert len({m['canonical_type'] for m in methods}) == len(methods)
     assert all(m['canonical_type'] in available and m['implementation_qualified'] is False for m in methods)
     assert set(contract['required_application_outlines']) >= {'private-send','consultation','handoff','device-move','recovery'}
@@ -152,7 +158,29 @@ process.stdout.write(JSON.stringify(paths));
     ts_kinds = set(re.findall(r'readonly (\w+): OperationKind<',re.search(r'export interface OperationKinds \{(.*?)\n\}',target_ts,re.S)[1]))
     py_kinds = {n.name for n in classes['OperationKinds'].body if isinstance(n,ast.FunctionDef)}
     rust_kinds = set(re.findall(r'pub (\w+): OperationKind<',re.search(r'pub struct OperationKinds<A: Api> \{(.*?)\n\}',target_rust,re.S)[1]))
-    assert expected_kinds == ts_kinds == py_kinds == rust_kinds and len(expected_kinds) == 24
+    assert len(expected_kinds) == 24
+    codec = contract['session_codec_reconciliation']
+    assert codec['descriptor'] == 'session_codec_reconcile'
+    assert codec['command'] == 'session.codec-reconcile' and codec['result'] == 'CodecReconciliationOutcome'
+    assert codec['command'] not in {m['canonical_type'] for m in methods}
+    assert codec['continuation'] == {'kind':'codec-reconciliation',
+        'required':['kind','record_id','policy_operation_id','policy_revision']}
+    assert expected_kinds | {codec['descriptor']} == ts_kinds == py_kinds == rust_kinds
+    assert paths['Session.codecReconciliation'] == 'Operation<CodecReconciliationOutcome>|undefined'
+    getter = next(m for m in classes['Session'].body if isinstance(m, ast.FunctionDef) and m.name == 'codec_reconciliation')
+    assert ast.unparse(getter.returns) == 'Operation[CodecReconciliationOutcome] | None'
+    assert 'fn codec_reconciliation(&self) -> Option<impl Operation<CodecReconciliationOutcome>>;' in target_rust
+    assert 'session_codec_reconcile: OperationKind<CodecReconciliationOutcome>' in target_ts
+    assert 'session_codec_reconcile: OperationKind<CodecReconciliationOutcome>' in target_rust
+    getter = next(m for m in classes['OperationKinds'].body if isinstance(m, ast.FunctionDef) and m.name == codec['descriptor'])
+    assert ast.unparse(getter.returns) == 'OperationKind[CodecReconciliationOutcome]'
+    for source in ('crates/connect-service/src/canonical_session_codecs/aggregate.rs',
+                   'crates/connect-client/src/sdk/codec_reconciliation.rs',
+                   'sdk/typescript/src/sdk_codec_reconciliation.ts', 'sdk/python/connect_sdk/client.py'):
+        assert '"'+codec['command']+'"' in (ROOT/source).read_text(), source
+    for source in ('crates/connect-client/src/sdk/operation.rs','crates/connect-client/src/sdk/helper.rs',
+                   'sdk/typescript/src/node_sdk.ts','sdk/typescript/src/browser_sdk.ts','sdk/python/connect_sdk/client.py'):
+        assert codec['descriptor'] in (ROOT/source).read_text(), source
     # Distinguish the new shared targets from the existing lower-level calls.
     additions = {
         'conversation.close': ('close', 'close_conversation', 'Operation<Conversation>'),
@@ -173,12 +201,16 @@ process.stdout.write(JSON.stringify(paths));
         rust_result = result.replace('Operation<', 'impl Operation<').replace('<Conversation>', '<A::Conversation>')
         assert 'Result<'+rust_result+'>' in conversation.split('fn '+method+'(',1)[1].split(';',1)[0]
     for name in ('ConversationCloseOptions', 'MessageHistoryQuery', 'HistoryMessage', 'CanonicalHistoryPage',
-                 'ReceiptAcknowledgement', 'SessionDecision'):
+                 'ReceiptAcknowledgement', 'SessionDecision', 'CodecReconciliationOutcome', 'CodecReconciliationCounts'):
         py_names = [n.target.id for n in classes[name].body if isinstance(n,ast.AnnAssign)]
         rust_names = re.findall(r'pub (\w+):',re.search(r'pub struct '+name+r'(?:<S>)? \{(.*?)\n\}',target_rust,re.S)[1])
         ts_names = [to_snake(k) for k in re.findall(r'readonly (\w+)\??:',re.search(
             r'export interface '+name+r' \{(.*?)\n\}',target_ts,re.S)[1])]
         assert py_names == rust_names == ts_names, name
+        if name.startswith('CodecReconciliation'):
+            protocol = (ROOT/'crates/connect-protocol/src/session_codecs.rs').read_text()
+            assert rust_names == re.findall(r'pub (\w+):', re.search(
+                r'pub struct '+name.removeprefix('Codec')+r' \{(.*?)\n\}',protocol,re.S)[1])
         if name in ('SessionDecision', 'ReceiptAcknowledgement'):
             source = 'client/src/sdk/sessions' if name=='SessionDecision' else 'protocol/src/receipts'
             original = (ROOT/('crates/connect-'+source+'.rs')).read_text()
@@ -279,9 +311,9 @@ process.stdout.write(JSON.stringify(paths));
     assert all('"'+key+'"' in result for key in ['target_operation_id','state_at_decision','disposition','evidence_id'])
     assert 'target_command' not in result and 'target_scope' not in result
     report = {'schema':'connect-gate6-sdk-contract/1','task':'G6-059',
-              'scope':'Frozen shared public contract, current canonical schema/refusal vectors, per-language target Session fields and 24 operation-kind witnesses, current source review. Declaration compilation is recorded separately. No SDK runtime/parity/package ownership or Gate6 acceptance qualification.',
+              'scope':'Frozen shared public contract, current canonical schema/refusal vectors, per-language target Session fields and 24 mutation witnesses plus one server-created codec operation, current source review. Declaration compilation is recorded separately. No SDK runtime/parity/package ownership or Gate6 acceptance qualification.',
               'passed':True,'candidate_finalized':True,'handles':len(contract['handles']),'mapped_methods':len(methods),
-              'approved_runtime_minima':approved_minima,'operation_kind_witnesses':len(expected_kinds),
+              'approved_runtime_minima':approved_minima,'operation_kind_witnesses':len(ts_kinds), 'mutation_kind_witnesses':len(expected_kinds),
               'mapped_method_paths_and_returns_verified':len(methods),
               'native_receipt_fields_match_implemented_rust_and_all_declarations':native_fields,
               'native_receipt_nullability_and_lifecycle_inputs_audited':True,

@@ -243,6 +243,28 @@ class ConversationSnapshot:
 
 
 @dataclass(frozen=True, repr=False)
+class CodecReconciliationCounts:
+    targets: int
+    queued: int
+    preparing: int
+    updated: int
+    unchanged: int
+    refused: int
+    unavailable: int
+    cancelled: int
+    superseded: int
+    unknown: int
+
+
+@dataclass(frozen=True, repr=False)
+class CodecReconciliationOutcome:
+    session_id: SessionId
+    policy_operation_id: OperationId
+    policy_revision: TopologyRevision
+    counts: CodecReconciliationCounts
+
+
+@dataclass(frozen=True, repr=False)
 class SessionSnapshot:
     id: SessionId
     conversation_id: ConversationId

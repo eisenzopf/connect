@@ -296,6 +296,7 @@ fn rig_with_retention(journal: Budget, receipts: Budget, limit: usize) -> Rig {
 
 fn grant() -> ReplaceGrant {
     ReplaceGrant {
+        engagement: connect_session_runtime::SessionEngagement::Active,
         session: crate::session_runtime::session_key(Some("tnt"), "ses").unwrap(),
         tenant: "tnt".to_owned(),
         credential: "cred".into(),

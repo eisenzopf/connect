@@ -15,17 +15,38 @@ fn unloaded() -> (Fixture, RuntimeReplacement) {
     f.store
         .record_identity_durable_keys(&f.identity, 1, 2)
         .unwrap();
-    let (cid, sid, peer) = super::session_decisions::invitation(&f, "retained");
+    let original = original_for(&f, "retained");
+    (f, original)
+}
+
+fn original_for(f: &Fixture, logical: &str) -> RuntimeReplacement {
+    let peer = f.store.create_identity(logical).unwrap().id;
+    let Outcome::Conversation(room) = f
+        .store
+        .execute(
+            &f.user,
+            &Operation::Create {
+                request_id: format!("create-{logical}"),
+                request: connect_protocol::conversations::CreateRequest::persistent(vec![
+                    peer.clone()
+                ]),
+            },
+        )
+        .unwrap()
+    else {
+        panic!("expected a Conversation");
+    };
     let member =
-        crate::audience::member(&f.store.connection().unwrap(), &f.identity, &cid, true).unwrap();
-    let original = RuntimeReplacement {
+        crate::audience::member(&f.store.connection().unwrap(), &f.identity, &room.id, true)
+            .unwrap();
+    RuntimeReplacement {
         tenant: f.store.credential_metadata(&f.user).unwrap().tenant_id,
         owner: f.identity.clone(),
         durable_keys: (1, 2),
         operation: "move".into(),
         record: "original".into(),
-        conversation: cid,
-        session: sid,
+        conversation: room.id,
+        session: format!("session-{logical}"),
         source: "laptop".into(),
         retained: "peer".into(),
         candidate: None,
@@ -34,14 +55,85 @@ fn unloaded() -> (Fixture, RuntimeReplacement) {
         initiator: f.identity.clone(),
         retained_owner: peer,
         target: None,
-    };
+    }
+}
+
+pub(super) fn setup() -> (Fixture, RuntimeReplacement) {
+    let (f, original) = unloaded();
+    f.store.load_runtime_memberships().unwrap();
+    f.store
+        .publish_runtime_roster(roster(&f, &original, 1))
+        .unwrap();
     (f, original)
 }
 
-fn setup() -> (Fixture, RuntimeReplacement) {
-    let (f, original) = unloaded();
-    f.store.load_runtime_memberships().unwrap();
-    (f, original)
+pub(super) fn roster(
+    f: &Fixture,
+    original: &RuntimeReplacement,
+    revision: u64,
+) -> crate::RuntimeRoster {
+    // The signed target needs the Session owner's published appearance.
+    // An invitation would require a service host and proves no acceptance.
+    let room = f
+        .store
+        .membership_snapshot(&f.user, &original.conversation)
+        .unwrap();
+    assert_eq!(room.participants.len(), 2);
+    let audio = serde_json::json!({"audio": ["opus"]});
+    crate::RuntimeRoster {
+        closed: false,
+        codec_policy: None,
+        record_retention: None,
+        terminal_reason_code: None,
+        record_connections: Vec::new(),
+        counterpart_identity: original.retained_owner.clone(),
+        session: connect_protocol::session_control::SessionView {
+            id: original.session.clone(),
+            conversation_id: original.conversation.clone(),
+            state: "active".into(),
+            media: vec!["audio".into()],
+            intent: None,
+            capabilities_offer: Some(audio.clone()),
+            codec_preferences: Vec::new(),
+            is_main: true,
+            revision,
+            topology_revision: revision,
+            created_at: 1,
+            updated_at: i64::try_from(revision).unwrap(),
+            ended_reason: None,
+        },
+        reconnect_deadline: None,
+        initiator_identity: original.initiator.clone(),
+        conversation_k: f
+            .store
+            .conversation_key(&original.conversation)
+            .unwrap()
+            .unwrap(),
+        conversation_revision: room.revision,
+        tenant: original.tenant.clone(),
+        members: room
+            .participants
+            .into_iter()
+            .map(|member| crate::RuntimeRosterMember {
+                invitation: None,
+                role: member.role.clone(),
+                member,
+                state: "present".into(),
+                accepted: Some(audio.clone()),
+            })
+            .collect(),
+    }
+}
+
+fn actor_member<'a>(
+    roster: &'a mut crate::RuntimeRoster,
+    original: &RuntimeReplacement,
+) -> &'a mut crate::RuntimeRosterMember {
+    roster
+        .members
+        .iter_mut()
+        .find(|m| m.member.participant_id == original.participant)
+        .unwrap()
 }
 
 fn claim(original: &RuntimeReplacement, cancel: bool) -> PeerOperationClaim {

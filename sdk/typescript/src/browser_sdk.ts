@@ -18,6 +18,7 @@ import {
 } from "./browser_sdk_raw.js";
 import { BrowserTasks } from "./browser_tasks.js";
 import { OperationNews } from "./operation_watch.js";
+import { codecCommand, codecOutcome, type SdkCodecReconciliationOutcome } from "./sdk_codec_reconciliation.js";
 import { WebRtcReceiveReservationIntentOwner, type OriginalWebRtcReceiveReservation } from "./browser_webrtc_receive_reservation.js";
 import type { WebRtcAudioHandoffSelection, WebRtcVideoHandoffSelection } from "./browser_webrtc_public_video_lifecycle.js";
 export type { WebRtcAudioHandoffSelection, WebRtcVideoHandoffSelection } from "./browser_webrtc_public_video_lifecycle.js";
@@ -445,12 +446,11 @@ function sessionView(
         endedReason: v.ended_reason as string | null,
     });
 }
-function sessionResult(
+function sessionReceipt(
     value: Json,
-    client: BrowserSdkClient,
     key: BrowserOperationReference,
-): BrowserSession {
-    const bad = () => current(client).malformed(key, "recorded");
+    bad: () => never,
+) {
     if (
         !object(value) ||
         value.kind !== "session_control" ||
@@ -473,7 +473,36 @@ function sessionResult(
         return bad();
     const view = sessionView(d.session, key.scope.conversationId!, bad);
     if (view.id !== key.scope.sessionId) return bad();
-    return new BrowserSession(client, view.conversationId, view.id, view);
+    const reference = d.codec_reconciliation;
+    if (reference !== undefined &&
+        (key.command !== "session.update" || d.action !== "codec-renegotiate"))
+        return bad();
+    return { view, reference };
+}
+function sessionResult(
+    value: Json,
+    client: BrowserSdkClient,
+    key: BrowserOperationReference,
+): BrowserSession {
+    const bad = () => current(client).malformed(key, "recorded");
+    const { view, reference } = sessionReceipt(value, key, bad);
+    if (reference === undefined)
+        return new BrowserSession(client, view.conversationId, view.id, view);
+    if (!object(reference) || Object.keys(reference).length !== 2 ||
+        !identifier(reference.operation_id) || !identifier(reference.record_id) ||
+        reference.operation_id === key.operationId || view.topologyRevision < 1)
+        return bad();
+    const work = client.operations.restore({
+        schema: "connect-operation-reference/1",
+        command: codecCommand,
+        operation_id: reference.operation_id,
+        scope: { conversation_id: view.conversationId, session_id: view.id },
+        continuation: {
+            kind: "codec-reconciliation", record_id: reference.record_id,
+            policy_operation_id: key.operationId, policy_revision: view.topologyRevision,
+        },
+    }, client.operationKinds.session_codec_reconcile);
+    return new BrowserSession(client, view.conversationId, view.id, view, undefined, work);
 }
 function decisionResult(
     value: Json,
@@ -814,6 +843,12 @@ export const browserOperationKinds = Object.freeze({
     session_invite: kind("session.invite", "session", sessionResult),
     session_accept: kind("session.accept", "session", sessionResult),
     session_update: kind("session.update", "session", sessionResult),
+    session_codec_reconcile: kind(codecCommand, "session", (value, client, key) => {
+        const bad = () => current(client).malformed(key, "recorded");
+        const context = key.continuation;
+        if (context?.kind !== "codec-reconciliation") return bad();
+        return codecOutcome(value, key.scope.sessionId, context, bad);
+    }),
     session_end: kind("session.end", "session", sessionResult),
     session_reject: kind("session.reject", "session", decisionResult),
     session_cancel: kind("session.cancel", "session", decisionResult),
@@ -1360,15 +1395,24 @@ function news(
         () => s.operationReconnect.signal,
     );
 }
-const settled = (state: unknown) =>
-    ["completed", "failed", "cancelled"].includes(String(state));
+// Unknown wakes both waits for a fresh read. It cannot complete either wait.
+const wakesCompletionWait = (state: unknown) =>
+    state === "completed" || state === "failed" || state === "cancelled" || state === "unknown";
 const operationRetirements = new WeakMap<object, (result: Json) => void>();
 // Only the original authenticated operation observation populates this map.
 // A caller-created snapshot/options object cannot select the additional MID.
 const preparingReceiveReservations = new WeakMap<BrowserOperationSnapshot, Json>();
+// Only the authenticated submit path can seed the first status comparison.
+// Portable invitation references carry no record provenance.
+let pinInvitationRecord: <T>(operation: BrowserOperation<T>, record: string) => void;
 export class BrowserOperation<T> {
     readonly reference: BrowserSdkOperationReference<T>;
     #record?: string;
+    static {
+        pinInvitationRecord = (operation, record) => {
+            operation.#record = record;
+        };
+    }
     #revision = -1;
     #receiveReservation?: Json;
     /** @internal Instances are supplied by SDK-owned mutation kinds. */
@@ -1432,6 +1476,18 @@ export class BrowserOperation<T> {
             Number(value.revision) < this.#revision
         )
             s.malformed(this.reference);
+        const context = this.reference.continuation;
+        if (context?.kind === "codec-reconciliation") {
+            if (value.record_id !== context.record_id ||
+                value.expected_revision !== context.policy_revision ||
+                !["accepted","preparing","completed","unknown","cancelled"].includes(String(value.state)))
+                s.malformed(this.reference);
+            if (value.state === "completed") {
+                if (value.problem !== undefined) s.malformed(this.reference);
+                codecOutcome(value.result as Json, this.reference.scope.sessionId, context,
+                    () => s.malformed(this.reference, "recorded"));
+            } else if (value.result !== undefined) s.malformed(this.reference);
+        }
         if (transitionCommand(this.reference.command))
             transitionObservation(
                 value as JsonObject,
@@ -1533,7 +1589,7 @@ export class BrowserOperation<T> {
         options: BrowserSdkRequestOptions,
     ): Promise<BrowserCompletion<T>> {
         const budget = new Budget(options),
-            moved = news(this.client, this.reference, settled);
+            moved = news(this.client, this.reference, wakesCompletionWait);
         try {
             for (;;) {
                 const o = await this.#waitObservation(moved, budget);
@@ -1569,7 +1625,7 @@ export class BrowserOperation<T> {
     ): Promise<BrowserOperationSnapshot> {
         const budget = new Budget(options),
             moved = news(this.client, this.reference, (state) =>
-                settled(state) || state === "ready" || state === "committing");
+                wakesCompletionWait(state) || state === "ready" || state === "committing");
         try {
             for (;;) {
                 const { snapshot: s } = await this.#waitObservation(moved, budget);
@@ -1615,7 +1671,7 @@ export class BrowserOperation<T> {
             expectedTopologyRevision < 0 ||
             expectedTopologyRevision >= Number.MAX_SAFE_INTEGER
         )
-            invalidReturn();
+            return invalidReturn();
         let budget: Budget, record: string;
         try {
             budget = new Budget(options);
@@ -1680,6 +1736,8 @@ export class BrowserOperation<T> {
         },
         options: BrowserSdkMutationOptions,
     ): Promise<BrowserOperation<BrowserDecisionReceipt>> {
+        if (this.reference.command === codecCommand)
+            throw new BrowserSdkError("unsupported", "not-submitted");
         fields(input, ["outcome", "evidenceId"], invalid);
         if (
             !["completed", "cancelled", "failed"].includes(input.outcome) ||
@@ -2241,6 +2299,28 @@ export class BrowserSdkClient {
                 )
                     current(this).malformed(key, "uncertain");
             }
+            let invitationRecord: string | undefined;
+            // The signed admission echoes null on creation. An existing
+            // Session advances the asserted revision once, including zero.
+            if (d.command === "session.invite") {
+                const bad = () => s.malformed(key, "uncertain");
+                const update = updates[0].payload;
+                if (
+                    frames.length !== 2 ||
+                    frames[0] !== updates[0] ||
+                    !identifier(update.record_id) ||
+                    update.command_type !== key.command ||
+                    update.expected_revision !== (scope.expected_revision ?? null) ||
+                    update.state !== "completed" ||
+                    update.problem !== undefined
+                )
+                    bad();
+                const { view } = sessionReceipt(update.result, key, bad);
+                if (scope.expected_revision !== undefined &&
+                    view.topologyRevision !== scope.expected_revision + 1)
+                    bad();
+                invitationRecord = update.record_id as string;
+            }
             if (transitionCommand(d.command)) {
                 const bad = () => current(this).malformed(key, "uncertain");
                 if (frames.length !== 2) bad();
@@ -2346,6 +2426,8 @@ export class BrowserSdkClient {
                       }
                     : undefined;
             const operation = new BrowserOperation(this, key, k);
+            if (invitationRecord !== undefined)
+                pinInvitationRecord(operation, invitationRecord);
             if (verify) referenceKinds.get(operation.reference)!.verify = verify;
             if (completed) operationRetirements.set(operation, completed);
             return operation;
@@ -3140,8 +3222,12 @@ export class BrowserSession {
         readonly id: SessionId,
         readonly receiptSnapshot?: BrowserSessionSnapshot,
         readonly receiptConsultationReturn?: BrowserConsultationReturnReceipt,
+        private readonly codecWork?: BrowserOperation<SdkCodecReconciliationOutcome>,
     ) {
         Object.freeze(this);
+    }
+    codecReconciliation(): BrowserOperation<SdkCodecReconciliationOutcome> | undefined {
+        return this.codecWork;
     }
     async refresh(
         options: BrowserSdkRequestOptions,

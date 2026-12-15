@@ -27,6 +27,7 @@
 mod administration;
 mod application_reads;
 mod capabilities;
+mod codec_reconciliation;
 mod configuration;
 mod connection_controls;
 pub(crate) mod connection_updates;
@@ -61,6 +62,7 @@ pub(crate) mod video_feedback;
 mod worker;
 pub use administration::{AdministrativeClient, TrustedProvisioningCommand};
 pub use capabilities::{features, Capabilities, CapabilitySnapshot, RuntimeRole, Transport};
+pub use codec_reconciliation::{CodecReconciliationCounts, CodecReconciliationOutcome};
 pub use configuration::ClientConfig;
 pub use connect_protocol::conversations::ConversationPolicy;
 pub use connect_protocol::provisioning::IdentityKind;

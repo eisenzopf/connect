@@ -246,6 +246,9 @@ pub(super) async fn emit(
         confirmation.original()["payload"]["streams_answered"][1]["direction"],
         "recvonly"
     );
+    // The signed confirmation advances the original. As on the live server,
+    // send only a hint. The waiting owner must read the authorized outcome.
+    sdk_worker::operation_wait::notice(writer, signer, logical, "completed").await;
     if matches!(case, Case::Isolation(isolation::Case::Arrival)) {
         // Original signed answer has REALLY reached the server. The client
         // is held before cache publication while this first RTP is delivered.

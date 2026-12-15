@@ -164,6 +164,140 @@ async fn session_with_acceptance_in(
     capabilities: Value,
     accepted: Value,
 ) -> String {
+    session_with_peer(f, client, None, prefix, medium, capabilities, accepted).await
+}
+
+// Keep the original signed caller ID. A session.accept relay is a reply
+// to this exact invite and cannot complete a later connection.offer.
+struct SignedInvite {
+    request: String,
+    record: String,
+    receipt: Outcome,
+}
+
+async fn signed_invite(client: &mut CanonicalClient, original: &Request) -> SignedInvite {
+    let mut invite = original.clone();
+    invite.normalize().unwrap();
+    let Action::Invite {
+        participants,
+        medium,
+        intent,
+        capabilities,
+    } = &invite.action
+    else {
+        panic!("expected an invitation");
+    };
+    let batch = client
+        .request(
+            payload(
+                "session.invite",
+                json!({
+                    "from":invite.by_participant,"to":participants,"medium":medium,
+                    "intent":intent,"capabilities_offer":capabilities
+                }),
+            ),
+            CommandScope {
+                operation_id: Some(invite.operation_id.clone()),
+                conversation_id: Some(invite.conversation_id.clone()),
+                session_id: Some(invite.session_id.clone()),
+                expected_revision: invite.expected_revision,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    batch.ack().unwrap();
+    assert_eq!(batch.frames.len(), 2);
+    let frame = &batch.frames[0];
+    assert_eq!(frame.original()["in_reply_to"], batch.request_id);
+    let Payload::OperationUpdated(update) = frame.payload() else {
+        panic!("missing signed invitation receipt");
+    };
+    assert_eq!(update.operation_id.as_str(), invite.operation_id);
+    assert_eq!(update.command_type.as_deref(), Some("session.invite"));
+    assert_eq!(
+        update.state,
+        rvoip_uctp::v2::payloads::OperationState::Completed
+    );
+    assert!(update.problem.is_none());
+    let receipt: Outcome = serde_json::from_value(update.result.clone().unwrap()).unwrap();
+    let Outcome::SessionControl(control) = &receipt else {
+        panic!("wrong invitation outcome");
+    };
+    assert_eq!(control.action, invite.action.name());
+    assert_eq!(control.operation_id, invite.operation_id);
+    assert_eq!(control.session.id, invite.session_id);
+    assert_eq!(control.session.conversation_id, invite.conversation_id);
+    assert!(control.session.topology_revision <= 9_007_199_254_740_991);
+    if let Some(revision) = invite.expected_revision {
+        assert_eq!(
+            revision.checked_add(1),
+            Some(control.session.topology_revision)
+        );
+    }
+    SignedInvite {
+        request: batch.request_id,
+        record: update.record_id.as_ref().unwrap().as_str().to_owned(),
+        receipt,
+    }
+}
+
+async fn acceptance_relay(
+    client: &mut CanonicalClient,
+    invite: &Request,
+    target: &str,
+    capabilities: &Value,
+    mut requests: Vec<String>,
+) {
+    // Replays can replace a caller registration before a previous delivery.
+    // Consume only known request IDs once and require the current reply.
+    let current = requests.last().unwrap().clone();
+    while !requests.is_empty() {
+        let decision = client.receive_control().await.unwrap();
+        let wire = decision.original();
+        assert_eq!(decision.kind(), "session.accept", "{wire:?}");
+        assert_eq!(wire["cid"], invite.conversation_id);
+        assert_eq!(wire["sid"], invite.session_id);
+        assert_eq!(wire["operation_id"], invite.operation_id);
+        assert!(wire.get("connid").is_none() && decision.expected_revision().is_none());
+        assert_eq!(wire["payload"]["by"], target);
+        assert_eq!(wire["payload"]["capabilities_answer"], *capabilities);
+        let reply = wire["in_reply_to"].as_str().unwrap();
+        let index = requests
+            .iter()
+            .position(|id| id == reply)
+            .expect("unknown invitation reply");
+        requests.swap_remove(index);
+        if reply == current {
+            return;
+        }
+    }
+    panic!("missing current acceptance relay");
+}
+
+async fn session_with_peer(
+    f: &Fixture,
+    client: &mut CanonicalClient,
+    source: Option<&mut CanonicalClient>,
+    prefix: &str,
+    medium: &str,
+    capabilities: Value,
+    accepted: Value,
+) -> String {
+    // Issue before starting signed invitation delivery. Store::issue needs
+    // an identity writer, which must never block its own async delivery task.
+    let store = f.server.store.clone();
+    let identity = f.peer.identity_id.clone();
+    let key = tokio::task::spawn_blocking(move || {
+        store.issue(
+            &identity,
+            Scope::collaboration(vec!["*".into()]),
+            chrono::Utc::now().timestamp() + 600,
+        )
+    })
+    .await
+    .unwrap()
+    .unwrap();
     let mut input =
         connect_client::conversations::CreateRequest::persistent(vec![f.peer.identity_id.clone()]);
     input.tenant_id = Some("tnt_default".into());
@@ -178,48 +312,97 @@ async fn session_with_acceptance_in(
         .unwrap()
         .participant_id
         .clone();
-    client
-        .session_command(Request {
-            operation_id: format!("{prefix}-invite"),
-            conversation_id: room.id.clone(),
-            session_id: format!("{prefix}-session"),
-            by_participant: None,
-            expected_revision: None,
-            action: Action::Invite {
-                participants: vec![peer],
-                medium: medium.into(),
-                intent: "conference".into(),
-                capabilities: capabilities.clone(),
-            },
-        })
-        .await
-        .unwrap();
-    let key = f
-        .server
-        .store
-        .issue(
-            &f.peer.identity_id,
-            Scope::collaboration(vec!["*".into()]),
-            chrono::Utc::now().timestamp() + 600,
-        )
-        .unwrap();
-    let mut config = canonical_http_config(f);
-    config.credential = key.token;
-    let mut peer = CanonicalHttpClient::open(config).await.unwrap();
-    peer.session_command(Request {
-        operation_id: format!("{prefix}-accept"),
+    let invite = Request {
+        operation_id: format!("{prefix}-invite"),
         conversation_id: room.id.clone(),
         session_id: format!("{prefix}-session"),
         by_participant: None,
+        expected_revision: None,
+        action: Action::Invite {
+            participants: vec![peer.clone()],
+            medium: medium.into(),
+            intent: "conference".into(),
+            capabilities: capabilities.clone(),
+        },
+    };
+    let caller = if let Some(source) = source {
+        use sha2::{Digest, Sha256};
+        let sent = signed_invite(client, &invite).await;
+        let incoming = source.receive_session_invitation().await.unwrap();
+        let wire = incoming.original();
+        let issuer = room
+            .participants
+            .iter()
+            .find(|p| p.identity_id == f.client.identity_id)
+            .unwrap();
+        assert_eq!(wire["cid"], room.id);
+        assert_eq!(wire["sid"], invite.session_id);
+        assert!(wire.get("in_reply_to").is_none() && wire.get("connid").is_none());
+        let digest = Sha256::digest(sent.record.as_bytes());
+        assert_eq!(
+            wire["operation_id"],
+            format!("sinv_{}", hex::encode(&digest[..16]))
+        );
+        assert_eq!(wire["payload"]["from"], issuer.participant_id);
+        assert_eq!(wire["payload"]["to"], json!([peer]));
+        assert_eq!(wire["payload"]["capabilities_offer"], capabilities);
+        Some(sent.request)
+    } else {
+        client.session_command(invite.clone()).await.unwrap();
+        None
+    };
+    let mut config = canonical_http_config(f);
+    config.credential = key.token;
+    let mut http = CanonicalHttpClient::open(config).await.unwrap();
+    http.session_command(Request {
+        operation_id: format!("{prefix}-accept"),
+        conversation_id: room.id.clone(),
+        session_id: invite.session_id.clone(),
+        by_participant: None,
         expected_revision: Some(0),
         action: Action::Accept {
-            capabilities: accepted,
+            capabilities: accepted.clone(),
         },
     })
     .await
     .unwrap();
+    if let Some(id) = caller {
+        acceptance_relay(client, &invite, &peer, &accepted, vec![id]).await;
+    }
     room.id
 }
+
+async fn offer_exchange(
+    client: &mut CanonicalClient,
+    request: &str,
+    scope: &CommandScope,
+) -> (Envelope, Envelope) {
+    let answer = client.receive_control().await.unwrap();
+    assert_eq!(
+        answer.kind(),
+        "connection.answer",
+        "{:?}",
+        answer.original()
+    );
+    assert_eq!(answer.original()["in_reply_to"], request);
+    let callback = client.receive_control().await.unwrap();
+    assert_eq!(
+        callback.kind(),
+        "connection.offer",
+        "{:?}",
+        callback.original()
+    );
+    assert!(callback.original().get("in_reply_to").is_none());
+    for frame in [&answer, &callback] {
+        let wire = frame.original();
+        assert_eq!(wire["cid"].as_str(), scope.conversation_id.as_deref());
+        assert_eq!(wire["sid"].as_str(), scope.session_id.as_deref());
+        assert_eq!(wire["connid"].as_str(), scope.connection_id.as_deref());
+        assert_eq!(wire["operation_id"].as_str(), scope.operation_id.as_deref());
+    }
+    (answer, callback)
+}
+
 async fn begin_negotiation(
     client: &mut CanonicalClient,
     cid: &str,
@@ -242,21 +425,8 @@ async fn begin_named_negotiation(
         operation_id: Some(operation.into()),
         expected_revision: Some(0),
     };
-    client.send(payload("connection.offer",json!({"substrate":"quic","capabilities":{"audio_codecs":[{"name":"pcmu","params":{"sample_rate":8000,"channels":1}}],"max_streams_per_connection":8,"identity_assurance_offered":"identified"},"streams_offered":[{"id":logical,"kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]})),scope.clone()).await.unwrap();
-    let answer = client.receive_control().await.unwrap();
-    assert_eq!(
-        answer.kind(),
-        "connection.answer",
-        "{:?}",
-        answer.original()
-    );
-    let callback = client.receive_control().await.unwrap();
-    assert_eq!(
-        callback.kind(),
-        "connection.offer",
-        "{:?}",
-        callback.original()
-    );
+    let request = client.send(payload("connection.offer",json!({"substrate":"quic","capabilities":{"audio_codecs":[{"name":"pcmu","params":{"sample_rate":8000,"channels":1}}],"max_streams_per_connection":8,"identity_assurance_offered":"identified"},"streams_offered":[{"id":logical,"kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]})),scope.clone()).await.unwrap();
+    let (answer, callback) = offer_exchange(client, &request, &scope).await;
     (answer, callback, scope)
 }
 async fn negotiate(
@@ -1444,12 +1614,36 @@ async fn finish_original_control(
     let mut last_revision = None::<u64>;
     let mut matched_state = false;
     let mut failed = false;
-    let mut reply_to = request_id.clone();
+    // A pending admission needs one signed read to register this physical
+    // reader. Preserve a matching hint even if it precedes the read's ACK.
+    let mut read_due = true;
+    let mut reply_to = Some(request_id.clone());
     loop {
         assert!(
             tokio::time::Instant::now() < until,
             "original operation deadline: {operation}"
         );
+        if reply_to.is_none() && read_due {
+            read_due = false;
+            let read_scope = CommandScope {
+                operation_id: None,
+                expected_revision: None,
+                ..scope.clone()
+            };
+            reply_to = Some(
+                tokio::time::timeout_at(
+                    until,
+                    client.send_value(
+                        "operation.get",
+                        json!({"operation_id":operation}),
+                        read_scope,
+                    ),
+                )
+                .await
+                .unwrap()
+                .unwrap(),
+            );
+        }
         let frame = tokio::time::timeout_at(until, client.receive_control())
             .await
             .unwrap()
@@ -1465,10 +1659,28 @@ async fn finish_original_control(
                 .append(true)
                 .open(path)
                 .unwrap();
-            writeln!(file, "{}", json!({"command":kind,"payload":requested,"operation_id":operation,"expected_revision":scope.expected_revision,"read_only_observation":reply_to!=request_id,"frame":frame.original()})).unwrap();
+            writeln!(file, "{}", json!({"command":kind,"payload":requested,"operation_id":operation,"expected_revision":scope.expected_revision,"read_only_observation":reply_to.as_ref()!=Some(&request_id),"frame":frame.original()})).unwrap();
+        }
+        use rvoip_uctp::v2::Scope as WireScope;
+        if let Some(reply) = frame.scope(WireScope::Reply) {
+            assert_eq!(Some(reply), reply_to.as_deref(), "crossed control response");
+            assert_eq!(
+                frame.scope(WireScope::Conversation),
+                scope.conversation_id.as_deref()
+            );
+            assert_eq!(frame.scope(WireScope::Session), scope.session_id.as_deref());
+            assert_eq!(
+                frame.scope(WireScope::Connection),
+                scope.connection_id.as_deref()
+            );
+            assert_eq!(
+                frame.scope(WireScope::Operation),
+                (reply == request_id).then_some(operation)
+            );
         }
         match frame.kind() {
             "connection.offer" => {
+                assert!(frame.scope(WireScope::Reply).is_none());
                 let capabilities = capabilities
                     .as_ref()
                     .expect("command must not prepare another media effect");
@@ -1484,8 +1696,37 @@ async fn finish_original_control(
                 .unwrap();
                 callback = Some(frame);
             }
+            "operation.updated" if frame.scope(rvoip_uctp::v2::Scope::Reply).is_none() => {
+                let hint = &frame.original()["payload"];
+                if frame.scope(WireScope::Operation) == Some(operation)
+                    && hint["operation_id"] == operation
+                    && frame.expected_revision().is_none()
+                    && frame
+                        .scope(WireScope::Conversation)
+                        .is_none_or(|cid| scope.conversation_id.as_deref() == Some(cid))
+                    && frame
+                        .scope(WireScope::Session)
+                        .is_none_or(|sid| scope.session_id.as_deref() == Some(sid))
+                    && frame
+                        .scope(WireScope::Connection)
+                        .is_none_or(|conn| scope.connection_id.as_deref() == Some(conn))
+                {
+                    assert_eq!(
+                        hint.as_object().unwrap().len(),
+                        3,
+                        "notice carried a result"
+                    );
+                    // This follower waits for completion only. Coalesce progress
+                    // without clearing a wake that arrived before this ACK.
+                    read_due |= !matches!(hint["state"].as_str(), Some("ready" | "committing"));
+                }
+            }
             "operation.updated" => {
-                assert_eq!(frame.original()["in_reply_to"], reply_to);
+                assert_eq!(
+                    frame.original()["in_reply_to"],
+                    reply_to.as_deref().expect("unsolicited reply")
+                );
+                assert!(final_update.is_none(), "duplicate operation receipt");
                 let payload = &frame.original()["payload"];
                 assert_eq!(
                     payload["operation_id"], operation,
@@ -1526,7 +1767,13 @@ async fn finish_original_control(
                     assert!(
                         matches!(
                             state,
-                            "accepted" | "preparing" | "ready" | "committing" | "completed"
+                            "accepted"
+                                | "preparing"
+                                | "ready"
+                                | "committing"
+                                | "interrupted"
+                                | "unknown"
+                                | "completed"
                         ),
                         "original operation failed before completion: {:?}",
                         frame.original()
@@ -1540,7 +1787,10 @@ async fn finish_original_control(
                 final_update = Some(frame);
             }
             "ack" => {
-                assert_eq!(frame.original()["in_reply_to"], reply_to);
+                assert_eq!(
+                    frame.original()["in_reply_to"],
+                    reply_to.take().expect("unsolicited ACK")
+                );
                 assert!(
                     !(kind == "stream.subscribe" && expected_state == "failed"),
                     "definitive subscription refusals must terminate with correlated 404/488"
@@ -1550,32 +1800,10 @@ async fn finish_original_control(
                     return (callback, final_update.take().unwrap());
                 }
                 assert_eq!(expected_state, "completed");
-                // The same absolute original deadline includes every Get and
-                // offer answer. Read scope carries no new logical mutation ID.
-                tokio::time::sleep_until(
-                    (tokio::time::Instant::now() + Duration::from_millis(20)).min(until),
-                )
-                .await;
                 assert!(
-                    tokio::time::Instant::now() < until,
-                    "original operation deadline: {operation}"
+                    final_update.take().is_some(),
+                    "ACK without a current receipt"
                 );
-                let read_scope = CommandScope {
-                    operation_id: None,
-                    expected_revision: None,
-                    ..scope.clone()
-                };
-                reply_to = tokio::time::timeout_at(
-                    until,
-                    client.send_value(
-                        "operation.get",
-                        json!({"operation_id":operation}),
-                        read_scope,
-                    ),
-                )
-                .await
-                .unwrap()
-                .unwrap();
             }
             "error" if kind == "stream.subscribe" && expected_state == "failed" => {
                 assert!(
@@ -2075,21 +2303,7 @@ async fn negotiate_media_payload_in(
         .send_value("connection.offer", offer, scope.clone())
         .await
         .unwrap();
-    let answer = client.receive_control().await.unwrap();
-    assert_eq!(
-        answer.kind(),
-        "connection.answer",
-        "{:?}",
-        answer.original()
-    );
-    assert_eq!(answer.original()["in_reply_to"], request_id);
-    let callback = client.receive_control().await.unwrap();
-    assert_eq!(
-        callback.kind(),
-        "connection.offer",
-        "{:?}",
-        callback.original()
-    );
+    let (answer, callback) = offer_exchange(client, &request_id, &scope).await;
     let p = &callback.original()["payload"];
     let streams=p["substrate_setup"]["streams"].as_array().unwrap().iter().map(|s|json!({"id":s["strm_id"],"kind":s["kind"],"direction":match s["direction"].as_str().unwrap(){"sendonly"=>"recvonly","recvonly"=>"sendonly",_=>"sendrecv"},"codec":s["codec"]})).collect::<Vec<_>>();
     client.answer_connection_offer(&callback,serde_json::from_value(json!({"by_participant":p["by_participant"],"substrate":"quic","capabilities":capabilities.clone(),"streams_answered":streams,"substrate_setup":p["substrate_setup"]})).unwrap(),&scope).await.unwrap();
@@ -2119,32 +2333,99 @@ async fn negotiate_media_payload_in(
     }
     answer
 }
-async fn wait_native_operation(f: &Fixture, credential: &str, cid: &str, id: &str) {
-    let mut config = canonical_http_config(f);
-    config.credential = credential.into();
-    let mut http = CanonicalHttpClient::open(config).await.unwrap();
-    let end = tokio::time::Instant::now() + Duration::from_secs(5);
+
+// The first authenticated read pins the record, even if another caller
+// reused the same operation ID. Runtime hints can omit the conversation.
+struct NativeOperationSignal {
+    conversation: String,
+    operation: String,
+    sender: tokio::sync::broadcast::Sender<String>,
+}
+
+impl connect_store::StoreChangeSignal for NativeOperationSignal {
+    fn changed(&self, change: &connect_store::StoreChange) {
+        use connect_store::StoreChange;
+        let row = match change {
+            StoreChange::Operation(row)
+                if matches!(
+                    row.state.as_str(),
+                    "completed" | "failed" | "cancelled" | "unknown" | "interrupted"
+                ) =>
+            {
+                row
+            }
+            // An uncertain write warrants a fresh read. Only an authenticated
+            // operation.get can establish a completed operation.
+            StoreChange::OperationLost(row) => row,
+            _ => return,
+        };
+        if row.operation_id == self.operation
+            && row
+                .conversation_id
+                .as_ref()
+                .is_none_or(|cid| cid == &self.conversation)
+        {
+            let _ = self.sender.send(row.record_id.clone());
+        }
+    }
+}
+
+async fn native_operation_changed(
+    wake: &mut tokio::sync::broadcast::Receiver<String>,
+    record: &str,
+) {
     loop {
-        let r = http
-            .operation_get(
-                id,
-                CommandScope {
-                    conversation_id: Some(cid.into()),
-                    ..Default::default()
-                },
-            )
-            .await
-            .unwrap();
-        if r.state == rvoip_uctp::v2::payloads::OperationState::Completed {
+        if wake.recv().await.expect("operation wake lost or closed") == record {
             return;
         }
-        assert!(
-            tokio::time::Instant::now() < end,
-            "operation did not complete: {:?}",
-            serde_json::to_value(r).unwrap()
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+async fn wait_native_operation(f: &Fixture, credential: &str, cid: &str, id: &str) {
+    use rvoip_uctp::v2::payloads::OperationState;
+    let until = tokio::time::Instant::now() + Duration::from_secs(5);
+    tokio::time::timeout_at(until, async {
+        let mut config = canonical_http_config(f);
+        config.credential = credential.into();
+        let mut http = CanonicalHttpClient::open(config).await.unwrap();
+        let scope = CommandScope {
+            conversation_id: Some(cid.into()),
+            ..Default::default()
+        };
+        let (sender, mut wake) = tokio::sync::broadcast::channel(8);
+        let signal: std::sync::Arc<dyn connect_store::StoreChangeSignal> =
+            std::sync::Arc::new(NativeOperationSignal {
+                conversation: cid.into(),
+                operation: id.into(),
+                sender,
+            });
+        f.server.store.register_store_changes(&signal).unwrap();
+        let mut current = http.operation_get(id, scope.clone()).await.unwrap();
+        assert_eq!(current.operation_id.as_str(), id);
+        let original = current.record_id.clone().expect("missing operation record");
+        loop {
+            match current.state {
+                OperationState::Completed => return,
+                OperationState::Accepted
+                | OperationState::Preparing
+                | OperationState::Ready
+                | OperationState::Committing
+                | OperationState::Interrupted
+                | OperationState::Unknown => {}
+                other => panic!("operation {id} did not complete: {other:?}"),
+            }
+            native_operation_changed(&mut wake, original.as_str()).await;
+            let next = http.operation_get(id, scope.clone()).await.unwrap();
+            assert_eq!(next.operation_id, current.operation_id);
+            assert_eq!(next.record_id.as_ref(), Some(&original));
+            assert_eq!(next.command_type, current.command_type);
+            assert_eq!(next.expected_revision, current.expected_revision);
+            assert!(next.revision >= current.revision);
+            current = next;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("operation {id} missed its completion deadline"));
 }
 async fn assert_vp8_routes(
     source: &CanonicalClient,

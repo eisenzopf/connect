@@ -982,17 +982,8 @@ fn native_split_budgets_admit_one_cancel_receipt_and_preserve_unknown_cleanup_fa
                 "capacity-exceeded"
             );
             let c = f.store.connection().unwrap();
-            let consumed: u64 = c
-                .query_row("SELECT COUNT(*) FROM journal", [], |r| r.get(0))
-                .unwrap();
-            assert!(
-                crate::tasks::budget::journal(&c, f.store.limits.journal_events, consumed, 0)
-                    .unwrap()
-            );
-            assert!(
-                !crate::tasks::budget::journal(&c, f.store.limits.journal_events, consumed, 2)
-                    .unwrap()
-            );
+            assert!(crate::tasks::budget::journal(&c, f.store.limits.journal_events, 0).unwrap());
+            assert!(!crate::tasks::budget::journal(&c, f.store.limits.journal_events, 2).unwrap());
         } else {
             assert_eq!(status(&f).state, OperationState::Cancelled);
         }

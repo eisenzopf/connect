@@ -7,8 +7,11 @@ use connect_protocol::conversations::CloseOptions;
 use connect_session_runtime::membership::close::{Child, Plan, Recovery, Scope, Ticket};
 use std::collections::BTreeMap;
 
+#[path = "close_journal/driver.rs"]
+mod driver;
 #[path = "close_journal/ordered.rs"]
 mod ordered;
+pub(super) use driver::Command;
 pub(super) use ordered::{Cut, Ordered};
 
 /// Registration is explicit. No opaque value from a journal row can opt a
@@ -34,11 +37,17 @@ struct Reservation {
     options: CloseOptions,
     // Each operation is the original end of the exact Session generation.
     children: Vec<(String, u64, String)>,
-    recipients: Vec<(i64, i64)>,
+    // Only the original active appearances. No history shares, profile
+    // labels, credential material or live grants are stored here.
+    owner: String,
+    tenant_label: String,
+    roster: Vec<Member>,
+    witness: String,
 }
 
 pub(super) struct Checkpoint<'a> {
     pub subject: Subject,
+    pub journal: &'a Durable,
     /// Verified directory and still-owned Sessions *at the original cut*.
     /// Do not substitute the current, possibly smaller set after restart.
     pub original: &'a Directory,
@@ -130,30 +139,41 @@ impl Checkpoint<'_> {
                 child.operation.as_str().into(),
             ));
         }
-        let mut recipients = Vec::new();
-        for (alias, member) in &dir.members {
-            if alias == &member.identity {
-                recipients.push((
-                    member.principal,
-                    i64::try_from(member.epoch).map_err(|_| Refusal::StaleEpoch)?,
-                ));
-            }
+        let revoked = dir.revoked.read().map_err(|_| Refusal::Unavailable)?;
+        let mut roster: Vec<_> = dir
+            .members
+            .iter()
+            .filter(|(alias, member)| {
+                alias.as_str() == member.identity && !revoked.contains(&member.identity)
+            })
+            .map(|(_, member)| member.as_ref().clone())
+            .collect();
+        drop(revoked);
+        roster.sort_unstable_by_key(|member| member.principal);
+        if roster.is_empty()
+            || roster
+                .iter()
+                .any(|member| i64::try_from(member.epoch).is_err())
+        {
+            return Err(Refusal::StaleEpoch);
         }
-        recipients.sort_unstable();
         let immediate = children.is_empty();
-        let body = Reservation {
+        let mut body = Reservation {
             tenant: dir.tenant.as_str().into(),
             conversation: dir.conversation.as_str().into(),
             issuer: issuer.into(),
             epoch: plan.scope.epoch,
             options,
             children,
-            recipients,
+            owner: dir.owner_identity.as_str().into(),
+            tenant_label: dir.tenant_label.clone(),
+            roster,
+            witness: String::new(),
         };
         let mut digest = [0; 32];
         hex::decode_to_slice(&plan.scope.original.digest, &mut digest)
             .map_err(|_| Refusal::InvalidRequest)?;
-        Ok(Fact {
+        let mut fact = Fact {
             tenant_k: dir.tenant_k,
             conversation_k: Some(dir.conversation_k),
             session_k: None,
@@ -173,9 +193,17 @@ impl Checkpoint<'_> {
                     digest,
                 }
             },
-            body: encode(&body)?,
+            body: Vec::new(),
             deliveries: if immediate { body.deliveries() } else { vec![] },
-        })
+        };
+        let bytes = body.canonical(&fact)?;
+        body.witness = hex::encode(
+            self.journal
+                .ids()
+                .close_witness(&self.journal.installation_id(), &bytes),
+        );
+        fact.body = encode(&body)?;
+        Ok(fact)
     }
 
     /// Verify every row before installing a fence. The caller passes only
@@ -195,8 +223,7 @@ impl Checkpoint<'_> {
             Phase::Admission { mutation_id, .. } => (mutation_id, false),
             _ => return Err(Refusal::WrongState),
         };
-        let body: Reservation =
-            serde_json::from_slice(&first.fact.body).map_err(|_| Refusal::InvalidRequest)?;
+        let body = Reservation::verified(self.journal, &first.fact)?;
         if first.seq <= 0
             || (immediate && committed.is_some())
             || body.children.len() >= capacity
@@ -227,17 +254,12 @@ impl Checkpoint<'_> {
         }
         let mut append = None;
         if !immediate && ends.len() == plan.children.len() {
-            let mut fact = first.fact.clone();
-            fact.phase = Phase::Final {
-                original_seq: first.seq,
-            };
-            fact.revision = Some(plan.revision as i64 + 1);
-            fact.occurred_ms = committed.map_or(now_ms, |row| row.fact.occurred_ms);
-            fact.body = encode(&serde_json::json!({
-                "closed":true, "options":body.options,
-                "joined":joined.iter().map(|(_, seq)| *seq).collect::<Vec<_>>()
-            }))?;
-            fact.deliveries = body.deliveries();
+            let fact = body.final_fact(
+                self.journal,
+                first,
+                &joined.iter().map(|(_, seq)| *seq).collect::<Vec<_>>(),
+                committed.map_or(now_ms, |row| row.fact.occurred_ms),
+            )?;
             if let Some(row) = committed {
                 if row.fact != fact {
                     return Err(Refusal::WrongScope);
@@ -262,12 +284,129 @@ impl Checkpoint<'_> {
 }
 
 impl Reservation {
+    // Sign only an empty witness slot and an explicit immutable envelope.
+    // The phase and mutation name are bound separately from the request
+    // digest. The inbox rows are regenerated from the same sealed roster.
+    fn canonical(&self, first: &Fact) -> Result<Vec<u8>, Refusal> {
+        let (id, digest, immediate) = match &first.phase {
+            Phase::Immediate {
+                mutation_id,
+                digest,
+            } => (mutation_id, digest, true),
+            Phase::Admission {
+                mutation_id,
+                digest,
+            } => (mutation_id, digest, false),
+            _ => return Err(Refusal::WrongState),
+        };
+        encode(&(
+            "original",
+            first.tenant_k,
+            first.conversation_k,
+            first.subject_kind,
+            first.subject_k,
+            first.revision,
+            first.actor_k,
+            first.occurred_ms,
+            id,
+            digest,
+            immediate,
+            self,
+        ))
+    }
+
+    fn verified(journal: &Durable, first: &Fact) -> Result<Self, Refusal> {
+        let mut body: Self =
+            serde_json::from_slice(&first.body).map_err(|_| Refusal::InvalidRequest)?;
+        if first.subject_kind != SUBJECT_CONVERSATION_CLOSE
+            || first.session_k.is_some()
+            || first.conversation_k != Some(first.subject_k)
+            || body.roster.is_empty()
+            || body
+                .roster
+                .iter()
+                .any(|m| m.epoch == 0 || m.epoch > i64::MAX as u64)
+            || !body
+                .roster
+                .windows(2)
+                .all(|p| p[0].principal < p[1].principal)
+            || encode(&body)? != first.body
+        {
+            return Err(Refusal::WrongScope);
+        }
+        let witness = std::mem::take(&mut body.witness);
+        let mut tag = [0u8; 32];
+        hex::decode_to_slice(&witness, &mut tag).map_err(|_| Refusal::WrongScope)?;
+        if !journal.ids().verify_close_witness(
+            &journal.installation_id(),
+            &body.canonical(first)?,
+            &tag,
+        ) {
+            return Err(Refusal::WrongScope);
+        }
+        body.witness = witness;
+        Ok(body)
+    }
+
+    fn historical(self, cut: Cut) -> Result<Directory, Refusal> {
+        let mut directory = Directory::new(
+            TenantId::new(self.tenant).map_err(|_| Refusal::WrongScope)?,
+            cut.tenant_k,
+            ConversationId::new(self.conversation).map_err(|_| Refusal::WrongScope)?,
+            cut.conversation_k,
+            IdentityId::new(self.owner).map_err(|_| Refusal::WrongScope)?,
+            cut.revision,
+            self.roster,
+        )?;
+        directory.tenant_label = self.tenant_label;
+        Ok(directory)
+    }
+
+    fn final_fact(
+        &self,
+        journal: &Durable,
+        first: &Entry,
+        joined: &[i64],
+        occurred_ms: i64,
+    ) -> Result<Fact, Refusal> {
+        if !matches!(first.fact.phase, Phase::Admission { .. })
+            || first.seq <= 0
+            || joined.len() != self.children.len()
+            || joined.first().is_none_or(|seq| *seq <= first.seq)
+            || !joined.windows(2).all(|s| s[0] < s[1])
+        {
+            return Err(Refusal::WrongScope);
+        }
+        let mut fact = first.fact.clone();
+        fact.phase = Phase::Final {
+            original_seq: first.seq,
+        };
+        fact.revision = Some(
+            first
+                .fact
+                .revision
+                .and_then(|r| r.checked_add(1))
+                .ok_or(Refusal::WrongScope)?,
+        );
+        fact.occurred_ms = occurred_ms;
+        let evidence = encode(&("terminal", &self.witness, first.seq, joined, occurred_ms))?;
+        let tag = journal
+            .ids()
+            .close_witness(&journal.installation_id(), &evidence);
+        fact.body = encode(&serde_json::json!({
+            "closed":true, "options":self.options, "joined":joined,
+            "witness": hex::encode(tag),
+        }))?;
+        fact.deliveries = self.deliveries();
+        Ok(fact)
+    }
+
     fn deliveries(&self) -> Vec<Delivery> {
-        self.recipients
+        self.roster
             .iter()
-            .map(|&(recipient_k, epoch)| Delivery {
-                recipient_k,
-                membership_epoch: Some(epoch),
+            .map(|member| Delivery {
+                recipient_k: member.principal,
+                membership_epoch: Some(member.epoch as i64),
                 projection: 1,
             })
             .collect()
@@ -291,7 +430,7 @@ impl Reservation {
             || !body.terminal
             || body.initial
             || body.record_retention.is_none()
-            || !matches!(body.request.action, Action::End { .. })
+            || body.request.action != driver::end_action(&self.options)
         {
             return Err(Refusal::WrongScope);
         }

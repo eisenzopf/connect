@@ -31,8 +31,7 @@ use crate::receipts::{Admission, Receipt, ReceiptIndex, ReceiptState};
 use connect_orchestration::{
     typed::{
         connection_selection::{
-            ConnectionSelection as Selection, Event, GuardValues, SessionConsultation,
-            SessionEngagement, State,
+            ConnectionSelection as Selection, Event, GuardValues, SessionConsultation, State,
         },
         Refusal, Step,
     },

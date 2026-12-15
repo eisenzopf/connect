@@ -229,16 +229,17 @@ impl JournalWriter for FailAfterInsert {
     }
 }
 
-#[test]
-fn admission_and_finish_are_atomic_and_a_replay_cannot_dispatch() {
-    struct Notices(std::sync::mpsc::SyncSender<connect_store::OperationStateChange>);
-    impl connect_store::StoreChangeSignal for Notices {
-        fn changed(&self, change: &connect_store::StoreChange) {
-            if let connect_store::StoreChange::Operation(notice) = change {
-                self.0.try_send(notice.clone()).unwrap();
-            }
+struct Notices(std::sync::mpsc::SyncSender<connect_store::OperationStateChange>);
+impl connect_store::StoreChangeSignal for Notices {
+    fn changed(&self, change: &connect_store::StoreChange) {
+        if let connect_store::StoreChange::Operation(notice) = change {
+            self.0.try_send(notice.clone()).unwrap();
         }
     }
+}
+
+#[test]
+fn admission_and_finish_are_atomic_and_a_replay_cannot_dispatch() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.sqlite");
     let world = TestStore::create(&path);

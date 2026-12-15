@@ -67,6 +67,35 @@ impl IdCodec {
         mac.finalize().into_bytes().into()
     }
 
+    /// Authenticate private Conversation close evidence. The installation
+    /// identifier prevents a roster from being transplanted to another store
+    /// even if both stores were configured with the same ID secret.
+    fn close_mac(&self, installation: &[u8; 16], canonical: &[u8]) -> Hmac<Sha256> {
+        let mut mac = self.mac.clone();
+        mac.update(b"connect:conversation:close:v1\0");
+        mac.update(installation);
+        mac.update(canonical);
+        mac
+    }
+
+    pub fn close_witness(&self, installation: &[u8; 16], canonical: &[u8]) -> [u8; 32] {
+        self.close_mac(installation, canonical)
+            .finalize()
+            .into_bytes()
+            .into()
+    }
+
+    pub fn verify_close_witness(
+        &self,
+        installation: &[u8; 16],
+        canonical: &[u8],
+        witness: &[u8],
+    ) -> bool {
+        self.close_mac(installation, canonical)
+            .verify_slice(witness)
+            .is_ok()
+    }
+
     /// A confirmed codec child remains independently verifiable after the
     /// physical operation ages out. This witness never grants dispatch.
     pub fn codec_witness(&self, canonical: &[u8]) -> [u8; 32] {

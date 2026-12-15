@@ -11,7 +11,7 @@ if TYPE_CHECKING:
 
 from .client import Client, Operation, OperationKind, _bad, _id, _invalid, _mutation, _natural, _object, _revision
 from .sdk_types import (
-    CodecRenegotiate, ConversationId, InviteMedium, Json, Medium, MediumUpgrade,
+    CodecReconciliationOutcome, CodecRenegotiate, ConversationId, InviteMedium, Json, Medium, MediumUpgrade, SdkError,
     MutationOptions, NonEmpty, OperationKey, ParticipantId, ParticipantLeave,
     RequestOptions, RoleChange, Scope, SessionId, SessionRevision, SessionSnapshot,
     SessionUpdate, TopologyRevision, freeze, identifier,
@@ -57,10 +57,20 @@ class SessionDecision:
 
 
 def session_handle(value: Any, client: Client, key: OperationKey) -> Session:
-    if (not _object(value, ("id", "conversationId")) or value["id"] != key.scope.session_id
+    has_work = _object(value, ("id", "conversationId", "codecReconciliation"))
+    if (not (has_work or _object(value, ("id", "conversationId"))) or value["id"] != key.scope.session_id
             or value["conversationId"] != key.scope.conversation_id or not identifier(value["id"])):
         return _bad()
-    return client.conversations.by_id(value["conversationId"]).sessions.by_id(value["id"])
+    work = None
+    if has_work:
+        try:
+            work = client.operations.restore(value["codecReconciliation"], client.operation_kinds.session_codec_reconcile)
+        except SdkError:
+            return _bad()
+        if (key.command != "session.update" or work.reference.scope != key.scope
+                or value["codecReconciliation"]["continuation"]["policy_operation_id"] != key.operation_id):
+            return _bad()
+    return Session(client, value["conversationId"], value["id"], work)
 
 
 def session_decision(value: Any, client: Client, key: OperationKey) -> SessionDecision:
@@ -108,6 +118,10 @@ class Session:
     _client: Client
     conversation_id: ConversationId
     id: SessionId
+    _codec_work: Operation[CodecReconciliationOutcome] | None = None
+
+    def codec_reconciliation(self) -> Operation[CodecReconciliationOutcome] | None:
+        return self._codec_work
 
     def __post_init__(self):
         _id(self.conversation_id)

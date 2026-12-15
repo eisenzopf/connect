@@ -101,6 +101,8 @@ pub struct OperationKinds {
     pub session_invite: OperationKind<Session>,
     pub session_accept: OperationKind<Session>,
     pub session_update: OperationKind<Session>,
+    /// Server-created work observed separately from the local codec policy.
+    pub session_codec_reconcile: OperationKind<CodecReconciliationOutcome>,
     pub session_end: OperationKind<Session>,
     pub session_reject: OperationKind<SessionDecision>,
     pub session_cancel: OperationKind<SessionDecision>,
@@ -177,6 +179,11 @@ impl OperationKinds {
             session_invite: OperationKind::new("session.invite", sessions::decode, session_scope),
             session_accept: OperationKind::new("session.accept", sessions::decode, session_scope),
             session_update: OperationKind::new("session.update", sessions::decode, session_scope),
+            session_codec_reconcile: OperationKind::new(
+                codec_reconciliation::COMMAND,
+                codec_reconciliation::decode,
+                session_scope,
+            ),
             session_end: OperationKind::new("session.end", sessions::decode, session_scope),
             session_reject: OperationKind::new(
                 "session.reject",
@@ -268,11 +275,15 @@ impl<T> OperationReference<T> {
             || saved.command != kind.command
             || !saved.scope.valid()
             || !(kind.valid_scope)(&saved.scope)
-            || !consultations::valid_continuation(
-                kind.command,
-                &saved.scope,
-                saved.continuation.as_ref(),
-            )
+            || if kind.command == codec_reconciliation::COMMAND {
+                !codec_reconciliation::valid(&saved.operation_id, saved.continuation.as_ref())
+            } else {
+                !consultations::valid_continuation(
+                    kind.command,
+                    &saved.scope,
+                    saved.continuation.as_ref(),
+                )
+            }
         {
             return Err(Error::local(ErrorKind::Validation));
         }
@@ -349,6 +360,13 @@ impl<T> Operation<T> {
             Some(consultations::Continuation::Consultation { record_id, .. }) => record_id.clone(),
             _ => None,
         };
+        Self::with_record(client, reference, record)
+    }
+    pub(super) fn with_record(
+        client: Client,
+        reference: OperationReference<T>,
+        record: Option<OperationRecordId>,
+    ) -> Self {
         Self {
             client,
             reference,
@@ -412,6 +430,25 @@ impl<T> Operation<T> {
                     .map_err(|_| Error::request(ErrorKind::Protocol, None, false))?,
             )
             .map_err(|_| Error::request(ErrorKind::Protocol, None, false))?;
+            if key.command == "session.invite"
+                && (update.command_type.as_deref() != Some("session.invite")
+                    || update.record_id.is_none())
+            {
+                // A portable reference can still receive an unidentified
+                // unknown. Signed admission or an earlier identified read
+                // binds this handle and its clones to one record.
+                let bad = || Error::request(ErrorKind::Protocol, None, false);
+                if state != OperationState::Unknown
+                    || update.record_id.is_some()
+                    || update.command_type.is_some()
+                    || !matches!(
+                        *self.history.lock().map_err(|_| bad())?,
+                        History::Record(None)
+                    )
+                {
+                    return Err(bad());
+                }
+            }
             let expected = match key.command.as_str() {
                 "conversation.close" => Some("close"),
                 "message.read" => Some("message_receipt"),
@@ -439,6 +476,13 @@ impl<T> Operation<T> {
                     != Some(key.command.as_str())
             {
                 return Err(Error::request(ErrorKind::Protocol, Some(key), false));
+            }
+            if key.command == codec_reconciliation::COMMAND {
+                codec_reconciliation::verify(
+                    key,
+                    self.reference.continuation.as_ref(),
+                    frame.original(),
+                )?;
             }
             let mut retired = Vec::new();
             if consultations::is_command(&key.command) {

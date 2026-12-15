@@ -6,12 +6,25 @@ installed packages, or evidence of SDK runtime parity. The frozen method/result
 contract is recorded in `contracts/sdk-gate-6-api.json` and
 `docs/SDK_COMPATIBILITY.md`.
 
-Revision 6 adds explicit Conversation close, paged history and read reporting
-to the shared declarations. Close and read reports require saved logical IDs.
-History uses a separate cursor and cannot emit a read receipt. The contract
-checker validates all 28 shared method targets and 24 operation kind names.
-[Compatibility and restoration](../../docs/SDK_COMPATIBILITY.md) describes the
-four required saved continuation shapes and original authorization rules.
+Revision 7 retains the 28 shared method targets and the 24 mutation descriptors
+from revision 6. One additional descriptor, `session_codec_reconcile`, follows
+[server-created codec work](../native-codec-profile.md#live-session-policy-reconciliation).
+An accepted codec policy can finish before the devices apply it. The completed
+Session exposes `codec_reconciliation()` in Rust and Python and
+`codecReconciliation()` in Node and browser when live targets exist. Its
+Operation supports authorized status, bounded waits and independent cancellation.
+The server alone creates this operation. There is no new submission command.
+
+The four mutation continuation shapes remain unchanged. Save the separate
+codec operation with its Conversation, Session and `codec-reconciliation`
+continuation. It binds the original record ID, policy operation ID and committed
+topology revision. A restored handle must match those fields on authorized
+observation. Only completion supplies counts, which may include refusals.
+A local timeout cannot submit a cancellation or repeat a device update.
+
+Revision 6 added explicit Conversation close, paged history and read reporting.
+Close and read reports require saved logical IDs. History uses a separate
+cursor and cannot emit a read receipt.
 
 Each language expresses private send with separate delivery observations,
 consultation, handoff, device move, status-first recovery, incoming invitations,

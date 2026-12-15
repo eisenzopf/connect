@@ -1,21 +1,22 @@
 //! Shared native call set-up for the `connection.replace` behaviour tests.
 //!
-//! Everything here goes through the public client interfaces and the server's
-//! provisioning/administration entry points. No SQL, table names or fault
-//! triggers: these tests must keep passing unchanged when the replace path
-//! moves from the Store into the Session runtime.
+//! Public clients submit every command and read every result. Installation
+//! notifications only wake scoped HTTP reads. The tests keep the original
+//! media and replay assertions independent of the underlying storage.
 use super::*;
 use connect_client::canonical::{CanonicalClient, CanonicalHttpClient, CommandScope};
 use connect_client::session_control::{Action, Request};
 use connect_client::ClientError;
 use connect_protocol::transitions::{TransitionCommand, TransitionIntent};
+use connect_store::{StoreChange, StoreChangeSignal};
 use rvoip_uctp::substrate::{
     observe_native_media_datagram, pack_rtp_datagram, ObservedNativeMediaDatagram, RtpDatagram,
     RtpMediaPayload,
 };
 use rvoip_uctp::v2::Envelope;
 use std::sync::{Arc, Mutex};
-use tokio::time::Instant;
+use tokio::sync::mpsc;
+use tokio::time::{timeout_at, Instant};
 
 #[path = "../support/canonical_native_connections/consultation/groups/replacement/decoded_readiness/audio.rs"]
 #[allow(dead_code)]
@@ -37,6 +38,13 @@ pub(crate) fn pcmu_capabilities() -> Value {
 
 /// Skip asynchronous hints and lifecycle notices; return the next reply.
 pub(crate) async fn control(client: &mut CanonicalClient) -> connect_client::Result<Envelope> {
+    control_or_wake(client, None).await
+}
+
+async fn control_or_wake(
+    client: &mut CanonicalClient,
+    operation: Option<&str>,
+) -> connect_client::Result<Envelope> {
     let until = Instant::now() + Duration::from_secs(8);
     for _ in 0..256 {
         // Never cancel a receive: the client's reader is not cancel-safe.
@@ -47,6 +55,14 @@ pub(crate) async fn control(client: &mut CanonicalClient) -> connect_client::Res
         let hint = frame.kind() == "operation.updated"
             && frame.scope(rvoip_uctp::v2::Scope::Reply).is_none()
             && frame.expected_revision().is_none();
+        if hint
+            && operation.is_some_and(|id| {
+                frame.scope(rvoip_uctp::v2::Scope::Operation) == Some(id)
+                    && frame.original()["payload"]["operation_id"] == id
+            })
+        {
+            return Ok(frame);
+        }
         if !hint
             && !matches!(
                 frame.kind(),
@@ -140,8 +156,66 @@ pub(crate) async fn offer_audio(
     handle_of(&answer, stream)
 }
 
-/// Wait for an operation to reach `state` through the public status read.
+// The HTTP endpoint has no push stream. Retain one installation wake for
+// the addressed operation. Only an authorized HTTP reply proves its state.
+struct Signal {
+    owner: String,
+    operation: String,
+    preparation: bool,
+    sender: mpsc::Sender<String>,
+}
+
+impl StoreChangeSignal for Signal {
+    fn changed(&self, change: &StoreChange) {
+        let StoreChange::Operation(row) = change else {
+            return;
+        };
+        if row.owner_id == self.owner
+            && row.operation_id == self.operation
+            && ((self.preparation && row.state == "preparing" && row.progress)
+                || matches!(
+                    row.state.as_str(),
+                    "completed" | "failed" | "cancelled" | "unknown"
+                ))
+        {
+            let _ = self.sender.try_send(row.record_id.clone());
+        }
+    }
+}
+
+struct Wake {
+    _signal: Arc<dyn StoreChangeSignal>,
+    receiver: mpsc::Receiver<String>,
+}
+
+impl Wake {
+    fn arm(f: &Fixture, owner: &str, operation: &str, preparation: bool) -> Self {
+        let (sender, receiver) = mpsc::channel(1);
+        let signal: Arc<dyn StoreChangeSignal> = Arc::new(Signal {
+            owner: owner.to_owned(),
+            operation: operation.to_owned(),
+            preparation,
+            sender,
+        });
+        f.server.store.register_store_changes(&signal).unwrap();
+        Self {
+            _signal: signal,
+            receiver,
+        }
+    }
+
+    async fn before(&mut self, until: Instant) -> Option<String> {
+        timeout_at(until, self.receiver.recv())
+            .await
+            .ok()
+            .map(|value| value.expect("operation wake channel closed"))
+    }
+}
+
+/// Read once after arming, on the matching wake, and at the actual deadline
+/// if a wake was lost or the first observation was inconclusive.
 pub(crate) async fn wait_state(
+    source: (&Fixture, &str),
     http: &mut CanonicalHttpClient,
     cid: &str,
     connection: Option<&str>,
@@ -150,23 +224,33 @@ pub(crate) async fn wait_state(
     within: Duration,
 ) -> Value {
     let until = Instant::now() + within;
+    let mut wake = Wake::arm(source.0, source.1, operation, false);
+    let mut notified = None;
+    let mut final_read = false;
     loop {
-        let record = http
+        let result = http
             .operation_get(operation, scope(cid, connection, None))
             .await;
-        if let Ok(record) = record {
-            let value = serde_json::to_value(record).unwrap();
-            if accept.contains(&value["state"].as_str().unwrap_or_default()) {
-                return value;
+        match result {
+            Ok(record) => {
+                let value = serde_json::to_value(record).unwrap();
+                if let Some(id) = &notified {
+                    assert_eq!(value["record_id"].as_str(), Some(String::as_str(id)));
+                }
+                if accept.contains(&value["state"].as_str().unwrap_or_default()) {
+                    return value;
+                }
+                assert!(!final_read, "{operation} did not reach {accept:?}: {value}");
             }
-            assert!(
-                Instant::now() < until,
-                "{operation} did not reach {accept:?}: {value}"
-            );
-        } else {
-            assert!(Instant::now() < until, "{operation}: {record:?}");
+            Err(error) => assert!(!final_read, "{operation}: {error:?}"),
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        if notified.is_some() {
+            tokio::time::sleep_until(until).await;
+            final_read = true;
+        } else {
+            notified = wake.before(until).await;
+            final_read = notified.is_none();
+        }
     }
 }
 
@@ -201,12 +285,29 @@ pub(crate) async fn select_remote(
     } else {
         ("stream.unsubscribe", json!({"strm_ids":[remote]}))
     };
-    let mut reply_to = client.send_value(method, body, s.clone()).await.unwrap();
+    let mut reply_to = Some(client.send_value(method, body, s.clone()).await.unwrap());
     let until = Instant::now() + Duration::from_secs(10);
     let mut completed = false;
+    // The first signed Get arms this route. Retain a wake racing its ACK.
+    // Keep answering parameter offers while the operation is outstanding.
+    let mut read_due = true;
     loop {
         assert!(Instant::now() < until, "{operation} did not complete");
-        let frame = control(client).await.unwrap();
+        if reply_to.is_none() && read_due {
+            read_due = false;
+            let read = scope(cid, Some(connection), None);
+            reply_to = Some(
+                client
+                    .send_value("operation.get", json!({"operation_id":operation}), read)
+                    .await
+                    .unwrap(),
+            );
+        }
+        // A deadline ends the test. Never resume a partially read stream.
+        let frame = timeout_at(until, control_or_wake(client, Some(operation)))
+            .await
+            .expect("stream selection deadline")
+            .unwrap();
         match frame.kind() {
             "connection.offer" => {
                 client
@@ -218,8 +319,17 @@ pub(crate) async fn select_remote(
                     .await
                     .unwrap();
             }
+            "operation.updated" if frame.scope(rvoip_uctp::v2::Scope::Reply).is_none() => {
+                assert_eq!(frame.original()["operation_id"], operation);
+                assert_eq!(frame.original()["payload"]["operation_id"], operation);
+                read_due = true;
+            }
             "operation.updated" => {
-                assert_eq!(frame.original()["in_reply_to"], reply_to);
+                assert_eq!(
+                    frame.original()["in_reply_to"],
+                    reply_to.as_deref().unwrap()
+                );
+                assert_eq!(frame.original()["payload"]["operation_id"], operation);
                 let state = frame.original()["payload"]["state"]
                     .as_str()
                     .unwrap_or_default()
@@ -235,20 +345,10 @@ pub(crate) async fn select_remote(
                 completed = state == "completed";
             }
             "ack" => {
-                assert_eq!(frame.original()["in_reply_to"], reply_to);
+                assert_eq!(frame.original()["in_reply_to"], reply_to.take().unwrap());
                 if completed {
                     return;
                 }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-                let read = CommandScope {
-                    operation_id: None,
-                    expected_revision: None,
-                    ..s.clone()
-                };
-                reply_to = client
-                    .send_value("operation.get", json!({"operation_id":operation}), read)
-                    .await
-                    .unwrap();
             }
             _ => panic!("{operation}: unexpected {:?}", frame.original()),
         }
@@ -265,6 +365,7 @@ pub(crate) async fn http_as(f: &Fixture, credential: &str) -> CanonicalHttpClien
 /// (the device that will be replaced); the peer identity is the retained
 /// listener on `codec-source`.
 pub(crate) struct Call {
+    pub(crate) audio_epoch: Instant,
     pub(crate) f: Fixture,
     pub(crate) cid: String,
     pub(crate) retained: CanonicalClient,
@@ -295,7 +396,7 @@ pub(crate) async fn call() -> Call {
     let mut retained = CanonicalClient::open(retained_config.clone())
         .await
         .unwrap();
-    let cid = session(&f, &mut old).await;
+    let (cid, owner_id, peer_id) = session(&f, &mut old, &mut retained).await;
     let old_handle = offer_audio(
         &mut old,
         &cid,
@@ -314,6 +415,7 @@ pub(crate) async fn call() -> Call {
     .await;
     let mut http = http_as(&f, &f.client.credential).await;
     wait_state(
+        (&f, &f.client.identity_id),
         &mut http,
         &cid,
         None,
@@ -324,6 +426,7 @@ pub(crate) async fn call() -> Call {
     .await;
     let mut http = http_as(&f, &retained_config.credential).await;
     wait_state(
+        (&f, &f.peer.identity_id),
         &mut http,
         &cid,
         None,
@@ -348,6 +451,64 @@ pub(crate) async fn call() -> Call {
         "codec-monitor",
     )
     .await;
+    // ORCH-REPLACE/begin requires a started Session. Negotiation and
+    // subscription receipts alone do not establish public media flow.
+    let audio_epoch = Instant::now();
+    let until = audio_epoch + Duration::from_secs(5);
+    timeout_at(until, async {
+        speak(
+            audio_epoch,
+            &[
+                (&old, old_handle, OLD_SSRC),
+                (&retained, retained_handle, RETAINED_SSRC),
+            ],
+            async {
+                tokio::join!(
+                    marked_audio(&old, RETAINED_SSRC),
+                    marked_audio(&retained, OLD_SSRC),
+                );
+            },
+        )
+        .await;
+        loop {
+            let frame = old.receive().await.unwrap();
+            if frame.kind() == "session.started" {
+                let wire = frame.original();
+                assert_eq!(wire["cid"], cid);
+                assert_eq!(wire["sid"], SESSION);
+                for field in ["in_reply_to", "operation_id", "connid"] {
+                    assert!(wire.get(field).is_none());
+                }
+                let active = wire["payload"]["active_connections"].as_array().unwrap();
+                let present = wire["payload"]["participants_present"].as_array().unwrap();
+                assert_eq!(active.len(), 2);
+                assert_eq!(present.len(), 2);
+                for (id, participant) in [("codec-target", &owner_id), ("codec-source", &peer_id)] {
+                    assert!(present
+                        .iter()
+                        .any(|p| p.as_str() == Some(participant.as_str())));
+                    assert!(active.iter().any(|c| c["connid"] == id
+                        && c["participant_id"] == participant.as_str()
+                        && c["transport"] == "quic"));
+                }
+                break;
+            }
+            assert!(
+                matches!(
+                    frame.kind(),
+                    "session.participant.joined"
+                        | "connection.ready"
+                        | "stream.opened"
+                        | "connection.quality"
+                        | "operation.updated"
+                ),
+                "unexpected control before Session start: {}",
+                frame.kind()
+            );
+        }
+    })
+    .await
+    .expect("the two public senders must establish a signed Session before replacement");
     let observer = super::canonical_native_connections::party_with_scope(
         &f,
         &f.peer.identity_id,
@@ -356,6 +517,7 @@ pub(crate) async fn call() -> Call {
         Scope::collaboration(vec!["*".into()]),
     );
     Call {
+        audio_epoch,
         f,
         cid,
         retained,
@@ -367,7 +529,12 @@ pub(crate) async fn call() -> Call {
     }
 }
 
-async fn session(f: &Fixture, client: &mut CanonicalClient) -> String {
+async fn session(
+    f: &Fixture,
+    client: &mut CanonicalClient,
+    retained: &mut CanonicalClient,
+) -> (String, String, String) {
+    const INVITE: &str = "replace-behaviour-invite";
     let caps = json!({"audio":["g.711-mu"]});
     let mut input =
         connect_client::conversations::CreateRequest::persistent(vec![f.peer.identity_id.clone()]);
@@ -383,22 +550,13 @@ async fn session(f: &Fixture, client: &mut CanonicalClient) -> String {
         .unwrap()
         .participant_id
         .clone();
-    client
-        .session_command(Request {
-            operation_id: "replace-behaviour-invite".into(),
-            conversation_id: room.id.clone(),
-            session_id: SESSION.into(),
-            by_participant: None,
-            expected_revision: None,
-            action: Action::Invite {
-                participants: vec![peer],
-                medium: "voice".into(),
-                intent: "conference".into(),
-                capabilities: caps.clone(),
-            },
-        })
-        .await
+    let owner = room
+        .participants
+        .iter()
+        .find(|p| p.identity_id == f.client.identity_id)
         .unwrap();
+    // Provision the HTTP identity before the signed invitation holds its
+    // delivery grant. The retained device must actually see this invitation.
     let key = f
         .server
         .store
@@ -408,18 +566,65 @@ async fn session(f: &Fixture, client: &mut CanonicalClient) -> String {
             chrono::Utc::now().timestamp() + 600,
         )
         .unwrap();
-    let mut peer = http_as(f, &key.token).await;
-    peer.session_command(Request {
+    let mut http = http_as(f, &key.token).await;
+    // Keep the signed envelope ID as well as its logical ID. The HTTP
+    // decision is relayed to this exact caller on its existing stream.
+    let sent = client
+        .request_value(
+            "session.invite",
+            json!({"to":[peer],"medium":"voice","intent":"conference","capabilities_offer":caps}),
+            scope(&room.id, None, Some(INVITE)),
+        )
+        .await
+        .unwrap();
+    sent.ack().unwrap();
+    assert_eq!(sent.frames.len(), 2);
+    let rvoip_uctp::v2::Payload::OperationUpdated(update) = sent.frames[0].payload() else {
+        panic!("expected the signed invitation receipt");
+    };
+    assert_eq!(update.operation_id.as_str(), INVITE);
+    assert_eq!(update.command_type.as_deref(), Some("session.invite"));
+    assert_eq!(serde_json::to_value(update.state).unwrap(), "completed");
+    assert!(update.problem.is_none());
+    let connect_protocol::Outcome::SessionControl(receipt) =
+        serde_json::from_value(update.result.clone().unwrap()).unwrap()
+    else {
+        panic!("expected the invitation's Session receipt");
+    };
+    assert_eq!(receipt.operation_id, INVITE);
+    assert_eq!(receipt.action, "session.invite");
+    assert_eq!(receipt.session.id, SESSION);
+    assert_eq!(receipt.session.conversation_id, room.id);
+    assert_eq!(receipt.session.topology_revision, 0);
+
+    let incoming = retained.receive_session_invitation().await.unwrap();
+    assert_eq!(incoming.original()["cid"], room.id);
+    assert_eq!(incoming.original()["sid"], SESSION);
+    assert_eq!(incoming.original()["payload"]["from"], owner.participant_id);
+    assert_eq!(incoming.original()["payload"]["to"], json!([peer]));
+    assert_eq!(incoming.original()["payload"]["capabilities_offer"], caps);
+    http.session_command(Request {
         operation_id: "replace-behaviour-accept".into(),
         conversation_id: room.id.clone(),
         session_id: SESSION.into(),
         by_participant: None,
         expected_revision: Some(0),
-        action: Action::Accept { capabilities: caps },
+        action: Action::Accept {
+            capabilities: caps.clone(),
+        },
     })
     .await
     .unwrap();
-    room.id
+    let relay = control(client).await.unwrap();
+    assert_eq!(relay.kind(), "session.accept");
+    let frame = relay.original();
+    assert_eq!(frame["in_reply_to"], sent.request_id);
+    assert_eq!(frame["operation_id"], INVITE);
+    assert_eq!(frame["cid"], room.id);
+    assert_eq!(frame["sid"], SESSION);
+    assert_eq!(frame["payload"]["by"], peer);
+    assert_eq!(frame["payload"]["capabilities_answer"], caps);
+    (room.id, owner.participant_id.clone(), peer)
 }
 
 /// The Session's current topology revision, read through the public SDK.
@@ -501,21 +706,85 @@ pub(crate) fn command(
     }
 }
 
-pub(crate) fn pcmu(handle: u16, sequence: u32, ssrc: u32, started: Instant) -> Vec<u8> {
+const AUDIO_FRAME: Duration = Duration::from_millis(20);
+const PCMU_FRAME_SAMPLES: u32 = 160;
+
+/// Every sender uses the same 20 ms grid across preparation and cutover.
+/// A late tick emits only the current slot. Scheduler jitter inside a slot
+/// cannot change its RTP timestamp, and missed slots remain visible gaps.
+struct AudioClock {
+    epoch: Instant,
+    next: Instant,
+}
+impl AudioClock {
+    fn slot(epoch: Instant, at: Instant) -> u32 {
+        (at.duration_since(epoch).as_millis() / AUDIO_FRAME.as_millis()) as u32
+    }
+
+    fn new(epoch: Instant) -> Self {
+        let current = Self::slot(epoch, Instant::now());
+        Self {
+            epoch,
+            next: epoch + AUDIO_FRAME * (current + 1),
+        }
+    }
+
+    async fn tick(&mut self) -> u32 {
+        tokio::time::sleep_until(self.next).await;
+        let current = Self::slot(self.epoch, Instant::now());
+        self.next = self.epoch + AUDIO_FRAME * (current + 1);
+        current
+    }
+}
+
+fn pcmu(handle: u16, sequence: u32, ssrc: u32) -> Vec<u8> {
     pack_rtp_datagram(&RtpDatagram {
         flags: 0,
         stream_local_id: handle,
         seq: sequence,
         rtp: RtpMediaPayload {
-            payload: vec![tag(ssrc); 160].into(),
+            payload: vec![tag(ssrc); PCMU_FRAME_SAMPLES as usize].into(),
             payload_type: 0,
             sequence_number: sequence as u16,
-            timestamp: (started.elapsed().as_micros() * 8 / 1000) as u32,
+            timestamp: sequence.wrapping_mul(PCMU_FRAME_SAMPLES),
             ssrc,
         },
     })
     .unwrap()
     .to_vec()
+}
+
+#[test]
+fn pcmu_jitter_preserves_decode_continuity_but_a_missed_slot_resets_it() {
+    let epoch = Instant::now();
+    let mut decoder = audio::Decoder::selected(&json!({
+        "name": "pcmu",
+        "params": {"sample_rate": 8000, "channels": 1, "payload_type": 0}
+    }))
+    .unwrap();
+    for (millis, samples) in [(21, 160), (48, 320), (62, 480), (103, 160)] {
+        let slot = AudioClock::slot(epoch, epoch + Duration::from_millis(millis));
+        let bytes = pcmu(1, slot, RETAINED_SSRC);
+        let ObservedNativeMediaDatagram::Rtp(packet) =
+            observe_native_media_datagram(&bytes).unwrap()
+        else {
+            panic!("expected PCMU packet");
+        };
+        let frame = packet.rtp.into_packet();
+        let header = &frame.header;
+        assert_eq!(header.timestamp, slot * 160);
+        assert!(decoder
+            .decode(
+                header.ssrc,
+                header.sequence_number,
+                header.timestamp,
+                &frame.payload
+            )
+            .unwrap());
+        assert_eq!(decoder.samples(), samples);
+        assert_eq!(decoder.usable(), samples == 480);
+    }
+    assert!(decoder.continuity().unwrap().reset.timestamp_discontinuity);
 }
 
 /// The server rewrites SSRCs, so each device marks its payload instead.
@@ -533,6 +802,20 @@ fn untag(payload: &[u8]) -> u32 {
         Some(0x22) => NEW_SSRC,
         Some(0x33) => RETAINED_SSRC,
         _ => 0,
+    }
+}
+
+async fn marked_audio(client: &CanonicalClient, expected: u32) {
+    let mut reader = client.claim_native_datagrams().unwrap();
+    let mut packets = 0;
+    while packets < 3 {
+        let bytes = reader.receive().await.unwrap();
+        if let Ok(ObservedNativeMediaDatagram::Rtp(packet)) = observe_native_media_datagram(&bytes)
+        {
+            if untag(&packet.rtp.into_packet().payload) == expected {
+                packets += 1;
+            }
+        }
     }
 }
 
@@ -608,22 +891,24 @@ pub(crate) fn listen(client: &CanonicalClient) -> (Heard, tokio::task::JoinHandl
 
 /// Send 20 ms PCMU from each `(client, handle, ssrc)` until `stop` resolves.
 pub(crate) async fn speak<T>(
+    epoch: Instant,
     speakers: &[(&CanonicalClient, u16, u32)],
     stop: impl std::future::Future<Output = T>,
 ) -> T {
-    let started = Instant::now();
-    let mut tick = tokio::time::interval(Duration::from_millis(20));
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut sequence = 1u32;
+    let mut clock = AudioClock::new(epoch);
     tokio::pin!(stop);
     loop {
         tokio::select! {
             value = &mut stop => return value,
-            _ = tick.tick() => {
-                sequence = sequence.wrapping_add(1);
+            sequence = clock.tick() => {
                 for (client, handle, ssrc) in speakers {
-                    // A fenced or retired sender may refuse; the listener decides.
-                    let _ = client.send_native_media_datagram(&pcmu(*handle, sequence, *ssrc, started));
+                    match client.send_native_media_datagram(&pcmu(*handle, sequence, *ssrc)) {
+                        Ok(()) => {}
+                        // Only the replaced sender may be fenced after the cut.
+                        Err(ClientError::Transport | ClientError::Authentication |
+                            ClientError::Cancelled | ClientError::MediaEnded) if *ssrc == OLD_SSRC => {}
+                        Err(error) => panic!("public PCMU send failed for {ssrc:#x} at slot {sequence}: {error:?}"),
+                    }
                 }
             }
         }
@@ -642,32 +927,53 @@ pub(crate) struct Prepared {
 /// Submit the replace and drive the replacement device through allocation
 /// and media negotiation. The replace is still preparing on return.
 pub(crate) async fn prepare(
+    f: &Fixture,
     controller: &mut CanonicalHttpClient,
     device: CanonicalClientConfig,
     command: &TransitionCommand,
 ) -> (rvoip_uctp::v2::payloads::OperationUpdated, Prepared) {
+    let mut prepared = Wake::arm(f, &f.client.identity_id, &command.operation_id, true);
     let root = controller.transition(command.clone()).await.unwrap();
     let mut device = CanonicalClient::open(device).await.unwrap();
     let offer = json!({"substrate":"quic","capabilities":pcmu_capabilities(),"streams_offered":[{"id":"replacement-voice","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]});
-    // The replace reserves its target asynchronously; allocation is refused
-    // until it has, and is safe to retry under the same original.
+    // Arm before submission. Require the exact public preparation marker
+    // before the single target allocation, even after a lost notification.
     let until = Instant::now() + Duration::from_secs(10);
-    loop {
-        match device
-            .allocate_native_replacement_target(
-                command,
-                &root,
-                serde_json::from_value(offer.clone()).unwrap(),
-            )
-            .await
-        {
-            Ok(_) => break,
-            Err(error) => {
-                assert!(Instant::now() < until, "allocation refused: {error:?}");
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        }
+    if let Some(id) = prepared.before(until).await {
+        assert_eq!(root.record_id.as_ref().unwrap().as_str(), id);
     }
+    let observation = controller
+        .request_value(
+            "operation.get",
+            json!({"operation_id":command.operation_id}),
+            scope(
+                &command.conversation_id,
+                command.connection_id.as_deref(),
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+    observation.ack().unwrap();
+    assert_eq!(observation.frames.len(), 2);
+    let update = &observation.frames[0];
+    assert_eq!(update.kind(), "operation.updated");
+    let value = &update.original()["payload"];
+    assert_eq!(value["operation_id"], command.operation_id);
+    assert_eq!(
+        value["record_id"],
+        root.record_id.as_ref().unwrap().as_str()
+    );
+    assert_eq!(value["state"], "preparing");
+    assert_eq!(value["native_replacement_prepared"], true);
+    device
+        .allocate_native_replacement_target(
+            command,
+            &root,
+            serde_json::from_value(offer.clone()).unwrap(),
+        )
+        .await
+        .unwrap();
     let (request, s) = device
         .begin_native_replacement_media(command, &root, serde_json::from_value(offer).unwrap())
         .await
@@ -711,33 +1017,54 @@ pub(crate) async fn prepare(
 
 /// The replacement device decodes the retained speaker's private audio (the
 /// retained device must be speaking) and submits its decoded readiness.
-pub(crate) async fn confirm(prepared: &mut Prepared) {
+pub(crate) async fn confirm(prepared: &mut Prepared, epoch: Instant) {
     let until = Instant::now() + Duration::from_secs(10);
     let input = prepared.decoder.encoded_silence().unwrap();
-    let started = Instant::now();
-    let mut sequence = 1u32;
-    let mut tick = tokio::time::interval(Duration::from_millis(20));
+    let mut clock = AudioClock::new(epoch);
+    let samples_per_frame = prepared.decoder.rate() / 50;
+    let audio = prepared.readiness.audio();
+    assert_eq!(audio.stream_local_id, prepared.handle);
+    let (mut sent, mut received, mut matching, mut decoded, mut resets) = (0, 0, 0, 0, 0);
     while !prepared.decoder.usable() {
-        assert!(Instant::now() < until, "no private audio before readiness");
         tokio::select! {
-            _ = tick.tick() => {
-                sequence += 1;
+            biased;
+            _ = tokio::time::sleep_until(until) => {
+                panic!(
+                    "private audio readiness deadline: sent={sent} datagrams={received} matching_rtp={matching} decoded={decoded} resets={resets} samples={} last={:?}",
+                    prepared.decoder.samples(), prepared.decoder.continuity()
+                );
+            }
+            sequence = clock.tick() => {
                 let packet = pack_rtp_datagram(&RtpDatagram {
                     flags: 0, stream_local_id: prepared.handle, seq: sequence,
                     rtp: RtpMediaPayload { payload: input.clone().into(),
-                        payload_type: prepared.readiness.audio().payload_type,
+                        payload_type: audio.payload_type,
                         sequence_number: sequence as u16,
-                        timestamp: (started.elapsed().as_micros() * 8 / 1000) as u32,
+                        timestamp: sequence.wrapping_mul(samples_per_frame),
                         ssrc: NEW_SSRC },
                 }).unwrap();
-                let _ = prepared.device.send_native_media_datagram(&packet);
+                prepared.device.send_native_media_datagram(&packet)
+                    .expect("private preparation audio submission");
+                sent += 1;
             }
-            received = prepared.device.receive_native_media_datagram() => {
-                let Ok(bytes) = received else { continue };
-                let Ok(ObservedNativeMediaDatagram::Rtp(packet)) = observe_native_media_datagram(&bytes) else { continue };
-                if packet.stream_local_id != prepared.readiness.audio().stream_local_id { continue; }
+            datagram = prepared.device.receive_native_media_datagram() => {
+                let bytes = datagram.expect("private preparation datagram reception");
+                received += 1;
+                let ObservedNativeMediaDatagram::Rtp(packet) =
+                    observe_native_media_datagram(&bytes).expect("malformed private media datagram")
+                else { continue };
+                if packet.stream_local_id != audio.stream_local_id { continue; }
+                matching += 1;
                 let p = packet.rtp.into_packet();
-                let _ = prepared.decoder.decode(p.header.ssrc, p.header.sequence_number, p.header.timestamp, &p.payload);
+                assert_eq!(p.header.payload_type, audio.payload_type);
+                if prepared.decoder.decode(p.header.ssrc, p.header.sequence_number, p.header.timestamp, &p.payload)
+                    .expect("private preparation audio decode")
+                {
+                    decoded += 1;
+                    if prepared.decoder.continuity().is_some_and(|frame| frame.reset.any()) {
+                        resets += 1;
+                    }
+                }
             }
         }
     }
@@ -745,23 +1072,29 @@ pub(crate) async fn confirm(prepared: &mut Prepared) {
         .readiness
         .with_decoded(prepared.decoder.samples(), None)
         .unwrap();
-    for _ in 0..8 {
-        match prepared
-            .device
-            .confirm_native_replacement_ready(&ready)
-            .await
+    // No public wake signals the release of a busy authority reader. Keep
+    // one last submission at the previous retry horizon, using the identical
+    // readiness proof. Transport uncertainty must never trigger a retry.
+    let retry_at = Instant::now() + Duration::from_millis(350);
+    match prepared
+        .device
+        .confirm_native_replacement_ready(&ready)
+        .await
+    {
+        Ok(_) => {}
+        Err(ClientError::Application(problem))
+            if matches!(
+                problem.code.as_str(),
+                "authority-busy" | "storage-unavailable"
+            ) =>
         {
-            Ok(_) => return,
-            Err(ClientError::Application(problem))
-                if matches!(
-                    problem.code.as_str(),
-                    "authority-busy" | "storage-unavailable"
-                ) =>
-            {
-                tokio::time::sleep(Duration::from_millis(50)).await
-            }
-            Err(error) => panic!("decoded readiness refused: {error:?}"),
+            tokio::time::sleep_until(retry_at).await;
+            prepared
+                .device
+                .confirm_native_replacement_ready(&ready)
+                .await
+                .unwrap();
         }
+        Err(error) => panic!("decoded readiness refused: {error:?}"),
     }
-    panic!("decoded readiness stayed busy");
 }

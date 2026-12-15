@@ -111,6 +111,7 @@ fn host_with_call() -> (Host<Recorder>, SlotRef) {
 
 fn durable_replace() -> MoveRequest {
     MoveRequest {
+        engagement: connect_session_runtime::SessionEngagement::Active,
         expected_revision: 1,
         original: o("r1"),
         digest: "d1".into(),

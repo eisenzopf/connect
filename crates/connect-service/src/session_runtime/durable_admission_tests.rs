@@ -3,6 +3,55 @@
 use super::*;
 
 #[test]
+fn withdrawn_intent_rolls_back_and_a_lost_ack_keeps_the_original_without_rechecking() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let f = fixture();
+    let original = record("guarded-move", DIGEST);
+    let active = Arc::new(AtomicBool::new(true));
+    let checks = Arc::new(AtomicUsize::new(0));
+    let ticket = || {
+        let active = active.clone();
+        let checks = checks.clone();
+        Reservation::guarded(move || {
+            checks.fetch_add(1, Ordering::AcqRel);
+            active.load(Ordering::Acquire)
+        })
+    };
+    let first = ticket();
+    active.store(false, Ordering::Release);
+    assert_eq!(
+        f.sink.reserve(&original, &first),
+        Err(DurableError::Refused)
+    );
+    assert_eq!(checks.load(Ordering::Acquire), 1);
+    assert!(f.sink.stored(&original.key).unwrap().is_none());
+    assert!(f.sink.lock().is_empty());
+
+    // Only a fresh admission can claim the name after proven rollback.
+    active.store(true, Ordering::Release);
+    let issued = ticket();
+    assert!(f
+        .sink
+        .issue_reservation(&original, &issued)
+        .unwrap()
+        .is_none());
+    active.store(false, Ordering::Release);
+    let row = f.sink.stored(&original.key).unwrap().unwrap();
+    assert_eq!(
+        f.sink.reserve(&original, &ticket()),
+        Ok(Accept::Replay(row.clone()))
+    );
+    assert_eq!(
+        f.sink.reserve(&original, &issued),
+        Ok(Accept::New(row.accepted.clone()))
+    );
+    assert_eq!(checks.load(Ordering::Acquire), 2);
+    f.sink
+        .finish(&row.accepted, &Finish::Cancelled, &[note(&owner())])
+        .unwrap();
+}
+
+#[test]
 fn one_lost_accept_ack_is_confirmed_without_a_second_insert_or_another_executor() {
     let f = fixture();
     let mut original = record("ack-lost", DIGEST);

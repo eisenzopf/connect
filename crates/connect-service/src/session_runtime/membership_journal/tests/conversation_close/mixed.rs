@@ -1,5 +1,4 @@
-//! Exercise the installed subject and scanner. Only the fixture can supply
-//! the historical directory needed to verify and restore a close.
+//! The installed scanner verifies the sealed directory at the original cut.
 use super::*;
 use close_journal::{Cut, Ordered};
 use connect_protocol::events::{JournalData, SessionJoinedParticipant, SessionParticipantJoined};
@@ -7,12 +6,19 @@ use connect_session_runtime::membership::close::Ticket;
 
 const AT: i64 = 1_765_432_100_050;
 
-fn historical(cut: Cut) -> Result<Directory, Refusal> {
+fn historical(cut: Cut, directory: &Directory) -> Result<(), Refusal> {
     assert_eq!(
         (cut.tenant_k, cut.conversation_k, cut.sequence, cut.revision),
         (9, 11, 6, 0)
     );
-    Arc::try_unwrap(room()).map_err(|_| Refusal::Unavailable)
+    assert_eq!(directory.member("id1")?, &member(1));
+    assert_eq!(directory.member("pid2")?, &member(2));
+    assert_eq!(directory.owner_identity.as_str(), "id1");
+    assert_eq!(directory.tenant_name(), "tenant");
+    assert!(directory.provisioning.is_none());
+    assert!(directory.history.is_empty());
+    assert!(directory.display_names.is_empty());
+    Ok(())
 }
 
 fn joined(w: &Writer) -> Fact {
@@ -51,7 +57,7 @@ async fn reopen(path: &std::path::Path) -> (Writer, Ordered) {
     assert!(matches!(
         Catalog::load_installed(&w.journal, 3).await,
         Err(Storage::Invalid(
-            "missing historical Conversation directory"
+            "Conversation close publication unavailable"
         ))
     ));
     let (catalog, mut index) = Catalog::load_registered(&w.journal, 3).await.unwrap();
@@ -97,6 +103,7 @@ async fn reserve(path: &std::path::Path) -> (Writer, Arc<Directory>, Ticket, Vec
     let roster = w.directory_sessions(&d).unwrap();
     let checkpoint = Checkpoint {
         subject: subject(),
+        journal: &w.journal,
         original: &d,
         owned: &roster,
     };
@@ -201,6 +208,7 @@ async fn ordered_close_requires_two_verified_ends_and_the_original_directory() {
         .collect::<Vec<_>>();
     let checkpoint = Checkpoint {
         subject: subject(),
+        journal: &w.journal,
         original: &original,
         owned: &roster,
     };
@@ -214,7 +222,7 @@ async fn ordered_close_requires_two_verified_ends_and_the_original_directory() {
     drop(w);
     let (cold, index) = reopen(&path).await;
     assert!(matches!(
-        index.restore(|_| Err(Refusal::StaleEpoch), AT).await,
+        index.restore(|_, _| Err(Refusal::StaleEpoch), AT).await,
         Err(Refusal::StaleEpoch)
     ));
     drop(cold);

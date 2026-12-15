@@ -11,7 +11,7 @@ import os
 import asyncio
 import re
 from weakref import WeakKeyDictionary
-from typing import TYPE_CHECKING, Any, Callable, Generic, Literal, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Callable, Generic, Literal, Never, TypeVar, cast
 
 if TYPE_CHECKING:
     from .sdk_sessions import Session, SessionDecision, Sessions
@@ -23,6 +23,7 @@ if TYPE_CHECKING:
 
 from ._sdk_helper import _SdkHelper, _encode
 from .sdk_types import (
+    CodecReconciliationCounts, CodecReconciliationOutcome,
     CapabilitySnapshot, Completion, ConversationId, ConversationRevision,
     ConversationSnapshot, DecisionReceipt, DeliveryObservation, DeliveryProvenance, DeliveryState, IdentityId,
     IdentityKind, Json, MessageAcceptance, MessageId, MutationOptions, NonEmpty,
@@ -41,11 +42,11 @@ _PROOF = object()
 _STATES = frozenset(("accepted", "preparing", "ready", "committing", "completed", "cancelled", "failed", "interrupted", "unknown"))
 
 
-def _invalid() -> Any:
+def _invalid() -> Never:
     raise SdkError("validation", "not-submitted")
 
 
-def _bad() -> Any:
+def _bad() -> Never:
     raise ValueError()
 
 
@@ -150,7 +151,7 @@ class Operation(Generic[T]):
         # Administrative operations have a distinct reference and dispatch.
         if type(self) is Operation:
             _require_issued(self.reference)
-        if self.reference.command == "session.consult":
+        if self.reference.command in ("session.consult", "session.codec-reconcile"):
             context = cast(Any,self.reference._saved)["continuation"]
             object.__setattr__(self, "_record", context.get("record_id"))
 
@@ -160,6 +161,11 @@ class Operation(Generic[T]):
 
     def _observe(self, value: Any) -> OperationSnapshot:
         snapshot = _snapshot(value, self.reference._key)
+        if self.reference.command == "session.codec-reconcile" and (
+            snapshot.record_id is None or snapshot.state not in
+            ("accepted", "preparing", "completed", "unknown", "cancelled")
+        ):
+            return _bad()
         if snapshot.record_id is not None:
             if self._record is not None and snapshot.record_id != self._record:
                 return _bad()
@@ -229,6 +235,8 @@ class Operation(Generic[T]):
         return await self._decide({"type":"cancel"}, options, self._client.operation_kinds.operation_cancel)
 
     async def reconcile(self, outcome: Literal["completed", "cancelled", "failed"], evidence_id: str, options: MutationOptions) -> Operation[DecisionReceipt]:
+        if self.reference.command == "session.codec-reconcile":
+            raise SdkError("unsupported", "not-submitted")
         if type(outcome) is not str or outcome not in ("completed", "cancelled", "failed") or not identifier(evidence_id):
             return _invalid()
         return await self._decide({"type":"reconcile", "outcome":outcome, "evidence_id":evidence_id}, options, self._client.operation_kinds.operation_reconcile)
@@ -269,6 +277,26 @@ def _participant(value: Any, client: Client, key: OperationKey, saved: Json) -> 
     if not _object(value, ("id", "conversationId")) or not identifier(value["id"]) or value["conversationId"] != key.scope.conversation_id:
         return _bad()
     return client.conversations.by_id(value["conversationId"]).participants.by_id(value["id"])
+
+
+def _codec_outcome(value: Any, client: Client, key: OperationKey, saved: Json) -> CodecReconciliationOutcome:
+    context = cast(Any, saved)["continuation"]
+    names = ("targets", "queued", "preparing", "updated", "unchanged", "refused",
+             "unavailable", "cancelled", "superseded", "unknown")
+    if (not _object(value, ("session_id", "policy_operation_id", "policy_revision", "counts"))
+            or value["session_id"] != key.scope.session_id
+            or value["policy_operation_id"] != context["policy_operation_id"]
+            or type(value["policy_revision"]) is not int
+            or value["policy_revision"] != context["policy_revision"]
+            or not _object(value["counts"], names)):
+        return _bad()
+    counts = value["counts"]
+    if (any(type(n) is not int or not 0 <= n <= 512 for n in counts.values())
+            or not counts["targets"] or counts["queued"] or counts["preparing"] or counts["unknown"]
+            or sum(counts[name] for name in names[1:]) != counts["targets"]):
+        return _bad()
+    return CodecReconciliationOutcome(value["session_id"], value["policy_operation_id"],
+                                      TopologyRevision(value["policy_revision"]), CodecReconciliationCounts(**counts))
 
 
 def _session(value: Any, client: Client, key: OperationKey, saved: Json) -> Session:
@@ -326,6 +354,8 @@ class OperationKinds:
     session_invite: OperationKind[Session] = field(default_factory=lambda:OperationKind("session.invite", "session_invite", _session, _PROOF))
     session_accept: OperationKind[Session] = field(default_factory=lambda:OperationKind("session.accept", "session_accept", _session, _PROOF))
     session_update: OperationKind[Session] = field(default_factory=lambda:OperationKind("session.update", "session_update", _session, _PROOF))
+    session_codec_reconcile: OperationKind[CodecReconciliationOutcome] = field(
+        default_factory=lambda:OperationKind("session.codec-reconcile", "session_codec_reconcile", _codec_outcome, _PROOF))
     session_end: OperationKind[Session] = field(default_factory=lambda:OperationKind("session.end", "session_end", _session, _PROOF))
     session_reject: OperationKind[SessionDecision] = field(default_factory=lambda:OperationKind("session.reject", "session_reject", _session_decision, _PROOF))
     session_cancel: OperationKind[SessionDecision] = field(default_factory=lambda:OperationKind("session.cancel", "session_cancel", _session_decision, _PROOF))
@@ -363,7 +393,8 @@ class Operations:
         try:
             value, _ = _encode(saved, 4096)
             transition = expected.command in ("session.consult","session.consult.return","session.handoff","connection.replace")
-            fields = ("schema", "operation_id", "command", "scope") + (("continuation",) if transition else ())
+            codec = expected is _KINDS.session_codec_reconcile
+            fields = ("schema", "operation_id", "command", "scope") + (("continuation",) if transition or codec else ())
             if (not _object(value, fields)
                     or value["schema"] != "connect-operation-reference/1" or not identifier(value["operation_id"])
                     or value["command"] != expected.command or type(value["scope"]) is not dict
@@ -385,6 +416,15 @@ class Operations:
                 return _invalid()
             if expected.command.startswith(("connection.","stream.")) and scope.connection_id is None:
                 return _invalid()
+            if codec:
+                context = value["continuation"]
+                if (not _object(context, ("kind", "record_id", "policy_operation_id", "policy_revision"))
+                        or context["kind"] != "codec-reconciliation"
+                        or not identifier(context["record_id"]) or not identifier(context["policy_operation_id"])
+                        or context["policy_operation_id"] == value["operation_id"]
+                        or type(context["policy_revision"]) is not int
+                        or not 0 < context["policy_revision"] < 2**53):
+                    return _invalid()
             if transition:
                 from .sdk_movements import valid_context
                 if scope.connection_id is None or not valid_context(value["continuation"], expected.command, scope.connection_id):

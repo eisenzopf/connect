@@ -71,6 +71,7 @@ async fn only_an_authorized_end_for_the_exact_joining_child_reaches_the_writer()
     let roster = w.directory_sessions(&d).unwrap();
     let checkpoint = Checkpoint {
         subject: subject(),
+        journal: &w.journal,
         original: &d,
         owned: &roster,
     };
@@ -182,6 +183,7 @@ async fn only_an_authorized_end_for_the_exact_joining_child_reaches_the_writer()
     )];
     let replay = Checkpoint {
         subject: subject(),
+        journal: &w.journal,
         original: &cold,
         owned: &original,
     };
@@ -259,6 +261,7 @@ async fn empty_close_persists_its_exact_scope_reason_and_audience_in_one_append(
     let room_at_cut = room();
     let cut = Checkpoint {
         subject: subject(),
+        journal: &db.journal,
         original: &room_at_cut,
         owned: &[],
     };
@@ -297,16 +300,18 @@ async fn empty_close_persists_its_exact_scope_reason_and_audience_in_one_append(
     assert!(matches!(
         Catalog::load_installed(&db.journal, 1).await,
         Err(Storage::Invalid(
-            "missing historical Conversation directory"
+            "Conversation close publication unavailable"
         ))
     ));
     let (_, index) = Catalog::load_registered(&db.journal, 1).await.unwrap();
     let mut restored = index
         .restore(
-            |cut| {
+            |cut, original| {
                 assert_eq!(cut.sequence, result.value[0]);
                 assert_eq!(cut.revision, 0);
-                Arc::try_unwrap(room()).map_err(|_| Refusal::Unavailable)
+                assert_eq!(original.member("id2")?, &member(2));
+                assert!(original.provisioning.is_none());
+                Ok(())
             },
             0,
         )
@@ -338,5 +343,370 @@ async fn empty_close_persists_its_exact_scope_reason_and_audience_in_one_append(
     assert!(matches!(
         cut.restore(&mut owner, &row, &[], None, 1, 0),
         Ok((Recovery::Closed { revision: 1, .. }, None))
+    ));
+}
+
+fn command(directory: &Arc<Directory>) -> close_journal::Command {
+    close_journal::Command {
+        actor: Actor::member(IdentityId::new("id1").unwrap()),
+        epoch: 1,
+        operation: "close-authorized".into(),
+        options: options(),
+        deadline: 60_000,
+        capacity: 3,
+        directory: directory.clone(),
+        retention: Default::default(),
+        current: Arc::new(|| true),
+    }
+}
+
+#[tokio::test]
+async fn close_driver_joins_only_live_children_then_replays_the_same_terminal() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("driver.sqlite");
+    let w = writer(&path);
+    let dir = room();
+    for (sid, key) in [("call", 101), ("second", 102)] {
+        for (actor, initial, mut request) in [
+            (1, true, req(&format!("open-{sid}"), None, invite(&["id2"]))),
+            (2, false, req(&format!("accept-{sid}"), Some(0), accept())),
+        ] {
+            request.session_id = sid.into();
+            let mut proof = admission(&dir, actor, initial);
+            proof.session_k = key;
+            w.execute(proof, request, || true, |_, _| {}).await.unwrap();
+        }
+    }
+    let mut too_small = command(&dir);
+    too_small.capacity = 2;
+    assert!(w.close_explicit(too_small).await.is_err());
+    assert!(!dir.owner.lock().unwrap().is_fenced());
+    assert!(matches!(
+        w.close_explicit(command(&dir)).await,
+        Ok(Close::Closed {
+            sequence: 8,
+            revision: 1
+        })
+    ));
+    assert!(matches!(
+        w.close_explicit(command(&dir)).await,
+        Ok(Close::Closed {
+            sequence: 8,
+            revision: 1
+        })
+    ));
+    let mut changed = command(&dir);
+    changed.options.reason = Some("different".into());
+    assert!(matches!(
+        w.close_explicit(changed).await,
+        Err(Refusal::Conflict)
+    ));
+    let mut stale = command(&dir);
+    stale.epoch = 2;
+    assert!(matches!(
+        w.close_explicit(stale).await,
+        Err(Refusal::Forbidden)
+    ));
+    let mut revoked = command(&dir);
+    revoked.current = Arc::new(|| false);
+    assert!(matches!(
+        w.close_explicit(revoked).await,
+        Err(Refusal::Forbidden)
+    ));
+    let facts = w
+        .journal
+        .read(|r| r.session_recovery(4, 16))
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(facts.len(), 4);
+    assert!(matches!(facts[0].fact.phase, Phase::Admission { .. }));
+    assert!(facts[0].fact.deliveries.is_empty());
+    for child in &facts[1..3] {
+        let body: Body = serde_json::from_slice(&child.fact.body).unwrap();
+        assert!(body.terminal && body.record_retention.is_some());
+        assert!(matches!(body.request.action, Action::End { .. }));
+    }
+    assert!(matches!(
+        facts[3].fact.phase,
+        Phase::Final { original_seq: 5 }
+    ));
+    assert_eq!(facts[3].fact.deliveries.len(), 4);
+    drop(w);
+    let mut cold = writer(&path);
+    let (catalog, mut recovered) = Catalog::load_registered(&cold.journal, 3).await.unwrap();
+    cold.catalog = Arc::new(catalog);
+    cold.views.seed(&cold.catalog);
+    let current = room();
+    for (sid, key) in [("second", 102), ("call", 101)] {
+        recovered
+            .recover_session(
+                &cold,
+                current.clone(),
+                SessionId::new(sid).unwrap(),
+                key,
+                || true,
+            )
+            .await
+            .unwrap();
+    }
+    let restored = recovered
+        .restore(
+            |_, original| {
+                assert!(!Arc::ptr_eq(&original.owner, &current.owner));
+                assert!(original.provisioning.is_none());
+                Ok(())
+            },
+            1_765_432_100_020,
+        )
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert!(matches!(
+        restored.recovery,
+        Recovery::Closed {
+            revision: 1,
+            sequence: 8
+        }
+    ));
+    assert!(restored.finalize.is_none());
+}
+
+#[tokio::test]
+async fn close_losing_its_pin_after_admission_keeps_the_child_and_original_pending() {
+    let tmp = tempfile::tempdir().unwrap();
+    let w = writer(&tmp.path().join("revoked.sqlite"));
+    let dir = room();
+    first(&w, &dir).await;
+    let mut close = command(&dir);
+    // Admission and its final guard succeed. The first issue sees loss.
+    let checks = AtomicUsize::new(0);
+    close.current = Arc::new(move || checks.fetch_add(1, Ordering::SeqCst) < 2);
+    assert!(matches!(
+        w.close_explicit(close).await,
+        Err(Refusal::Forbidden)
+    ));
+    assert!(dir.owner.lock().unwrap().is_fenced());
+    assert!(matches!(
+        w.close_explicit(command(&dir)).await,
+        Ok(Close::Pending)
+    ));
+    let facts = w
+        .journal
+        .read(|r| r.session_recovery(0, 16))
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(facts.len(), 2);
+    assert!(matches!(facts[1].fact.phase, Phase::Admission { .. }));
+    assert!(facts[1].fact.deliveries.is_empty());
+    assert!(!crate::canonical_sessions::terminal(
+        &w.views.session("call").unwrap().state
+    ));
+}
+
+#[tokio::test]
+async fn close_archive_rejects_a_changed_roster_and_another_installation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let w = writer(&tmp.path().join("empty-source.sqlite"));
+    let dir = room();
+    assert!(matches!(
+        w.close_explicit(command(&dir)).await,
+        Ok(Close::Closed {
+            revision: 1,
+            sequence: 1
+        })
+    ));
+    let first = w
+        .journal
+        .read(|r| r.session_recovery(0, 2))
+        .await
+        .unwrap()
+        .value
+        .pop()
+        .unwrap()
+        .fact;
+    let (_, index) = Catalog::load_registered(&w.journal, 1).await.unwrap();
+    let restored = index
+        .restore(
+            |_, d| {
+                assert_eq!(d.member("id3")?, &member(3));
+                assert!(d.provisioning.is_none());
+                Ok(())
+            },
+            0,
+        )
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert!(matches!(
+        restored.recovery,
+        Recovery::Closed {
+            revision: 1,
+            sequence: 1
+        }
+    ));
+    for i in 0..6 {
+        let mut altered = first.clone();
+        let mut data: serde_json::Value = serde_json::from_slice(&altered.body).unwrap();
+        let mut cfg = config();
+        match i {
+            0 => data["roster"][1]["role"] = json!("observer"),
+            1 => data["roster"][1]["participant"] = json!("other"),
+            2 => data["owner"] = json!("id2"),
+            3 => data["tenant_label"] = json!("not-the-original-tenant"),
+            4 => cfg.installation_id = [0x12; 16],
+            _ => cfg.id_secret = [0x32; 32],
+        }
+        altered.body = serde_jcs::to_vec(&data).unwrap();
+        let journal =
+            Arc::new(Durable::open(&tmp.path().join(format!("wrong-{i}.sqlite")), cfg).unwrap());
+        journal
+            .write(move |tx| tx.append_session_facts(&[altered]))
+            .await
+            .unwrap();
+        assert!(matches!(
+            Catalog::load_installed(&journal, 1).await,
+            Err(Storage::Invalid("invalid Conversation close archive"))
+        ));
+    }
+}
+
+#[tokio::test]
+async fn close_rejected_before_commit_never_strands_an_empty_or_owned_room() {
+    let tmp = tempfile::tempdir().unwrap();
+    for owned in [false, true] {
+        let w = writer(&tmp.path().join(format!("{owned}.sqlite")));
+        let dir = room();
+        if owned {
+            first(&w, &dir).await;
+        }
+        let mut close = command(&dir);
+        let checks = AtomicUsize::new(0);
+        close.current = Arc::new(move || checks.fetch_add(1, Ordering::SeqCst) == 0);
+        assert!(matches!(
+            w.close_explicit(close).await,
+            Err(Refusal::Forbidden)
+        ));
+        assert!(!dir.owner.lock().unwrap().is_fenced());
+        let entries = w
+            .journal
+            .read(|r| r.session_recovery(0, 16))
+            .await
+            .unwrap()
+            .value;
+        assert_eq!(entries.len(), usize::from(owned));
+        assert!(matches!(
+            w.close_explicit(command(&dir)).await,
+            Ok(Close::Closed { .. })
+        ));
+    }
+}
+
+#[tokio::test]
+async fn close_stale_directory_preflight_keeps_the_owner_open() {
+    let tmp = tempfile::tempdir().unwrap();
+    let w = writer(&tmp.path().join("stale.sqlite"));
+    let mut dir = room();
+    Arc::get_mut(&mut dir).unwrap().conversation_revision = 1;
+    let mut close = command(&dir);
+    close.options.expected_revision = None;
+    assert!(w.close_explicit(close).await.is_err());
+    assert!(!dir.owner.lock().unwrap().is_fenced());
+    assert!(w
+        .journal
+        .read(|r| r.session_recovery(0, 2))
+        .await
+        .unwrap()
+        .value
+        .is_empty());
+}
+
+#[tokio::test]
+async fn close_roster_never_delivers_to_a_withdrawn_member() {
+    let tmp = tempfile::tempdir().unwrap();
+    let w = writer(&tmp.path().join("withdrawn.sqlite"));
+    let dir = room();
+    dir.revoked.write().unwrap().insert("id3".into());
+    assert!(matches!(
+        w.close_explicit(command(&dir)).await,
+        Ok(Close::Closed { .. })
+    ));
+    let rows = w
+        .journal
+        .read(|r| r.session_recovery(0, 2))
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(
+        rows[0]
+            .fact
+            .deliveries
+            .iter()
+            .map(|d| d.recipient_k)
+            .collect::<Vec<_>>(),
+        [1, 2, 4]
+    );
+    let (_, index) = Catalog::load_registered(&w.journal, 1).await.unwrap();
+    index
+        .restore(
+            |_, historical| {
+                assert!(historical.member("id3").is_err());
+                Ok(())
+            },
+            0,
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn dropping_a_close_waiter_cannot_abandon_the_queued_admission() {
+    use std::time::Duration;
+    use tokio::sync::oneshot;
+    let tmp = tempfile::tempdir().unwrap();
+    let w = writer(&tmp.path().join("cancelled.sqlite"));
+    let dir = room();
+    first(&w, &dir).await;
+    let (entered, waiting) = oneshot::channel();
+    let (release, blocked) = std::sync::mpsc::channel();
+    let blocker = w
+        .journal
+        .try_write(move |_| {
+            entered.send(()).unwrap();
+            blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+            Ok(())
+        })
+        .unwrap();
+    waiting.await.unwrap();
+    let mut close = command(&dir);
+    let (started, ready) = oneshot::channel();
+    let started = Mutex::new(Some(started));
+    // A closed sender here means the retained driver released its last pin.
+    let (pin, finished) = oneshot::channel::<()>();
+    close.current = Arc::new(move || {
+        let _retain = &pin;
+        if let Some(signal) = started.lock().unwrap().take() {
+            signal.send(()).unwrap();
+        }
+        true
+    });
+    let client = w.clone();
+    let caller = tokio::spawn(async move { client.close_explicit(close).await });
+    ready.await.unwrap();
+    assert!(dir.owner.lock().unwrap().is_fenced());
+    caller.abort();
+    assert!(caller.await.unwrap_err().is_cancelled());
+    release.send(()).unwrap();
+    blocker.wait().await.unwrap();
+    assert!(tokio::time::timeout(Duration::from_secs(5), finished)
+        .await
+        .unwrap()
+        .is_err());
+    assert!(matches!(
+        w.close_explicit(command(&dir)).await,
+        Ok(Close::Closed { sequence: 4, .. })
     ));
 }

@@ -160,6 +160,45 @@ def validate_ledger_and_yaml(index):
         for target in expected:
             require(code in links[target].get(reverse, []), 'Missing '+reverse+' for '+target)
 
+    # The two public APIs share the operation descriptor, yet have
+    # different audiences, revision requirements and start selectors.
+    variants = read(DOC/'connect-sdk-routes.json')['session.invite']['variants']
+    exact('SDK-007', 'SDK variant', ['VAR-004','VAR-005'], 'SDK scope')
+    chart_rules = {row['id']: row for row in chart['transitions']}
+    for name, code, shape, functions, selectors in [
+        ('open','VAR-004',('zero-or-more','absent','initial-offer'),
+         ['RS-053','PY-007','TS-013','TS-014'], ['YAML-235','YAML-237']),
+        ('extend','VAR-005',('one-or-more','required','current'),
+         ['RS-055','PY-028','TS-055','TS-056'], ['YAML-236']),
+    ]:
+        variant = variants[name]
+        require(code == names['Invite/'+name]
+                and tuple(variant[k] for k in ('targets','revision','media')) == shape,
+                'Wrong invitation shape '+code)
+        exact(code,'Variant implementations',functions,'Invitation variant')
+        exact(code,'Admission selectors',selectors,'Invitation variant')
+        exact(code,'UCTP command',['WIRE-013'],'Invitation variant')
+        exact(code,'Transaction scope',['TX-001'],'SDK variant')
+        opening = name == 'open'
+        pointer = '/methods/6' if opening else '/existing_session_invitation'
+        require(items[code]['source'] == 'contracts/sdk-gate-6-api.json#'+pointer,
+                'Wrong API declaration for '+code)
+        exact(code,'Model action',['VOIP-007' if opening else 'VOIP-010'],'Invitation variant')
+        exact(code,'SDK entry step',['STEP-139' if opening else 'STEP-140'],'Invitation variant')
+        exact(code,'Managed wrapper',['BRG-007'],'Invitation variant')
+        declarations = (['C152-151','C149-144','C156-127'] if opening else
+                        ['C152-103','C149-105','C156-092'])
+        clauses = [] if opening else [f'C160-{n}' for n in range(117,124)]
+        exact(code,'SDK contract',declarations+['C160-089','C126-204']+clauses,'Invitation variant')
+        for rule_id in selectors:
+            rule = chart_rules[items[rule_id]['original']]
+            states = ['absent'] if name == 'open' else ['negotiating','active']
+            guard = 'soloIssuerOnly' if rule_id == 'YAML-237' else 'hasInvitees'
+            require(rule['from']['Session.engagement'] == states and guard in rule['guards']
+                    and 'currentRevision' in rule['guards'], 'Wrong invitation selector '+rule_id)
+    exact('CHANGE-21','Activation and grace',['YAML-043','YAML-098','YAML-099','YAML-093'],
+          'Movement prerequisite')
+
     def evidence(code, row):
         exact(code,'Evidence records',[names['Evidence/'+p] for p in row['evidence']],'Recorded for')
 
@@ -226,6 +265,13 @@ def validate_ledger_and_yaml(index):
 def self_test_ledger_and_yaml(index):
     validate_ledger_and_yaml(index)
     checks = [
+        ('SDK variant','Variant implementations','Invitation variant'),
+        ('SDK variant','Admission selectors','Invitation variant'),
+        ('SDK variant','Model action','Invitation variant'),
+        ('SDK variant','SDK entry step','Invitation variant'),
+        ('SDK variant','SDK contract','Invitation variant'),
+        ('SDK variant','Managed wrapper','Invitation variant'),
+        ('Change review','Activation and grace','Movement prerequisite'),
         ('YAML v3','Proof','Selectors'), ('YAML v3','Guards','Selectors'),
         ('YAML v3','Effects','Selectors'), ('YAML events','Normalized from','Normalized events'),
         ('YAML facts','Type','Facts'), ('Requirement','Production bindings','Requirement'),
@@ -487,8 +533,15 @@ def build(numbers):
         edge(code,names['TX/'+key],'Transaction','Journal paths')
     rules = re.findall(r'^\| \[(OPS-\d+)\]\(\.\./\.\./(.+?)#L(\d+)\) \| (.*?) \| (.*?) \|$',
                        MASTER.with_suffix('.md').read_text(),re.M)
-    require(len(rules)==10,'Review the ten common journal rules')
+    headings = ('Ownership', 'One atomic append', 'Commit boundary', 'Separate checkpoints',
+                'Disposition', 'Authority', 'Recovery', 'Private custody', 'Evidence')
+    expected = {f'OPS-{n:03}': f'**{heading}.**' for n,heading in enumerate(headings,1)}
+    expected['OPS-010'] = 'A notice is a hint'
+    require([r[0] for r in rules]==list(expected),'Review the ten common journal rules')
+    operations = (ROOT/'contracts/connect-operations.md').read_text().splitlines()
     for code,path,line,title,counter in rules:
+        require(path=='contracts/connect-operations.md' and 0<int(line)<=len(operations)
+                and operations[int(line)-1].startswith(expected[code]), 'Stale obligation link '+code)
         add('storage', None, code,title,'Runtime obligation',path+':'+line,'Counterexample · '+counter)
         edge(code,docs[path],'Contract','Runtime obligations')
         edge(code,'VC-D05','Design decision','Runtime obligations')
@@ -568,13 +621,19 @@ def build(numbers):
         prior = add('code','RS',file+'#'+former,former,'Former function name',graph.items[target]['source'],
                     'Follow the replacement for the current implementation.', 'Historical')
         edge(prior,target,'Replacement','Former name')
-    # The implementation moved into the aggregate coordinator. Preserve
-    # the original reference and provide a two-way link to the live symbol.
-    previous = 'crates/connect-service/src/canonical_session_codecs/runtime.rs#Runtime::issue_codec_jobs'
-    active = names[previous.replace('runtime.rs#', 'aggregate/coordinator.rs#')]
-    former = add('code','RS',previous,'Runtime::issue_codec_jobs','Former function name',
-                 graph.items[active]['source'],'Moved to the codec aggregate coordinator.', 'Historical')
-    edge(former,active,'Replacement','Former name')
+    # A source move keeps its published number and links to the new definition.
+    for previous, current, note in (
+        ('crates/connect-service/src/canonical_session_codecs/runtime.rs#Runtime::issue_codec_jobs',
+         'crates/connect-service/src/canonical_session_codecs/aggregate/coordinator.rs#Runtime::issue_codec_jobs',
+         'Moved to the codec aggregate coordinator.'),
+        ('crates/connect-durable/src/session_journal.rs#crate::Durable::append_confirmed_movement',
+         'crates/connect-durable/src/movement.rs#Durable::append_confirmed_movement',
+         'Moved to the shared movement sequence and transaction implementation.'),
+    ):
+        active = names[current]
+        former = add('code','RS',previous,previous.split('#')[1],'Former function name',
+                     graph.items[active]['source'],note, 'Historical')
+        edge(former,active,'Replacement','Former name')
     # A change cross-reference is not a CO-R binding or a behavior result.
     # Keep these edges separate from the route and test ownership graphs.
     report = 'docs/developer/connect-runtime-change-review.json'
@@ -593,12 +652,31 @@ def build(numbers):
         for path, case in group['checks']:
             key = 'Regression/' + path + '#' + case
             if key not in names:
-                source = binding_source(dict(path=path, symbol=case), 'symbol')
+                # Isolated Rust tests may repeat the name in a child-process filter.
+                symbol = f'fn {case}(' if path.endswith('.rs') else case
+                source = binding_source(dict(path=path, symbol=symbol), 'symbol')
                 add('proof', 'RTEST', key, case, 'Regression reference', source,
                     'Check execution and remaining scope in the service verification notes.', 'Reference')
             edge(code, names[key], 'Regression references', 'Change reviews')
     for ref, (status, scope) in validate_receipts(manifest, numbers.data).items():
         graph.items[ref].update(status=status, note=scope + '. See service verification for the limits of this run.')
+    for name, item in read(DOC/'connect-sdk-routes.json')['session.invite']['variants'].items():
+        code = names['Invite/'+name]
+        edge(code,'WIRE-013','UCTP command','Invitation variant')
+        edge(code,item['action'],'Model action','Invitation variant')
+        edge(code,item['route'],'SDK entry step','Invitation variant')
+        edge(code,'BRG-007','Managed wrapper','Invitation variant')
+        for target in item['functions']:
+            edge(code,target,'Variant implementations','Invitation variant')
+        for target in item['selectors']:
+            edge(code,target,'Admission selectors','Invitation variant')
+        for target in [*item['declarations'],'C160-089','C126-204']:
+            edge(code,target,'SDK contract','Invitation variant')
+        if name == 'extend':
+            for n in range(117,124):
+                edge(code,f'C160-{n:03}','SDK contract','Invitation variant')
+    for rule in ('YAML-043','YAML-098','YAML-099','YAML-093'):
+        edge('CHANGE-21',rule,'Activation and grace','Movement prerequisite')
     # Compatibility chart rows retain their historical contract paths.
     # Track the current signal custody contract as a separate review edge.
     for rule in ('YAML-107', 'YAML-109'):

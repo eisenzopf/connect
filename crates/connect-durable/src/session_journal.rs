@@ -576,43 +576,7 @@ impl Tx<'_> {
     }
 }
 
-impl crate::Durable {
-    /// Only for confirmed physical outcomes sharing a Store transaction.
-    /// The caller already holds BEGIN IMMEDIATE on this installation. Never
-    /// queue a second writer or publish a movement before commit.
-    pub fn append_confirmed_movement(
-        &self,
-        tx: &rusqlite::Transaction<'_>,
-        fact: &Fact,
-    ) -> Result<i64> {
-        let Some(database) = self.journal_database.as_ref() else {
-            return Err(Error::Storage);
-        };
-        if tx.is_autocommit()
-            || tx.path().is_none_or(|path| {
-                !path.is_empty() && std::path::Path::new(path) != database.as_path()
-            })
-            || fact.subject_kind != 7
-            || fact.session_k != Some(fact.subject_k)
-            || !matches!(&fact.phase,Phase::Immediate{mutation_id,..} if mutation_id.starts_with("topology_"))
-        {
-            return Err(Error::Invalid("unbound Session movement"));
-        }
-        let mut keys = crate::keys::Keys::default();
-        seed(tx, &mut keys)?;
-        self.mark_movement();
-        let (seq, _) = append(
-            tx,
-            keys.session_seq,
-            std::slice::from_ref(fact),
-            true,
-            keys.shared_journal,
-        )?;
-        seq.into_iter().next().ok_or(Error::Storage)
-    }
-}
-
-fn append(
+pub(crate) fn append(
     sqlite: &Connection,
     high: i64,
     facts: &[Fact],

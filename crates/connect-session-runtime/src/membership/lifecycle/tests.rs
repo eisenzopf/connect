@@ -359,6 +359,7 @@ fn moving_call() -> (SessionMembership, Session, crate::CutPlan) {
     };
     let AdmitOutcome::Accepted(effects) = s
         .admit(MoveRequest {
+            engagement: crate::SessionEngagement::Active,
             expected_revision: 1,
             original: orig("mv").id,
             digest: "d".into(),

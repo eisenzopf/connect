@@ -242,5 +242,10 @@ pub(super) async fn capture(
         route,
     };
     guard.check(peer)?;
+    // Only a current controller witness proves an open, started Session
+    // outside reconnect grace. Replay resolved before this admission.
+    if guard.native.is_some() {
+        admission.grant.engagement = connect_session_runtime::SessionEngagement::Active;
+    }
     Ok(guard)
 }

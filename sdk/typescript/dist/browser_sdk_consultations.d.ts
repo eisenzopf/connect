@@ -1,12 +1,13 @@
 import { type BrowserMovementContinuation } from "./browser_sdk_movements.js";
 import { type Json, type JsonObject } from "./uctp_json.js";
+import { type CodecContinuation } from "./sdk_codec_reconciliation.js";
 import type { BrowserOperationReference } from "./browser_transport_client.js";
 import type { BrowserNonEmpty } from "./browser_sdk_streams.js";
 import type { BrowserConnection, BrowserSession } from "./browser_sdk.js";
 import type { ConnectionId, ParticipantId, SdkId, SdkRevision } from "./sdk_identity.js";
 export type BrowserOperationRecordId = SdkId<"operation-record">;
 /** Opaque persistence context; this is original intent, never an authority grant. */
-export type BrowserTransitionContinuation = BrowserMovementContinuation | {
+export type BrowserTransitionContinuation = BrowserMovementContinuation | CodecContinuation | {
     readonly kind: "consultation";
     readonly retained_connection_id: ConnectionId;
     readonly record_id?: BrowserOperationRecordId;

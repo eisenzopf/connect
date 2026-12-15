@@ -13,16 +13,14 @@ pub(crate) fn peer_signing_key(
     Ok(current_key(c, key)?.key)
 }
 
-/// For a fresh signed command admission. The caller obtains metadata
-/// in the same read and repeats both checks under the authority guard.
-/// The enrollment lookup is unique by credential and checks its stored
-/// key ID against the signed enrollment before issuing this binding.
-pub(crate) fn signed_device_key(
-    c: &Connection,
+/// The signed query projects Device presence at column 13 and the bound
+/// key starting at 14. Recheck the current time after validating delegated
+/// and enrolled credentials while the same row is still held.
+pub(super) fn signed_device_key(
+    row: &rusqlite::Row<'_>,
     meta: &CredentialMetadata,
     device: &crate::PeerDeviceClaim,
     key_id: &str,
-    algorithm: &str,
 ) -> Result<PeerSigningKey> {
     if meta.enrollment.as_ref().is_some_and(|enrollment| {
         enrollment.key_id != key_id
@@ -31,15 +29,13 @@ pub(crate) fn signed_device_key(
     }) {
         return Err(Error::forbidden());
     }
-    let bound = current_key(
-        c,
-        [
-            &meta.actor.credential_id,
-            &meta.tenant_id,
-            key_id,
-            algorithm,
-        ],
-    )?;
+    if !row.get::<_, bool>(13).map_err(|_| Error::storage())? {
+        return Err(Error::forbidden());
+    }
+    let bound = BoundKey::read(row, 14).map_err(|_| Error::storage())?;
+    if !bound.current_at(now()) {
+        return Err(Error::forbidden());
+    }
     if bound.key.identity_id != meta.actor.identity_id
         || bound.key.device_id != device.id
         || bound.kind != device.kind
@@ -72,24 +68,7 @@ fn current_key(c: &Connection, lookup: [&str; 4]) -> Result<BoundKey> {
                AND i.revoked=0 AND d.revoked=0 AND k.revoked=0 AND cr.revoked=0
                AND NOT EXISTS(SELECT 1 FROM client_enrollments e WHERE e.credential_id=?1 AND e.key_id!=?3)",
         )
-        .and_then(|mut statement| {
-            statement.query_row(lookup, |r| {
-                Ok(BoundKey {
-                    key: PeerSigningKey {
-                        identity_id: r.get(0)?,
-                        device_id: r.get(1)?,
-                        algorithm: decode_algorithm(r.get(2)?)?,
-                        public_key: r.get(3)?,
-                        not_before: r.get(4)?,
-                        expires_at: r.get(5)?,
-                    },
-                    issued_at: r.get(6)?,
-                    expires_at: r.get(7)?,
-                    kind: r.get(8)?,
-                    platform: r.get(9)?,
-                })
-            })
-        })
+        .and_then(|mut statement| statement.query_row(lookup, |row| BoundKey::read(row, 0)))
         .optional()
         .map_err(|_| Error::storage())?
         .ok_or_else(Error::forbidden)?;
@@ -100,6 +79,23 @@ fn current_key(c: &Connection, lookup: [&str; 4]) -> Result<BoundKey> {
 }
 
 impl BoundKey {
+    fn read(row: &rusqlite::Row<'_>, start: usize) -> rusqlite::Result<Self> {
+        Ok(Self {
+            key: PeerSigningKey {
+                identity_id: row.get(start)?,
+                device_id: row.get(start + 1)?,
+                algorithm: decode_algorithm(row.get(start + 2)?)?,
+                public_key: row.get(start + 3)?,
+                not_before: row.get(start + 4)?,
+                expires_at: row.get(start + 5)?,
+            },
+            issued_at: row.get(start + 6)?,
+            expires_at: row.get(start + 7)?,
+            kind: row.get(start + 8)?,
+            platform: row.get(start + 9)?,
+        })
+    }
+
     fn current_at(&self, at: i64) -> bool {
         self.key.not_before <= at
             && self.key.expires_at > at

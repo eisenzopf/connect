@@ -102,3 +102,60 @@ test('managed Session capabilities distinguish null from invalid data',async()=>
   else await assert.rejects(current,error('protocol','read-only'));
  });
 });
+
+const codec=JSON.parse(await readFile(new URL('./codec_reconciliation.json',import.meta.url),'utf8'));
+test('Node follows the server-issued codec operation separately from policy and recovers across helpers',async()=>{
+ let saved;
+ await fixture({codec},async(client,dir)=>{
+  const session=client.conversations.byId('room').sessions.byId('session');
+  assert.equal(session.codecReconciliation(),undefined);
+  const policy=await session.update({action:'codec-renegotiate',codecPreferences:{first:'opus',rest:[]}},revision,{...opts,operationId:'policy'});
+  const work=(await policy.wait(opts)).value.codecReconciliation();
+  saved=JSON.parse(JSON.stringify(work.referenceJson()));
+  assert.deepEqual(saved,codec.saved);
+  assert.equal((await work.status(opts)).recordId,'record-aggregate');
+  assert.equal((await calls(dir)).filter(q=>q.request.action.type==='session').length,1);
+ });
+ await fixture({codec},async(client,dir)=>{
+  const work=client.operations.restore(saved,client.operationKinds.session_codec_reconcile);
+  const outcome=(await work.wait(opts)).value;
+  assert.deepEqual(outcome.counts,codec.result.counts);
+  assert.equal(outcome.policyOperationId,'policy');
+  assert.equal(outcome.policyRevision,3);
+  const decision=await work.cancel({...opts,operationId:'decision'});
+  assert.equal((await decision.wait(opts)).value.target,'aggregate');
+  assert.throws(()=>work.reconcile({outcome:'completed',evidenceId:'e'},mutation),{kind:'unsupported',certainty:'not-submitted'});
+  const requests=(await calls(dir)).map(q=>q.request.action);
+  assert.deepEqual(requests.map(q=>q.action.type),['wait','cancel','wait']);
+  assert.deepEqual(requests[1].reference,saved);
+ });
+});
+test('Node rejects crossed codec references and changed aggregate evidence',async()=>{
+ const {saved,result}=codec;
+ await fixture({},async(client,dir)=>{
+  const kind=client.operationKinds.session_codec_reconcile;
+  for(const continuation of [null,{},...['record_id','policy_revision','kind'].map(k=>({...saved.continuation,[k]:null})),
+   {...saved.continuation,policy_operation_id:'aggregate'},{...saved.continuation,extra:true}])
+   assert.throws(()=>client.operations.restore({...saved,continuation},kind),{kind:'validation'});
+  assert.throws(()=>client.operations.restore(saved,client.operationKinds.session_update),{kind:'validation'});
+  assert.deepEqual(await calls(dir),[]);
+ });
+ for(const patch of [{recordId:'another'},{result:{...result,policy_operation_id:'changed'}},
+  {result:{...result,policy_revision:4}},{result:{...result,connection_id:'private'}},
+  {result:{...result,counts:{...result.counts,updated:2}}}])
+  await fixture({codec:{...codec,...patch}},async client=>{
+   const work=client.operations.restore(saved,client.operationKinds.session_codec_reconcile);
+   await assert.rejects(work.wait(opts),{kind:'protocol'});
+  });
+});
+
+test('Node rejects aggregate handles from a different policy, scope or command',async()=>{
+ const {saved}=codec;
+ for(const reference of [null,{...saved,scope:{...saved.scope,session_id:'other'}},
+   {...saved,continuation:{...saved.continuation,policy_operation_id:'other'}},{...saved,command:'session.update'}])
+  await fixture({codec:{saved:reference}},async client=>{
+   const session=client.conversations.byId('room').sessions.byId('session');
+   const policy=await session.update({action:'codec-renegotiate',codecPreferences:{first:'opus',rest:[]}},revision,{...opts,operationId:'policy'});
+   await assert.rejects(policy.wait(opts),{kind:'protocol'});
+  });
+});

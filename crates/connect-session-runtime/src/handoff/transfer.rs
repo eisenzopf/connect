@@ -65,6 +65,7 @@ impl Handoffs {
         let admitted = s
             .admit_move(
                 MoveRequest {
+                    engagement: request.engagement,
                     expected_revision: request.expected_revision,
                     original: original.clone(),
                     digest: request.digest,

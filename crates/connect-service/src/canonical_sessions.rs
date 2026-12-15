@@ -177,12 +177,12 @@ impl Service {
                 runtime.attach(&projection, &principal, peer, held)?;
             }
         } else if projection.present && !terminal(&projection.session.state) {
-            let tenant = runtime
+            let namespace = runtime
                 .membership_writer()?
                 .host
-                .tenant(&projection.session.conversation_id)
+                .projection_namespace(&projection.session.conversation_id)
                 .await?;
-            runtime.project_session_container(&projection, &tenant)?;
+            runtime.project_session_container(&projection, namespace.as_str())?;
         }
         if terminal(&projection.session.state) {
             let session = &projection.session;
@@ -514,6 +514,16 @@ mod http_projection_tests {
             connect_protocol::transitions::OperationState::Completed
         );
         let runtime = service.canonical_runtime.get().expect("runtime");
+        let cid = rvoip_core::ids::ConversationId::from_string(room.id.clone());
+        let projected = runtime
+            .core
+            .conversation(&cid)
+            .expect("projected Conversation");
+        assert_eq!(
+            projected.read().expect("Conversation").tenant_id.as_str(),
+            service.store.installation_id().unwrap(),
+            "HTTP and signed Session commands must address the same Core Conversation",
+        );
         let sid = rvoip_core::ids::SessionId::from_string("http-session".to_owned());
         assert_eq!(
             runtime

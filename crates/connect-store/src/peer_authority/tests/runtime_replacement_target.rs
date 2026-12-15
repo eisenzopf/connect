@@ -178,26 +178,25 @@ fn witness_expires_and_cannot_survive_installation_retirement() {
 
 #[test]
 fn released_witness_loses_each_exact_session_generation_before_writer_release() {
-    let changes = [
-        ("role", "UPDATE session_participants SET role='observer' WHERE session_id=?1 AND participant_id=?2"),
-        ("departure", "UPDATE session_participants SET state='left' WHERE session_id=?1 AND participant_id=?2"),
-        ("audience", "DELETE FROM resource_audiences WHERE kind='session' AND id=?1 AND participant_id=?2"),
-        ("revocation", "UPDATE participants SET active=0 WHERE conversation_id=?1 AND participant_id=?2"),
-    ];
-    for (name, sql) in changes {
+    for name in ["role", "departure", "audience", "revocation"] {
         let (f, original, request, _) = target_setup();
         let live = witness(&f, &original, &request);
+        let mut next = roster(&f, &original, 2);
         membership::change(&f, &original, |c| {
-            let scope = if name == "revocation" {
-                &original.conversation
-            } else {
-                &original.session
-            };
-            assert_eq!(
-                c.execute(sql, params![scope, original.participant])
-                    .unwrap(),
-                1
-            );
+            match name {
+                "role" => actor_member(&mut next, &original).role = "observer".into(),
+                "departure" => actor_member(&mut next, &original).state = "left".into(),
+                "audience" => {
+                    next.members
+                        .retain(|m| m.member.participant_id != original.participant);
+                    assert_eq!(next.members.len(), 1);
+                }
+                "revocation" => membership::revoke(c, &original),
+                _ => unreachable!(),
+            }
+            if name != "revocation" {
+                f.store.publish_runtime_roster(next).unwrap();
+            }
             assert!(!live.current(), "{name}");
         });
         assert!(!live.current(), "{name}");
@@ -208,14 +207,15 @@ fn released_witness_loses_each_exact_session_generation_before_writer_release() 
         };
         assert_eq!(admitted(), name == "role", "{name}");
         if name == "revocation" {
-            membership::change(&f, &original, |c| {
-                let rejoin="UPDATE participants SET active=1,membership_epoch=membership_epoch+1 WHERE participant_id=?1";
-                assert_eq!(c.execute(rejoin, [&original.participant]).unwrap(), 1);
-            });
+            membership::rejoin(&f, &original);
             assert!(
                 !live.current() && !admitted(),
                 "rejoining must not revive the previous epoch"
             );
+        }
+        if name == "role" {
+            let fresh = witness(&f, &original, &request);
+            assert!(fresh.current() && !live.current());
         }
     }
 }
@@ -273,9 +273,8 @@ fn target_witness_drops_all_guards_and_only_tracks_the_required_keys() {
             }
             "target" => f.store.revoke(&admin, &f.user).unwrap(),
             _ => {
-                while crate::now() < deadline {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
+                let remaining = deadline * 1000 - chrono::Utc::now().timestamp_millis();
+                std::thread::sleep(Duration::from_millis(remaining.max(0) as u64 + 10));
             }
         }
         assert!(!witness.current() && !clone.current(), "{fault}");
@@ -285,29 +284,32 @@ fn target_witness_drops_all_guards_and_only_tracks_the_required_keys() {
 #[test]
 fn observed_public_appearance_fences_an_earlier_private_target() {
     let (f, original, request, _) = target_setup();
-    membership::change(&f, &original, |c| {
-        c.execute(
-            "UPDATE sessions SET state='active' WHERE id=?1",
-            [&original.session],
-        )
-        .unwrap();
-        c.execute("INSERT INTO connections(id,session_id,participant_id,membership_epoch,identity_id,tenant_id,endpoint_id,generation,state,observed_runtime_id,observed_at,readiness_json) VALUES('flow',?1,?2,?3,?4,?5,?6,1,'active',?7,?8,'{}')",params![original.session,original.participant,original.epoch,original.owner,original.tenant,original.target.as_ref().unwrap().endpoint,f.store.runtime_epoch(),crate::now()]).unwrap();
-    });
     let prior = witness(&f, &original, &request);
+    let owner = f.store.require_runtime_owner().unwrap();
+    let actor = f.store.revalidate(&f.user).unwrap();
     membership::change(&f, &original, |c| {
-        let tx = c.unchecked_transaction().unwrap();
-        crate::session_participant_lifecycle::observed_join(
-            &tx,
-            &f.store,
-            &original.conversation,
+        let observed = crate::media_authorization::established::Key::new(
+            "session-observation",
             &original.session,
-            &original.participant,
-            original.epoch,
-            "flow",
-            chrono::Utc::now().timestamp_millis(),
-        )
-        .unwrap();
-        tx.commit().unwrap();
+            None,
+        );
+        let mut pending = crate::runtime_membership::Suspended::new();
+        owner
+            .memberships
+            .suspend(&[observed].into(), &mut pending)
+            .unwrap();
+        assert!(pending.contains_key(&original.session));
+        assert!(!prior.current());
+        assert_eq!(
+            owner
+                .memberships
+                .permit(&actor, &original)
+                .err()
+                .unwrap()
+                .code,
+            "authority-busy"
+        );
+        owner.memberships.settle(c, pending, true);
         assert!(!prior.current());
     });
     let next = witness(&f, &original, &request);

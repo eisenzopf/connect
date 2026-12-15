@@ -72,10 +72,10 @@ impl Store {
 }
 
 mod signing;
-pub(crate) use signing::{peer_signing_key, signed_device_key};
+pub(crate) use signing::peer_signing_key;
 
 mod lookup;
-pub(crate) use lookup::{credential_metadata, metadata_for_verifier};
+pub(crate) use lookup::{credential_metadata, metadata_for_verifier, signed_credential};
 
 pub(crate) fn key_outcome(c: &Connection, id: &str) -> Result<ProvisioningOutcome> {
     c.query_row("SELECT identity_id,device_id,algorithm,not_before,expires_at,revision,revoked FROM peer_signing_keys WHERE key_id=?1",[id],|r|Ok(ProvisioningOutcome::SigningKey {

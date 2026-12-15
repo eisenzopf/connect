@@ -1,32 +1,18 @@
 //! Check actual journal occupancy in the ordered writer's transaction.
 //! The Rust ledger owns outstanding reservations only.
 use super::*;
+use std::sync::MutexGuard;
 
 #[derive(Clone, Copy)]
-pub(super) struct Usage {
+struct Usage {
     events: u64,
 }
 
 impl Book {
-    pub(super) fn usage(&self, c: &Connection) -> durable::Result<Usage> {
-        if crate::authority_facts::active_owner(c).is_some()
-            || c.transaction_state(Some(rusqlite::DatabaseName::Main))
-                .map_err(|_| durable::Error::Storage)?
-                != rusqlite::TransactionState::Write
-        {
-            return Err(durable::Error::Storage);
-        }
-        let used: u64 = c
-            .prepare_cached(
-                "SELECT (SELECT COUNT(*) FROM journal)+(SELECT COUNT(*) FROM task_events)",
-            )
-            .and_then(|mut s| s.query_row([], |r| r.get(0)))
-            .map_err(|_| durable::Error::Storage)?;
-        let legacy =
-            crate::tasks::budget::outstanding_journal(c).map_err(|_| durable::Error::Storage)?;
-        Ok(Usage {
-            events: used.checked_add(legacy).ok_or(durable::Error::Busy)?,
-        })
+    // Only a permit miss in the ordered writer reaches these legacy counts.
+    fn usage(&self, c: &Connection) -> durable::Result<Usage> {
+        let events = crate::tasks::budget::journal_usage(c).map_err(|_| durable::Error::Storage)?;
+        Ok(Usage { events })
     }
 }
 
@@ -46,14 +32,48 @@ impl Book {
         self.totals().ordinary = Allowance::default();
     }
 
+    /// Transfer consumable permits to an operation's mandatory hold.
+    /// Keep the ledger locked until the caller installs that operation.
+    /// The immediate append draws its own permits later in this transaction.
+    pub(super) fn hold(
+        &self,
+        c: &Connection,
+        op: durable::OpKey,
+        promised: u64,
+        immediate: u64,
+        limit: u64,
+    ) -> durable::Result<MutexGuard<'_, Totals>> {
+        let rows = promised
+            .checked_add(immediate)
+            .ok_or(durable::Error::Busy)?;
+        let mut t = self.permits(c, rows, limit, Some(op))?;
+        t.charged = t
+            .charged
+            .checked_add(promised)
+            .ok_or(durable::Error::Busy)?;
+        t.ordinary.permits -= promised;
+        Ok(t)
+    }
+
     pub(super) fn spend_ordinary(
         &self,
         c: &Connection,
         rows: u64,
         limit: u64,
     ) -> durable::Result<()> {
-        // Only the ordered worker can draw from this batch, while SQLite
-        // excludes competing writers. Never carry a lock over SQL.
+        self.permits(c, rows, limit, None)?.ordinary.permits -= rows;
+        Ok(())
+    }
+
+    fn permits(
+        &self,
+        c: &Connection,
+        rows: u64,
+        limit: u64,
+        admission: Option<durable::OpKey>,
+    ) -> durable::Result<MutexGuard<'_, Totals>> {
+        // Only this ordered worker can add holds or spend permits while
+        // SQLite excludes competing writers. Never carry a lock over SQL.
         if c.transaction_state(Some(rusqlite::DatabaseName::Main))
             .map_err(|_| durable::Error::Storage)?
             != rusqlite::TransactionState::Write
@@ -61,36 +81,30 @@ impl Book {
         {
             return Err(durable::Error::Storage);
         }
-        {
-            let mut t = self.lock()?;
-            let batch = &mut t.ordinary;
-            if batch.limit == limit
-                && batch.unowned == crate::authority_facts::unowned_writes()
-                && batch.permits >= rows
-            {
-                batch.permits -= rows;
-                return Ok(());
-            }
+        let t = self.lock()?;
+        if admission.is_some_and(|op| t.reserved(op)) {
+            return Err(durable::Error::Conflict("duplicate connection reservation"));
         }
+        let batch = &t.ordinary;
+        if batch.limit == limit
+            && batch.unowned == crate::authority_facts::unowned_writes()
+            && batch.permits >= rows
+        {
+            return Ok(t);
+        }
+        drop(t);
         let usage = self.usage(c)?;
         let mut t = self.lock()?;
-        t.reserve(usage, 0, rows, limit)?;
-        t.ordinary.permits -= rows;
-        Ok(())
+        t.refill(usage, rows, limit)?;
+        Ok(t)
     }
 }
 
 impl Totals {
-    /// Issue at most one ordinary journal batch in addition to the mandatory
-    /// terminal holds. Pending deliveries already in this group have spent
-    /// their own holds and are included in the transaction's occupancy.
-    pub(super) fn reserve(
-        &mut self,
-        usage: Usage,
-        promised: u64,
-        immediate: u64,
-        limit: u64,
-    ) -> durable::Result<()> {
+    /// A permit batch covers at least this request, even for a large
+    /// fan-out. Pending deliveries already in this group have spent their
+    /// own holds and are included in the transaction's occupancy.
+    fn refill(&mut self, usage: Usage, rows: u64, limit: u64) -> durable::Result<()> {
         let mandatory = self
             .charged
             .checked_sub(self.covered)
@@ -98,18 +112,18 @@ impl Totals {
         let available = limit
             .checked_sub(usage.events)
             .and_then(|n| n.checked_sub(mandatory))
-            .and_then(|n| n.checked_sub(promised))
-            .filter(|n| *n >= immediate)
+            .filter(|n| *n >= rows)
             .ok_or(durable::Error::Busy)?;
         self.ordinary = Allowance {
             permits: available
                 .min(crate::events::JOURNAL_WRITE_BATCH as u64)
-                .max(immediate),
+                .max(rows),
             limit,
             unowned: crate::authority_facts::unowned_writes(),
         };
         Ok(())
     }
+
     pub(super) fn delivery(&mut self, covered: u64) -> durable::Result<()> {
         self.covered = self
             .covered

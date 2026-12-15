@@ -1,6 +1,45 @@
 use super::*;
 
 #[tokio::test]
+async fn expired_reconciliation_replays_before_looking_up_the_retired_selection() {
+    let path = db("expired-reconciliation");
+    let mut d = open(&path);
+    let fx = fixture(&d).await;
+    let selection = parent(&d, fx, b"choice", Command::StreamSubscribe).await;
+    let child = d
+        .write(move |tx| accept_child(tx, fx, ID, selection).map(accepted))
+        .await
+        .unwrap()
+        .value;
+    d.write(move |tx| tx.finish(child, Outcome::Cancelled(None)))
+        .await
+        .unwrap();
+    d.close_period().await.unwrap();
+    assert_eq!(d.purge_operations(i64::MAX, 8).await.unwrap().removed, 2);
+    for reopen in [false, true] {
+        if reopen {
+            d.close();
+            d = open(&path);
+        }
+        assert!(matches!(
+            d.write(move |tx| accept_child(tx, fx, ID, selection)).await,
+            Err(Error::Gone)
+        ));
+        assert!(matches!(
+            d.write(move |tx| {
+                let mut changed = request(fx, ID, Command::StreamReconcile);
+                changed.digest = &OTHER_DIGEST;
+                tx.accept_with_source(changed, Some(&child_source(selection)))
+            })
+            .await,
+            Err(Error::Conflict(_))
+        ));
+        assert_eq!(d.counters().live_operations, 0);
+    }
+    d.close();
+}
+
+#[tokio::test]
 async fn resolving_an_uncertain_selection_does_not_publish_a_new_route() {
     let path = db("late-selection");
     let d = open(&path);

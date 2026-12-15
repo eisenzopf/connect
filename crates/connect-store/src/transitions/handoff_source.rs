@@ -1,11 +1,15 @@
 //! Handoff intention identity and current source metadata, never native IO authority.
 use super::*;
+mod attempt;
 mod owned;
 mod restart;
 use std::sync::Weak;
 
 #[derive(Clone)]
 pub struct NativeHandoffOrigin {
+    // Only the current active Session may prepare and publish this move.
+    // Settlement and retirement have independent original-attempt custody.
+    pub(crate) movement: crate::runtime_membership::Generation,
     pub(crate) owner_actor: Option<Actor>,
     pub(crate) session_incarnation: Option<String>,
     tenant: String,
@@ -106,7 +110,8 @@ impl NativeHandoffOrigin {
     }
     pub(crate) fn require(&self, store: &Store, c: &Connection) -> Result<Actor> {
         let owner = store.require_runtime_owner()?;
-        if self.runtime != store.runtime_epoch()
+        if !self.movement.current()
+            || self.runtime != store.runtime_epoch()
             || !owner.current()
             || !self
                 .owner
@@ -158,7 +163,7 @@ impl Store {
         };
         loop {
             let scopes = {
-                let mut reader = self.snapshot_reader.take(Some(wait))?;
+                let mut reader = OperationSql::snapshot(self, Some(wait))?;
                 let tx = reader.transaction().map_err(|_| Error::storage())?;
                 let (_, row) = original(&tx)?;
                 let scopes = admission::owner_and_conversation_readers(&row)?;
@@ -166,7 +171,7 @@ impl Store {
                 scopes
             };
             let held = self.acquire_authority(&scopes, wait)?;
-            let mut reader = self.snapshot_reader.take(Some(wait))?;
+            let mut reader = OperationSql::snapshot(self, Some(wait))?;
             let tx = reader.transaction().map_err(|_| Error::storage())?;
             let (tenant, row) = original(&tx)?;
             if !self.authority_covers(&held, &admission::owner_and_conversation_readers(&row)?) {
@@ -294,6 +299,9 @@ impl Store {
             let consultation = reference(&request, "consultation_record_id", false)?;
             let owner = self.require_runtime_owner()?;
             let origin = NativeHandoffOrigin {
+                movement: crate::runtime_membership::adapters::movement(
+                    c, &request.conversation_id, &request.session_id,
+                )?,
                 owner_actor: None,
                 session_incarnation: None,
                 tenant,
@@ -306,6 +314,9 @@ impl Store {
                 policy_ref,
                 consultation,
             };
+            if row.native_handoff {
+                origin.require_reserved_attempt(row.worker.as_deref(), &row.record.effects)?;
+            }
             origin.require(self, c)?;
             context(self, c, &origin)?;
             Ok(origin)

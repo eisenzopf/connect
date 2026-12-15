@@ -145,11 +145,17 @@ covers its recorded scope only. Production integration remains open.
 
 The server may send the operation's owner an `operation.updated` frame that
 answers no request. It has no `in_reply_to`, and its payload holds only
-`operation_id`, `state` and `revision`. A notice follows a committed journal
-fact for any of these changes.
+`operation_id`, `state` and `revision`. The payload and envelope must identify
+the same operation. A notice follows a committed journal fact for any of
+these changes.
 
 - The operation reached `ready`, `committing`, `completed`, `failed` or
   `cancelled`.
+- The operation reached `unknown`. Wake both readiness and completion
+  waiters to read the original again. If the authorized read still reports
+  `unknown`, keep waiting within the original budget. The outcome remains
+  unresolved until attributed reconciliation. Do not release reservations
+  or repeat the attempted effect.
 - The original replacement preparation became observable or a pre-cut keyframe
   was recorded. The state and revision can stay unchanged. Read the authorized
   preparation or video fact again before acting on the notice.

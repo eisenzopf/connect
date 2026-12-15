@@ -100,6 +100,7 @@ fn two_party() -> Session {
 
 fn replace(original: &str, drain: Option<u64>) -> MoveRequest {
     MoveRequest {
+        engagement: connect_session_runtime::SessionEngagement::Active,
         expected_revision: 1,
         original: o(original),
         digest: format!("digest-{original}"),
@@ -323,6 +324,7 @@ fn transfer_fixture() -> Session {
 
 fn transfer(disposition: Disposition) -> MoveRequest {
     MoveRequest {
+        engagement: connect_session_runtime::SessionEngagement::Active,
         expected_revision: 1,
         original: o("h1"),
         digest: "h1".into(),
@@ -600,6 +602,7 @@ fn receipt_index_evicts_only_terminal_receipts() {
     s.admit_attachment(c("b"), p("alice")).unwrap();
     s.admit_attachment(c("x"), p("bob")).unwrap();
     let req = |id: &str| MoveRequest {
+        engagement: connect_session_runtime::SessionEngagement::Active,
         expected_revision: 1,
         original: o(id),
         digest: id.into(),
@@ -875,6 +878,7 @@ fn the_store_projection_never_readmits_a_participant_membership_published_for() 
 
 fn durable_replace(original: &str) -> MoveRequest {
     MoveRequest {
+        engagement: connect_session_runtime::SessionEngagement::Active,
         expected_revision: 1,
         durable: true,
         ..replace(original, None)

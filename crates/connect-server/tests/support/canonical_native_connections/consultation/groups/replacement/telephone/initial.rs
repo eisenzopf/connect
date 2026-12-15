@@ -445,6 +445,7 @@ async fn initial_selected_signal_case(
     } else {
         None
     };
+    let mut caller_requests = Vec::new();
     let receipt = if http_first {
         http.as_mut()
             .unwrap()
@@ -452,17 +453,18 @@ async fn initial_selected_signal_case(
             .await
             .unwrap()
     } else {
-        client.session_command(request.clone()).await.unwrap()
+        let signed = signed_invite(&mut client, &request).await;
+        caller_requests.push(signed.request);
+        signed.receipt
     };
     if let Some(http) = http.as_mut() {
         assert_eq!(
             http.session_command(request.clone()).await.unwrap(),
             receipt
         );
-        assert_eq!(
-            client.session_command(request.clone()).await.unwrap(),
-            receipt
-        );
+        let signed = signed_invite(&mut client, &request).await;
+        caller_requests.push(signed.request);
+        assert_eq!(signed.receipt, receipt);
         let mut changed = request.clone();
         let connect_protocol::session_control::Action::Invite { participants, .. } =
             &mut changed.action
@@ -535,8 +537,17 @@ async fn initial_selected_signal_case(
         connected,
         (appearance.participant_id, appearance.membership_epoch)
     );
-    client.session_command(request.clone()).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    let replay = signed_invite(&mut client, &request).await;
+    assert_eq!(replay.receipt, receipt);
+    caller_requests.push(replay.request);
+    acceptance_relay(
+        &mut client,
+        &request,
+        &target,
+        &json!({"audio":["g.711-mu"]}),
+        caller_requests,
+    )
+    .await;
     assert_eq!(peer.unique(), 1);
     assert!(peer.methods.lock().unwrap().contains(&Method::Ack));
     if signal == Some("received-outcome-restart") {

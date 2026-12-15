@@ -93,6 +93,7 @@ fn plan(
         .collect();
     let original = rt::OriginalId::new("parity").unwrap();
     let request = rt::MoveRequest {
+        engagement: connect_session_runtime::SessionEngagement::Active,
         expected_revision: 1,
         original: original.clone(),
         digest: "parity".into(),

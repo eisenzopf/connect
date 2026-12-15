@@ -276,7 +276,16 @@ async fn setup_started_session_profile_with_source<T>(
         .is_some_and(|codecs| codecs.iter().any(|codec| codec == "opus"));
     // This public helper sends both the original Session invitation and its
     // acceptance before any endpoint negotiation or replacement allocation.
-    let cid = session_with_media(&f, &mut target, "voice", session_capabilities).await;
+    let cid = session_with_peer(
+        &f,
+        &mut target,
+        Some(&mut source),
+        "native",
+        "voice",
+        session_capabilities.clone(),
+        session_capabilities,
+    )
+    .await;
     let t=negotiate_media(&mut target,&cid,target_operation,"codec-target",json!([{"id":"codec-monitor","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]),target_capabilities).await;
     let s=negotiate_media(&mut source,&cid,source_operation,"codec-source",json!([{"id":"codec-voice","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]),capabilities()).await;
     assert_pcmu_source(

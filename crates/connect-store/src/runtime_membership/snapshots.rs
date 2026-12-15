@@ -6,22 +6,158 @@ use connect_protocol::{
     events::SessionAppearance, membership::MemberView, session_control::SessionView,
 };
 
+// One synchronous event read may consult Session authorities indirectly
+// through audience or source projection, including rows filtered before
+// pagination. Keep only the identity of each consulted generation until
+// validation. This interval never crosses a thread, an await or a page.
+thread_local! {
+    static EVENT_READ: std::cell::RefCell<Option<Sources>> = const { std::cell::RefCell::new(None) };
+}
+
+struct Sources {
+    index: usize,
+    sessions: HashMap<Arc<str>, Option<(Generation, bool)>>,
+    // Only topology capture depends on the complete set, including absence.
+    snapshot: Option<(String, usize)>,
+}
+
+fn same_source(before: &Option<(Generation, bool)>, now: Option<&Session>) -> bool {
+    match (before, now) {
+        (Some((generation, main)), Some(current)) => {
+            generation.same(&current.generation)
+                && generation.current()
+                && *main == current.view.session.is_main
+        }
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+pub(crate) struct EventRead<'a> {
+    index: &'a Index,
+    _local: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+impl Drop for EventRead<'_> {
+    fn drop(&mut self) {
+        EVENT_READ.with(|slot| slot.borrow_mut().take());
+    }
+}
+
+impl EventRead<'_> {
+    pub(crate) fn verify(&self) -> Result<()> {
+        EVENT_READ.with(|slot| {
+            let active = slot.borrow();
+            let seen = active.as_ref().ok_or_else(unavailable)?;
+            if seen.sessions.is_empty() && seen.snapshot.is_none() {
+                return Ok(());
+            }
+            let installed = self.index.0.get().ok_or_else(unavailable)?;
+            let live = installed.directory.read().map_err(|_| Error::storage())?;
+            if let Some((cid, size)) = &seen.snapshot {
+                let room = Key::new("conversation", cid, None);
+                if live.dependents.get(&room).map_or(0, BTreeSet::len) != *size {
+                    return Err(unavailable());
+                }
+            }
+            for (id, before) in &seen.sessions {
+                if live.suspended.contains_key(id.as_ref())
+                    || !same_source(before, live.sessions.get(id))
+                {
+                    return Err(unavailable());
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
 impl Index {
+    pub(crate) fn event_read(&self) -> Result<EventRead<'_>> {
+        EVENT_READ.with(|slot| {
+            let mut active = slot.borrow_mut();
+            if active.is_some() {
+                return Err(Error::new("unavailable", "Nested event read"));
+            }
+            *active = Some(Sources {
+                index: std::ptr::from_ref(self) as usize,
+                sessions: HashMap::new(),
+                snapshot: None,
+            });
+            Ok(EventRead {
+                index: self,
+                _local: std::marker::PhantomData,
+            })
+        })
+    }
+
+    /// Pin before handling a missing or withdrawn source. An unavailable
+    /// generation can never become an apparently invisible delivery.
+    pub(super) fn observe_event_source(
+        &self,
+        id: &str,
+        session: Option<&Session>,
+        capacity: u64,
+    ) -> Result<()> {
+        EVENT_READ.with(|slot| {
+            let mut active = slot.borrow_mut();
+            let Some(seen) = active.as_mut() else {
+                return Ok(());
+            };
+            if seen.index != std::ptr::from_ref(self) as usize {
+                return Err(unavailable());
+            }
+            if let Some(before) = seen.sessions.get(id) {
+                return same_source(before, session)
+                    .then_some(())
+                    .ok_or_else(unavailable);
+            }
+            if seen.sessions.len() as u64 >= capacity {
+                return Err(load::capacity());
+            }
+            if let Some(session) = session {
+                seen.sessions.insert(
+                    session.id.clone(),
+                    Some((session.generation.clone(), session.view.session.is_main)),
+                );
+            } else {
+                seen.sessions.insert(Arc::from(id), None);
+            }
+            Ok(())
+        })
+    }
+
     /// The conversation reverse edge bounds this read to its own Sessions.
     /// Holding the immutable header does not retain a grant across pages.
     pub(crate) fn snapshot_sessions(&self, cid: &str) -> Result<Vec<Arc<SessionProjection>>> {
         let installed = self.0.get().ok_or_else(unavailable)?;
         let mut views = {
             let directory = installed.directory.read().map_err(|_| Error::storage())?;
-            let Some(ids) = directory
+            let ids = directory
                 .dependents
-                .get(&Key::new("conversation", cid, None))
-            else {
+                .get(&Key::new("conversation", cid, None));
+            EVENT_READ.with(|slot| {
+                if let Some(seen) = slot.borrow_mut().as_mut() {
+                    let count = ids.map_or(0, BTreeSet::len);
+                    if seen.index != std::ptr::from_ref(self) as usize
+                        || seen
+                            .snapshot
+                            .as_ref()
+                            .is_some_and(|(room, size)| room != cid || *size != count)
+                    {
+                        return Err(unavailable());
+                    }
+                    seen.snapshot.get_or_insert_with(|| (cid.to_owned(), count));
+                }
+                Ok(())
+            })?;
+            let Some(ids) = ids else {
                 return Ok(Vec::new());
             };
             let mut result = Vec::with_capacity(ids.len());
             for id in ids {
                 let session = directory.sessions.get(id).ok_or_else(Error::storage)?;
+                self.observe_event_source(id, Some(session), installed.limits.sessions)?;
                 if directory.suspended.contains_key(id.as_ref()) || !session.generation.current() {
                     return Err(unavailable());
                 }

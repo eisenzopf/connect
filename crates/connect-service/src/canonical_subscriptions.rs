@@ -607,8 +607,16 @@ impl crate::CanonicalHandler {
         #[cfg(feature = "test-support")]
         if let Some((session, pilot)) = selected {
             let physical = self.subscriptions.as_ref().ok_or_else(Error::forbidden)?;
+            // Use this invocation's own release signal. The ordinary delivery
+            // queue must never consume the pilot's acknowledgement.
+            let released = Arc::new(Notify::new());
+            authorized
+                .authority::<StoreInvocationAuthority>()
+                .ok_or_else(Error::forbidden)?
+                .signal_subscription_release(released.clone());
             return physical.register_session_updates(
                 self.service.store.clone(),
+                released,
                 request,
                 origin.ok_or_else(Error::forbidden)?,
                 source.ok_or_else(Error::forbidden)?,

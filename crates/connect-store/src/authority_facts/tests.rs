@@ -398,18 +398,17 @@ fn journal_limits_use_exact_transaction_local_counts() {
     let held = f.writer();
     let mut c = f.store.connection_with_authority(&held).unwrap();
     c.pragma_update(None, "foreign_keys", false).unwrap();
+    thread_local! { static READS: Cell<u64> = const { Cell::new(0) }; }
+    c.trace(Some(|_| READS.set(READS.get() + 1)));
     let tx = c.transaction().unwrap();
-    let asked = Cell::new(0);
     let fits = |limit: u64| {
-        asked.set(0);
-        journal_fits(&tx, |events| {
-            asked.set(asked.get() + 1);
-            Ok(events <= limit)
-        })
-        .unwrap()
+        READS.set(0);
+        let fits = crate::tasks::budget::journal(&tx, limit, 0).unwrap();
+        assert_eq!(READS.get(), 1);
+        fits
     };
     let start = count(&tx);
-    assert!(fits(start) && asked.get() == 1);
+    assert!(fits(start));
     for n in 1..=3 {
         add(&tx, &format!("event-{n}"));
         // Never too low: the limit is refused as soon as it is passed.
@@ -418,7 +417,7 @@ fn journal_limits_use_exact_transaction_local_counts() {
     }
     // Non-journal rows do not alter the exact count.
     f.set_revoked(&tx, true);
-    assert!(fits(start + 3) && asked.get() == 1);
+    assert!(fits(start + 3));
     tx.rollback().unwrap();
     assert_eq!(count(&c), start);
 }

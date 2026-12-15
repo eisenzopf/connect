@@ -47,6 +47,8 @@ impl NativeMove {
     pub(crate) fn watch_authority(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
         let controller = self.controller.clone();
+        let membership = self.membership.clone();
+        let endpoint = self.endpoint.clone();
         let allocated = self.watch.allocation.clone();
         let done = self.watch.done.clone();
         let cancel = self.cancel.clone();
@@ -66,6 +68,8 @@ impl NativeMove {
                 _ = done.cancelled() => return,
                 _ = cancel.cancelled() => return,
                 _ = withdrawn(&controller) => {}
+                _ = membership.invalidated() => {}
+                _ = endpoint.invalidated() => {}
                 _ = target => {}
             }
             let Some(root) = weak.upgrade() else { return };

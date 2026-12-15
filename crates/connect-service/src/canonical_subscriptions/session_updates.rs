@@ -50,6 +50,7 @@ impl Subscriptions {
     pub(super) fn register_session_updates(
         &self,
         store: Arc<Store>,
+        released: Arc<Notify>,
         request: &Envelope,
         origin: SubscriptionOrigin,
         source: PeerSubscriptionSource,
@@ -92,7 +93,7 @@ impl Subscriptions {
                 _ = physical.cancelled() => (),
                 _ = origin.retired() => (),
                 _ = tokio::time::sleep_until(origin.deadline()) => (),
-                _ = deliver(SubscriptionWriter {store, source, session, participant, pilot, request, sender}, changes, &origin) => (),
+                _ = deliver(SubscriptionWriter {store, source, session, participant, pilot, request, sender}, changes, &origin, released) => (),
             }
             origin.retire();
         });
@@ -123,34 +124,37 @@ async fn deliver(
     writer: SubscriptionWriter,
     mut changes: SessionUpdateReceiver,
     origin: &SubscriptionOrigin,
+    released: Arc<Notify>,
 ) -> Result<()> {
+    // notify_one retains a permit if the ACK completes before this task
+    // starts. The outer select also bounds this wait by retirement and expiry.
+    released.notified().await;
+    if !origin.is_ready() || !origin.current() {
+        return Err(Error::forbidden());
+    }
     while let Some(revision) = changes.changed().await {
-        // Wait for the registration's signed ACK to relinquish its command grant.
-        while !origin.is_ready() {
-            tokio::time::sleep(Duration::from_millis(1)).await;
+        let store = writer.store.clone();
+        let source = writer.source.clone();
+        let session = writer.session.clone();
+        // Local contention already parks inside AuthorityWait. A refusal
+        // retires this exact registration. Never poll for a new grant.
+        let until = origin.deadline().min(utc_deadline(
+            source.expires_at().min(source.source_expires_at()),
+        ));
+        let remaining = until.saturating_duration_since(Instant::now());
+        if remaining.is_zero() || !origin.current() {
+            return Err(Error::forbidden());
         }
-        let proof = loop {
-            let store = writer.store.clone();
-            let source = writer.source.clone();
-            let session = writer.session.clone();
-            let wait = AuthorityWait::new(Duration::from_millis(500));
-            let _cancel = wait.cancel_on_drop();
-            match tokio::task::spawn_blocking(move || {
+        let wait = AuthorityWait::new(remaining);
+        let _cancel = wait.cancel_on_drop();
+        let proof = Arc::new(
+            tokio::task::spawn_blocking(move || {
                 store.session_update_authority(&source, &session, &wait)
             })
             .await
-            .map_err(|_| Error::storage())?
-            {
-                Ok(proof) => break Arc::new(proof),
-                Err(error)
-                    if error.code == "authority-busy" || error.code == "authority-unavailable" =>
-                {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-                Err(error) => return Err(error),
-            }
-        };
-        let end = utc_deadline(proof.expires_at()).min(origin.deadline());
+            .map_err(|_| Error::storage())??,
+        );
+        let end = utc_deadline(proof.expires_at()).min(until);
         let current = proof.clone();
         let scope = origin.clone();
         let lease =

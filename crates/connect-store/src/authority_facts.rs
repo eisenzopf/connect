@@ -220,19 +220,6 @@ pub(crate) fn installation(c: &Connection) -> Result<(String, String)> {
     )
 }
 
-pub(crate) fn journal_fits(
-    c: &Connection,
-    enough: impl FnOnce(u64) -> Result<bool>,
-) -> Result<bool> {
-    let events = one(
-        c,
-        "SELECT (SELECT COUNT(*) FROM journal)+(SELECT COUNT(*) FROM task_events)",
-        &[],
-        |r| r.get(0),
-    )?;
-    enough(events)
-}
-
 /// The tenant of an identity that is not revoked.
 pub(crate) fn tenant(c: &Connection, identity: &str) -> Result<Option<String>> {
     row(

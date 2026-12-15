@@ -12,6 +12,7 @@ import {
     type JsonObject,
 } from "./uctp_json.js";
 import { identifier } from "./uctp_wire.js";
+import { codecCommand, codecContext, type CodecContinuation } from "./sdk_codec_reconciliation.js";
 import type { BrowserOperationReference } from "./browser_transport_client.js";
 import type { BrowserNonEmpty } from "./browser_sdk_streams.js";
 import type { BrowserConnection, BrowserSession } from "./browser_sdk.js";
@@ -26,6 +27,7 @@ export type BrowserOperationRecordId = SdkId<"operation-record">;
 /** Opaque persistence context; this is original intent, never an authority grant. */
 export type BrowserTransitionContinuation =
     | BrowserMovementContinuation
+    | CodecContinuation
     | {
           readonly kind: "consultation";
           readonly retained_connection_id: ConnectionId;
@@ -74,6 +76,7 @@ export function transitionContinuation(
     key: BrowserOperationReference,
     bad: () => never,
 ): BrowserTransitionContinuation | undefined {
+    if (key.command === codecCommand) return codecContext(value, key.operationId, bad);
     if (!transitionCommand(key.command)) {
         if (value !== undefined) bad();
         return undefined;

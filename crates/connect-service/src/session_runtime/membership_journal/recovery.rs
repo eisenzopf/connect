@@ -28,6 +28,7 @@ impl Directory {
             revoked: Default::default(),
             tenant_label: self.tenant_label.clone(),
             conversation_revision: self.conversation_revision,
+            owner_identity: self.owner_identity.clone(),
             tenant_k: self.tenant_k,
             conversation: self.conversation.clone(),
             conversation_k: self.conversation_k,

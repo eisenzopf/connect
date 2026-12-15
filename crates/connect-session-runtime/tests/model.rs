@@ -58,6 +58,7 @@ fn fixture() -> (Session, MoveRequest) {
     s.attach(old.clone(), participant.clone()).unwrap();
     s.attach(new.clone(), participant.clone()).unwrap();
     let request = MoveRequest {
+        engagement: connect_session_runtime::SessionEngagement::Active,
         expected_revision: 1,
         variant: MoveVariant::ReplaceAttachment {
             participant,
@@ -76,6 +77,34 @@ fn fixture() -> (Session, MoveRequest) {
         successor_may_receive: Default::default(),
     };
     (s, request)
+}
+
+#[test]
+fn both_replacement_rules_require_published_engagement_before_reservation() {
+    use connect_session_runtime::SessionEngagement;
+    for durable in [false, true] {
+        let (mut session, mut request) = fixture();
+        request.durable = durable;
+        for &state in SessionEngagement::ALL {
+            if state == SessionEngagement::Active {
+                continue;
+            }
+            request.engagement = state;
+            assert_eq!(
+                session.admit_replacement(request.clone()),
+                Err(MoveError::NotPermitted),
+                "{state:?} durable={durable}"
+            );
+            assert_eq!(session.receipt_count(), 0);
+            assert!(!session.in_move(request.variant.incumbent()));
+            assert!(!session.in_move(request.variant.successor()));
+        }
+        request.engagement = SessionEngagement::Active;
+        assert!(matches!(
+            session.admit_replacement(request),
+            Ok(AdmitOutcome::Accepted(_))
+        ));
+    }
 }
 
 #[test]

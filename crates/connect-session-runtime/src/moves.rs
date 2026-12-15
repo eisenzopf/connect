@@ -77,6 +77,9 @@ pub struct DrainPolicy {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MoveRequest {
+    /// Published lifecycle state at admission, supplied by the trusted
+    /// owner. An attached connection alone cannot establish engagement.
+    pub engagement: crate::SessionEngagement,
     /// Expected Session topology revision of the operation.
     pub expected_revision: u64,
     pub original: OriginalId,

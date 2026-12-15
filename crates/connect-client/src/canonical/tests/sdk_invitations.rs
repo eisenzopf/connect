@@ -1,8 +1,13 @@
-//! Signed incoming metadata stays bounded and independent of control ownership.
+//! Signed invitation commands and bounded incoming metadata.
+mod outbound;
 use super::*;
 use crate::sdk::{self, Client, ErrorKind, RequestOptions};
 #[derive(Clone, Copy, Debug)]
 pub(in crate::canonical) enum Case {
+    Outbound,
+    InvitationStatus { additional: bool },
+    StaleReceipt,
+    WrongInvitationEcho,
     Early,
     Delayed,
     Cancel,
@@ -81,6 +86,15 @@ pub(super) async fn emit(
     signer: &Sig9421Signer,
     signal: &Notify,
 ) {
+    if matches!(
+        case,
+        Case::Outbound
+            | Case::StaleReceipt
+            | Case::WrongInvitationEcho
+            | Case::InvitationStatus { .. }
+    ) {
+        return outbound::emit(case, first, writer, reader, signer).await;
+    }
     if matches!(case, Case::Delayed) {
         control(writer, signer, &first).await;
         signal.notified().await;

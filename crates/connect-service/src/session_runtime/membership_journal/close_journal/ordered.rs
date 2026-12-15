@@ -102,7 +102,7 @@ impl Ordered {
                 let immediate = matches!(fact.phase, Phase::Immediate { .. });
                 if room.first.is_some()
                     || reservation.children.is_empty() != immediate
-                    || reservation.recipients.is_empty()
+                    || reservation.roster.is_empty()
                     || (immediate && fact.deliveries != reservation.deliveries())
                     || (!immediate && !fact.deliveries.is_empty())
                 {
@@ -253,12 +253,24 @@ impl Ordered {
         Ok(slot)
     }
 
+    /// Authenticate every cut before the installation can leave private
+    /// startup. Session bodies still need the full typed replay below.
+    pub(in crate::session_runtime::membership_journal) fn verify_archives(
+        &self,
+        journal: &Durable,
+    ) -> Result<(), Refusal> {
+        for (&seq, group) in &self.groups {
+            let _ = group.rebuild(journal, self.subject, seq, group.first.fact.occurred_ms)?;
+        }
+        Ok(())
+    }
+
     /// Consume the temporary index only after normal Session and lifecycle
     /// recovery validated every row. Stage owners privately until all close
     /// groups and all historical audiences have been verified.
     pub(in crate::session_runtime::membership_journal) async fn restore(
         self,
-        mut historical: impl FnMut(Cut) -> Result<Directory, Refusal>,
+        mut check: impl FnMut(Cut, &Directory) -> Result<(), Refusal>,
         now_ms: i64,
     ) -> Result<Vec<Restored>, Refusal> {
         if self
@@ -269,10 +281,8 @@ impl Ordered {
             return Err(Refusal::Unavailable);
         }
         let through = self.through;
-        let unchanged = self
-            .journal
-            .upgrade()
-            .ok_or(Refusal::Unavailable)?
+        let journal = self.journal.upgrade().ok_or(Refusal::Unavailable)?;
+        let unchanged = journal
             .read(move |reader| Ok(reader.session_recovery(through, 1)?.is_empty()))
             .await
             .map_err(|_| Refusal::Unavailable)?
@@ -282,46 +292,64 @@ impl Ordered {
         }
         let mut restored = Vec::with_capacity(self.groups.len());
         for (sequence, group) in self.groups {
-            let first = &group.first.fact;
-            let revision = first.revision.ok_or(Refusal::WrongScope)?;
-            let cut = Cut {
-                tenant_k: first.tenant_k,
-                conversation_k: first.subject_k,
-                sequence,
-                revision: (revision - i64::from(matches!(first.phase, Phase::Immediate { .. })))
-                    .try_into()
-                    .map_err(|_| Refusal::WrongScope)?,
-            };
-            let mut directory = historical(cut)?;
-            if directory.tenant_k != cut.tenant_k
-                || directory.conversation_k != cut.conversation_k
-                || directory.revision() != cut.revision
-                || Arc::get_mut(&mut directory.owner).is_none()
-            {
-                return Err(Refusal::WrongScope);
-            }
-            let checkpoint = Checkpoint {
-                subject: self.subject,
-                original: &directory,
-                owned: &group.owned,
-            };
-            let (recovery, finalize) = {
-                let mut owner = directory.owner.lock().map_err(|_| Refusal::Unavailable)?;
-                checkpoint.restore(
-                    &mut owner,
-                    &group.first,
-                    &group.releases,
-                    group.committed.as_ref(),
-                    group.owned.len() + 1,
-                    now_ms,
-                )?
-            };
-            restored.push(Restored {
+            let (cut, room) = group.rebuild(&journal, self.subject, sequence, now_ms)?;
+            check(cut, &room.directory)?;
+            restored.push(room);
+        }
+        Ok(restored)
+    }
+}
+
+impl Group {
+    fn rebuild(
+        &self,
+        journal: &Durable,
+        subject: Subject,
+        sequence: i64,
+        now_ms: i64,
+    ) -> Result<(Cut, Restored), Refusal> {
+        let first = &self.first.fact;
+        if sequence != self.first.seq {
+            return Err(Refusal::WrongScope);
+        }
+        let cut = Cut {
+            tenant_k: first.tenant_k,
+            conversation_k: first.subject_k,
+            sequence,
+            revision: first
+                .revision
+                .and_then(|r| {
+                    r.checked_sub(i64::from(matches!(first.phase, Phase::Immediate { .. })))
+                })
+                .and_then(|r| r.try_into().ok())
+                .ok_or(Refusal::WrongScope)?,
+        };
+        // Never recover historical authorization by reusing a live owner.
+        let directory = Reservation::verified(journal, first)?.historical(cut)?;
+        let checkpoint = Checkpoint {
+            journal,
+            subject,
+            original: &directory,
+            owned: &self.owned,
+        };
+        let (recovery, finalize) = {
+            let mut owner = directory.owner.lock().map_err(|_| Refusal::Unavailable)?;
+            checkpoint.restore(
+                &mut owner,
+                &self.first,
+                &self.releases,
+                self.committed.as_ref(),
+                self.owned.len() + 1,
+                now_ms,
+            )?
+        };
+        Ok((
+            cut,
+            Restored {
                 directory,
                 recovery,
                 finalize,
-            });
-        }
-        Ok(restored)
+            },
+        ))
     }
 }

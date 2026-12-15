@@ -8,9 +8,34 @@ async fn published_without_an_observed_result_is_never_completed() {
         .unwrap();
     prepared(&r, "missing").await;
     let plan = ready_and_cut(&r, "missing").await;
+    let original = r
+        .sink
+        .memory
+        .record(&submit("missing", 0).key)
+        .unwrap()
+        .accepted;
+    let (send, mut notices) = tokio::sync::mpsc::channel(2);
+    *r.sink.notices.lock().unwrap() = Some(send);
+    r.sink.hold();
     r.replacer
         .complete_cut(r.slot, &plan.attempt, CutOutcome::Published);
-    eventually("unknown finish", || finished(&r, "missing").is_some()).await;
+    tokio::time::timeout(Duration::from_secs(2), r.sink.finishing.notified())
+        .await
+        .unwrap();
+    assert!(
+        notices.try_recv().is_err(),
+        "no notice before durable settlement"
+    );
+    r.sink.release();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), notices.recv())
+            .await
+            .unwrap(),
+        Some((
+            original,
+            connect_protocol::transitions::OperationState::Unknown
+        ))
+    );
     let record = finished(&r, "missing").unwrap();
     assert_eq!(record.state, DurableState::Unknown);
     assert_eq!(record.outcome, Some(Finish::Unknown));

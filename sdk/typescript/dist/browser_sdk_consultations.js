@@ -2,6 +2,7 @@ import { movementCommand, movementContinuation, movementCompletion, } from "./br
 import { fields, nonEmpty } from "./browser_sdk_sessions.js";
 import { canonicalJson, jsonObject, } from "./uctp_json.js";
 import { identifier } from "./uctp_wire.js";
+import { codecCommand, codecContext } from "./sdk_codec_reconciliation.js";
 export const transitionCommand = (command) => ["session.consult", "session.consult.return"].includes(command) ||
     movementCommand(command);
 const revision = (value) => typeof value === "number" &&
@@ -9,6 +10,8 @@ const revision = (value) => typeof value === "number" &&
     value >= 0 &&
     value < Number.MAX_SAFE_INTEGER;
 export function transitionContinuation(value, key, bad) {
+    if (key.command === codecCommand)
+        return codecContext(value, key.operationId, bad);
     if (!transitionCommand(key.command)) {
         if (value !== undefined)
             bad();

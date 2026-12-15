@@ -33,23 +33,44 @@ pub struct MovementPublication {
     pub session: SessionView,
     pub journal: Arc<Durable>,
     pub fact: Fact,
-    pub finish: Option<Box<dyn FnOnce(Option<i64>) -> Result<()> + Send>>,
+    /// Consume the exact Session approval only after all Store work. A
+    /// denial still owns the rollback callback and never publishes a view.
+    pub precommit: Option<Box<dyn FnOnce() -> Result<()> + Send>>,
+    pub finish: Option<Box<dyn FnOnce(Result<Option<i64>>) -> Result<()> + Send>>,
 }
 impl Drop for MovementPublication {
     fn drop(&mut self) {
         if let Some(finish) = self.finish.take() {
-            let _ = finish(None);
+            let _ = finish(Ok(None));
         }
     }
 }
 pub(crate) struct PendingMovement {
     pub session: SessionView,
-    seq: i64,
     staged: MovementPublication,
 }
 impl PendingMovement {
-    pub(crate) fn committed(mut self) -> Result<()> {
-        self.staged.finish.take().ok_or_else(Error::storage)?(Some(self.seq))
+    pub(crate) fn commit(
+        mut self,
+        tx: connect_durable::MovementTransaction<'_>,
+        committed: impl FnOnce(),
+    ) -> Result<()> {
+        let approve = self.staged.precommit.take().ok_or_else(Error::storage)?;
+        if let Err(error) = approve() {
+            drop(tx);
+            return Err(error);
+        }
+        let finish = self.staged.finish.take().ok_or_else(Error::storage)?;
+        match tx.commit() {
+            Ok(seq) => {
+                committed();
+                finish(Ok(Some(seq)))
+            }
+            Err(_) => {
+                let _ = finish(Err(Error::storage()));
+                Err(Error::storage())
+            }
+        }
     }
 }
 type Handler = dyn Fn(ConfirmedTopology) -> Result<MovementPublication> + Send + Sync;
@@ -70,7 +91,7 @@ impl Store {
     }
     pub(crate) fn stage_confirmed_topology(
         &self,
-        tx: &rusqlite::Transaction<'_>,
+        tx: &connect_durable::MovementTransaction<'_>,
         record: &connect_protocol::transitions::OperationRecord,
         issuer: &str,
         base: u64,
@@ -97,13 +118,19 @@ impl Store {
                 "Movement has a different topology revision",
             ));
         }
-        let seq = staged
+        if !owner
+            .session_writer
+            .get()
+            .is_some_and(|bound| bound.durable.ptr_eq(&Arc::downgrade(&staged.journal)))
+        {
+            return Err(Error::forbidden());
+        }
+        staged
             .journal
             .append_confirmed_movement(tx, &staged.fact)
             .map_err(|_| Error::storage())?;
         Ok(PendingMovement {
             session: next,
-            seq,
             staged,
         })
     }

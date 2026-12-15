@@ -61,6 +61,7 @@ pub struct SessionUpdatePilot {
     closed: AtomicUsize,
     full: AtomicUsize,
     written: Mutex<BTreeMap<String, u64>>,
+    writer_progress: tokio::sync::Notify,
 }
 
 impl SessionUpdatePilot {
@@ -77,6 +78,7 @@ impl SessionUpdatePilot {
             closed: AtomicUsize::new(0),
             full: AtomicUsize::new(0),
             written: Mutex::new(BTreeMap::new()),
+            writer_progress: tokio::sync::Notify::new(),
         }
     }
 
@@ -171,10 +173,32 @@ impl SessionUpdatePilot {
 
     pub(crate) fn record_written(&self, participant: &str, revision: u64) {
         let mut written = self.written.lock().unwrap_or_else(|p| p.into_inner());
+        let before = written.len();
         written
             .entry(participant.into())
             .and_modify(|last| *last = (*last).max(revision))
             .or_insert(revision);
+        if written.len() != before {
+            drop(written);
+            self.writer_progress.notify_waiters();
+        }
+    }
+
+    /// Wait for distinct physical recipients. Subscribe before checking
+    /// so a completion between the count and the await cannot be lost.
+    pub async fn wait_for_writes(&self, recipients: usize) -> BTreeMap<String, u64> {
+        loop {
+            let ready = self.writer_progress.notified();
+            tokio::pin!(ready);
+            ready.as_mut().enable();
+            {
+                let written = self.written.lock().unwrap_or_else(|p| p.into_inner());
+                if written.len() >= recipients {
+                    return written.clone();
+                }
+            }
+            ready.await;
+        }
     }
 
     pub fn written_revisions(&self) -> BTreeMap<String, u64> {
@@ -218,6 +242,27 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn physical_completion_wait_handles_early_duplicate_and_late_writes() {
+        let pilot = SessionUpdatePilot::new("c", "s", SessionUpdateMode::Selective);
+        pilot.record_written("first", 7);
+        pilot.record_written("first", 6);
+        assert_eq!(pilot.wait_for_writes(1).await["first"], 7);
+        let wait = pilot.wait_for_writes(2);
+        tokio::pin!(wait);
+        tokio::select! {
+            biased;
+            _ = &mut wait => panic!("duplicate writer counted twice"),
+            _ = std::future::ready(()) => {}
+        }
+        pilot.record_written("first", 8);
+        pilot.record_written("second", 7);
+        let written = tokio::time::timeout(std::time::Duration::from_secs(1), wait)
+            .await
+            .expect("completion did not wake the reader");
+        assert_eq!((written["first"], written["second"]), (8, 7));
+    }
 
     #[test]
     fn signed_owner_pilot_indexes_only_changed_members_and_preserves_scope_epoch_and_replay() {

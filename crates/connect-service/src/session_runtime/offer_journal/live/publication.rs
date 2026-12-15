@@ -122,15 +122,15 @@ impl Registered {
         drop(current);
         // A committed device result can still be behind physical publication.
         // Notify only once operation.get can return the exact observed state.
-        if state.terminal() {
-            self.inner.open.journal.announce(
-                &self.key.owner,
-                &self.key.operation,
-                &self.inner.scope.record,
-                state,
-                revision,
-            );
-        }
+        // The guard above admits terminal states or Unknown. Both need
+        // a wake, even though only a terminal result can release work.
+        self.inner.open.journal.announce(
+            &self.key.owner,
+            &self.key.operation,
+            &self.inner.scope.record,
+            state,
+            revision,
+        );
         Ok(())
     }
 }

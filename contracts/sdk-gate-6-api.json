@@ -426,7 +426,7 @@
     "completion": "Explicit wait with finite timeout returns Completion<T>.",
     "ready": "Explicit waitUntilReady observes state only; no decoded-media assertion.",
     "reference": "referenceJson emits the saved_reference fields, including a command-specific continuation when required. Restore verifies the independently supplied SDK operation kind, command, scope, bounded IDs and continuation before creating a local status-only handle. A saved command is the original intent.",
-    "restoration": "The same 24 SDK-owned mutation descriptors are required in Rust, Python, Node and browser. Derive each property from the canonical type by replacing dots with underscores. Validate the expected descriptor independently of saved JSON, even for two commands with the same result type or scope. Reject foreign kinds and copied or forged typed references without provenance. Neither restore nor recover performs I/O. Query status first under current authorization.",
+    "restoration": "The same 24 SDK-owned mutation descriptors are required in Rust, Python, Node and browser. For these mutations derive each property from the canonical type by replacing dots with underscores. The server-created Session codec operation has a separate descriptor. Validate the expected descriptor independently of saved JSON, even for two commands with the same result type or scope. Reject foreign kinds and copied or forged typed references without provenance. Neither restore nor recover performs I/O. Query status first under current authorization.",
     "status_fields": "Current canonical operation.updated sends operation_id, optional record_id, state, revision, optional result/problem. Cancellation/expiry observations stay absent unless authoritative data actually supplies them.",
     "scope": "Creating conversations and trusted provisioning may be unscoped. Retain only original asserted scopes; do not invent a Conversation parent.",
     "decision_receipts": "Every cancellation or reconciliation producer, including offer and replacement, must supply target_operation_id, state_at_decision and disposition. Preserve optional evidence_id. Bind observed_state to state_at_decision and target to target_operation_id. A decision has its own durable ID and scope. Retain original cid and sid where present and omit the target connid from the decision reference. Missing required evidence is a protocol error.",
@@ -479,7 +479,7 @@
     "reject_unlisted_fields": true,
     "scope_rules": "A session requires its conversation and a connection requires its session. Creation uses an empty scope. Close and message mutations use a conversation only. Decisions use their own recorded scope. Validate the original command scope before restoring.",
     "continuation": {
-      "presence": "Required exactly for the four listed commands and forbidden otherwise. Each requires the full connection scope. Reject unexpected keys, missing mandatory fields and wrong kinds before I/O.",
+      "presence": "For mutations, required exactly for the four listed commands and forbidden otherwise. Each requires the full connection scope. The server-created codec operation has its own Session-scoped continuation. Reject unexpected keys, missing mandatory fields and wrong kinds before I/O.",
       "common": "retained_connection_id is a bounded Connection ID distinct from the scoped connection. Any candidate must be distinct from both. A retained record ID is opaque correlation and cannot grant authority.",
       "commands": {
         "session.consult": {
@@ -529,7 +529,7 @@
       }
     }
   },
-  "revision": 6,
+  "revision": 7,
   "review_corrections": [
     "Revision2: G6-060 Store-source audit corrects the revision1 assignment of Session command preconditions. Both general Session control and pending invitation decisions compare/increment sessions.topology_revision, independently of state_revision. No server compatibility/downgrade or alternate revision acceptance is added.",
     {
@@ -555,8 +555,29 @@
       "task": "G6-059",
       "source": "VoIP 3 action and journal alignment",
       "correction": "Revision 6 retains all 25 existing IDs, adds three shared Conversation methods, specifies conditional saved references and independent operation kinds, and aligns status, cancellation and scoped declarations. Earlier component evidence retains its original scope."
+    },
+    {
+      "date": "2026-12-14",
+      "task": "ALIGN-002",
+      "source": "Session codec policy reconciliation in contracts/native-codec-profile.md",
+      "correction": "Revision 7 adds the server-created Session codec operation descriptor, portable scope and continuation, and typed terminal counts. The 28 shared method targets and 24 mutation descriptors are unchanged."
     }
   ],
+  "session_codec_reconciliation": {
+    "contract": "native-codec-profile.md#live-session-policy-reconciliation",
+    "descriptor": "session_codec_reconcile",
+    "command": "session.codec-reconcile",
+    "result": "CodecReconciliationOutcome",
+    "origin": "Only a completed session.update codec-renegotiate receipt with codec_reconciliation supplies this separate server-created operation. A policy with no live targets supplies no handle. Keep the policy receipt unchanged.",
+    "accessor": "Session.codec_reconciliation() in Rust and Python and Session.codecReconciliation() in Node and browser return an optional Operation<CodecReconciliationOutcome>. Never submit a session.codec-reconcile command.",
+    "scope": "Retain the original Conversation and Session. Exclude Connection scope. The aggregate operation_id differs from the policy operation_id. Restore locally with the SDK descriptor and require current authority for operation.get or an independent operation.cancel. Reject operation.reconcile on this aggregate as unsupported before submission.",
+    "continuation": {
+      "kind": "codec-reconciliation",
+      "required": ["kind", "record_id", "policy_operation_id", "policy_revision"]
+    },
+    "observation": "Require the original record_id, command, operation and Session scope. The expected_revision is the committed policy topology revision. Only completed status has a result, containing session_id, policy_operation_id, policy_revision and counts. Check all correlations and reject private target details. At completion the positive target total equals the sum of definitive outcomes. Queued, preparing and unknown counts must be zero.",
+    "implementation_qualified": false
+  },
   "existing_session_invitation": {
     "typescript": "Session.inviteParticipants",
     "python": "Session.invite_participants",

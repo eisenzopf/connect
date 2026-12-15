@@ -72,7 +72,10 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
         match written {
             Ok(record) => {
                 let state = crate::session_runtime::replace_submit::state_of(&record.state);
-                let announce = state.terminal() && record.accepted == accepted;
+                // An unresolved physical outcome is observable immediately. It
+                // keeps its reservation and may still be reconciled later.
+                let announce = record.accepted == accepted
+                    && (state.terminal() || record.state == DurableState::Unknown);
                 // The terminal facts are written: an unknown outcome keeps its
                 // reduced reservation until reconciliation, others release.
                 if record.state == DurableState::Unknown {

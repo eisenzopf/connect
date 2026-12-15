@@ -178,6 +178,30 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn unknown_during_a_read_wakes_both_lanes_without_retiring_either() {
+        let hints = Hints::default();
+        let mut done = hints.wait("op", false).unwrap();
+        let mut ready = hints.wait("op", true).unwrap();
+        let mut other = hints.wait("other", false).unwrap();
+        let unknown = json!({"operation_id":"op","state":"unknown","revision":4});
+        done.begin_read().unwrap();
+        ready.begin_read().unwrap();
+        assert!(!hints.frame(&frame(unknown.clone(), Some("request"))));
+        assert!(!woken(&mut done).await && !woken(&mut ready).await);
+        assert!(hints.frame(&frame(unknown, None)));
+        assert!(woken(&mut done).await && woken(&mut ready).await);
+        assert!(!woken(&mut other).await);
+        // No periodic reread, and reconciliation can still wake both lanes.
+        done.begin_read().unwrap();
+        ready.begin_read().unwrap();
+        assert!(!woken(&mut done).await && !woken(&mut ready).await);
+        let resolved = json!({"operation_id":"op","state":"failed","revision":5});
+        assert!(hints.frame(&frame(resolved, None)));
+        assert!(woken(&mut done).await && woken(&mut ready).await);
+        assert!(!woken(&mut other).await);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_hint_wakes_only_the_waiters_whose_state_was_reached() {
         let hints = Hints::default();
         let (mut done, mut ready, mut other) = (

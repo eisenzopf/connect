@@ -52,6 +52,11 @@ export function createSessions(context) {
         },
     });
 }
+const codecWork = new WeakMap();
+/** Bind only the new Session instance decoded from this policy receipt. */
+export function bindCodecWork(session, operation) {
+    codecWork.set(session, operation);
+}
 /** Stable IDs and typed control; creation of a handle never acquires media. */
 export class SdkSession {
     context;
@@ -64,6 +69,9 @@ export class SdkSession {
         this.conversationId = context.cid;
         this.connections = context.connections(id);
         Object.freeze(this);
+    }
+    codecReconciliation() {
+        return codecWork.get(this);
     }
     refresh(options) {
         return this.context.refresh(this.id, options);

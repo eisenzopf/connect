@@ -38,7 +38,9 @@ Pages recheck the credential, its recipient ceiling, membership epoch and each
 source's current audience. A removed recipient or superseded connection cannot
 regain access through a cached page. Roles never grant permissions.
 
-The snapshot cache holds at most 32 snapshots, two per stable identity, at most
+Only a successfully validated first page with a successor occupies a continuation slot.
+A refused page leaves the caller's earlier continuations intact. The in-memory
+continuation store holds at most 32 snapshots, two per stable identity, at most
 8 MiB of encoded topology per snapshot and 64 MiB of encoded topology overall.
 These are payload accounting limits, not a process RSS claim. Every snapshot ends
 within 30 seconds and no later than credential expiry. Expiry, eviction or server

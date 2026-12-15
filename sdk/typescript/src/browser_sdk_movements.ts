@@ -388,6 +388,7 @@ export function movementCompletion(
             value.conversation_revision !== null &&
             !positive(value.conversation_revision)) ||
         !context ||
+        context.kind === "codec-reconciliation" ||
         !retained.includes(context.retained_connection_id)
     )
         return bad();

@@ -42,10 +42,19 @@ struct Row {
     provenance: String,
     operation: Option<String>,
     observed_at: i64,
+    source_owner: Option<String>,
     source_kind: Option<String>,
     source_id: Option<String>,
     participant: String,
     epoch: u64,
+}
+/// Trusted evidence from the exact visible row. Only the public event
+/// crosses the API boundary. An independent Session delivery has neither
+/// a Store source row nor a legacy operation to resolve.
+pub(super) struct Projection {
+    pub event: JournalEvent,
+    pub owner: Option<String>,
+    pub runtime_operation: bool,
 }
 pub(super) fn page(
     c: &Connection,
@@ -55,7 +64,8 @@ pub(super) fn page(
     after: Through,
     maximum: Window,
     size: usize,
-) -> Result<(Vec<JournalEvent>, Through, bool)> {
+    tokens: &cursor::EventKey<'_>,
+) -> Result<(Vec<Projection>, Through, bool)> {
     let epoch = lease.epoch;
     let mut legacy = ordinary(c, actor, cid, epoch, maximum, size)?
         .into_iter()
@@ -87,15 +97,24 @@ pub(super) fn page(
         if events.len() == size {
             return Ok((events, through, true));
         }
-        let (sequence, mut event) = if session {
-            sessions.next()
+        let (sequence, mut projection) = if session {
+            sessions.next().map(|(rank, event)| {
+                (
+                    rank,
+                    Projection {
+                        event,
+                        owner: None,
+                        runtime_operation: false,
+                    },
+                )
+            })
         } else {
             legacy.next()
         }
         .ok_or_else(Error::storage)?;
         let next = order::next_rank(through, sequence, maximum.end)?;
-        event.cursor = position(c, actor, cid, epoch, &lease.ceiling, next)?;
-        bytes += serde_json::to_vec(&event)
+        projection.event.cursor = position(tokens, actor, cid, epoch, &lease.ceiling, next)?;
+        bytes += serde_json::to_vec(&projection.event)
             .map_err(|_| Error::storage())?
             .len();
         if bytes > connect_protocol::MAX_PAGE_BYTES - 8192 {
@@ -108,7 +127,7 @@ pub(super) fn page(
             return Ok((events, through, true));
         }
         through = next;
-        events.push(event);
+        events.push(projection);
     }
 }
 
@@ -119,7 +138,7 @@ fn ordinary(
     epoch: u64,
     window: Window,
     size: usize,
-) -> Result<Vec<(i64, JournalEvent)>> {
+) -> Result<Vec<(i64, Projection)>> {
     if window.ordinary_after >= window.ordinary_end {
         return Ok(Vec::new());
     }
@@ -132,7 +151,7 @@ fn ordinary(
             WHERE ordinary_anchor < visible_journal.sequence
             ORDER BY ordinary_anchor DESC,seq DESC LIMIT 1),0)"
     };
-    let mut statement=c.prepare_cached(&format!("SELECT {rank},id,kind,message_id,call_json,session_json,artifact_json,data_json,resource_revision,operation_record_id,observed_at,source_kind,source_id,recipient_participant_id,recipient_epoch,source_json FROM visible_journal WHERE recipient=?1 AND sequence>?2 AND conversation_id=?3 AND sequence<=?5 AND (source_owner IS NULL OR source_owner=?1 OR EXISTS(SELECT 1 FROM json_each(?4) WHERE value IN(source_owner,'*'))) AND {} ORDER BY sequence",audience::journal_scope(4))).map_err(|_|Error::storage())?;
+    let mut statement=c.prepare_cached(&format!("SELECT {rank},id,kind,message_id,call_json,session_json,artifact_json,data_json,resource_revision,operation_record_id,observed_at,source_kind,source_id,recipient_participant_id,recipient_epoch,source_json,source_owner FROM visible_journal WHERE recipient=?1 AND sequence>?2 AND conversation_id=?3 AND sequence<=?5 AND (source_owner IS NULL OR source_owner=?1 OR EXISTS(SELECT 1 FROM json_each(?4) WHERE value IN(source_owner,'*'))) AND {} ORDER BY sequence",audience::journal_scope(4))).map_err(|_|Error::storage())?;
     let rows = statement
         .query_map(
             params![
@@ -160,6 +179,7 @@ fn ordinary(
                     participant: r.get(13)?,
                     epoch: r.get(14)?,
                     provenance: r.get(15)?,
+                    source_owner: r.get(16)?,
                 })
             },
         )
@@ -169,11 +189,11 @@ fn ordinary(
     for row in rows {
         let row = row.map_err(|_| Error::storage())?;
         let sequence = row.sequence;
-        if let Some(event) = project(c, actor, cid, epoch, row)? {
-            bytes += serde_json::to_vec(&event)
+        if let Some(projection) = project(c, actor, cid, epoch, row)? {
+            bytes += serde_json::to_vec(&projection.event)
                 .map_err(|_| Error::storage())?
                 .len();
-            events.push((sequence, event));
+            events.push((sequence, projection));
             if events.len() > size || bytes > connect_protocol::MAX_PAGE_BYTES {
                 break;
             }
@@ -187,7 +207,7 @@ fn project(
     cid: &str,
     epoch: u64,
     row: Row,
-) -> Result<Option<JournalEvent>> {
+) -> Result<Option<Projection>> {
     let data: serde_json::Value = row
         .raw
         .as_deref()
@@ -633,23 +653,32 @@ fn project(
             }
         }
     }
-    Ok(Some(JournalEvent {
-        event_id: row.id.clone(),
-        cursor: String::new(),
-        conversation_id: cid.into(),
-        session_id,
-        connection_id,
-        participant_id,
-        operation_id,
-        kind: row.kind,
-        revision: row.revision,
-        source: serde_json::from_str(&row.provenance).map_err(|_| Error::storage())?,
-        observed_at: row.observed_at,
-        audience: vec![connect_protocol::messages::MessageRecipient {
-            participant_id: row.participant,
-            membership_epoch: row.epoch,
-        }],
-        data: payload,
+    // The runtime branch above verified the marker, exact owner, epoch,
+    // command and any acceptance binding. A Store operation always keeps
+    // its own source checks, even if its data contains a similarly named key.
+    let runtime_operation =
+        row.operation.is_none() && matches!(&payload, JournalData::Operation { .. });
+    Ok(Some(Projection {
+        owner: row.source_owner,
+        runtime_operation,
+        event: JournalEvent {
+            event_id: row.id.clone(),
+            cursor: String::new(),
+            conversation_id: cid.into(),
+            session_id,
+            connection_id,
+            participant_id,
+            operation_id,
+            kind: row.kind,
+            revision: row.revision,
+            source: serde_json::from_str(&row.provenance).map_err(|_| Error::storage())?,
+            observed_at: row.observed_at,
+            audience: vec![connect_protocol::messages::MessageRecipient {
+                participant_id: row.participant,
+                membership_epoch: row.epoch,
+            }],
+            data: payload,
+        },
     }))
 }
 

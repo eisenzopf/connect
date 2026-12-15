@@ -1,10 +1,10 @@
 # Connect • Top-down validation plan
 
-[Runtime and journal edit plan](connect-runtime-edit-plan.html) · **December 14, 2026 · Approved design and implementation checkpoints.** [Master validation index](connect-top-down-validation.html) · [Start with the 21 actions](connect-contract-master.html#actions) · [SDK transactions by method](#sdk-transactions) · [Interactive SDK routes](connect-contract-master.html#sdk) · [27 transaction groups](connect-contract-master.html#checkpoints) · [53 tracked findings](connect-contract-master.html#gaps) · [Checkpoint CSV](connect-journal-checkpoints.csv)
+[Runtime and journal edit plan](connect-runtime-edit-plan.html) · **December 15, 2026 · Approved design and implementation checkpoints.** [Master validation index](connect-top-down-validation.html) · [Start with the 21 actions](connect-contract-master.html#actions) · [SDK transactions by method](#sdk-transactions) · [Interactive SDK routes](connect-contract-master.html#sdk) · [27 transaction groups](connect-contract-master.html#checkpoints) · [53 tracked findings](connect-contract-master.html#gaps) · [Checkpoint CSV](connect-journal-checkpoints.csv)
 
-The six [VoIP 3 scopes](connect-voip3-uctp-design.html#verbs) and 21 actions are unchanged. The approved [production runtime](connect-voip3-uctp-design.html#VC-D05) owns live state in Rust. The ephemeral test profile has no restart guarantee. The [operations contract](../../contracts/connect-operations.md#L166), [YAML v3](../../orchestration/connect.yaml) and [SDK revision 6](../../contracts/sdk-gate-6-api.json#L69) now carry the decisions below.
+The six [VoIP 3 scopes](connect-voip3-uctp-design.html#verbs) and 21 actions are unchanged. The approved [production runtime](connect-voip3-uctp-design.html#VC-D05) owns live state in Rust. The ephemeral test profile has no restart guarantee. The [operations contract](../../contracts/connect-operations.md#L172), [YAML v3](../../orchestration/connect.yaml) and [SDK revision 7](../../contracts/sdk-gate-6-api.json#L69) now carry the decisions below.
 
-**Current verification.** All 28 SDK methods have Rust, Node, browser and Python source links. The 225 review stages link 1,187 source sites. The 249 chart rows include 230 current selectors and 19 historical rules. 13 of 53 findings have source corrections. 40 remain open, including 12 P1s. Read the [service results](#service-verification) before treating any implementation as qualified. Production work still includes independent cancellation identity, explicit close with active children, ordered event replay and eliminating live SQL dependencies.
+**Current verification.** All 28 SDK methods have Rust, Node, browser and Python source links. The 225 review stages link 1,187 source sites. The 249 chart rows include 230 current selectors and 19 historical rules. 19 of 53 findings have source corrections. 34 remain open, including 7 P1s. Read the [service results](#service-verification) before treating any implementation as qualified. Production work still includes explicit close with active children, signed event replay through restart and removing live SQL dependencies.
 
 **Storage decision.** Rust owns live state, grants, capacity, indexes, receipts and in-flight work. SQLite persists one immutable fact batch and, only for addressed events, one batch of recipient rows. No additional writes to domain, operation, outcome, effect, quota or lookup tables. Recovery and history may read the journal. Protected bytes and secrets have their own custody and IO costs. A direct reply alone does not require a delivery row.
 
@@ -30,11 +30,11 @@ History and read reporting extend the existing Message actions. Reinvitation is 
 
 | Findings | Change or preserve |
 | --- | --- |
-| ALIGN-011, ALIGN-012, ALIGN-051 | Enforce the [two-table boundary](connect-durable-schema.md) and [operation replay requirements](../../contracts/connect-operations.md#L166). The [device](../../contracts/device-replacement.md#L185) and [ICE](../../contracts/webrtc-ice-restart.md#L109) profiles now require immutable evidence and protected references. Prove recovery of the exact request, baseline and answer under current authority. |
-| ALIGN-003, ALIGN-016, ALIGN-046 | Use the [installation cursor](../../contracts/connect-events.md#L7), retention floors, resync and original digest tombstones. Bind [loss-safe waits](../../contracts/connect-operations.md#L157), reconnect recovery and actual deadlines. Prove progress after a dropped hint. |
+| ALIGN-011, ALIGN-012, ALIGN-051 | Enforce the [two-table boundary](connect-durable-schema.md) and [operation replay requirements](../../contracts/connect-operations.md#L172). The [device](../../contracts/device-replacement.md#L185) and [ICE](../../contracts/webrtc-ice-restart.md#L109) profiles now require immutable evidence and protected references. Prove recovery of the exact request, baseline and answer under current authority. |
+| ALIGN-003, ALIGN-016, ALIGN-046 | Use the [installation cursor](../../contracts/connect-events.md#L7), retention floors, resync and original digest tombstones. Bind [loss-safe waits](../../contracts/connect-operations.md#L163), reconnect recovery and actual deadlines. Prove progress after a dropped hint. |
 | ALIGN-002, ALIGN-008, ALIGN-010, ALIGN-015 | Specify the aggregate codec operation and child evidence, immediate revocation during a joined end, protected signal correlation, and transient repair versus an explicit ICE restart. A lost result cannot authorize resubmission. |
 | ALIGN-014, ALIGN-042, ALIGN-044, ALIGN-049 | Preserve [HTTP request and reply scopes](../../contracts/openapi-canonical-http.json) and all five departure causes. Verify initial invitations, reinvitations, peer replies and authorized settled-decision refusal without disclosing existence to denied callers. |
-| ALIGN-039, ALIGN-040, ALIGN-045 | Prove the [revision 6 declaration](../../contracts/sdk-gate-6-api.json) in each binding. Verify required continuation fields, independent command-kind validation, language naming, optional capabilities, scoped decisions and raw access. Preserve the target ID and state at decision. |
+| ALIGN-039, ALIGN-040, ALIGN-045 | Prove the [revision 7 declaration](../../contracts/sdk-gate-6-api.json) in each binding. Verify required continuation fields, independent command-kind validation, language naming, optional capabilities, scoped decisions and raw access. Preserve the target ID and state at decision. |
 
 **Checkpoint rule.** Coalesce only evidence that is already available, jointly authorized and safe across a crash. An issued attempt and its observed outcome can never share a checkpoint. An earlier queue acknowledgment needs its own append if issuance depends on later evidence. Record each genuinely new uncertainty once. Never replay physical work because a reply was lost. Count a child only once when its admission is already in its parent batch. The [65 paths](connect-contract-master.html#checkpoints) distinguish commands, child operations, events, partial paths and an intentionally unbatched example. They are design cases, not measured end-to-end budgets.
 
@@ -70,7 +70,7 @@ Keep [YAML v3](../../orchestration/connect.yaml) as the sole executable transiti
 
 ### SDK transactions
 
-The [frozen SDK contract, revision 6](../../contracts/sdk-gate-6-api.json#L69) defines 28 shared methods. Each links to Rust, Node, browser and Python implementations. Follow a transaction group to its Rust owner and proposed journal checkpoints. A route can include alternative transports and a later retry or observation. Count only the path actually taken when measuring cost.
+The [frozen SDK contract, revision 7](../../contracts/sdk-gate-6-api.json#L69) defines 28 shared methods. Each links to Rust, Node, browser and Python implementations. Follow a transaction group to its Rust owner and proposed journal checkpoints. A route can include alternative transports and a later retry or observation. Count only the path actually taken when measuring cost.
 
 <!-- sdk-transactions:start -->
 
@@ -148,17 +148,191 @@ These 10 groups complete the 27-group review. Each link leads to its own sources
 
 ### Service verification
 
-**December 14 · P1 changes after `acfc236c0`.** Follow the [current review groups](connect-runtime-edit-plan.html#changes) and [two-way validation index](connect-top-down-validation.html). Keep the source review, the executed selection and the release evidence separate. The native signal profile governs signed submission and receipt. The frozen chart rows remain unchanged.
+**December 14 · P1 changes after `acfc236c0`.** The first local checkpoint is `70bfe8a57`. The subsequent changes include mixed-transport projection, HTTP client expiry and per-append measurement. Use the [completion tracker](connect-runtime-edit-plan.html#gaps) to filter the original 50 findings and the three additions by priority and test result. Follow the [current review groups](connect-runtime-edit-plan.html#changes) and [two-way validation index](connect-top-down-validation.html). Keep the source review, the executed selection and the release evidence separate. The native signal profile governs signed submission and receipt. The frozen chart rows remain unchanged.
 
 | Scope on Mac arm64 using D2 | Observation | Next verification |
 | --- | --- | --- |
-| Ordered writer | 78 passed, 1 failed across 11 targets. Both the scoped replacement witness and lost COMMIT acknowledgement tests passed. All eight namespace and expiry cases passed, including rollback of a second batch with 257 originals. | Verify an authorized expired retry through the publicly routed operation. |
-| Maintenance | Period drop now passes. Two 32-operation purges took four data statements and four controls. 14,345 VM steps exceeded the 4,889 ceiling after binding the replacement scope. The earlier run used 13,193 steps, of which 6,438 came from the two expiry INSERTs. | Measure the new expiry witnesses and legacy cleanup separately. Check the extra legacy outcome DELETE independently. No change to the budget. |
-| Store | Five integration cases passed on schema 158. Seven protected-description tests and two release-wait tests passed. The 15 DTMF failures now pass. The isolated Store selection passed 34 of 34 selected tests, with 11 filtered. | The controlled Rust host restores the original admitted participants and epochs on reopen. Verify a full Service restart and signed server delivery. The isolated selection omits unrelated test modules and cannot establish a normal library pass. |
-| Service | 56 passed and 19 failed on the earlier fixture. The updated selection passed 86. An expanded run passed 91 of 92, including the first result after 1,024 later mutations and reopen. A wake test tried to put a result on an unknown operation. The fixture now retains the Session view while reading a cursor. Four tests distinguish decision and target IDs. | A later run passed 105 of 107. The two failures used an invalid unknown-result wake and a directory without provisioned durable identity keys. Rerun both fixes and the expanded restart selection. |
-| Runtime and SDK | 292 runtime library tests, four connection-control tests and 15 Rust client tests passed. The expanded movement and watch selection passed 206 Node and browser cases. Python passed 62 movement cases. The reader selection passed 86 Node and browser cases and 22 Python cases. Tests cover 24 operation descriptors, four continuation families, and consultation identity. | Include signed export, reauthentication, method dispatch and restart. |
+| Ordered writer | 206 passed and 1 failed across 31 test summaries. Four release benchmarks were skipped. Confirmed movement consumes one fact INSERT and one delivery INSERT without a SQL sequence read. Rejection, rollback, fencing and restart passed. Both the scoped replacement witness and lost COMMIT acknowledgement tests passed. The expiry tests include 257 originals, both explicit purge APIs, repeated IDs under distinct principals and a retired stream selection. The non-replacement witnesses survive reopen. | Signed and HTTP replacement checks cover expired retry, status, cancellation, changed intent and revocation. Check other commands independently. |
+| Maintenance | Period drop now passes. Two 32-operation purges took four data statements and four controls. Using primary-key membership to check for payloads reduced this run from 14,345 to 14,155 VM steps. The 4,889 ceiling still fails. The earlier run used 13,193 steps, of which 6,438 came from the two expiry INSERTs. | The current meter also excludes a separate transaction to read the closed cutoff. Fold that read into the first purge before qualifying it. Keep the 4,889 limit and measure expiry and legacy cleanup separately. |
+| Store | Seven integration cases passed on schema 158. The expanded isolated Store run passed 135 cases, including refusal of new movement during negotiation and reconnect grace. Scope checks isolate the earlier delegated credential. Signed snapshot and continuation tests cover current membership, revocation, a changed topology and refused publication. The mixed capacity test checks seven and eight available slots with real task cancellation and offer retirement. The two new ICE tests exercise committed backup, restoration, changed proposal rejection and authenticated public status. The 15 DTMF cases now pass. | The controlled Rust host restores the original admitted participants and epochs on reopen. Verify a full Service restart and signed server delivery. The isolated selection omits unrelated test modules and cannot establish a normal library pass. |
+| Service | 143 focused checks passed after correcting the obsolete SQL expectation. A foreign principal miss needs zero reads on the live Rust ledger. The test requires one read after the handle drops. The run includes the first result after 1,024 later mutations and reopen, current authority at commit, explicit closure refusal without a roster and distinct decision and target IDs. | The combined selection includes the final guards, signed update pilot and handoff source fences. Check production delivery on the server. The passing selection does not qualify the whole server. |
+| Runtime and SDK | 371 runtime checks and all 444 Rust client library tests passed. The explicit 100,000-Session probe was skipped. The expanded SDK selection passed 383 Node and browser cases and 65 Python cases. Another 362 lower-level browser checks passed after the signature fixture was installed in the isolated test directory. The shared surface has 24 mutation descriptors and one separate server-created operation. The reader selection passed 86 Node and browser cases and 22 Python cases. Tests cover 24 operation descriptors, four continuation families, and consultation identity. | Include signed export, reauthentication, method dispatch and restart. |
+
+### Admission and event delivery
+
+[CHANGE-11](connect-runtime-edit-plan.html#CHANGE-11) covers held reads and the signed update pilot.
+Current scopes include every credential. A changed source refuses the page without
+advancing its cursor. An event read checks only the Session generations that
+contributed to its projection. A full snapshot checks the whole roster. Readers
+publish a continuation only when a validated first page has a successor.
+The pilot awaits the initial signed grant's release and one bounded authority
+acquisition. Its observer waits for distinct participants to finish writing.
+Verify queued delivery across withdrawal, rejoining with the same epoch and
+credential revocation before accepting the pilot.
+
+### Signed client waits
+
+On December 15, the full client library run passed all 444 tests with no skips.
+The first run had 53 failures. Two native fixtures replied with a pending state
+and then waited for a second read without notifying the owner that the operation
+had completed. A signed notice after the confirmed answer removed 52 failures.
+The notice contains no result. The client still needs an authorized read.
+
+The remaining test now waits for the physical reader to close after a malformed
+hint. The retired native handle returns `Cancelled`. A late operation waiter
+gets `Protocol`, retains the original key and reports a read-only error. Both
+reviewers traced those separate outcomes to the worker shutdown order.
+The signed native control fixture now arms its first status read after a pending
+acknowledgement. Each subsequent read requires a matching notice. An early
+notice received before the acknowledgement is retained. The independent
+`wait_slots` test helper still samples connection counts.
+
+### Invitation entry points
+
+[SDK-007](validation/sdk.html#SDK-007) has two entry points in
+[TX-001](connect-runtime-edit-plan.html#TX-001).
+[Open](validation/sdk.html#VAR-004) accepts an empty audience for a solo Session.
+The request omits the topology precondition. The signed response echoes null.
+[Extend](validation/sdk.html#VAR-005) requires at least one target and the existing
+media, intent, capability offer and topology revision. An explicit zero is valid.
+The returned Session topology advances exactly once. The operation revision is
+independent. Each variant links to its model action, contracts, envelope, YAML
+selectors, shared helper and four public bindings.
+
+The signed browser counterexample initially accepted a stale topology.
+The new tests distinguish a malformed admission, where the original outcome
+is uncertain, from a malformed status after admission. Rust and browser fixtures
+require the command, record, expected revision and Session receipt to agree.
+A direct Rust or browser handle also checks the returned record on its first
+status read. The portable reference format is unchanged. Node and Python exercise
+the typed helper boundary. These results cover the SDK
+mapping for [both entry points](connect-runtime-edit-plan.html#CHANGE-32). Server delivery,
+activation and replay remain separate checks.
+
+### Device and transport continuity
+
+[CHANGE-21](connect-runtime-edit-plan.html#CHANGE-21) connects
+[device replacement](connect-runtime-edit-plan.html#TX-009) and
+[responsibility transfer](connect-runtime-edit-plan.html#TX-011).
+The existing authorized route remains live through preparation. A target must
+demonstrate current duplex readiness and any required endpoint confirmation
+before the atomic cut. A loss before the cut leaves the incumbent in service.
+After publication, losing the successor cannot reinstate a retired device.
+
+- The Session owner supplies engagement to Rust. The SDK cannot set it.
+  A negotiated attachment can exchange media before a committed
+  [Session start](validation/rules.html#YAML-043).
+  Fresh movement requires an open, active Session outside reconnect grace.
+  Exact replay remains subject to current access.
+- Both [replacement](validation/rules.html#YAML-052) rows and all four
+  [handoff](validation/rules.html#YAML-053) rows have counterexamples for
+  every inactive state. The tests reuse the same original after activation
+  and require the incumbent route to remain unchanged on refusal.
+- Two independent reviewers traced a race when the first public flow
+  published a new roster after allocation. Two earlier Mac cases received no
+  private audio and one got a 403. The corrected fixtures require marked
+  public audio in both directions and a scoped signed start before movement.
+  The pre-start counterexample checks refusal on HTTP and signed native,
+  then submits the unchanged command after activation.
+  The media clock sends a frame every 20 ms. Control and readiness wait
+  for observations under one deadline. The 220 ms clean gap and 1,020 ms
+  transition limits are unchanged.
+
+The two transfer paths share 23 YAML selectors. Seven apply only to
+replacement and ten only to handoff, including the consultation outcomes.
+The checker compares each transaction with its SDK route in both directions.
+The receiver drain belongs to replacement. A handoff retry cannot inherit
+an unstarted reservation from another Session generation, even with the
+same public ID. The generation check uses Rust state and no SQL.
+
+### Server checks and open failures
+
+The first 11-case run passed four cases. It exposed dependencies on retired
+read paths and two places where the fixture could obscure the result.
+
+| Check | What the failure established | Required verification |
+| --- | --- | --- |
+| [Pending offer](connect-runtime-edit-plan.html#CHANGE-09) | The shared room setup already receives and validates the sole signed acceptance. The replay check waited for a second one. | Keep the shared acceptance assertions. Check the conflicting and exact requests in order, then read the original after a signed completion hint. |
+| [Initial telephone selection](connect-runtime-edit-plan.html#CHANGE-15) | Both SIP tests stopped at the cancelled stream subscription before signal delivery. The Session selection path enumerates native publishers. | Bind the initial telephone leg, receiver and two current authorities in Rust. Require the precise source to survive the physical cut. |
+| [Signed signal](connect-runtime-edit-plan.html#CHANGE-15) | DTMF admission returned forbidden. Its path still projects a native admission from the old SQL source. | Admit scoped DTMF on the current Rust lease. Retain original identity, revocation and replay without granting additional controls. |
+| [Sibling presence](connect-runtime-edit-plan.html#CHANGE-22) | Ending a sibling returned forbidden. Callback acceptance could precede publication. | Arm a scoped event listener before the authenticated read. Wait only for the original to settle before using a sibling. Recheck actual presence and end authority. |
+| [Codec changes](connect-runtime-edit-plan.html#CHANGE-16) | One test timed out awaiting decoded PCMA. Another was denied during credential rotation. The bad-confirmation case passed. | Check the exact current generation, exclude competing controls and publish the credential successor atomically. Prove decoded media and the aggregate result separately. |
+
+**December 15 · Evidence across 32 review groups.** The [change manifest](connect-runtime-change-review.json)
+links 302 distinct regression references. The classified selection has 291 passes,
+11 failures and no missing runs. Each reference counts once across groups.
+A failure in either the combined run or the critical repeat takes precedence.
+The two audio timing unit cases in the cost binary are outside this count.
+The [completion tracker](connect-runtime-edit-plan.html#gaps) keeps source
+corrections separate from execution results. The 121 orchestration cases without
+bindings, all 27 transaction qualifications and 19 wire qualifications remain
+open in strict mode. Production qualification also requires the frozen SDK evidence.
+
+**December 15 · Consolidated results.** The final general server selection passed
+7 of 12 tests. All three offer cases passed, including replay and its authenticated
+read after the signed completion notice. The sibling correlation counter-test
+passed. Ending the second physical connection still returned 403 after its
+offer was confirmed, so the publication barrier alone did not fix presence.
+
+The replacement selection passed 12 of 14 tests, including a jitter check.
+Successful paths include the signed switch, retained audio, loss before cut,
+target and controller revocation, interruption and retry. Two operations returned
+`refused` during preparation, before the restart or late-loss assertion.
+Both succeeded in a five-test repeat. These two failures remain open.
+
+The same repeat reproduced the presence refusal. Codec capture passed in the
+general selection but timed out on decoded PCMA in the repeat. The policy
+case first reported `unknown`, then encountered a credential refusal on repeat.
+Both remain failed in the index. The negative case with a bad confirmation
+passed. No result here qualifies the Gate 6 matrix.
+
+### Live server costs
+
+One HTTP move changed devices in a single established Session with a signed native target and a retained speaker. Private decoding preceded public audio. The last old packet and first public replacement packet were 28.95 ms apart. That result covers this device pair. A transport switch, a failed preparation and revocation require separate evidence. [Handoff requirement](../../contracts/device-replacement.md#L419) · [device test](../../crates/connect-server/tests/runtime_replace_cost.rs) · [offer test](../../crates/connect-server/tests/runtime_offer_cost.rs)
+
+| Single-Session measurement | SQL executed | Legacy append scopes × writes | Other durable DML | Elapsed |
+| --- | ---: | ---: | ---: | ---: |
+| One reserved move including the 200 ms tail | 105 | 2 × 1 | 6 | 357.0 ms |
+| One signed offer through end and retirement, including the idle window | 658 | 5 × 1 | 12 | 297.1 ms |
+| Repeat device move including the tail | 95 | 2 × 1 | 6 | 336.6 ms |
+| Repeat signed offer through retirement | 644 | 5 × 1 | 12 | 281.8 ms |
+| Device move after the Rust sequence change | 90 | 2 × 1 | 6 | 319.3 ms |
+| Signed offer through retirement in the same batch | 420 | 5 × 1 | 12 | 266.8 ms |
+| Device move with the engagement and generation checks | 90 | 2 × 1 | 6 | 333.9 ms |
+| Signed offer through retirement with the same checks | 420 | 5 × 1 | 12 | 266.0 ms |
+
+The final move returned in 133.0 ms, with a maximum public audio gap of
+43.67 ms. Its 73 Store and 17 writer statements used 14,829 SQLite progress
+callbacks. There were six trigger notifications and no executed trigger bodies.
+The final offer used 388 Store and 32 writer statements, 52,512 progress
+callbacks, 16 trigger notifications and no executed trigger bodies. Both tests
+counted zero canonical fact and delivery inserts. The two-write limit applies
+to each append. It cannot authorize the six or twelve additional writes.
+
+The earlier 90-statement sample included 73 Store statements, 17 ordered-writer statements, six trigger notifications and zero trigger bodies. The SQLite progress counters recorded 13,097 and 1,732 steps respectively, or 14,829 total across one Session. The terminal reply took 117.6 ms. The largest observed public audio gap was 44.43 ms. Both server checks still rejected the legacy append destinations. These samples predate the stricter engagement check.
+
+The repeat move used 73 Store and 22 ordered-writer statements, 14,845 SQLite progress callbacks and six trigger notifications with zero trigger bodies. The reply arrived at 134.6 ms and the measured audio gap was 42.36 ms. Both repeats failed the destination check. Neither wrote a canonical fact or delivery. These are single samples taken during development.
+
+The first move used 15,066 SQLite progress callbacks across Store and the ordered writer. The reply arrived after 154.5 ms. Both samples used zero Store DML. The six extra move writes admitted and advanced the operation, recorded and confirmed the effect, then stored final state and outcome. The signed offer included observation requests. Six causal page reads beginning with a SQL comment were initially classified as nested SQL. The adjusted meter recognizes only the complete calibrated read. Reclassification cannot lower the executed statement count.
+
+**Budget.** [JRN-022](connect-journal-checkpoints.json#L526) requires acceptance, issue and addressed completion. These are three appends with four INSERTs in total. The two-write ceiling applies separately to each append. [JRN-025](connect-journal-checkpoints.json#L590) also requires measuring the actual signed preparation and target effects. [JRN-027](connect-journal-checkpoints.json#L706) counts a later drain only when independently observed. It cannot modify a terminal receipt. The original two single-write scopes are legacy appends. Neither sample meets the two-table requirement.
+
+### Decision costs
+
+These are complete public Store decision calls on Mac arm64 with D2 using the test SQL tracer. They include admission and transaction control. The advancing branches include test-only insertion guards. Each call has two transaction controls. VM progress includes preparation. Trigger markers identify invocations. Nested traces also include non-trigger work. Time is a single instrumented observation.
+
+| Decision | Revision | Reads | Top-level writes | Trigger markers | Other nested traces | Executed statements | VM progress | Time (µs) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Cancel | Advances | 53 | 7 | 45 | 52 | 114 | 24,482 | 19,848 |
+| Cancel | Unchanged | 38 | 3 | 8 | 12 | 55 | 14,751 | 14,347 |
+| Reconcile | Advances | 49 | 5 | 33 | 40 | 96 | 24,144 | 18,003 |
+| Reconcile | Unchanged | 48 | 3 | 9 | 13 | 66 | 8,293 | 2,011 |
+
+All four restart retries assert zero DML and zero write triggers. The original decision and target remain independently readable. See the [decision tests](../../crates/connect-store/tests/decision_journal.rs) and [immutable linkage review](connect-runtime-edit-plan.html#CHANGE-01). The legacy path still requires migration. Fold changes into the Rust owner, append each required checkpoint once, then publish. The two-write budget applies to a complete journal append and includes any trigger writes.
 
 ### Independent review
+
+Both reviewers accepted the keyed DTMF witness and the cause and epoch of a disconnected appearance at source. The outstanding physical delivery tests include SIP and a resumed, authorized event cursor after loss. Two follow-up reviews checked the committed ICE backup, original status after a changed retry, and decision recovery on both revision branches. Both reviewers also verified the provisioned display-name guard. A real rename with a fresh membership epoch remains unqualified. Expiry coverage outside replacement and the purge cost remain open.
 
 Reviewers checked the master links in both directions. The entries below record findings and follow-up work. Each link opens the applicable transaction, requirement and test references. An author cannot sign off on their own change.
 
@@ -169,18 +343,23 @@ Reviewers checked the master links in both directions. The entries below record 
 | [13 · scoped identity](connect-runtime-edit-plan.html#CHANGE-13) | Review exposed the 257-key range and opposite Store admission order. Reopen rejects duplicate names and unissued owners. | Review found two retirement races. The RAM check now covers observations held across a purge, and a lost commit acknowledgement blocks disclosure until verified recovery. Verify the new RAM check and [HTTP 410 response](../../contracts/connect-uctp.md#L179) on both sides of restart. The maintenance budget remains open. |
 | [14 · cancellation](connect-runtime-edit-plan.html#CHANGE-14) | Reviewers challenged current target access, concurrent registration, and generation reuse before signaling. | Recovery under changed permission and a lost acknowledgement for each route. |
 | [15 · signal](connect-runtime-edit-plan.html#CHANGE-15) | Review found three missing typed signal guards. The signed submit and SIP receive paths now check the frozen chart selectors. A second review identified timed retries. | Verify no idle probes, private evidence only, absent audience and physical restart. |
-| [16 · codec policy](connect-runtime-edit-plan.html#CHANGE-16) | Review identified lost child correlation, invalid startup decisions, silent target lookup errors and an impossible success without issuance. | Recheck mixed terminal states, child evidence, authority loss and restart. |
+| [16 · codec policy](connect-runtime-edit-plan.html#CHANGE-16) | The reviewers identified lost child correlation, silent target lookup errors, success without issue and malformed Rust references. All three languages now reject null and positional policy references. Paired transport tests require both signed wake observations. | Recheck mixed terminal states, child evidence, authority loss and restart. |
 | [17 · joined display name](connect-runtime-edit-plan.html#CHANGE-17) | One reviewer checked exact identity and appearance epoch. A second found that the old directory can survive a generation bump before submission. | Test invalidation on both sides of submission and live versus resumed names. |
 | [18 · retained result](connect-runtime-edit-plan.html#CHANGE-18) | Review required an installed-service comparison after 1,024 later updates in addition to the shard test. Both reviewers inspected the new restart and changed-intent assertions. | The installed-service test passed. Verify signed status separately. |
 | [19 · protected descriptions](connect-runtime-edit-plan.html#CHANGE-19) | Reviewers found unprotected replacement writes, setup evidence and a concurrent activation cleanup window. | Prove restoration through candidate replacement, inventory, backup and the initial offer. |
 | [20 · SDK provenance](connect-runtime-edit-plan.html#CHANGE-20) | Both reviewers checked 24 command descriptors and four continuation families. Copies and a changed retained leg previously bypassed validation. Node must retain the first observed record across export. | Signed recovery and the separate data profile still need coverage. |
-| [21 · device or transport switch](connect-runtime-edit-plan.html#CHANGE-21) | Keep the healthy authorized incumbent active until exact successor readiness and atomic publication. Reviewers traced CO-R040 through CO-R044 and YAML-057. | Check audio before and after the cut and on target failure. A device exercise cannot qualify all provider transports. |
+| [21 · device or transport switch](connect-runtime-edit-plan.html#CHANGE-21) | Keep the healthy authorized incumbent active until exact successor readiness and atomic publication. Reviewers traced CO-R040 through CO-R046, all six start selectors and YAML-057. They identified the activation race and the interval between controller admission and target allocation. The controller generation now remains pinned throughout that interval. | Check audio before and after the cut and on target failure. A device exercise cannot qualify all provider transports. |
 | [22 · departure cause](connect-runtime-edit-plan.html#CHANGE-22) | Review found that disconnect could replace an explicit cause and that a pending successor could cause a false departure. A signed envelope ID cannot serve as an original journal key. | Check the exact epoch, grace, successor, committed physical end, and restart before and after the matched fact. |
 | [23 · control evidence](connect-runtime-edit-plan.html#CHANGE-23) | Review found incomplete codec comparison at the same revision, generic refusal without proof of no effect, and remembered formats published too early. | Recheck full selections and crossed responses through the normal server. |
 | [24 · Session end](connect-runtime-edit-plan.html#CHANGE-24) | Two reviewers traced the held caller and deadline to the physical fence. The final group guard remains separate. | An independent adapter still needs its own durable attempt before dispatch and recovery without reissue. Local join tests cannot close that gap. |
 | [25 · invitation delivery](connect-runtime-edit-plan.html#CHANGE-25) | The fixture used retired Store APIs. Review traced the new installed Rust slots to the original recipient and called out the need for a separate wrong-recipient check. | Run the signed and HTTP fixture through first delivery, replay, withdrawal and reinvitation. |
-| [26 · explicit close startup](connect-runtime-edit-plan.html#CHANGE-26) | Two reviewers checked the registered subject, missing roster, startup order and zero-history capacity. The counter-test swaps two child generations with the same release count. | Production cannot yet supply the original directory. Routing an explicit close with active Sessions, addressed publication and recovery remain open. |
-| [27 · server costs](connect-runtime-edit-plan.html#CHANGE-27) | Compare Store and ordered writer totals with the journal count at each observed phase. Preserve pre-switch audio, the maximum gap and both directions after publication. | Measure the signed offer and the HTTP replacement command with a signed target. Separate client reads from server work. The aggregate interval does not prove the write count of each append. |
+| [26 · explicit close startup](connect-runtime-edit-plan.html#CHANGE-26) | Two reviewers checked the registered subject, missing roster, startup order and zero-history capacity. The counter-test swaps two child generations with the same release count. Review found that a refused empty close could strand the room. Definite rejection now releases the reservation, and an abandoned waiter cannot abandon an enqueued close. | Production cannot yet supply the original directory. Routing an explicit close with active Sessions, addressed publication and recovery remain open. |
+| [27 · server costs](connect-runtime-edit-plan.html#CHANGE-27) | Two reviewers found the whole-move cap contradicted JRN-022. They also identified a post-terminal drain fixture, a wrong-recipient counterexample and replay checks that missed unclassified SQL. The revised probe checks destination, order and the committed envelope independently, with separate accounting for setup and retirement. | The typed effect, generation, cause and full authorized audience still need to be verified against the actual writer. Both live cost checks remain open. |
+| [28 · mixed transport](connect-runtime-edit-plan.html#CHANGE-28) | Signed invite and HTTP acceptance now use the installation namespace for Core. The public view keeps the business tenant. The first six cases stopped at acceptance. Five passed after correcting the binding and matching the queued replies. The last reached private audio readiness but timed out. | Use sample-based PCMU timestamps, preserve real gaps and verify target loss on each side of the cut. Repeat across actual transports. |
+| [29 · uncertain outcomes](connect-runtime-edit-plan.html#CHANGE-29) | A reviewer traced the missing post-commit wake to two filters on the replacement path. Session end also omitted its wake after unresolved teardown. The test holds the finish and requires silence until commit. The connection control owner publishes status before waking readers. Both browser waits now re-read on a matching signed unknown notice and ignore crossed IDs. | Check current authorization and the exact unresolved status through a real signed reader, then verify restart without a second issue. |
+| [30 · confirmed movement](connect-runtime-edit-plan.html#CHANGE-30) | Review moved approval to the final guarded commit, refused movement after close began and required rollback even if the caller selected commit on drop. The worker adopts committed original IDs before the next job. A lost acknowledgement stops the writer. | Trace the full installed route through recovery, including retirement. The old effect and operation writers still run on the server. |
+| [31 · journal capacity](connect-runtime-edit-plan.html#CHANGE-31) | Independent review checked preemption, duplicate refusal and rollback. Warm holds and an immediate append reuse the same reserved capacity without an occupancy read. | The five cold reads became one statement with nine scalar counts. Review found a finish-only commit group could bypass the installation check. Every group now checks the installation. Test simultaneous admission and restart with both receipt budgets. Installation checks cover the file identity or private memory URI, activation, ordinary commits and maintenance. The service and Store recovery ledgers still need to share all outstanding promises. |
+| [32 · Session invitations](connect-runtime-edit-plan.html#CHANGE-32) | Review caught a helper link that skipped extension, a changed intent in a positive Python case, and stale or mismatched signed browser results. Each variant now pins its own entry point, model action and contract declarations. | Exercise the production server under concurrent topology changes and restart. |
 
 **December 14 · Earlier change review at `acfc236c0`.** [Ten change groups](connect-runtime-edit-plan.html#changes) map 112 changed files since `1150622b5` to the [master index](connect-top-down-validation.html). The manifest covers the product, contracts, generated SDK output and tests. The comparison rejected a new unlisted file and 43 induced edits, including a missing reverse link from a Rust function. The log checker rejected a suite total without individual names, an unrelated test, a mismatched fingerprint and five namesakes from other modules, classes or targets. The 25 regression references are separate from CO-R behavior bindings.
 
@@ -194,7 +373,7 @@ Reviewers checked the master links in both directions. The entries below record 
 
 **Runtime verification.** The corrected selection passed all 75 service tests. All seven selected Store module cases passed in an isolated D2 copy. The ordinary integration targets passed two decision checks and one fresh installation and restart check. No full matrix, external provider or carrier load run.
 
-**Signed server evidence.** The first run encountered the earlier signed guest acceptance. The [offer replay test](../../crates/connect-server/tests/behaviour/connection_offer_replay.rs#L10) now verifies that response before checking FIFO order. It passed on all three subsequent local runs. A second signed QUIC reader saw the pending record, received a result-free completion notice without polling and confirmed the original ID and revision on a fresh read. HTTP returned the same completed record and revision. The manifest pins the first corrected run. All 25 named references across seven logs now have scoped passes. Reconnect, refusal parity across transports and the full Store test target remain open.
+**Earlier signed server evidence.** The first run encountered the earlier signed guest acceptance. The [offer replay test](../../crates/connect-server/tests/behaviour/connection_offer_replay.rs#L10) then verified that response before checking FIFO order. The current shared setup owns that check. It passed on all three subsequent local runs. A second signed QUIC reader saw the pending record, received a result-free completion notice without polling and confirmed the original ID and revision on a fresh read. HTTP returned the same completed record and revision. The manifest pins the first corrected run. All 25 named references across seven logs now have scoped passes. Reconnect, refusal parity across transports and the full Store test target remain open.
 
 **Store qualification remains blocked.** The normal Store library test target reports 297 compiler errors in 40 files that still use retired interfaces. The isolated diagnostic compiled the same [commit and rollback tests](../../crates/connect-store/src/authority_writer_boundary/store_changes.rs) and [delivery test](../../crates/connect-store/src/peer_authority/tests/operation_delivery.rs) with unrelated tests excluded in a private copy. The normal integration checks and service runs used the integration checkout. No isolated result closes a full Store failure.
 
@@ -210,7 +389,7 @@ Reviewers checked the master links in both directions. The entries below record 
 
 Reproduce the full-target blocker with `cargo test --locked --offline -p connect-store --lib -- --test-threads=1 authority_writer_boundary::store_changes::tests:: peer_authority::tests::operation_delivery::`. The compiler builds unrelated library tests before applying the filters.
 
-**December 14 · Runtime edit plan.** The [ordered edits](connect-runtime-edit-plan.html#order) cover 27 transactions, 65 checkpoint paths and twelve concrete replacements for periodic waits. Check the [event contract](../../contracts/connect-operations.md#L157) before changing a timer. The 81 proposed tests are additions to the design review. They do not bind a CO-R case.
+**December 14 · Runtime edit plan.** The [ordered edits](connect-runtime-edit-plan.html#order) cover 27 transactions, 65 checkpoint paths and twelve concrete replacements for periodic waits. Check the [event contract](../../contracts/connect-operations.md#L163) before changing a timer. The 81 proposed tests are additions to the design review. They do not bind a CO-R case.
 
 **Focused results on the Mac with D2 build storage.** Fresh schema 156 startup passed. Both [decision journal tests](../../crates/connect-store/tests/decision_journal.rs) passed for active and terminal cancellation. A target link is written at insertion and the installed immutability trigger rejects relinking in an isolated copy. A direct unauthorized update is also denied on the original database. Operation and effect tables still receive writes. The two-write limit per append still needs verification across the full request. Five Rust client conversation tests, 751 Node and browser checks and 82 Python checks passed in their respective runs. This earlier run preceded the signed and HTTP offer check above.
 

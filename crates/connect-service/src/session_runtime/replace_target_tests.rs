@@ -148,6 +148,7 @@ async fn rig() -> Rig {
     owner.project_role(c("bob"), "speaker");
     let operation = "op-target";
     let grant = ReplaceGrant {
+        engagement: connect_session_runtime::SessionEngagement::Active,
         session: crate::session_runtime::session_key(Some("tnt"), "ses").unwrap(),
         tenant: "tnt".to_owned(),
         credential: "cred".into(),

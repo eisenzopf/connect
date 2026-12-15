@@ -223,15 +223,7 @@ pub(crate) fn apply(
     if recipients.iter().any(|id| !actor.permits_recipient(id)) {
         return Err(Error::forbidden());
     }
-    let journal: u64 = c
-        .query_row_cached("SELECT COUNT(*) FROM journal", [], |row| row.get(0))
-        .map_err(|_| Error::storage())?;
-    if !crate::tasks::budget::journal(
-        c,
-        store.limits.journal_events,
-        journal,
-        recipients.len() as u64,
-    )? {
+    if !crate::tasks::budget::journal(c, store.limits.journal_events, recipients.len() as u64)? {
         return Err(Error::new(
             "capacity-exceeded",
             "Connection journal capacity exhausted",

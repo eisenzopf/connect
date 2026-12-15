@@ -6,9 +6,10 @@ import { createRaw } from "./node_raw.js";
 import { deliveryObservations, } from "./node_receipts.js";
 import { handoffInput, moveInput, movementContext, handoffResult, moveResult, } from "./node_movements.js";
 import { createConnections, connectionHandle, connectionUpdate, streamSelection, } from "./node_connections.js";
-import { createSessions, sessionSnapshot, } from "./node_sessions.js";
+import { bindCodecWork, createSessions, sessionSnapshot, } from "./node_sessions.js";
 import { canonicalJson, parseCanonicalJson, } from "./uctp_json.js";
 import { identifier } from "./uctp_wire.js";
+import { codecCommand, codecContext, codecOutcome } from "./sdk_codec_reconciliation.js";
 import { SdkHelper, NodeSdkError, object } from "./sdk_helper.js";
 import { duration, } from "./canonical_validation.js";
 export function sdkRevision(value) {
@@ -262,13 +263,31 @@ function participantSnapshot(value, cid, pid) {
     return freeze(value);
 }
 function session(value, client, key) {
-    if (!object(value, ["id", "conversationId"]) ||
+    if (!object(value, ["id", "conversationId", "codecReconciliation"]) ||
         value.id !== key.scope.sessionId ||
         value.conversationId !== key.scope.conversationId)
         return protocol();
-    return client.conversations
+    const handle = client.conversations
         .byId(value.conversationId)
         .sessions.byId(value.id);
+    if ("codecReconciliation" in value) {
+        if (key.command !== "session.update")
+            return protocol();
+        try {
+            const work = client.operations.restore(value.codecReconciliation, client.operationKinds.session_codec_reconcile);
+            const saved = work.referenceJson();
+            if (work.reference.scope.conversationId !== handle.conversationId ||
+                work.reference.scope.sessionId !== handle.id ||
+                codecContext(saved.continuation, work.reference.operationId, protocol)
+                    .policy_operation_id !== key.operationId)
+                return protocol();
+            bindCodecWork(handle, work);
+        }
+        catch {
+            return protocol();
+        }
+    }
+    return handle;
 }
 function consultation(value, client, key, saved) {
     if (!object(value, [
@@ -420,6 +439,7 @@ const operationKinds = Object.freeze({
     session_invite: kind("session_invite", "session.invite", session),
     session_accept: kind("session_accept", "session.accept", session),
     session_update: kind("session_update", "session.update", session),
+    session_codec_reconcile: kind("session_codec_reconcile", codecCommand, (value, _client, key, saved) => codecOutcome(value, key.scope.sessionId, codecContext(saved.continuation, key.operationId, protocol), protocol)),
     session_end: kind("session_end", "session.end", session),
     session_reject: kind("session_reject", "session.reject", sessionDecision),
     session_cancel: kind("session_cancel", "session.cancel", sessionDecision),
@@ -567,7 +587,10 @@ export class NodeClient {
         const transition = movement ||
             k.name === "session_consult" ||
             k.name === "session_consult_return";
-        if (movement
+        if (k.name === "session_codec_reconcile") {
+            codecContext(copy.continuation, copy.operation_id, invalid);
+        }
+        else if (movement
             ? !movementContext(copy.continuation, k.command, copy.scope.connection_id)
             : transition
                 ? !validConsultationContext(copy.continuation, k.command, copy.scope.connection_id)
@@ -1021,6 +1044,10 @@ export class SdkOperation {
     #observedRecord;
     observe(value) {
         const observed = snapshot(value, this.reference);
+        if (this.reference.command === codecCommand &&
+            (!observed.recordId ||
+                !["accepted", "preparing", "completed", "unknown", "cancelled"].includes(observed.state)))
+            return protocol();
         if (observed.recordId !== undefined) {
             if (this.#observedRecord !== undefined &&
                 this.#observedRecord !== observed.recordId)
@@ -1098,6 +1125,8 @@ export class SdkOperation {
         return this.decide({ type: "cancel", mutation: mutation(options) }, options, this.client.operationKinds.operation_cancel);
     }
     reconcile(input, options) {
+        if (this.reference.command === codecCommand)
+            throw new NodeSdkError("unsupported", "not-submitted");
         if (!input ||
             !["completed", "cancelled", "failed"].includes(input.outcome) ||
             !identifier(input.evidenceId))

@@ -19,9 +19,9 @@
     "refs": [
       "contracts/sdk-gate-6-api.json:432",
       "crates/connect-client/src/sdk/decisions.rs:16",
-      "crates/connect-client/src/sdk/decisions.rs:140",
+      "crates/connect-client/src/sdk/decisions.rs:143",
       "sdk/typescript/src/browser_sdk_decisions.ts:39",
-      "crates/connect-service/src/session_runtime/replace_submit.rs:484",
+      "crates/connect-service/src/session_runtime/replace_submit.rs:485",
       "crates/connect-service/src/session_runtime/offer_journal/observation.rs:201",
       "crates/connect-service/src/canonical.rs:286",
       "crates/connect-store/src/transitions/actions.rs:527",
@@ -33,15 +33,15 @@
       "crates/connect-service/src/session_runtime/replace/decisions.rs:400",
       "crates/connect-service/src/session_runtime/replace/decisions.rs:419",
       "crates/connect-service/src/session_runtime/replace/decisions.rs:514",
-      "crates/connect-service/src/session_runtime/replace_submit.rs:511",
-      "crates/connect-service/src/session_runtime/replace_submit.rs:457",
-      "crates/connect-durable/src/originals.rs:79",
+      "crates/connect-service/src/session_runtime/replace_submit.rs:512",
+      "crates/connect-service/src/session_runtime/replace_submit.rs:458",
+      "crates/connect-durable/src/originals.rs:83",
       "crates/connect-service/src/session_runtime/replace/operations.rs:63",
       "crates/connect-service/src/session_runtime/offer_journal/live.rs:70",
       "crates/connect-session-runtime/src/directory.rs:251",
       "crates/connect-service/src/session_runtime/offer_journal/observation.rs:153",
       "crates/connect-service/src/session_runtime/offer_journal/observation.rs:164",
-      "crates/connect-service/src/session_runtime/replace_submit.rs:439"
+      "crates/connect-service/src/session_runtime/replace_submit.rs:440"
     ],
     "first": "Server",
     "alignment": "Preserve the revision 6 fields. Record the decision once under its own ID and recover the original even after the target changes.",
@@ -54,22 +54,24 @@
     "title": "Live codec policy has no aggregate status",
     "flows": [
       "change",
-      "control"
+      "control",
+      "decision",
+      "read"
     ],
     "methods": [
       "session.update",
       "operation.status",
       "operation.cancel"
     ],
-    "observation": "The new coordinator stages a frozen plan together with the accepted policy. Verify the separately addressable aggregate and its child outcomes, absence of live targets, scoped cancellation and crash recovery.",
+    "observation": "The policy operation exposes a separate codec aggregate. The combined server run returned unknown instead of completed. The repeat failed credential rotation and timed out on the separate PCMA capture. Preserve the child evidence, lease and original record through rotation, revocation and restart.",
     "review": "Change codecs with two eligible live targets. Force one target to fail and the other to lose its response. Query, cancel and restart under the original reference. Separately revoke an active role while the writer is blocked.",
     "refs": [
       "contracts/openapi-canonical-http.json:282",
       "crates/connect-protocol/src/session_codecs.rs:4",
       "crates/connect-session-runtime/src/membership/lifecycle/staging/proposal.rs:107",
-      "crates/connect-service/src/session_runtime/membership_journal.rs:302",
+      "crates/connect-service/src/session_runtime/membership_journal.rs:305",
       "crates/connect-service/src/session_runtime/membership_journal/projection/receipts.rs:70",
-      "crates/connect-service/src/canonical_sessions.rs:877",
+      "crates/connect-service/src/canonical_sessions.rs:887",
       "crates/connect-service/src/canonical_session_codecs/aggregate/coordinator.rs:239",
       "crates/connect-service/src/canonical_session_codecs/runtime.rs:169",
       "crates/connect-service/src/canonical_native_streams/control.rs:334",
@@ -83,7 +85,21 @@
       "crates/connect-service/src/canonical_session_codecs/aggregate.rs:369",
       "crates/connect-service/src/canonical_session_codecs/aggregate/journal.rs:98",
       "crates/connect-store/src/session_admission/access.rs:301",
-      "crates/connect-service/src/session_runtime/membership_journal/projection/read.rs:182"
+      "crates/connect-service/src/session_runtime/membership_journal/projection/read.rs:182",
+      "crates/connect-client/src/sdk/sessions.rs:149",
+      "crates/connect-client/src/sdk/codec_reconciliation.rs:42",
+      "crates/connect-client/src/sdk/codec_reconciliation.rs:73",
+      "crates/connect-client/src/sdk/codec_reconciliation.rs:104",
+      "crates/connect-client/src/sdk/codec_reconciliation.rs:27",
+      "sdk/typescript/src/sdk_codec_reconciliation.ts:35",
+      "sdk/typescript/src/sdk_codec_reconciliation.ts:54",
+      "sdk/python/connect_sdk/client.py:282",
+      "contracts/sdk-gate-6-api.json:566",
+      "sdk/python/connect_sdk/sdk_sessions.py:123",
+      "sdk/typescript/src/node_sessions.ts:194",
+      "sdk/typescript/src/browser_sdk.ts:3229",
+      "crates/connect-store/src/peer_authority/connection_media/credential_refresh.rs:284",
+      "crates/connect-store/src/peer_authority/connection_media/credential_refresh.rs:358"
     ],
     "first": "Contract",
     "alignment": "Define the aggregate operation and its frozen targets. Bind v3 outcomes, owner recovery and the SDK status and cancellation handles to it."
@@ -101,22 +117,48 @@
       "events",
       "conversation.snapshot"
     ],
-    "observation": "The original Session INSERT now records the ordinary allocation prefix. Mixed message and Session page-one replay passes after restart. The isolated lease test separates ceiling changes from wrong credentials. Verify signed production transports and retained-history loss independently.",
+    "observation": "Held pages capture only the consulted Session generations. A snapshot verifies its complete roster. Signed reads retain the union of credential scopes and render the returned page once. Verify pruning, resync, and reordered deliveries on the installed server.",
     "review": "Commit a message and then a Session event in the same second. Compare live order with page size one after restart, reverse the order and skew clocks. Check resync after retention loss.",
     "refs": [
       "contracts/connect-events.md:10",
       "contracts/connect-events.md:20",
-      "crates/connect-store/src/events/journal.rs:59",
-      "crates/connect-store/src/events/journal.rs:81",
+      "crates/connect-store/src/events/journal.rs:68",
+      "crates/connect-store/src/events/journal.rs:91",
       "crates/connect-store/src/events/session_inbox.rs:24",
       "crates/connect-store/src/events/session_inbox.rs:174",
       "crates/connect-store/src/events/order.rs:46",
       "crates/connect-store/src/events/order.rs:93",
-      "crates/connect-store/src/events/admission.rs:12",
-      "crates/connect-store/src/events/journal.rs:115",
+      "crates/connect-store/src/events/admission.rs:13",
+      "crates/connect-store/src/events/journal.rs:134",
       "crates/connect-store/src/events/session_inbox.rs:6",
-      "crates/connect-durable/src/session_journal.rs:615",
-      "crates/connect-durable/migrations/014_installation_order.sql:1"
+      "crates/connect-durable/src/session_journal.rs:579",
+      "crates/connect-durable/migrations/014_installation_order.sql:1",
+      "crates/connect-store/src/events/admission.rs:256",
+      "crates/connect-store/src/runtime_membership/snapshots.rs:76",
+      "crates/connect-store/src/runtime_membership/snapshots.rs:96",
+      "crates/connect-store/src/runtime_membership/snapshots.rs:48",
+      "crates/connect-store/src/runtime_membership.rs:187",
+      "crates/connect-store/src/peer_authority/admission/checks.rs:67",
+      "crates/connect-store/src/peer_authority/admission/checks.rs:83",
+      "crates/connect-store/src/peer_authority/binding.rs:54",
+      "crates/connect-store/src/peer_authority/binding.rs:16",
+      "crates/connect-store/src/peer_authority/binding.rs:36",
+      "crates/connect-store/src/events/mod.rs:342",
+      "crates/connect-store/src/events/mod.rs:188",
+      "crates/connect-store/src/events/mod.rs:126",
+      "crates/connect-store/src/events/snapshots.rs:55",
+      "crates/connect-store/src/events/snapshots.rs:107",
+      "crates/connect-store/src/peer_authority/subscriptions.rs:184",
+      "crates/connect-service/src/canonical_subscriptions.rs:562",
+      "crates/connect-service/src/canonical_subscriptions/session_updates.rs:50",
+      "crates/connect-service/src/canonical_subscriptions/session_updates.rs:123",
+      "crates/connect-service/src/credential_binding.rs:207",
+      "crates/connect-service/src/session_update_pilot.rs:174",
+      "crates/connect-service/src/session_update_pilot.rs:189",
+      "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/pilot_updates.rs:46",
+      "crates/connect-store/src/runtime_membership/adapters.rs:139",
+      "crates/connect-store/src/peer_authority/subscriptions.rs:53",
+      "crates/connect-store/src/peer_authority/subscriptions.rs:96"
     ],
     "first": "Contract",
     "alignment": "Specify a comparable cursor across both sources. Require one server order and the same resume and retention semantics in every client.",
@@ -134,7 +176,7 @@
     "methods": [
       "conversation.close"
     ],
-    "observation": "The installed catalog recognizes explicit close subject 6 and refuses to publish without original roster evidence. Recover the verified historical directory, route explicit closure through the owner and deliver the addressed fact only after every child ends.",
+    "observation": "Authenticated roster history is restored privately. Close refuses stale or revoked claims. Installed admission and public readers remain gated until command and inbox paths honor subject 6.",
     "review": "Specify and test the explicit close sequence, including a blocked join, failure and replay. Keep idle expiry separate.",
     "refs": [
       "crates/connect-session-runtime/src/membership/conversation/close.rs:1",
@@ -145,17 +187,23 @@
       "crates/connect-store/src/sessions.rs:342",
       "contracts/connect-uctp.md:80",
       "crates/connect-store/src/sessions.rs:338",
-      "crates/connect-service/src/session_runtime/membership_journal/close_journal/ordered.rs:259",
+      "crates/connect-service/src/session_runtime/membership_journal/close_journal/ordered.rs:271",
       "crates/connect-service/src/session_runtime/replace_wiring.rs:86",
-      "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:57",
-      "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:74",
-      "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:91",
-      "crates/connect-service/src/session_runtime/membership_journal/close_journal.rs:20",
-      "crates/connect-service/src/session_runtime/membership_journal/close_journal.rs:93",
-      "crates/connect-service/src/session_runtime/membership_journal/close_journal.rs:184",
+      "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:58",
+      "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:78",
+      "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:95",
+      "crates/connect-service/src/session_runtime/membership_journal/close_journal.rs:23",
+      "crates/connect-service/src/session_runtime/membership_journal/close_journal.rs:102",
+      "crates/connect-service/src/session_runtime/membership_journal/close_journal.rs:212",
       "crates/connect-service/src/session_runtime/membership_journal/close_journal/ordered.rs:75",
       "crates/connect-service/src/session_runtime/membership_journal/close_journal/ordered.rs:79",
-      "crates/connect-service/src/session_runtime/membership_journal/close_journal/ordered.rs:161"
+      "crates/connect-service/src/session_runtime/membership_journal/close_journal/ordered.rs:161",
+      "crates/connect-service/src/session_runtime/membership_journal/close_journal/driver.rs:67",
+      "crates/connect-service/src/session_runtime/membership_journal/close_journal/driver.rs:246",
+      "crates/connect-service/src/session_runtime/membership_journal/close_journal/driver.rs:232",
+      "crates/connect-service/src/session_runtime/membership_journal/close_journal.rs:318",
+      "crates/connect-service/src/session_runtime/membership_journal/close_journal.rs:351",
+      "crates/connect-durable/src/ids.rs:81"
     ],
     "first": "Model",
     "alignment": "The approved close, admission and children-joined selectors require a real owner and authorized recovery."
@@ -172,7 +220,7 @@
     "methods": [
       "connection.update"
     ],
-    "observation": "The new ICE path binds a proposal to its originating operation and a sealed object reference. Verify all initial and restart paths, backup, erasure and absence of plaintext in intent and effect records.",
+    "observation": "The authenticated Store returns the original public receipt without SDP and rejects a different proposal under the same operation ID. The committed encrypted proposal and answer survived backup and restoration. Test server installation recovery, crash boundaries and physical WebRTC separately.",
     "review": "Retain the necessary private evidence and verify correlation using a reference or digest. Check backup, replay, status and cleanup.",
     "refs": [
       "contracts/webrtc-ice-restart.md:132",
@@ -191,7 +239,8 @@
       "crates/connect-store/migrations/158_protected_ice.sql:1"
     ],
     "first": "Server",
-    "alignment": "Enforce private custody in the schema and owner. Keep public intent, status and SDK projections opaque."
+    "alignment": "Enforce private custody in the schema and owner. Keep public intent, status and SDK projections opaque.",
+    "source_corrected": true
   },
   {
     "id": "ALIGN-006",
@@ -205,7 +254,7 @@
       "operation.cancel",
       "operation.reconcile"
     ],
-    "observation": "The runtime separates decision and target evidence. The Store links both advancing and unchanged outcomes on insertion. Qualify the live replacement race, unknown commit and restart for each owner.",
+    "observation": "Insertion links are immutable on both advancing and unchanged cancellation and reconciliation decisions. Retry and GET preserve both references after restart. Legacy calls still perform 3 to 7 top-level writes. Runtime replacement races and ambiguous commits require separate verification.",
     "review": "Measure the complete cancellation and reconciliation paths for changed and unchanged revisions. Verify linkage at INSERT, reject UPDATE and replay both references after restart.",
     "refs": [
       "contracts/connect-operations.md:101",
@@ -218,7 +267,8 @@
       "crates/connect-service/src/session_runtime/replace/decisions.rs:419"
     ],
     "first": "Server",
-    "alignment": "Keep append-only semantics. Allocate the link with the decision and project both identities from immutable facts."
+    "alignment": "Keep append-only semantics. Allocate the link with the decision and project both identities from immutable facts.",
+    "source_corrected": true
   },
   {
     "id": "ALIGN-007",
@@ -284,13 +334,14 @@
       "crates/connect-store/src/peer_authority/session_admission.rs:184",
       "crates/connect-session-runtime/src/membership/lifecycle/ending.rs:109",
       "crates/connect-service/src/session_runtime/membership_journal/host.rs:75",
-      "crates/connect-service/src/session_runtime/membership_journal.rs:575",
+      "crates/connect-service/src/session_runtime/membership_journal.rs:578",
       "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:194",
-      "crates/connect-service/src/canonical_sessions.rs:890",
+      "crates/connect-service/src/canonical_sessions.rs:900",
       "crates/connect-service/src/canonical_native_streams/end.rs:1",
       "crates/connect-store/src/peer_authority/session_admission.rs:259",
       "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:365",
-      "crates/connect-service/src/session_runtime/membership_journal/host.rs:55"
+      "crates/connect-service/src/session_runtime/membership_journal/host.rs:55",
+      "crates/connect-service/src/session_runtime/ending/dispatch.rs:58"
     ],
     "first": "Contract",
     "alignment": "Specify what survives revocation after a physical fence. Bind the v3 uncertain outcome, recorded proof and client recovery to that rule."
@@ -314,7 +365,7 @@
     "observation": "The grouped writer holds the guard through commit and publication. The blocked-shard withdrawal case and writer guard case pass. The signed server still needs join and uncertain-outcome qualification.",
     "review": "Hold the shard, enqueue a second job and revoke or expire the credential at each boundary. Enforce immediate fencing and at most one fresh precommit check.",
     "refs": [
-      "crates/connect-durable/src/worker_commit.rs:286",
+      "crates/connect-durable/src/worker_commit.rs:301",
       "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:91",
       "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:202",
       "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:90",
@@ -322,13 +373,16 @@
       "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:191",
       "crates/connect-session-runtime/src/directory/membership.rs:144",
       "crates/connect-durable/src/worker_receipt.rs:29",
-      "crates/connect-durable/src/worker_commit.rs:142",
-      "crates/connect-durable/src/worker_commit.rs:271",
+      "crates/connect-durable/src/worker_commit.rs:148",
+      "crates/connect-durable/src/worker_commit.rs:277",
       "crates/connect-store/src/authority_writer_boundary/route_changes.rs:163",
-      "crates/connect-durable/src/worker.rs:164",
-      "crates/connect-durable/src/worker_commit.rs:97",
+      "crates/connect-durable/src/worker.rs:162",
+      "crates/connect-durable/src/worker_commit.rs:108",
       "crates/connect-store/src/peer_authority/runtime_replacement.rs:240",
-      "crates/connect-service/src/session_runtime/membership_journal.rs:480"
+      "crates/connect-service/src/session_runtime/membership_journal.rs:483",
+      "crates/connect-store/src/peer_credentials/lookup.rs:25",
+      "crates/connect-store/src/peer_credentials/signing.rs:19",
+      "crates/connect-store/src/peer_authority/admission/checks.rs:39"
     ],
     "first": "Server",
     "alignment": "Fence revoked jobs immediately through commit. Keep one fresh precommit check at most and reject stale publication.",
@@ -343,7 +397,7 @@
       "signal"
     ],
     "methods": [],
-    "observation": "Signed intent and received submission use installation-keyed witnesses. Received facts omit raw tones, physical source IDs and RTP event numbers. Verify no write for passive receipt, protected recovery and rejection of changed replay.",
+    "observation": "Private installation-keyed evidence replaces raw tones and source event numbers. The focused Store and service cases cover replay, no eligible recipient, restart and no write for passive receipt. Verify real SIP and signed delivery separately.",
     "review": "Make retention explicit. Use a synthetic sequence and verify that the durable receipt binds the original without retaining raw tones.",
     "refs": [
       "contracts/native-signals-profile.md:79",
@@ -375,7 +429,8 @@
       "crates/connect-store/src/installation_ownership/native_work.rs:97"
     ],
     "first": "Contract",
-    "alignment": "Set a tone retention and replay rule before changing the intent, persistence and exposed result."
+    "alignment": "Set a tone retention and replay rule before changing the intent, persistence and exposed result.",
+    "source_corrected": true
   },
   {
     "id": "ALIGN-011",
@@ -396,7 +451,7 @@
       "stream.subscribe",
       "stream.unsubscribe"
     ],
-    "observation": "A fresh native finish can update durable_operations, upsert durable_operation_outcomes, settle durable_external_effects and append to journal. Admission and the attempt have distinct commits.",
+    "observation": "The real offer and device move still write to mutable operation and effect tables. Measure admission, issue and observed completion separately. For a reserved move require the linked attempt and addressed terminal. Only a separately witnessed release of the old offer can add a retirement checkpoint.",
     "review": "Agree on budgets per phase and the end-to-end trace. Count controls, reads, top-level writes, trigger bodies, VM steps and elapsed time for each branch.",
     "refs": [
       "crates/connect-durable/src/operations.rs:578",
@@ -405,7 +460,14 @@
       "crates/connect-service/src/session_runtime/offer_journal.rs:231",
       "crates/connect-service/src/session_runtime/offer_journal/finish.rs:186",
       "crates/connect-service/src/session_runtime/durable_binding/finish.rs:49",
-      "crates/connect-store/src/journal_append.rs:73"
+      "crates/connect-store/src/journal_append.rs:73",
+      "crates/connect-durable/src/statement_probe.rs:201",
+      "crates/connect-durable/src/statement_probe.rs:232",
+      "crates/connect-durable/src/statement_probe.rs:250",
+      "crates/connect-durable/src/statement_probe.rs:88",
+      "crates/connect-store/src/native_handoff_pilot_for_test.rs:55",
+      "crates/connect-durable/src/originals.rs:58",
+      "crates/connect-durable/src/operations.rs:857"
     ],
     "first": "Contract",
     "alignment": "Define append and whole-command budgets independently. Instrument every branch including effects before changing projections."
@@ -424,15 +486,21 @@
       "session.consult.return",
       "session.handoff"
     ],
-    "observation": "The movement seeds its sequence from SQLite. The same Store transaction can also change connection or operation state and emit ordinary Session control and operation events.",
+    "observation": "The ordered worker and guarded Store transaction now share a Rust sequence and hand off committed names. A rejected transaction leaves no gap. Remaining lifecycle and operation writers still mutate old tables.",
     "review": "Define the atomic ownership and order across all facts. Do not infer transaction cost from the two bounded movement INSERTs.",
     "refs": [
-      "crates/connect-durable/src/session_journal.rs:602",
+      "crates/connect-durable/src/movement.rs:150",
       "crates/connect-durable/src/session_journal.rs:84",
-      "crates/connect-store/src/transitions/native_handoffs.rs:664",
-      "crates/connect-store/src/transitions/native_consultations.rs:368",
-      "crates/connect-store/src/transitions/native_returns/custody.rs:946",
-      "crates/connect-store/src/events/session_journal.rs:57"
+      "crates/connect-store/src/transitions/native_handoffs.rs:665",
+      "crates/connect-store/src/transitions/native_consultations.rs:369",
+      "crates/connect-store/src/transitions/native_returns/custody.rs:947",
+      "crates/connect-store/src/events/session_journal.rs:57",
+      "crates/connect-durable/src/movement.rs:49",
+      "crates/connect-durable/src/movement.rs:65",
+      "crates/connect-durable/src/movement.rs:39",
+      "crates/connect-durable/src/movement.rs:126",
+      "crates/connect-store/src/runtime_membership/topology.rs:53",
+      "crates/connect-service/src/session_runtime/membership_journal/topology.rs:129"
     ],
     "first": "Contract",
     "alignment": "Define a single atomic order and audience for movement and ordinary events. Preserve v3 decisions in both read paths and SDK replay."
@@ -458,17 +526,17 @@
     "review": "Implement the three shared methods and prove declarations, results and typed restores agree across all four targets.",
     "refs": [
       "crates/connect-client/src/sdk/conversation_commands.rs:185",
-      "sdk/python/connect_sdk/client.py:514",
-      "sdk/typescript/src/browser_sdk.ts:2523",
-      "sdk/typescript/src/node_sdk.ts:1683",
+      "sdk/python/connect_sdk/client.py:554",
+      "sdk/typescript/src/browser_sdk.ts:2605",
+      "sdk/typescript/src/node_sdk.ts:1713",
       "crates/connect-client/src/sdk/conversation_commands.rs:261",
-      "sdk/python/connect_sdk/client.py:518",
-      "sdk/typescript/src/browser_sdk.ts:2540",
-      "sdk/typescript/src/node_sdk.ts:1694",
+      "sdk/python/connect_sdk/client.py:558",
+      "sdk/typescript/src/browser_sdk.ts:2622",
+      "sdk/typescript/src/node_sdk.ts:1724",
       "crates/connect-client/src/sdk/conversation_commands.rs:278",
-      "sdk/python/connect_sdk/client.py:522",
-      "sdk/typescript/src/browser_sdk.ts:2567",
-      "sdk/typescript/src/node_sdk.ts:1704",
+      "sdk/python/connect_sdk/client.py:562",
+      "sdk/typescript/src/browser_sdk.ts:2649",
+      "sdk/typescript/src/node_sdk.ts:1734",
       "contracts/connect-uctp.md:196",
       "contracts/sdk-gate-6-api.json:71",
       "crates/connect-client/src/canonical/calls.rs:140",
@@ -492,22 +560,25 @@
     "methods": [
       "session.invite"
     ],
-    "observation": "The spec adds existing-session invitation outside the methods array. The two entry points differ in target cardinality and required revision. A single naive method lookup misses the second.",
+    "observation": "The shared invitation now exposes separate creation and extension variants. Each links its public declarations, shared dispatch, revision and media rules, and v3 entry selectors. Signed fixtures reject contradictory receipts. Live server and restart evidence remain with ALIGN-018 and ALIGN-034.",
     "review": "Add a stable variant under session.invite in the validation manifest. Preserve both target, media and revision rules across all bindings.",
     "refs": [
-      "crates/connect-client/src/sdk/sessions.rs:283",
-      "crates/connect-client/src/sdk/sessions.rs:383",
-      "sdk/typescript/src/node_sessions.ts:189",
-      "sdk/typescript/src/browser_sdk.ts:3257",
-      "sdk/python/connect_sdk/sdk_sessions.py:137",
-      "contracts/sdk-gate-6-api.json:561",
+      "crates/connect-client/src/sdk/sessions.rs:281",
+      "crates/connect-client/src/sdk/sessions.rs:381",
+      "sdk/typescript/src/node_sessions.ts:200",
+      "sdk/typescript/src/browser_sdk.ts:3343",
+      "sdk/python/connect_sdk/sdk_sessions.py:151",
+      "contracts/sdk-gate-6-api.json:582",
       "crates/connect-service/src/canonical_invitations/delivery.rs:6",
       "crates/connect-service/src/canonical_invitations/delivery.rs:37",
       "crates/connect-service/src/canonical_invitations/delivery.rs:82",
-      "crates/connect-service/src/canonical_invitations/delivery.rs:160"
+      "crates/connect-service/src/canonical_invitations/delivery.rs:160",
+      "crates/connect-client/src/sdk/control.rs:6",
+      "sdk/typescript/src/browser_sdk.ts:2305"
     ],
     "first": "Contract",
-    "alignment": "Distinguish open and reinvite variants under the existing ID. Verify both v3 branches and all supported SDK bindings."
+    "alignment": "Distinguish open and reinvite variants under the existing ID. Verify both v3 branches and all supported SDK bindings.",
+    "source_corrected": true
   },
   {
     "id": "ALIGN-015",
@@ -523,10 +594,10 @@
     "observation": "A browser-controlled restart requires private durable evidence. Passive probe or migration activity does not have the same durability requirement. The Rust update type has no active browser ICE command.",
     "review": "Split budgets. Test browser restart and historical decoding on other platforms separately. The browser-only mutation is an intentional capability boundary.",
     "refs": [
-      "contracts/sdk-gate-6-api.json:574",
+      "contracts/sdk-gate-6-api.json:595",
       "contracts/webrtc-ice-restart.md:111",
       "crates/connect-client/src/sdk/connection_updates.rs:31",
-      "sdk/typescript/src/browser_sdk.ts:3772",
+      "sdk/typescript/src/browser_sdk.ts:3858",
       "orchestration/connect.yaml:5246"
     ],
     "first": "Contract",
@@ -545,14 +616,14 @@
       "operation.status",
       "events"
     ],
-    "observation": "The Rust and browser operation waits now arm notifications before reads. Browser event readers share a signed live lease and recheck the cursor under current authority. Managed Rust IPC and the Node and Python reader wrappers still need idle-wake removal. Signed delivery, rollback and reconnect need end-to-end evidence.",
+    "observation": "An unresolved replacement, connection control or Session end now wakes interested readers after commit. Managed SDK readers still need an event lane that preserves FIFO mutations, abandoned reads and exact acknowledgement.",
     "review": "Measure IPC waits and server reads separately. Drop hints and exercise current authority, generation rechecks, reconnect and real deadlines.",
     "refs": [
       "contracts/connect-operations.md:144",
-      "contracts/connect-operations.md:161",
-      "crates/connect-service/src/session_runtime/membership_journal.rs:604",
+      "contracts/connect-operations.md:167",
+      "crates/connect-service/src/session_runtime/membership_journal.rs:607",
       "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle.rs:291",
-      "crates/connect-client/src/sdk/operation.rs:555",
+      "crates/connect-client/src/sdk/operation.rs:599",
       "crates/connect-client/src/sdk/helper/managed/events.rs:93",
       "sdk/typescript/src/browser_sdk_events.ts:625",
       "sdk/typescript/src/node_events.ts:380",
@@ -565,10 +636,21 @@
       "crates/connect-store/src/peer_authority/credential_witness/operation.rs:23",
       "crates/connect-store/src/installation_ownership.rs:914",
       "crates/connect-store/src/authority_writer_boundary/store_changes.rs:55",
-      "sdk/typescript/src/operation_watch.ts:40",
+      "sdk/typescript/src/operation_watch.ts:41",
       "sdk/typescript/src/browser_sdk_events.ts:320",
       "sdk/typescript/src/browser_sdk_events.ts:359",
-      "sdk/typescript/src/browser_sdk.ts:3760"
+      "sdk/typescript/src/browser_sdk.ts:3846",
+      "crates/connect-service/src/session_runtime/durable_binding.rs:83",
+      "crates/connect-service/src/session_runtime/durable_binding.rs:273",
+      "crates/connect-service/src/session_runtime/ending/dispatch.rs:58",
+      "crates/connect-service/src/session_runtime/offer_journal/live/publication.rs:32",
+      "crates/connect-service/src/session_runtime/replace/settlement.rs:5",
+      "contracts/connect-operations.md:153",
+      "crates/connect-client/src/sdk/operation_hints.rs:124",
+      "sdk/typescript/src/operation_watch.ts:4",
+      "sdk/typescript/src/browser_sdk.ts:1580",
+      "sdk/typescript/src/browser_sdk.ts:1605",
+      "sdk/typescript/src/browser_sdk.ts:3797"
     ],
     "first": "Contract",
     "alignment": "Specify notification loss, reconnect and absolute deadlines. Align server wakeups, managed IPC and browser waits with that contract."
@@ -611,7 +693,7 @@
       "crates/connect-session-runtime/src/membership/lifecycle/invitations.rs:50",
       "contracts/connect-uctp.md:11",
       "contracts/connect-events.md:28",
-      "crates/connect-service/src/canonical_sessions.rs:789",
+      "crates/connect-service/src/canonical_sessions.rs:799",
       "orchestration/connect.yaml:9327",
       "crates/connect-session-runtime/src/membership/lifecycle/tests/invitations.rs:158"
     ],
@@ -643,14 +725,14 @@
       "crates/connect-service/src/canonical_handoff/managed_final/publication.rs:61",
       "crates/connect-service/src/canonical_handoff/managed_final/publication.rs:145",
       "crates/connect-store/src/transitions/native_handoffs/owned_journal.rs:77",
-      "crates/connect-store/src/transitions/native_handoffs.rs:656",
+      "crates/connect-store/src/transitions/native_handoffs.rs:657",
       "contracts/private-consultation.md:54",
       "orchestration/connect.yaml:4760",
       "orchestration/connect.yaml:4843",
       "crates/connect-service/src/canonical_consultation.rs:468",
       "crates/connect-store/src/transitions/native_consultations.rs:546",
-      "crates/connect-store/src/transitions/native_consultations.rs:339",
-      "crates/connect-store/src/transitions/native_returns/custody.rs:913"
+      "crates/connect-store/src/transitions/native_consultations.rs:340",
+      "crates/connect-store/src/transitions/native_returns/custody.rs:914"
     ],
     "first": "YAML",
     "alignment": "Trace each allowed consultation and handoff variant to a selected rule. Require matching adapter proof and client result for every branch."
@@ -677,9 +759,16 @@
       "crates/connect-store/src/session_admission/access.rs:273",
       "crates/connect-store/src/session_admission/access.rs:229",
       "crates/connect-store/src/authority_facts.rs:199",
-      "crates/connect-store/src/runtime_membership/snapshots.rs:12",
-      "crates/connect-store/src/peer_credentials/lookup.rs:29",
-      "crates/connect-store/src/cached_sql.rs:7"
+      "crates/connect-store/src/runtime_membership/snapshots.rs:132",
+      "crates/connect-store/src/peer_credentials/lookup.rs:76",
+      "crates/connect-store/src/cached_sql.rs:7",
+      "crates/connect-store/src/peer_credentials/lookup.rs:25",
+      "crates/connect-store/src/peer_credentials/signing.rs:19",
+      "crates/connect-store/src/peer_authority/admission/checks.rs:39",
+      "crates/connect-service/src/peer_authority/replacement.rs:149",
+      "crates/connect-store/src/peer_authority/native_streams.rs:28",
+      "crates/connect-store/src/peer_authority/connection_media/session_offer/control.rs:270",
+      "crates/connect-store/src/peer_authority/connection_media/session_offer/control.rs:117"
     ],
     "first": "Server",
     "alignment": "Provide current Rust authority on the resident path. Keep immediate fences across live HTTP and signed requests."
@@ -706,7 +795,7 @@
       "crates/connect-store/src/membership/control.rs:263",
       "crates/connect-store/src/membership/mutations.rs:145",
       "crates/connect-store/src/membership/mutations.rs:318",
-      "crates/connect-service/src/session_runtime/membership_journal/host.rs:380",
+      "crates/connect-service/src/session_runtime/membership_journal/host.rs:382",
       "crates/connect-store/migrations/019_gate6.sql:50"
     ],
     "first": "Server",
@@ -854,8 +943,8 @@
       "crates/connect-service/src/session_runtime/membership_journal/withdrawal.rs:195",
       "crates/connect-session-runtime/src/directory/membership.rs:144",
       "crates/connect-durable/src/worker_receipt.rs:29",
-      "crates/connect-durable/src/worker_commit.rs:142",
-      "crates/connect-durable/src/worker_commit.rs:271"
+      "crates/connect-durable/src/worker_commit.rs:148",
+      "crates/connect-durable/src/worker_commit.rs:277"
     ],
     "first": "Server",
     "alignment": "Bind live reads and mutation fences to current authority. Test every caller under revocation, reuse and restart."
@@ -878,7 +967,11 @@
       "crates/connect-store/src/transitions/initial_telephone/lifecycle.rs:128",
       "crates/connect-store/src/external_effects.rs:72",
       "crates/connect-store/src/external_effects.rs:112",
-      "crates/connect-store/src/external_effects.rs:140"
+      "crates/connect-store/src/external_effects.rs:140",
+      "crates/connect-service/src/canonical_media/streams/session.rs:9",
+      "crates/connect-service/src/canonical_media/streams/session.rs:98",
+      "crates/connect-store/src/peer_authority/connection_media/session_offer/selection.rs:167",
+      "crates/connect-store/src/transitions/initial_telephone/media.rs:1092"
     ],
     "first": "Server",
     "alignment": "Retain the attempt across uncertain dispatch. Verify assistant and telephone adapters against actual observed outcomes before publication."
@@ -900,9 +993,9 @@
       "contracts/connect-operations.md:106",
       "contracts/connect-events.md:20",
       "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:54",
-      "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:317",
-      "crates/connect-service/src/session_runtime/membership_journal/recovery.rs:71",
-      "crates/connect-service/src/session_runtime/membership_journal/recovery.rs:98",
+      "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:321",
+      "crates/connect-service/src/session_runtime/membership_journal/recovery.rs:72",
+      "crates/connect-service/src/session_runtime/membership_journal/recovery.rs:99",
       "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:116",
       "crates/connect-store/src/external_effects.rs:112"
     ],
@@ -927,13 +1020,13 @@
     "refs": [
       "contracts/connect-events.md:28",
       "contracts/connect-uctp.md:19",
-      "crates/connect-service/src/canonical_sessions.rs:800",
+      "crates/connect-service/src/canonical_sessions.rs:810",
       "crates/connect-session-runtime/src/membership/lifecycle/replies.rs:157",
       "crates/connect-session-runtime/src/membership/lifecycle/cancellation.rs:137",
       "crates/connect-service/src/session_runtime/membership_journal/delivery.rs:39",
       "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle.rs:229",
       "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:191",
-      "crates/connect-service/src/session_runtime/membership_journal.rs:384",
+      "crates/connect-service/src/session_runtime/membership_journal.rs:387",
       "crates/connect-session-runtime/src/membership/lifecycle/cancellation.rs:70",
       "docs/developer/session-decisions.md:6"
     ],
@@ -957,7 +1050,7 @@
     "review": "Rerun the source verifier and declaration checks alongside normal SDK behavior tests.",
     "refs": [
       "scripts/check-gate6-sdk-contract.py:35",
-      "scripts/check-gate6-sdk-contract.py:259",
+      "scripts/check-gate6-sdk-contract.py:291",
       "contracts/sdk-api/README.md:5"
     ],
     "first": "Evidence",
@@ -1027,14 +1120,14 @@
       "replace"
     ],
     "methods": [],
-    "observation": "The earlier 39 passes cover components. Of 24 service checks, 12 passed and 12 failed both concurrently and serially. Eleven offer and control checks call a snapshot before the fixture has installed Rust membership. One provisioning failure reproduced at durable open. Assistant, replacement, signed SDK and Gate 6 qualification remain open.",
+    "observation": "Both movement commands require the published Session engagement. Check physical preparation and withdrawal on both sides of publication. Keep the original route until the exact successor has proved duplex readiness. Direct invitation handles bind the admission record. Rust permits an anonymous unknown on restoration, while browser reads require the command and record. Align the restored states and verify the original across helper restarts.",
     "review": "Start the real membership host and its single writer before the fixture invites anyone. Preserve restart isolation, current grants and each original assertion. Repeat both dispatchers and the corresponding SDK reads. Keep gate and failure IDs and obtain independent reviews.",
     "refs": [
       "contracts/gate6-transport-matrix.json:107",
       "docs/developer/session-runtime-migration-status.html:147",
       "crates/connect-service/src/session_runtime/durable_open.rs:377",
       "crates/connect-service/src/session_runtime/offer_journal/tests.rs:41",
-      "crates/connect-store/src/events/snapshots.rs:494",
+      "crates/connect-store/src/events/snapshots.rs:522",
       "crates/connect-store/src/audience.rs:50",
       "crates/connect-service/src/canonical_runtime.rs:390",
       "crates/connect-service/src/session_runtime/replace_audio.rs:83",
@@ -1043,7 +1136,14 @@
       "crates/connect-service/src/canonical_media/owner_video/public.rs:47",
       "contracts/device-replacement.md:27",
       "contracts/connect-transitions.md:21",
-      "orchestration/connect.yaml:4402"
+      "orchestration/connect.yaml:4402",
+      "crates/connect-service/src/session_runtime/membership_journal/host.rs:272",
+      "crates/connect-service/src/canonical_runtime.rs:782",
+      "crates/connect-service/src/canonical_runtime.rs:736",
+      "crates/connect-service/src/canonical_runtime.rs:883",
+      "crates/connect-service/src/canonical_sessions.rs:155",
+      "crates/connect-service/src/session_runtime/replace/settlement.rs:5",
+      "crates/connect-service/src/session_runtime/durable_binding.rs:273"
     ],
     "first": "Evidence",
     "alignment": "Keep original failure IDs. Compare server, adapter and SDK behavior with independent positive and negative evidence."
@@ -1134,13 +1234,13 @@
     "review": "Require one atomic namespace decision without an extra journal write. Try the same ID for different intents in both orders and concurrently, then retry after restart and credential rotation. Expect one owner and conflict for every different intent.",
     "refs": [
       "contracts/connect-operations.md:60",
-      "crates/connect-service/src/session_runtime/membership_journal.rs:743",
+      "crates/connect-service/src/session_runtime/membership_journal.rs:746",
       "crates/connect-durable/migrations/013_session_journal.sql:23",
       "crates/connect-store/src/operations/namespace.rs:73",
       "crates/connect-durable/src/operations.rs:272",
       "crates/connect-service/src/canonical_operations.rs:108",
-      "crates/connect-durable/src/originals.rs:58",
-      "crates/connect-durable/src/originals.rs:106",
+      "crates/connect-durable/src/originals.rs:62",
+      "crates/connect-durable/src/originals.rs:110",
       "crates/connect-durable/src/operations.rs:199",
       "crates/connect-durable/src/operations.rs:329",
       "crates/connect-durable/src/session_journal.rs:177",
@@ -1173,22 +1273,22 @@
     "refs": [
       "sdk/tests/saved_continuations.json:1",
       "sdk/tests/check_continuations.mjs:1",
-      "crates/connect-client/src/sdk/operation.rs:224",
+      "crates/connect-client/src/sdk/operation.rs:231",
       "contracts/sdk-gate-6-api.json:463",
-      "crates/connect-client/src/sdk/operation.rs:271",
-      "crates/connect-client/src/sdk/operation.rs:292",
-      "crates/connect-client/src/sdk/consultations.rs:71",
+      "crates/connect-client/src/sdk/operation.rs:278",
+      "crates/connect-client/src/sdk/operation.rs:303",
+      "crates/connect-client/src/sdk/consultations.rs:76",
       "crates/connect-client/src/sdk/movements.rs:316",
-      "sdk/typescript/src/node_sdk.ts:1053",
-      "sdk/python/connect_sdk/client.py:365",
-      "crates/connect-client/src/sdk/operation.rs:242",
-      "crates/connect-client/src/sdk/operation.rs:358",
+      "sdk/typescript/src/node_sdk.ts:1081",
+      "sdk/python/connect_sdk/client.py:395",
+      "crates/connect-client/src/sdk/operation.rs:249",
+      "crates/connect-client/src/sdk/operation.rs:376",
       "crates/connect-client/src/sdk/movements.rs:552",
-      "sdk/typescript/src/node_sdk.ts:1817",
-      "sdk/typescript/src/browser_sdk.ts:1609",
-      "sdk/typescript/src/browser_sdk.ts:3190",
-      "sdk/python/connect_sdk/client.py:350",
-      "sdk/python/connect_sdk/client.py:147",
+      "sdk/typescript/src/node_sdk.ts:1851",
+      "sdk/typescript/src/browser_sdk.ts:1551",
+      "sdk/typescript/src/browser_sdk.ts:1624",
+      "sdk/python/connect_sdk/client.py:380",
+      "sdk/python/connect_sdk/client.py:148",
       "sdk/python/connect_sdk/sdk_movements.py:156",
       "sdk/python/connect_sdk/sdk_movements.py:197"
     ],
@@ -1215,11 +1315,11 @@
     "review": "Choose one portable public naming contract or declare separate targets explicitly. Compile the same restore examples against installed Node and browser exports.",
     "refs": [
       "sdk/tests/browser_sdk_types.mts:1",
-      "contracts/sdk-api/typescript/contract.ts:632",
-      "sdk/typescript/src/node_sdk.ts:769",
-      "sdk/typescript/src/node_sdk.ts:818",
-      "sdk/typescript/src/browser_sdk.ts:716",
-      "sdk/typescript/src/browser_sdk.ts:819"
+      "contracts/sdk-api/typescript/contract.ts:651",
+      "sdk/typescript/src/node_sdk.ts:790",
+      "sdk/typescript/src/node_sdk.ts:846",
+      "sdk/typescript/src/browser_sdk.ts:745",
+      "sdk/typescript/src/browser_sdk.ts:854"
     ],
     "first": "Contract",
     "alignment": "Choose portable names or document deliberate language differences. Check declarations, packages and restore examples.",
@@ -1242,7 +1342,7 @@
       "session.consult",
       "connection.replace"
     ],
-    "observation": "The ordinary Rust offer rejects private consultation, handoff and replacement preparation markers. Specialized worker paths cannot establish reachability via that typed offer.",
+    "observation": "The ordinary Rust offer rejects preparation markers. A device or transport switch also requires current, published engagement. Verify the separate preparation entry points for each supported adapter.",
     "review": "Identify the supported public preparation methods per transport and test each from its real entry point. Keep adapter-only inputs out of ordinary application calls.",
     "refs": [
       "crates/connect-client/src/sdk/connections.rs:226",
@@ -1266,7 +1366,7 @@
       "events",
       "session.update"
     ],
-    "observation": "Carry the original appearance epoch and the precise observed cause through loss, explicit leave and removal. Verify signed, addressed and restarted observations, including pending transfers, replacements and grace.",
+    "observation": "The projection preserves the appearance epoch and cause through replacement, transfer, grace expiry and confirmed Session end. Verify addressed, signed delivery after actual loss through a resumed SDK cursor.",
     "review": "Preserve the actual cause. Validate each event against the same schema after live delivery and replay.",
     "refs": [
       "sdk/typescript/src/event_session.ts:60",
@@ -1295,7 +1395,8 @@
       "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/reconcile.rs:528"
     ],
     "first": "Contract",
-    "alignment": "Trace the live producer, consumers and replay after losing the final eligible connection."
+    "alignment": "Trace the live producer, consumers and replay after losing the final eligible connection.",
+    "source_corrected": true
   },
   {
     "id": "ALIGN-043",
@@ -1309,7 +1410,7 @@
     "methods": [
       "events"
     ],
-    "observation": "The joined observation freezes a display name against the exact accepted identity, role and membership epoch. The final guard must reject provisioning lost before submission or during grouped commit.",
+    "observation": "The joined label uses the admitted profile, role and membership epoch. Tests reject stale provisioning before submit and a later generation before grouped commit. Verify a signed rename, withdrawal and a fresh membership epoch through a resumed cursor.",
     "review": "Capture the authorized display label with the original epoch. Join with a different label, rename, reconnect and replay.",
     "refs": [
       "crates/connect-store/src/session_admission.rs:211",
@@ -1322,11 +1423,12 @@
       "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/reconcile.rs:43",
       "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/receipt.rs:47",
       "crates/connect-session-runtime/src/membership/lifecycle.rs:296",
-      "crates/connect-service/src/session_runtime/membership_journal/host.rs:292",
+      "crates/connect-service/src/session_runtime/membership_journal/host.rs:294",
       "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/receipt.rs:210"
     ],
     "first": "Server",
-    "alignment": "Honor the original display name and epoch in the emitted fact. Compare live and restored client payloads."
+    "alignment": "Honor the original display name and epoch in the emitted fact. Compare live and restored client payloads.",
+    "source_corrected": true
   },
   {
     "id": "ALIGN-044",
@@ -1373,9 +1475,9 @@
     "refs": [
       "contracts/sdk-api/rust/contract.rs:188",
       "contracts/sdk-api/rust/contract.rs:367",
-      "contracts/sdk-api/rust/contract.rs:844",
+      "contracts/sdk-api/rust/contract.rs:865",
       "crates/connect-client/src/sdk/sessions.rs:53",
-      "crates/connect-client/src/sdk/sessions.rs:407",
+      "crates/connect-client/src/sdk/sessions.rs:405",
       "crates/connect-client/src/sdk/capabilities.rs:58",
       "crates/connect-client/src/sdk/raw.rs:47"
     ],
@@ -1395,7 +1497,7 @@
       "operation.status",
       "operation.reconcile"
     ],
-    "observation": "The installed replacement path preserves the scoped digest and a keyed authorization witness. It rechecks retirement in RAM if authority acquisition straddles a purge. Verify exact, changed and unauthorized replay through the wire and qualify other commands and maintenance cost.",
+    "observation": "Explicit range and full retirement preserve scoped expiry witnesses across reopen. Two batches of 32 still require 14,155 VM steps against a limit of 4,889. Account for the separate cutoff transaction and legacy deletion before accepting the change.",
     "review": "Verify that explicit purge preserves deduplication and returns gone after expiry. Never reuse the logical ID. Confirm library reachability before enabling retention jobs.",
     "refs": [
       "contracts/connect-operations.md:123",
@@ -1403,7 +1505,7 @@
       "crates/connect-durable/src/operations.rs:778",
       "crates/connect-durable/src/operations.rs:785",
       "crates/connect-durable/src/operations.rs:798",
-      "crates/connect-durable/src/originals.rs:88",
+      "crates/connect-durable/src/originals.rs:92",
       "crates/connect-durable/src/operations.rs:716",
       "crates/connect-durable/src/operations.rs:831",
       "crates/connect-durable/src/session_journal.rs:124",
@@ -1411,7 +1513,7 @@
       "crates/connect-durable/src/session_journal.rs:161",
       "crates/connect-service/src/session_runtime/durable_mapping.rs:40",
       "crates/connect-service/src/session_runtime/replace/dispatch.rs:83",
-      "crates/connect-service/src/session_runtime/replace_submit.rs:298",
+      "crates/connect-service/src/session_runtime/replace_submit.rs:299",
       "crates/connect-service/src/canonical_native/running.rs:31",
       "crates/connect-service/src/canonical_native_streams/control.rs:74",
       "crates/connect-service/src/session_runtime/durable_lookup.rs:10",
@@ -1427,7 +1529,7 @@
       "crates/connect-durable/src/replacement_expiry.rs:197",
       "crates/connect-durable/src/replacement_expiry.rs:212",
       "crates/connect-durable/src/replacement_expiry.rs:222",
-      "crates/connect-durable/src/worker.rs:310",
+      "crates/connect-durable/src/worker.rs:343",
       "crates/connect-service/src/canonical_operations/runtime.rs:197",
       "crates/connect-service/src/session_runtime/replace_peer.rs:8",
       "crates/connect-service/src/session_runtime/replace_peer.rs:39",
@@ -1436,7 +1538,9 @@
       "crates/connect-store/src/peer_authority/runtime_replacement.rs:282",
       "crates/connect-durable/src/replacement_expiry.rs:204",
       "crates/connect-durable/src/replacement_expiry.rs:208",
-      "crates/connect-durable/src/worker_commit.rs:97"
+      "crates/connect-durable/src/worker_commit.rs:108",
+      "crates/connect-client/src/canonical.rs:898",
+      "crates/connect-client/src/canonical/http.rs:8"
     ],
     "first": "Contract",
     "alignment": "Set the post-purge deduplication and gone behavior. Prove retention of a minimal intent witness before enabling cleanup."
@@ -1459,10 +1563,10 @@
       "sdk/tests/saved_continuations.json:1",
       "contracts/sdk-gate-6-api.json:428",
       "contracts/sdk-api/typescript/contract.ts:38",
-      "sdk/typescript/src/browser_sdk.ts:314",
-      "sdk/typescript/src/browser_sdk.ts:1375",
-      "sdk/typescript/src/browser_sdk.ts:1951",
-      "sdk/typescript/src/node_sdk.ts:1006"
+      "sdk/typescript/src/browser_sdk.ts:315",
+      "sdk/typescript/src/browser_sdk.ts:1419",
+      "sdk/typescript/src/browser_sdk.ts:2009",
+      "sdk/typescript/src/node_sdk.ts:1034"
     ],
     "first": "SDK",
     "alignment": "Bind recovery to independent result-kind provenance and fail locally on mismatch. Verify against server scope and saved-reference variants.",
@@ -1553,24 +1657,43 @@
       "stream.subscribe",
       "stream.unsubscribe"
     ],
-    "observation": "A fresh ready-offer or replacement reservation with the Store capacity policy reads current usage. The source has one journal and task event count plus four outstanding-work SELECTs. An ordinary append can invoke the same scan on a permit miss. A covered finish and a permit hit have different costs. These reads are outside the two journal INSERTs.",
+    "observation": "The ordered writer transfers warm permits without SQL. A cold refill reads nine occupancy and reservation counts in one statement. Offers must include task events. Verify saturation, refusal, restart and the exact installation lease.",
     "review": "Run admission and finish with free, exhausted and preempted permits. Race a task write against an offer, abort a group and restart. Compare reconstructed counts with a direct ledger fold. Reject overbooking and preserve previously promised terminal deliveries.",
     "refs": [
       "crates/connect-service/src/session_runtime/durable_open.rs:164",
-      "crates/connect-durable/src/transition_capacity.rs:123",
-      "crates/connect-durable/src/transition_capacity.rs:129",
-      "crates/connect-store/src/session_control/ending/budget.rs:112",
-      "crates/connect-store/src/session_control/ending/budget.rs:146",
-      "crates/connect-store/src/session_control/ending/budget.rs:192",
+      "crates/connect-durable/src/transition_capacity.rs:144",
+      "crates/connect-durable/src/transition_capacity.rs:150",
+      "crates/connect-store/src/session_control/ending/budget.rs:160",
+      "crates/connect-store/src/session_control/ending/budget.rs:195",
+      "crates/connect-store/src/session_control/ending/budget.rs:236",
       "crates/connect-store/src/session_control/ending/budget/offers.rs:147",
-      "crates/connect-store/src/session_control/ending/budget/shared.rs:19",
-      "crates/connect-store/src/session_control/ending/budget/shared.rs:26",
-      "crates/connect-store/src/session_control/ending/budget/shared.rs:75",
+      "crates/connect-store/src/session_control/ending/budget/shared.rs:15",
+      "crates/connect-store/src/session_control/ending/budget/shared.rs:96",
       "crates/connect-store/src/tasks/budget.rs:6",
       "crates/connect-store/src/tasks/budget.rs:14",
-      "crates/connect-store/src/tasks/budget.rs:25",
-      "crates/connect-store/src/tasks/budget.rs:33",
-      "crates/connect-store/src/authority_facts/statements.rs:13"
+      "crates/connect-store/src/tasks/budget.rs:16",
+      "crates/connect-store/src/authority_facts/statements.rs:13",
+      "crates/connect-store/src/session_control/ending/budget/shared.rs:68",
+      "crates/connect-store/src/session_control/ending/budget/shared.rs:38",
+      "crates/connect-store/src/session_control/ending/budget/shared.rs:107",
+      "crates/connect-store/src/session_control/ending/budget/shared.rs:58",
+      "crates/connect-store/src/tasks/budget.rs:53",
+      "crates/connect-store/src/tasks/budget.rs:66",
+      "crates/connect-store/src/tasks/budget.rs:70",
+      "crates/connect-store/src/tasks/budget.rs:78",
+      "crates/connect-store/src/session_control/ending/budget.rs:132",
+      "crates/connect-store/src/session_control/ending/budget.rs:116",
+      "crates/connect-store/src/session_control/ending/budget.rs:93",
+      "crates/connect-store/src/ephemeral_journal.rs:83",
+      "crates/connect-durable/src/worker_commit.rs:108",
+      "crates/connect-durable/src/transition_capacity.rs:68",
+      "crates/connect-durable/src/worker_open.rs:203",
+      "crates/connect-store/src/conversations.rs:262",
+      "crates/connect-store/src/connection_control.rs:177",
+      "crates/connect-durable/src/journal.rs:239",
+      "crates/connect-durable/src/journal.rs:585",
+      "crates/connect-durable/src/worker_open.rs:226",
+      "crates/connect-durable/src/transition_capacity.rs:16"
     ],
     "first": "Server",
     "alignment": "Keep the capacity guarantee. Give one Rust owner responsibility for reservations, releases and recovery across task and media writers. Retire per-request SQL counts only after every writer participates. A cache of earlier query results cannot enforce this invariant."
@@ -1608,7 +1731,7 @@
       "contracts/device-replacement.md:507",
       "contracts/connect-transitions.md:215",
       "contracts/connect-operations.md:74",
-      "contracts/connect-operations.md:166",
+      "contracts/connect-operations.md:172",
       "crates/connect-store/src/protected_sdp.rs:191",
       "crates/connect-store/src/protected_sdp.rs:225",
       "crates/connect-durable/src/ids.rs:42",
@@ -1645,11 +1768,11 @@
     "alignment": "Install subject and version dispatch before enabling new writers. Restore original indexes, every pending effect, grant epochs and authorized projections from one ordered history. Fail closed on unsupported evidence.",
     "review": "Replay mixed subjects with duplicate originals, a terminal result, a sibling unknown attempt, credentials and epochs. Corrupt a version and omit a delivery. Require refusal before serving, without a duplicate effect or an unauthorized page.",
     "refs": [
-      "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:154",
-      "crates/connect-service/src/session_runtime/membership_journal/recovery.rs:164",
+      "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:158",
+      "crates/connect-service/src/session_runtime/membership_journal/recovery.rs:165",
       "crates/connect-store/src/events/session_inbox.rs:38",
       "crates/connect-durable/src/session_journal.rs:452",
-      "crates/connect-service/src/session_runtime/membership_journal/close_journal/ordered.rs:259"
+      "crates/connect-service/src/session_runtime/membership_journal/close_journal/ordered.rs:271"
     ]
   },
   {

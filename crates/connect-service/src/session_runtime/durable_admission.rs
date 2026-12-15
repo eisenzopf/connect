@@ -3,8 +3,27 @@
 use super::*;
 use std::sync::{OnceLock, Weak};
 
-#[derive(Clone, Default)]
-pub(crate) struct Reservation(Arc<OnceLock<Issued>>);
+#[derive(Clone)]
+pub(crate) struct Reservation {
+    issued: Arc<OnceLock<Issued>>,
+    current: Arc<dyn Fn() -> bool + Send + Sync>,
+}
+
+impl Reservation {
+    pub(crate) fn guarded(current: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        Self {
+            issued: Arc::default(),
+            current: Arc::new(current),
+        }
+    }
+}
+
+#[cfg(test)]
+impl Default for Reservation {
+    fn default() -> Self {
+        Self::guarded(|| true)
+    }
+}
 
 struct Issued {
     writer: Weak<durable::Durable>,
@@ -31,7 +50,7 @@ impl DurableBinding {
     ) -> durable::Result<Option<durable::OperationRecord>> {
         let command = command_of(record.command_type)
             .ok_or(durable::Error::Invalid("invalid replacement command"))?;
-        if record.authority.is_none() || reservation.0.get().is_some() {
+        if record.authority.is_none() || reservation.issued.get().is_some() {
             return Err(durable::Error::Invalid("invalid replacement reservation"));
         }
         let owner = owner_key(&record.key);
@@ -41,7 +60,8 @@ impl DurableBinding {
         let expires_at = record.expires_at;
         let conversation = record.conversation_k;
         let source = source_of(record);
-        let issued = reservation.0.clone();
+        let issued = reservation.issued.clone();
+        let current = reservation.current.clone();
         let writer = Arc::downgrade(&self.durable);
         self.write(move |tx| {
             match tx.accept_with_source(
@@ -58,6 +78,7 @@ impl DurableBinding {
                 Some(&source),
             )? {
                 durable::Accept::New(handle) => {
+                    tx.guard_accept_commit(&handle, move || current())?;
                     issued
                         .set(Issued {
                             writer,
@@ -76,7 +97,7 @@ impl DurableBinding {
         record: &AcceptRecord,
         reservation: &Reservation,
     ) -> Result<Accept, DurableError> {
-        let handle = if let Some(issued) = reservation.0.get() {
+        let handle = if let Some(issued) = reservation.issued.get() {
             // The previous transaction might have committed. A refused
             // read says nothing about the write and must preserve custody.
             if !issued.writer.ptr_eq(&Arc::downgrade(&self.durable)) {
@@ -114,13 +135,18 @@ impl DurableBinding {
         } else {
             match self.issue_reservation(record, reservation) {
                 Ok(None) => reservation
-                    .0
+                    .issued
                     .get()
                     .ok_or(DurableError::Unknown)?
                     .handle
                     .clone(),
                 Ok(Some(row)) => return self.replay_reservation(record, &row),
-                Err(_) if reservation.0.get().is_some() => return Err(DurableError::Unknown),
+                // The worker reports denial or a sibling rollback only
+                // after proving that no job in the group committed.
+                Err(durable::Error::Forbidden(_) | durable::Error::Busy) => {
+                    return Err(DurableError::Refused)
+                }
+                Err(_) if reservation.issued.get().is_some() => return Err(DurableError::Unknown),
                 Err(durable::Error::Conflict(_)) => return Ok(Accept::Conflict),
                 Err(other) => return Err(error(other)),
             }

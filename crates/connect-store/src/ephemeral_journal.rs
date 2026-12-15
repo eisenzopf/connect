@@ -80,15 +80,18 @@ impl Store {
 }
 
 impl Store {
+    pub(crate) fn transition_database(&self) -> &std::path::Path {
+        self.ephemeral_writer.as_ref().map_or(self.path(), |claim| {
+            std::path::Path::new(claim.uri.as_ref())
+        })
+    }
+
     /// Install the same transition writer that performed startup recovery.
     /// A worker from a different file or an older memory installation must
     /// never supply even a numerically identical dispatch receipt.
     pub fn bind_session_writer(&self, writer: &Arc<connect_durable::Durable>) -> Result<()> {
         let owner = self.require_runtime_owner()?;
-        let database = self.ephemeral_writer.as_ref().map_or(self.path(), |claim| {
-            std::path::Path::new(claim.uri.as_ref())
-        });
-        if !writer.journals_to(database) {
+        if !writer.journals_to(self.transition_database()) {
             return Err(Error::forbidden());
         }
         // Initial inventory can remove authenticated objects abandoned by

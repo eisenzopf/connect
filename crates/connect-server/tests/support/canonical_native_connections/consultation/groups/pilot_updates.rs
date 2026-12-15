@@ -79,18 +79,14 @@ impl Setup {
         let fence = tokio::spawn(async move {
             // Let the owner finish recipient selection, then wait for the actual
             // write completions. The handoff and media never await this observer.
-            tokio::time::timeout(Duration::from_secs(10), async {
-                loop {
-                    let written = receipts.written_revisions();
-                    if written.len() >= expected_writes {
-                        ready.send(true).unwrap();
-                        return written;
-                    }
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                }
-            })
+            let written = tokio::time::timeout(
+                Duration::from_secs(10),
+                receipts.wait_for_writes(expected_writes),
+            )
             .await
-            .expect("signed hints physically written")
+            .expect("signed hints physically written");
+            ready.send(true).unwrap();
+            written
         });
         // All seven are registered. Snapshot each physical control socket before
         // the handoff, after the signed enrollment and initial snapshot traffic.

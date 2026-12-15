@@ -238,11 +238,11 @@ impl Service {
         replacer
             .submit(slot, &admission.grant, admission.submit)
             .map_err(submit::refusal)?;
-        let (view, status) = replacer
-            .accepted_status(slot, &original, &digest)
-            .await
-            .map_err(submit::refusal)?;
+        let accepted = replacer.accepted_status(slot, &original, &digest).await;
+        // A withdrawal that vetoed admission must still report forbidden.
+        // Preserve the worker's own error for a caller who remains current.
         guard.check(peer)?;
+        let (view, status) = accepted.map_err(submit::refusal)?;
         self.notify_changed();
         Ok(submit::live_record(
             &command.operation_id,

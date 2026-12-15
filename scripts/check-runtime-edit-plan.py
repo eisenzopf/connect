@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check the edit plan against the numbered validation graph and checkpoint inventory."""
 import argparse
-from runtime_validation_receipts import log_result, references, validate_receipts, verify_log
+from runtime_validation_receipts import log_result, references, regression_batches, validate_receipts, verify_log
 import copy
 import hashlib
 import html
@@ -17,6 +17,39 @@ DOC = ROOT / 'docs/developer'
 OUTPUT = DOC / 'connect-runtime-edit-plan.html'
 TEMPLATE = ROOT / 'scripts/runtime-edit-plan-template.html'
 esc = html.escape
+
+# Freeze the original request. A newly discovered finding has a new stable
+# number and cannot silently replace one of the original 50.
+ORIGINAL = frozenset(f'ALIGN-{i:03d}' for i in range(1, 51))
+
+
+def tracker_counts(gaps):
+    rows = list(gaps)
+    open_items = [g for g in rows if not g.get('source_corrected')]
+    return len(rows), len(rows) - len(open_items), len(open_items), sum(g['priority'] == 1 for g in open_items)
+
+
+def tracker_summary(gaps):
+    total, corrected, remaining, p1 = tracker_counts(gaps)
+    return (f'{corrected} of {total} findings have source corrections. '
+            f'{remaining} remain open, including {p1} P1s.')
+
+
+def check_tracker_links(gaps, write):
+    """Keep the plans and the status page in sync with the checked data."""
+    for page in ('session-runtime-migration-plan.html', 'session-runtime-migration-status.html',
+                 'connect-journal-validation-plan.md'):
+        file = DOC / page
+        before = file.read_text()
+        summary = tracker_summary(gaps)
+        after, count = re.subn(r'\d+ of \d+ findings have source corrections\. \d+ remain open, including \d+ P1s\.',
+                               summary, before)
+        require(count == 1 and 'connect-runtime-edit-plan.html#gaps' in after,
+                'Missing migration tracker link or summary in ' + str(file))
+        if write and after != before:
+            file.write_text(after)
+        require(after == file.read_text(), f'Stale {page} tracker summary. Run --write.')
+
 
 
 def require(condition, message):
@@ -173,16 +206,71 @@ def check_changes(index, changes, changed=None):
         'CHANGE-23': 'OPS-001 OPS-004 OPS-005 OPS-006 OPS-007',
         'CHANGE-24': 'OPS-001 OPS-003 OPS-004 OPS-005 OPS-006 OPS-007 OPS-010',
         'CHANGE-25': 'OPS-001 OPS-003 OPS-006 OPS-007',
+        'CHANGE-26': 'OPS-001 OPS-002 OPS-003 OPS-004 OPS-005 OPS-006 OPS-007 OPS-008 OPS-009 OPS-010',
+        'CHANGE-27': 'OPS-001 OPS-002 OPS-003 OPS-004 OPS-005 OPS-006 OPS-007 OPS-008 OPS-009 OPS-010',
+        'CHANGE-28': 'OPS-001 OPS-002 OPS-003 OPS-004 OPS-005 OPS-006 OPS-007 OPS-010',
+        'CHANGE-29': 'OPS-001 OPS-002 OPS-003 OPS-005 OPS-006 OPS-007 OPS-010',
+        'CHANGE-30': 'OPS-001 OPS-002 OPS-003 OPS-004 OPS-005 OPS-006 OPS-007 OPS-010',
+        'CHANGE-31': 'OPS-001 OPS-002 OPS-003 OPS-006 OPS-007',
+        'CHANGE-32': 'OPS-001 OPS-003 OPS-006 OPS-007',
     }.items():
         require(changes['reviews'].get(group, {}).get('obligations') == selected.split(),
                 group + ' review selected runtime obligations')
+    invite = changes['reviews']['CHANGE-32']
+    require(invite['methods'] == ['SDK-007'] and invite['transactions'] == ['TX-001']
+            and invite['findings'] == ['ALIGN-014']
+            and set(invite['functions']) == {'RS-041'} | {
+                function for variant in ('VAR-004', 'VAR-005')
+                for function in index[variant]['links']['Variant implementations']
+            }, 'Check both Session invitation entry points and their admission receipts')
+    for number, tests in [(9, (16, 298, 300)), (13, (272, 273)), (15, (289, 290, 291)), (16, (292, 293, 294)),
+                          (22, (102, 297)), (27, (287, 288)), (28, (299,)), (32, (*range(274, 287), 295, 296))]:
+        group = f'CHANGE-{number:02}'
+        require({f'RTEST-{i:03}' for i in tests} <=
+                set(index[group]['links'].get('Regression references', [])),
+                f'{group} dropped an expiry, public server or SDK check')
     switch = changes['reviews']['CHANGE-21']
-    guards = {'CO-R040', 'CO-R041', 'CO-R042', 'CO-R043', 'CO-R044'}
-    require(switch['transactions'] == ['TX-009'] and switch['methods'] == ['SDK-018']
-            and guards <= set(switch['requirements'])
-            and index['YAML-057']['original'] == 'ORCH-REPLACE/request-publish'
-            and 'YAML-057' in index['TX-009']['links']['YAML v3'],
-            'Keep the incumbent through readiness and atomic publication')
+    guards = {'CO-R040', 'CO-R041', 'CO-R042', 'CO-R043', 'CO-R044', 'CO-R045', 'CO-R046'}
+    require(switch['transactions'] == ['TX-009', 'TX-011']
+            and switch['methods'] == ['SDK-018', 'SDK-013']
+            and guards <= set(switch['requirements']),
+            'Keep replacement and handoff under the same readiness review')
+    for tx, sdk, family, selectors in [
+        ('TX-009', 'SDK-018', 'REPLACE', {52: 'begin', 179: 'begin-ephemeral', 57: 'request-publish'}),
+        ('TX-011', 'SDK-013', 'HANDOFF', {53: 'begin', 180: 'begin-ephemeral',
+                                          198: 'begin-linked', 199: 'begin-linked-ephemeral'}),
+    ]:
+        for number, row_name in selectors.items():
+            rule = f'YAML-{number:03}'
+            require(index[rule]['original'] == f'ORCH-{family}/{row_name}'
+                    and rule in index[tx]['links']['YAML v3']
+                    and tx in index[rule]['links']['Transaction scope']
+                    and sdk in index[tx]['links']['SDK method'],
+                    f'{tx} missing engagement or publication rule {rule}')
+    # Both commands drive the same reservation, publication and rollback
+    # rows. Draining a replaced receiver belongs to device replacement.
+    for number in (54, 55, 57, 58, 61, 62, 63, 118, 129, *range(167, 178), 231, 232, 233):
+        rule = f'YAML-{number:03}'
+        for tx, sdk in [('TX-009', 'SDK-018'), ('TX-011', 'SDK-013')]:
+            require(rule in index[tx]['links']['YAML v3']
+                    and tx in index[rule]['links']['Transaction scope']
+                    and rule in index[sdk]['links']['YAML v3']
+                    and sdk in index[rule]['links']['SDK scope'],
+                    f'Missing shared movement edges for {rule} and {tx}')
+    for number in range(200, 206):
+        rule = f'YAML-{number:03}'
+        require(rule in index['TX-011']['links']['YAML v3']
+                and rule in index['TX-010']['links']['YAML v3']
+                and 'SDK-013' in index[rule]['links']['SDK scope'],
+                f'Missing consultation outcome for {rule}')
+    for number in (60, 64, 65, 66, 178):
+        rule = f'YAML-{number:03}'
+        require(rule in index['TX-009']['links']['YAML v3']
+                and rule not in index['TX-011']['links']['YAML v3'],
+                f'Unexpected handoff receiver drain for {rule}')
+    require({f'RTEST-{n}' for n in (*range(262,272), 301, 302)} <=
+            set(index['CHANGE-21']['links']['Regression references']),
+            'Missing engagement checks across Store, server and Rust owners')
     for group, required in [('CHANGE-07', 'SDK-025'), ('CHANGE-08', 'SDK-020 SDK-021'),
                             ('CHANGE-09', 'SDK-016 SDK-022')]:
         require(set(required.split()) <= set(changes['reviews'][group]['methods']),
@@ -289,6 +377,10 @@ def validate(index, edits, review, audit, gaps, journal, ids, changes):
     reverse_links(index, tx.values(), 'Transaction scope',
                   {'Action', 'Requirement', 'Contract section', 'YAML v3', 'Wire', 'Gap',
                    'SQL table', 'UCTP clause', 'OpenAPI operation'})
+    reverse_links(index, codes(index, 'SDK method'), 'SDK scope', {'YAML v3'})
+    for movement, method in [('TX-009','SDK-018'), ('TX-011','SDK-013')]:
+        require(set(index[movement]['links']['YAML v3']) == set(index[method]['links']['YAML v3']),
+                f'{movement} selectors differ from {method}')
     reverse_links(index, codes(index, 'SDK method'), 'SDK route',
                   {v['kind'] for v in index.values() if v['kind'].startswith('Call · ')})
     prior = set()
@@ -364,8 +456,15 @@ def validate(index, edits, review, audit, gaps, journal, ids, changes):
                     f'Missing binding for {sdk}')
     require(len(gaps) == len(codes(index, 'Gap')) and {g['id'] for g in gaps} == codes(index, 'Gap'),
             'Findings differ from the master register')
+    require(ORIGINAL <= {g['id'] for g in gaps}, 'Missing original migration finding')
     for g in gaps:
-        complete(g, 'first alignment review title', g['id'])
+        complete(g, 'first alignment review title observation', g['id'])
+        require(type(g['priority']) is int and g['priority'] in (1, 2)
+                and type(g.get('source_corrected', False)) is bool,
+                f'Invalid tracker state {g["id"]}')
+        disposition = 'Source corrected' if g.get('source_corrected') else 'Open'
+        require(index[g['id']]['status'] == f'P{g["priority"]} · {disposition}',
+                f'Stale master tracker entry {g["id"]}')
         expected = {tx[key] for key in g['flows']}
         require(expected and expected == set(index[g['id']]['links']['Transaction scope']),
                 f'Finding scope mismatch {g["id"]}')
@@ -456,10 +555,37 @@ def render(index, edits, review, audit, gaps, journal, ids, changes):
     for g in sorted(gaps, key=lambda g: (g['id'] not in active, g['priority'], g['id'])):
         c = g['id']
         tag = 'p1' if active.get(c) == 1 else ''
-        gap_rows.append(row(ref(c) + f'<small class="{tag}">{esc(index[c]["status"])}</small>',
-                            f'<b>{esc(g["title"])}</b><p>{esc(g["first"])} · {esc(g["alignment"])}</p>'
-                            + details('Required check', esc(g['review'])),
-                            ''.join(link(tx[k]) for k in g['flows']), attrs=f' id="{c}"'))
+        changes_for_gap = index[c]['links'].get('Change reviews', [])
+        tests = sorted({test for k in changes_for_gap for test in index[k]['links']['Regression references']})
+        outcomes = Counter(index[key]['status'] for key in tests)
+        evidence = ''.join(link(k) for k in changes_for_gap)
+        if not tests:
+            state, evidence = 'unmapped', 'No linked change tests'
+        else:
+            state = 'failed' if outcomes['Failed'] else 'unrun' if outcomes['Unrun'] else 'passed'
+            evidence += (f'<p>{outcomes["Passed"]} passed · {outcomes["Failed"]} failed · '
+                         f'{outcomes["Unrun"]} unrun</p>')
+            pending = [t for t in tests if index[t]['status'] != 'Passed']
+            if pending:
+                evidence += details('Failed or unrun references', refs(pending))
+        scope_key = 'original' if c in ORIGINAL else 'added'
+        lane = f'P{g["priority"]}' if c in active else 'corrected'
+        gap_rows.append(row(ref(c) + f'<small class="{tag}">{esc(index[c]["status"])}</small>'
+                            + ('<small>Original scope</small>' if scope_key == 'original' else '<small>Added in review</small>'),
+                            f'<b>{esc(g["title"])}</b><p>{esc(g["observation"])}</p>'
+                            + details('Authority and acceptance check',
+                                      f'<p>{esc(g["first"])} · {esc(g["alignment"])}</p>{esc(g["review"])}'),
+                            ''.join(link(tx[k]) for k in g['flows']), evidence,
+                            attrs=f' id="{c}" data-scope="{scope_key}" data-stage="{lane}" data-test="{state}"'))
+    summaries = []
+    for name, selected in [('Original scope', [g for g in gaps if g['id'] in ORIGINAL]),
+                           ('Added during review', [g for g in gaps if g['id'] not in ORIGINAL]),
+                           ('Combined scope', gaps)]:
+        total, done, left, urgent = tracker_counts(selected)
+        summaries.append(f'<article><b>{name} · {total}</b><div class="cost">{left} open</div>'
+                         f'{urgent} open P1 · {done} source corrected</article>')
+    priority = ' '.join(link(g['id']) for g in sorted(gaps, key=lambda g: g['id'])
+                        if active.get(g['id']) == 1) or 'None'
     rows, cards = [], []
     for key, code in sorted(tx.items(), key=lambda t: t[1]):
         item = index[code]
@@ -536,7 +662,8 @@ def render(index, edits, review, audit, gaps, journal, ids, changes):
               ' verification cases still lack bindings.')
     fields = dict(status=status, results=result, changes='\n'.join(reviews), coverage=coverage, map=table(['Transaction', 'Stage', 'Command only', 'Work to remove or reduce'], rows),
                   common=shared, steps='\n'.join(stages), waits=waiting,
-                  gaps=table(['Finding', 'Earliest correction and review', 'Affected transactions'], gap_rows),
+                  tracker=''.join(summaries), priority=priority,
+                  gaps=table(['Finding', 'Current work and acceptance', 'Transactions', 'Linked change tests'], gap_rows),
                   cards='\n'.join(cards))
     text = TEMPLATE.read_text()
     require(set(re.findall(r'@@(\w+)@@', text)) == set(fields), 'Edit template does not match generator')
@@ -547,6 +674,15 @@ def self_test(data):
     # A captured total, a different test or a re-used log cannot stand in
     # for any named behavior. Exercise both fingerprint and content checks.
     register = read('validation-ids')
+    reviews = data['changes']['reviews']
+    all_cases = list(regression_batches(data['changes'], register, reviews))
+    scheduled = [key for keys, _ in all_cases for key in keys]
+    require(sorted(scheduled) == sorted(references(register)), 'Incomplete batch coverage')
+    example = list(regression_batches(data['changes'], register, ['CHANGE-21']))
+    require(example == list(regression_batches(data['changes'], register, ['CHANGE-21'] * 2)),
+            'Overlapping review groups must not repeat a regression')
+    require(any('--exact' in command and 'session_owner' in command for _, command in example),
+            'Lost focused handoff coverage')
     for output, replace_digest in [(b'test result: ok. 15 passed', True),
                                     (b'test other ... ok', True), (b'wrong log', False)]:
         sample = copy.deepcopy(data['changes']['runs']['client'])
@@ -581,9 +717,44 @@ def self_test(data):
             require(log_result(run, key, tests[key], valid.replace(old, new)) == 'Unrun',
                     f'Accepted a namesake for {key}')
     print('Rejected five matching test names from other modules, classes or targets.')
+    browser = data['changes']['runs']['codec_node']
+    key = next(k for k in browser['cases'] if '${path}' in tests[k][1])
+    def variant(transport, mark='✔'):
+        return mark + ' ' + tests[key][1].replace('${path}', transport) + ' (1 ms)\n'
+    wt, ws = variant('webtransport'), variant('wss-webrtc')
+    for output, status in [(wt, 'Unrun'), (wt + wt, 'Unrun'), (wt + ws, 'Passed'),
+                           (wt + ws + ws, 'Unrun'), (variant('webtransport', '✖') + ws, 'Failed')]:
+        require(log_result(browser, key, tests[key], output) == status,
+                'Require one result for each browser codec transport')
+    print('Checked paired, missing, duplicate and failed browser codec observations.')
+    # A source change may invalidate the client run before other suites.
+    # Remove evidence from an actual reported run, regardless of runner.
+    def missing_log(d):
+        runs = d['changes']['runs']
+        for run in runs.values():
+            if 'log_sha256' in run:
+                del run['log_sha256']
+                return
+        # With no receipts at all, introduce an unsupported success.
+        runs['client']['cases']['RTEST-004'] = 'Passed'
+
     faults = [
+        lambda d: d['gaps'][0].update(source_corrected="yes"),
+        lambda d: d['gaps'][0].update(priority=0),
+        lambda d: d['index']['ALIGN-001'].update(status='Verified'),
+        lambda d: d['gaps'][0].update(observation=''),
+        lambda d: d['changes']['reviews']['CHANGE-32']['functions'].remove('PY-028'),
         lambda d: d['changes']['reviews']['CHANGE-21']['requirements'].remove('CO-R040'),
         lambda d: d['index']['TX-009']['links']['YAML v3'].remove('YAML-057'),
+        lambda d: d['index']['TX-011']['links']['YAML v3'].remove('YAML-199'),
+        lambda d: d['index']['YAML-057']['links']['SDK scope'].remove('SDK-013'),
+        lambda d: d['index']['TX-011']['links']['YAML v3'].remove('YAML-057'),
+        lambda d: d['index']['TX-011']['links']['YAML v3'].append('YAML-060'),
+        lambda d: d['index']['TX-011']['links']['YAML v3'].remove('YAML-201'),
+        lambda d: d['index']['YAML-179']['links']['Transaction scope'].remove('TX-009'),
+        lambda d: d['index']['CHANGE-15']['links']['Regression references'].remove('RTEST-289'),
+        lambda d: d['index']['CHANGE-32']['links']['Regression references'].remove('RTEST-285'),
+        lambda d: d['index']['CHANGE-21']['links']['Regression references'].remove('RTEST-264'),
         lambda d: d['changes']['unchanged_inputs'].update({next(iter(d['changes']['sha256'])): '0'*64}),
         lambda d: d['edits']['transactions'].pop('invite'),
         lambda d: d['edits']['transactions']['reply'].pop('negative'),
@@ -610,7 +781,7 @@ def self_test(data):
         lambda d: d['changes']['runs']['python']['modules'].clear(),
         lambda d: d['changes']['runs']['client']['cases'].pop('RTEST-004'),
         lambda d: d['index']['RTEST-004'].update(status='Unverified'),
-        lambda d: d['changes']['runs']['client'].pop('log_sha256'),
+        missing_log,
         lambda d: d['changes']['runs']['client'].update(inputs_sha256='0'*64),
         lambda d: d['index']['RTEST-001']['links'].pop('Change reviews'),
         lambda d: d['index']['RTEST-001'].update(kind='Positive'),
@@ -648,6 +819,8 @@ def self_test(data):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--write', action='store_true')
+    parser.add_argument('--batch', nargs='+', metavar='CHANGE-ID',
+                        help='Print grouped test commands for the selected change reviews')
     parser.add_argument('--self-test', action='store_true')
     parser.add_argument('--diff', action='store_true', help='Require every changed or new product file since the reviewed baseline')
     parser.add_argument('--log', nargs=2, action='append', metavar=('RUN', 'FILE'), default=[],
@@ -674,7 +847,14 @@ if __name__ == '__main__':
     rendered = render(**data)
     if args.self_test:
         self_test(data)
+    check_tracker_links(data['gaps'], args.write)
     if args.write:
         OUTPUT.write_text(rendered)
     require(OUTPUT.read_text() == rendered, 'Refresh the edit plan with --write after review')
     print('27 transactions, 65 paths, 28 shared SDK routes, 81 proposed tests. Structural checks only.')
+    if args.batch:
+        print('Selected commands only. No behavior tests executed by this check.')
+        print('bash scripts/prepare-dependencies.sh')
+        for keys, command in regression_batches(data['changes'], read('validation-ids'), args.batch):
+            print('# ' + ' '.join(keys))
+            print(command)

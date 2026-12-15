@@ -19,6 +19,10 @@ struct Ready {
 }
 
 impl State {
+    pub(crate) fn installation_lease(&self) -> Result<Option<std::sync::Arc<dyn Send + Sync>>> {
+        crate::transition_capacity::installation_lease(self.transition.as_ref(), None)
+    }
+
     pub(super) fn serve(&mut self, receiver: &mut mpsc::Receiver<Job>) {
         let mut next: Option<Job> = None;
         loop {
@@ -30,7 +34,13 @@ impl State {
                 },
             };
             match job {
-                Job::Other(body) => body(self),
+                Job::Other(body) => {
+                    if self.published.sequence.ensure_current().is_err() {
+                        self.fenced = true;
+                    } else {
+                        body(self);
+                    }
+                }
                 Job::Write { run, solo } => {
                     let mut group = vec![run];
                     while !solo && group.len() < self.group_jobs {
@@ -50,6 +60,7 @@ impl State {
                 // Neither the connection nor its sequence allocator is a
                 // valid recovery source. Fail accepted writes exactly once
                 // and discard pending reads before retiring this worker.
+                self.published.sequence.fence();
                 self.live.originals.retired.suspend();
                 self.signals.fence();
                 receiver.close();
@@ -111,17 +122,12 @@ impl State {
                 }
                 return;
             }
+            // BEGIN IMMEDIATE is the ordering boundary for both writers.
+            // Adopt only committed names. No history scan on movement.
             if self
                 .published
-                .movement_appended
-                .swap(false, std::sync::atomic::Ordering::AcqRel)
-                && crate::session_journal::restore_names(
-                    db,
-                    self.keys.session_seq,
-                    self.keys.shared_operations,
-                    &mut self.live.originals,
-                )
-                .and_then(|_| crate::session_journal::seed(db, &mut self.keys))
+                .sequence
+                .adopt(&mut self.keys.session_seq, &mut self.live.originals)
                 .is_err()
             {
                 self.fenced = true;
@@ -271,21 +277,44 @@ impl State {
             // All shard waits and later jobs are behind us. A sibling may
             // depend on any provisional row, so a denied guard invalidates
             // the group. Never convert an uncertain rollback into a refusal.
+            let mut _installation = None;
             let denied = if aborted {
                 None
             } else {
                 ready
                     .iter_mut()
                     .position(|job| job.session_guard.as_mut().is_some_and(|guard| !guard()))
+                    .or_else(|| {
+                        // Finish-only jobs can release a promise without
+                        // charging another row. Fence the whole writer once
+                        // after every decision guard, including those jobs.
+                        match self.installation_lease() {
+                            Ok(lease) => {
+                                _installation = lease;
+                                None
+                            }
+                            Err(_) => Some(0),
+                        }
+                    })
             };
             let attempted = !aborted && denied.is_none();
             let retiring = attempted && self.tally.purged_total != bounds.1.purged_total;
             if retiring {
                 self.live.originals.retired.suspend();
             }
-            let committed = attempted && Self::execute(db, "COMMIT").is_ok();
-            #[cfg(test)]
-            let committed = committed && !tests::LOSE_COMMIT_ACK.replace(false);
+            let committed = attempted
+                && self
+                    .published
+                    .sequence
+                    .commit_group(bounds.0.session_seq, self.keys.session_seq, db, || {
+                        Self::execute(db, "COMMIT")?;
+                        #[cfg(test)]
+                        if tests::LOSE_COMMIT_ACK.replace(false) {
+                            return Err(Error::Storage);
+                        }
+                        Ok(())
+                    })
+                    .is_ok();
             if !committed {
                 let rolled_back = Self::rollback_proven(db, attempted);
                 if rolled_back {

@@ -645,3 +645,35 @@ mod admission;
 
 #[path = "durable_begin_tests.rs"]
 pub(super) mod rolled_back_begin;
+
+#[test]
+fn committed_unknown_operation_wakes_the_store_observer_without_claiming_completion() {
+    use connect_store::{OperationStateChange, StoreChange, StoreChangeSignal};
+    struct Listener(std::sync::mpsc::Sender<OperationStateChange>);
+    impl StoreChangeSignal for Listener {
+        fn changed(&self, change: &StoreChange) {
+            if let StoreChange::Operation(state) = change {
+                self.0.send(state.clone()).unwrap();
+            }
+        }
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let store =
+        connect_store::Store::initialize(&directory.path().join("wake.sqlite"), Default::default())
+            .unwrap();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let observer: Arc<dyn StoreChangeSignal> = Arc::new(Listener(sender));
+    store.register_store_changes(&observer).unwrap();
+    store.announce("owner", "mutation", "record", OperationState::Accepted, 1);
+    assert!(receiver.try_recv().is_err());
+    store.announce("owner", "mutation", "record", OperationState::Unknown, 4);
+    let hint = receiver.try_recv().unwrap();
+    assert_eq!(hint.owner_id, "owner");
+    assert_eq!(hint.operation_id, "mutation");
+    assert_eq!(hint.record_id, "record");
+    assert_eq!(hint.state, "unknown");
+    assert_eq!(hint.revision, 4);
+    assert!(!hint.progress);
+    assert!(!OperationState::Unknown.terminal());
+    assert!(receiver.try_recv().is_err());
+}

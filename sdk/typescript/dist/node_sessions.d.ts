@@ -75,6 +75,9 @@ interface Context {
     refresh(sid: SessionId, options: CanonicalRequestOptions): Promise<SdkSessionSnapshot>;
 }
 export declare function createSessions(context: Context): SdkSessions;
+type CodecOperation = SdkOperation<import("./sdk_codec_reconciliation.js").SdkCodecReconciliationOutcome>;
+/** Bind only the new Session instance decoded from this policy receipt. */
+export declare function bindCodecWork(session: SdkSession, operation: CodecOperation): void;
 /** Stable IDs and typed control; creation of a handle never acquires media. */
 export declare class SdkSession {
     private readonly context;
@@ -82,6 +85,7 @@ export declare class SdkSession {
     readonly connections: SdkConnections;
     readonly conversationId: ConversationId;
     constructor(context: Context, id: SessionId);
+    codecReconciliation(): CodecOperation | undefined;
     refresh(options: CanonicalRequestOptions): Promise<SdkSessionSnapshot>;
     inviteParticipants(input: {
         readonly to: SdkNonEmpty<ParticipantId>;

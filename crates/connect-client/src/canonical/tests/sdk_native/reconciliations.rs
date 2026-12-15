@@ -425,6 +425,7 @@ async fn fresh_after_retirement(
         assert_eq!(next.original()["payload"]["substrate_setup"], setup);
         break;
     }
+    sdk_worker::operation_wait::notice(writer, signer, "fresh-offer", "completed").await;
     let query = read(reader).await;
     assert_eq!(query.kind(), "operation.get");
     assert_eq!(query.original()["payload"]["operation_id"], "fresh-offer");
@@ -843,20 +844,24 @@ async fn schema_invalid_resource_changing_hint_fences_the_peer_without_adopting_
             .get(),
         2
     );
+    // The local invitation reader ends with this physical peer. Await its
+    // close signal instead of repeatedly probing the media cache.
+    let mut incoming = client.incoming_invitations(options());
     signal.notify_one();
-    tokio::time::timeout(Duration::from_secs(1), async {
-        while c.native_negotiation().is_ok() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    let cause = tokio::time::timeout(Duration::from_secs(1), incoming.next())
+        .await
+        .unwrap()
+        .err()
+        .unwrap();
+    assert_eq!(cause.kind, sdk::ErrorKind::Protocol);
     assert_eq!(
         c.native_negotiation().unwrap_err().kind,
         sdk::ErrorKind::Cancelled
     );
     let error = selector.wait(options()).await.err().unwrap();
-    assert_eq!(error.kind, sdk::ErrorKind::Cancelled);
+    // A late waiter retains the cause that fenced the signed reader.
+    assert_eq!(error.kind, sdk::ErrorKind::Protocol);
+    assert_eq!(error.certainty, sdk::Certainty::ReadOnly);
     assert_eq!(error.operation.unwrap().operation_id.as_str(), "selector");
     close(client, host).await;
 }

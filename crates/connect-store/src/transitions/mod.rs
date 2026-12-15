@@ -340,6 +340,18 @@ impl Store {
         {
             return Err(invalid());
         }
+        // Only fresh movement requires active engagement. Original replay
+        // above and consultation admission keep their separate authority.
+        let engagement = match &request.intent {
+            TransitionIntent::Handoff { .. } | TransitionIntent::Replace { .. } => {
+                Some(crate::runtime_membership::adapters::movement(
+                    &tx,
+                    &request.conversation_id,
+                    &request.session_id,
+                )?)
+            }
+            _ => None,
+        };
         let sources = if peer.is_some() {
             authority::admission_for_participant(&tx, &actor, &request, self)?
         } else {
@@ -419,6 +431,9 @@ impl Store {
             return Err(Error::forbidden());
         }
         drop(birth);
+        if engagement.is_some_and(|witness| !witness.current()) {
+            return Err(Error::forbidden());
+        }
         fault("admit:before-commit", &request.operation_id);
         tx.commit().map_err(|_| Error::storage())?;
         fault("admit:after-commit", &request.operation_id);

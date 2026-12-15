@@ -49,6 +49,10 @@
         [
           "crates/connect-store/tests/decision_journal.rs",
           "active_cancel_links_only_the_final_target_event_at_insert"
+        ],
+        [
+          "crates/connect-store/tests/decision_journal.rs",
+          "interrupted_and_terminal_reconcile_keep_one_original_link_each_across_restart"
         ]
       ],
       "remaining": "Trace the library and server through cancellation, crash and replay. The migration still touches the legacy journal."
@@ -521,11 +525,19 @@
         "RS-669",
         "RS-670",
         "RS-671",
-        "RS-672"
+        "RS-672",
+        "RS-829",
+        "RS-830",
+        "RS-831"
       ],
       "files": [
         "contracts/connect-operations.md",
+        "crates/connect-client/src/canonical/tests/sdk_native.rs",
+        "crates/connect-client/src/canonical/tests/sdk_native/data/idle.rs",
+        "crates/connect-client/src/canonical/tests/sdk_native/reconciliations.rs",
+        "crates/connect-client/src/canonical/tests/sdk_worker/operation_wait.rs",
         "crates/connect-server/tests/behaviour/connection_offer_replay.rs",
+        "crates/connect-server/tests/behaviour/connection_offer_support.rs",
         "crates/connect-service/src/canonical.rs",
         "crates/connect-service/src/canonical_runtime.rs",
         "crates/connect-service/src/canonical_session_lifecycle.rs",
@@ -535,11 +547,16 @@
         "crates/connect-service/src/peer_authority/invitations.rs",
         "crates/connect-service/src/peer_authority/operation_delivery.rs",
         "crates/connect-store/src/authority_fences.rs",
+        "crates/connect-store/src/enrollment/tests.rs",
         "crates/connect-store/src/lib.rs",
+        "crates/connect-store/src/peer_authority/admission/checks.rs",
         "crates/connect-store/src/peer_authority/credential_witness.rs",
         "crates/connect-store/src/peer_authority/credential_witness/operation.rs",
         "crates/connect-store/src/peer_authority/tests.rs",
-        "crates/connect-store/src/peer_authority/tests/operation_delivery.rs"
+        "crates/connect-store/src/peer_authority/tests/operation_delivery.rs",
+        "crates/connect-store/src/peer_credentials.rs",
+        "crates/connect-store/src/peer_credentials/lookup.rs",
+        "crates/connect-store/src/peer_credentials/signing.rs"
       ],
       "checks": [
         [
@@ -557,6 +574,14 @@
         [
           "crates/connect-store/src/peer_authority/tests/operation_delivery.rs",
           "signed_get_wake_reacquires_original_scope_without_sql_and_rejects_revocation"
+        ],
+        [
+          "crates/connect-client/src/canonical/tests/sdk_native/data/idle.rs",
+          "signed_connection_end_wakes_a_dormant_data_wait"
+        ],
+        [
+          "crates/connect-client/src/canonical/tests/sdk_native/reconciliations.rs",
+          "schema_invalid_resource_changing_hint_fences_the_peer_without_adopting_native_parameters"
         ]
       ],
       "remaining": "The signed offer completion and HTTP confirmation passed locally. Verify reconnect, refusal parity, concurrent reads, changed Session directory, same-owner siblings and queue saturation."
@@ -616,7 +641,8 @@
       "transactions": [
         "TX-020",
         "TX-021",
-        "TX-022"
+        "TX-022",
+        "TX-023"
       ],
       "requirements": [
         "CO-R025",
@@ -632,7 +658,9 @@
         "OPS-007"
       ],
       "findings": [
-        "ALIGN-003"
+        "ALIGN-003",
+        "ALIGN-009",
+        "ALIGN-016"
       ],
       "methods": [
         "SDK-003",
@@ -644,7 +672,32 @@
         "RS-286",
         "RS-707",
         "RS-708",
-        "RS-709"
+        "RS-709",
+        "RS-851",
+        "RS-852",
+        "RS-853",
+        "RS-854",
+        "RS-855",
+        "RS-856",
+        "RS-857",
+        "RS-858",
+        "RS-859",
+        "RS-860",
+        "RS-861",
+        "RS-862",
+        "RS-863",
+        "RS-278",
+        "RS-875",
+        "RS-876",
+        "RS-877",
+        "RS-878",
+        "RS-879",
+        "RS-880",
+        "RS-881",
+        "RS-064",
+        "RS-886",
+        "RS-887",
+        "RS-888"
       ],
       "files": [
         "contracts/connect-events.md",
@@ -655,6 +708,11 @@
         "crates/connect-durable/src/session_journal.rs",
         "crates/connect-durable/tests/installation_integrity.rs",
         "crates/connect-durable/tests/session_journal.rs",
+        "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/pilot_updates.rs",
+        "crates/connect-service/src/canonical_subscriptions.rs",
+        "crates/connect-service/src/canonical_subscriptions/session_updates.rs",
+        "crates/connect-service/src/credential_binding.rs",
+        "crates/connect-service/src/credential_binding/tests.rs",
         "crates/connect-service/src/session_runtime/durable_open.rs",
         "crates/connect-service/src/session_runtime/ending/tests.rs",
         "crates/connect-service/src/session_runtime/ending/tests/event_order.rs",
@@ -666,18 +724,32 @@
         "crates/connect-service/src/session_runtime/offer_journal/tests/dispatch.rs",
         "crates/connect-service/src/session_runtime/offer_journal/tests/dispatch/controls.rs",
         "crates/connect-service/src/session_runtime/offer_journal/tests/lifetime.rs",
+        "crates/connect-service/src/session_runtime/offer_journal/tests/lifetime/publication.rs",
         "crates/connect-service/src/session_runtime/offer_journal/tests/lifetime/publication/reconciliation.rs",
         "crates/connect-service/src/session_runtime/offer_journal/tests/receipts.rs",
         "crates/connect-service/src/session_runtime/offer_journal/tests/uncertainty.rs",
         "crates/connect-service/src/session_runtime/replace_recovery_scope_tests.rs",
         "crates/connect-service/src/session_runtime/replace_recovery_tests.rs",
+        "crates/connect-service/src/session_update_pilot.rs",
+        "crates/connect-store/src/cursor.rs",
         "crates/connect-store/src/events/admission.rs",
         "crates/connect-store/src/events/journal.rs",
         "crates/connect-store/src/events/mod.rs",
         "crates/connect-store/src/events/order.rs",
         "crates/connect-store/src/events/session_inbox.rs",
+        "crates/connect-store/src/events/snapshot_test_probe.rs",
         "crates/connect-store/src/events/snapshots.rs",
-        "crates/connect-store/src/events/tests.rs"
+        "crates/connect-store/src/events/tests.rs",
+        "crates/connect-store/src/events/tests/continuation.rs",
+        "crates/connect-store/src/peer_authority/admission.rs",
+        "crates/connect-store/src/peer_authority/admission/checks.rs",
+        "crates/connect-store/src/peer_authority/binding.rs",
+        "crates/connect-store/src/peer_authority/subscriptions.rs",
+        "crates/connect-store/src/peer_authority/tests.rs",
+        "crates/connect-store/src/peer_authority/tests/session_control.rs",
+        "crates/connect-store/src/runtime_membership.rs",
+        "crates/connect-store/src/runtime_membership/adapters.rs",
+        "crates/connect-store/src/runtime_membership/snapshots.rs"
       ],
       "checks": [
         [
@@ -699,6 +771,122 @@
         [
           "crates/connect-store/src/events/tests.rs",
           "changed_ceiling_on_a_valid_lease_resyncs_but_wrong_credential_is_denied"
+        ],
+        [
+          "crates/connect-store/src/events/tests.rs",
+          "held_event_page_reads_one_prefix_and_derives_one_key_for_all_cursors"
+        ],
+        [
+          "crates/connect-store/src/events/tests.rs",
+          "event_snapshot_and_expired_lease_each_capture_one_fresh_topology"
+        ],
+        [
+          "crates/connect-store/src/events/tests.rs",
+          "bound_event_page_rejects_changed_appearance_ceiling_and_revocation"
+        ],
+        [
+          "crates/connect-store/src/peer_authority/tests.rs",
+          "subscription_source_growth_retries_same_cursor_without_upgrading_old_guard"
+        ],
+        [
+          "crates/connect-store/src/peer_authority/tests.rs",
+          "delegated_subscription_keeps_the_earlier_credentials_departed_source_fenced"
+        ],
+        [
+          "crates/connect-store/src/peer_authority/tests.rs",
+          "delegated_page_checks_each_binding_once_and_projects_only_the_other_credential"
+        ],
+        [
+          "crates/connect-store/src/events/tests.rs",
+          "message_catch_up_ignores_unrelated_suspended_sessions_but_topology_does_not"
+        ],
+        [
+          "crates/connect-store/src/events/tests.rs",
+          "event_read_tracks_the_actual_session_even_if_it_is_withdrawn_and_republished"
+        ],
+        [
+          "crates/connect-store/src/events/tests.rs",
+          "event_snapshot_rejects_an_opening_after_capture_and_releases_its_read"
+        ],
+        [
+          "crates/connect-store/src/peer_authority/tests.rs",
+          "signed_snapshot_uses_the_two_current_signed_bindings_for_one_capture"
+        ],
+        [
+          "crates/connect-store/src/events/tests.rs",
+          "standalone_snapshot_refuses_a_session_withdrawn_after_the_final_actor_read"
+        ],
+        [
+          "crates/connect-store/src/events/tests/continuation.rs",
+          "complete_snapshot_and_event_pages_do_not_consume_continuation_slots"
+        ],
+        [
+          "crates/connect-store/src/events/tests/continuation.rs",
+          "refused_snapshot_and_event_pages_preserve_both_prior_continuations"
+        ],
+        [
+          "crates/connect-service/src/credential_binding/tests.rs",
+          "subscription_release_remembers_early_ack_and_wakes_only_its_own_waiter"
+        ],
+        [
+          "crates/connect-service/src/canonical_subscriptions/session_updates.rs",
+          "owner_hint_has_only_the_session_revision_and_exact_subscription_correlation"
+        ],
+        [
+          "crates/connect-store/src/peer_authority/tests.rs",
+          "signed_subscription_refuses_a_changed_resync_without_advancing_its_cursor"
+        ],
+        [
+          "crates/connect-store/src/peer_authority/tests.rs",
+          "single_credential_snapshot_checks_current_projection_without_duplicate_source_captures"
+        ],
+        [
+          "crates/connect-store/src/peer_authority/tests.rs",
+          "multi_credential_snapshot_keeps_each_credentials_projection_revalidation"
+        ],
+        [
+          "crates/connect-store/src/events/tests.rs",
+          "suspended_topology_refuses_snapshot_and_events_after_one_admission"
+        ],
+        [
+          "crates/connect-store/src/events/tests.rs",
+          "every_new_snapshot_captures_once_and_observes_runtime_publication"
+        ],
+        [
+          "crates/connect-store/src/events/tests.rs",
+          "snapshot_pages_freeze_one_revision_and_watermark_while_new_facts_catch_up"
+        ],
+        [
+          "crates/connect-store/src/events/tests.rs",
+          "identity_churn_cannot_pin_more_than_the_global_snapshot_slot_budget"
+        ],
+        [
+          "crates/connect-store/src/events/tests.rs",
+          "owned_initial_snapshot_page_survives_same_identity_eviction_but_continuation_resyncs"
+        ],
+        [
+          "crates/connect-store/src/events/tests/continuation.rs",
+          "busy_continuation_storage_refuses_without_waiting_or_recapturing"
+        ],
+        [
+          "crates/connect-service/src/session_update_pilot.rs",
+          "physical_completion_wait_handles_early_duplicate_and_late_writes"
+        ],
+        [
+          "crates/connect-store/src/peer_authority/tests/session_control.rs",
+          "signed_owner_pilot_rechecks_session_visibility_and_rejects_a_queued_hint_after_key_revocation"
+        ],
+        [
+          "crates/connect-store/src/peer_authority/tests.rs",
+          "signed_session_update_lease_does_not_revive_after_a_same_epoch_rejoin"
+        ],
+        [
+          "crates/connect-store/src/peer_authority/tests.rs",
+          "signed_page_admission_refuses_new_sources_until_the_same_request_is_resubmitted"
+        ],
+        [
+          "crates/connect-store/src/peer_authority/tests.rs",
+          "delegated_live_resumes_only_with_the_delivering_credentials_lease"
         ]
       ],
       "remaining": "Check signed reconnect after pruning and lease narrowing. A public page may never advance past a missing Session view."
@@ -735,7 +923,10 @@
         "RS-096",
         "RS-676",
         "RS-677",
-        "RS-678"
+        "RS-678",
+        "RS-829",
+        "RS-830",
+        "RS-831"
       ],
       "files": [
         "crates/connect-durable/src/worker.rs",
@@ -747,6 +938,7 @@
         "crates/connect-service/src/session_runtime/membership_journal.rs",
         "crates/connect-service/src/session_runtime/membership_journal/catalog.rs",
         "crates/connect-service/src/session_runtime/membership_journal/close_journal.rs",
+        "crates/connect-service/src/session_runtime/membership_journal/close_journal/driver.rs",
         "crates/connect-service/src/session_runtime/membership_journal/close_journal/ordered.rs",
         "crates/connect-service/src/session_runtime/membership_journal/delivery.rs",
         "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle.rs",
@@ -771,7 +963,13 @@
         "crates/connect-service/src/session_runtime/membership_journal/topology.rs",
         "crates/connect-service/src/session_runtime/membership_journal/withdrawal.rs",
         "crates/connect-session-runtime/src/directory/membership.rs",
-        "crates/connect-store/src/peer_authority/runtime_replacement.rs"
+        "crates/connect-store/src/enrollment/tests.rs",
+        "crates/connect-store/src/peer_authority/admission/checks.rs",
+        "crates/connect-store/src/peer_authority/runtime_replacement.rs",
+        "crates/connect-store/src/peer_authority/tests.rs",
+        "crates/connect-store/src/peer_credentials.rs",
+        "crates/connect-store/src/peer_credentials/lookup.rs",
+        "crates/connect-store/src/peer_credentials/signing.rs"
       ],
       "checks": [
         [
@@ -781,6 +979,14 @@
         [
           "crates/connect-service/src/session_runtime/membership_journal/races.rs",
           "the_last_job_can_withdraw_a_waiting_membership_before_the_only_fresh_check"
+        ],
+        [
+          "crates/connect-store/src/peer_authority/tests.rs",
+          "signed_binding_reads_one_current_row_per_credential_and_honors_revocation"
+        ],
+        [
+          "crates/connect-store/src/enrollment/tests.rs",
+          "rotation_reuses_exact_endpoint_and_old_retirement_preserves_the_new_binding"
         ]
       ],
       "remaining": "Check withdrawal before the sole fresh guard, revocation during publication and uncertain storage on signed calls."
@@ -841,6 +1047,8 @@
         "RS-725",
         "RS-096",
         "RS-268",
+        "RS-430",
+        "RS-819",
         "RS-777",
         "RS-778",
         "RS-779",
@@ -867,6 +1075,8 @@
         "contracts/connect-operations.md",
         "contracts/connect-uctp.md",
         "contracts/openapi-canonical-http.json",
+        "crates/connect-client/src/canonical.rs",
+        "crates/connect-client/src/canonical/http.rs",
         "crates/connect-durable/README.md",
         "crates/connect-durable/migrations/015_retire_purge_ledgers.sql",
         "crates/connect-durable/src/external_effects.rs",
@@ -874,23 +1084,32 @@
         "crates/connect-durable/src/journal.rs",
         "crates/connect-durable/src/keys.rs",
         "crates/connect-durable/src/lib.rs",
+        "crates/connect-durable/src/movement.rs",
         "crates/connect-durable/src/operations.rs",
         "crates/connect-durable/src/originals.rs",
         "crates/connect-durable/src/provisioning.rs",
         "crates/connect-durable/src/replacement_expiry.rs",
         "crates/connect-durable/src/schema.rs",
         "crates/connect-durable/src/session_journal.rs",
+        "crates/connect-durable/src/statement_probe.rs",
+        "crates/connect-durable/src/transition_capacity.rs",
         "crates/connect-durable/src/worker.rs",
         "crates/connect-durable/src/worker_commit.rs",
         "crates/connect-durable/src/worker_counts.rs",
         "crates/connect-durable/src/worker_open.rs",
         "crates/connect-durable/tests/boundaries.rs",
         "crates/connect-durable/tests/budgets.rs",
+        "crates/connect-durable/tests/common/append_meter.rs",
         "crates/connect-durable/tests/common/mod.rs",
         "crates/connect-durable/tests/counters.rs",
         "crates/connect-durable/tests/installation_integrity.rs",
+        "crates/connect-durable/tests/movement.rs",
+        "crates/connect-durable/tests/offer_source.rs",
+        "crates/connect-durable/tests/offer_source/expiry.rs",
+        "crates/connect-durable/tests/operation_append.rs",
         "crates/connect-durable/tests/original_namespace.rs",
         "crates/connect-durable/tests/session_journal.rs",
+        "crates/connect-durable/tests/stream_reconcile/scope.rs",
         "crates/connect-protocol/src/canonical_http.rs",
         "crates/connect-service/src/canonical_native/running.rs",
         "crates/connect-service/src/canonical_native_streams/control.rs",
@@ -912,6 +1131,10 @@
         "crates/connect-store/tests/durable_startup.rs"
       ],
       "checks": [
+        [
+          "crates/connect-client/src/canonical/http.rs",
+          "expired_operation_http_and_signed_reply_share_the_closed_gone_refusal"
+        ],
         [
           "crates/connect-durable/src/worker_commit.rs",
           "expired_replacement_lost_purge_ack_blocks_held_receipts_until_verified_reopen"
@@ -987,6 +1210,14 @@
         [
           "crates/connect-store/tests/durable_startup.rs",
           "store_and_session_reject_colliding_ids_in_both_directions_across_restart"
+        ],
+        [
+          "crates/connect-durable/tests/offer_source/expiry.rs",
+          "both_explicit_purges_keep_scoped_non_replacement_digests_across_reopen"
+        ],
+        [
+          "crates/connect-durable/tests/stream_reconcile/scope.rs",
+          "expired_reconciliation_replays_before_looking_up_the_retired_selection"
         ]
       ],
       "remaining": "Measure full maintenance including legacy deletes. Check the current issuer through HTTP and signed replay after reopening. Verify credential rotation and concurrent cross-owner admission independently. Bound replay memory for carrier-scale retention."
@@ -1057,6 +1288,7 @@
         "crates/connect-service/src/peer_authority/replacement.rs",
         "crates/connect-service/src/session_runtime/membership_journal/catalog.rs",
         "crates/connect-service/src/session_runtime/membership_journal/close_journal.rs",
+        "crates/connect-service/src/session_runtime/membership_journal/close_journal/driver.rs",
         "crates/connect-service/src/session_runtime/membership_journal/close_journal/ordered.rs",
         "crates/connect-service/src/session_runtime/offer_journal.rs",
         "crates/connect-service/src/session_runtime/offer_journal/attempt.rs",
@@ -1065,6 +1297,7 @@
         "crates/connect-service/src/session_runtime/offer_journal/control/witness.rs",
         "crates/connect-service/src/session_runtime/offer_journal/finish.rs",
         "crates/connect-service/src/session_runtime/offer_journal/live.rs",
+        "crates/connect-service/src/session_runtime/offer_journal/live/publication.rs",
         "crates/connect-service/src/session_runtime/offer_journal/observation.rs",
         "crates/connect-service/src/session_runtime/offer_journal/tests.rs",
         "crates/connect-service/src/session_runtime/offer_journal/tests/controls.rs",
@@ -1072,15 +1305,20 @@
         "crates/connect-service/src/session_runtime/offer_journal/tests/dispatch.rs",
         "crates/connect-service/src/session_runtime/offer_journal/tests/dispatch/controls.rs",
         "crates/connect-service/src/session_runtime/offer_journal/tests/lifetime.rs",
+        "crates/connect-service/src/session_runtime/offer_journal/tests/lifetime/publication.rs",
         "crates/connect-service/src/session_runtime/offer_journal/tests/lifetime/publication/reconciliation.rs",
         "crates/connect-service/src/session_runtime/offer_journal/tests/receipts.rs",
         "crates/connect-service/src/session_runtime/offer_journal/tests/uncertainty.rs",
         "crates/connect-service/src/session_runtime/replace.rs",
+        "crates/connect-service/src/session_runtime/replace/admission.rs",
         "crates/connect-service/src/session_runtime/replace/decisions.rs",
         "crates/connect-service/src/session_runtime/replace/decisions/tests.rs",
         "crates/connect-service/src/session_runtime/replace/dispatch.rs",
         "crates/connect-service/src/session_runtime/replace/observation.rs",
         "crates/connect-service/src/session_runtime/replace/operations.rs",
+        "crates/connect-service/src/session_runtime/replace/settlement.rs",
+        "crates/connect-service/src/session_runtime/replace/tests/publication.rs",
+        "crates/connect-service/src/session_runtime/replace/tests/telephone.rs",
         "crates/connect-service/src/session_runtime/replace_command_wire_tests.rs",
         "crates/connect-service/src/session_runtime/replace_peer.rs",
         "crates/connect-service/src/session_runtime/replace_peer_tests.rs",
@@ -1088,9 +1326,12 @@
         "crates/connect-service/src/session_runtime/replace_recovery_tests.rs",
         "crates/connect-service/src/session_runtime/replace_submit.rs",
         "crates/connect-service/src/session_runtime/replace_submit_tests.rs",
+        "crates/connect-service/src/session_runtime/replace_target_tests.rs",
+        "crates/connect-service/src/session_runtime/replace_tests.rs",
         "crates/connect-service/src/session_runtime/replace_wiring.rs",
         "crates/connect-session-runtime/src/directory.rs",
-        "crates/connect-store/src/peer_authority/runtime_replacement.rs"
+        "crates/connect-store/src/peer_authority/runtime_replacement.rs",
+        "crates/connect-store/tests/decision_journal.rs"
       ],
       "checks": [
         [
@@ -1183,6 +1424,7 @@
         "contracts/openapi-events.json",
         "contracts/openapi-operations.json",
         "crates/connect-durable/src/ids.rs",
+        "crates/connect-server/tests/support/canonical_native_connections.rs",
         "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone.rs",
         "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial.rs",
         "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/private_candidate/switched.rs",
@@ -1194,10 +1436,12 @@
         "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/received.rs",
         "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/retained.rs",
         "crates/connect-server/tests/support/canonical_native_connections/dtmf.rs",
+        "crates/connect-service/src/canonical_media/streams/session.rs",
         "crates/connect-service/src/canonical_native_dtmf.rs",
         "crates/connect-service/src/canonical_native_dtmf/gateways.rs",
         "crates/connect-service/src/canonical_native_dtmf/wait.rs",
         "crates/connect-service/src/canonical_received_dtmf.rs",
+        "crates/connect-service/src/peer_authority/replacement.rs",
         "crates/connect-session-runtime/src/connection/mod.rs",
         "crates/connect-session-runtime/src/connection/signal.rs",
         "crates/connect-store/Cargo.toml",
@@ -1210,7 +1454,11 @@
         "crates/connect-store/src/connection_control/tests/native_stream_authority/dtmf_recipients.rs",
         "crates/connect-store/src/connection_control/tests/native_stream_authority/received_dtmf.rs",
         "crates/connect-store/src/connection_control/tests/native_stream_authority/signal_fixture.rs",
+        "crates/connect-store/src/connection_control/tests/native_stream_authority/signal_fixture/movement.rs",
         "crates/connect-store/src/connection_control/tests/native_stream_authority/sip_signal.rs",
+        "crates/connect-store/src/connection_control/tests/native_wire.rs",
+        "crates/connect-store/src/connection_control/tests/native_wire/offer_statements.rs",
+        "crates/connect-store/src/connection_control/tests/replacement_sources/commit/scene_unary/runtime_parity.rs",
         "crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/signal/audience/private_primary.rs",
         "crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/signal/gateways.rs",
         "crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/signal/received.rs",
@@ -1218,8 +1466,14 @@
         "crates/connect-store/src/installation_ownership/native_work.rs",
         "crates/connect-store/src/lib.rs",
         "crates/connect-store/src/peer_authority/connection_media.rs",
+        "crates/connect-store/src/peer_authority/connection_media/handoff.rs",
+        "crates/connect-store/src/peer_authority/connection_media/handoff/session_owner.rs",
+        "crates/connect-store/src/peer_authority/connection_media/session_offer/control.rs",
         "crates/connect-store/src/peer_authority/connection_media/session_offer/control/session_policy.rs",
         "crates/connect-store/src/peer_authority/connection_media/session_offer/control_origin.rs",
+        "crates/connect-store/src/peer_authority/connection_media/session_offer/selection.rs",
+        "crates/connect-store/src/peer_authority/native_streams.rs",
+        "crates/connect-store/src/transitions/initial_telephone/media.rs",
         "crates/connect-store/src/transitions/native_streams.rs",
         "crates/connect-store/src/transitions/native_streams/dtmf.rs",
         "crates/connect-store/src/transitions/native_streams/dtmf/gateways.rs",
@@ -1326,9 +1580,21 @@
         [
           "crates/connect-store/src/connection_control/tests/native_stream_authority/dtmf.rs",
           "native_dtmf_successor_recovers_original_uncertainty_without_automatic_resubmission"
+        ],
+        [
+          "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/received/authority.rs",
+          "production_initial_sip_received_signal_only_and_current_direction_permissions_preserve_call_without_media"
+        ],
+        [
+          "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/received/restart.rs",
+          "production_initial_sip_received_restart_preserves_attempted_output_as_unknown_without_redelivery"
+        ],
+        [
+          "crates/connect-server/tests/support/canonical_native_connections/dtmf.rs",
+          "production_native_dtmf_signed_sdk_delivery_and_replay_preserve_original_effects"
         ]
       ],
-      "remaining": "Prove no operation on passive receipt, no submission for a disqualified audience, and no redispatch after restart. Qualify real signed and SIP delivery separately.",
+      "remaining": "The two initial SIP tests stopped at stream selection. DTMF submission returned forbidden. Resolve the source and authority paths and run through physical delivery and restart.",
       "profile": [
         "C123",
         "WIRE-039",
@@ -1384,14 +1650,42 @@
         "RS-809",
         "RS-810",
         "RS-811",
-        "RS-812"
+        "RS-812",
+        "RS-527",
+        "RS-820",
+        "RS-821",
+        "RS-822",
+        "PY-080",
+        "TS-125",
+        "TS-126",
+        "RS-823"
       ],
       "files": [
+        "contracts/sdk-api/README.md",
+        "contracts/sdk-api/python/contract.py",
+        "contracts/sdk-api/rust/contract.rs",
+        "contracts/sdk-api/typescript/contract.ts",
+        "contracts/sdk-gate-6-api.json",
+        "crates/connect-client/src/sdk.rs",
+        "crates/connect-client/src/sdk/codec_reconciliation.rs",
+        "crates/connect-client/src/sdk/consultations.rs",
+        "crates/connect-client/src/sdk/control.rs",
+        "crates/connect-client/src/sdk/decisions.rs",
+        "crates/connect-client/src/sdk/helper.rs",
+        "crates/connect-client/src/sdk/helper/session.rs",
+        "crates/connect-client/src/sdk/operation.rs",
+        "crates/connect-client/src/sdk/sessions.rs",
         "crates/connect-durable/src/ids.rs",
         "crates/connect-durable/src/session_journal.rs",
+        "crates/connect-server/tests/support/canonical_native_connections.rs",
         "crates/connect-server/tests/support/canonical_native_connections/session_codecs.rs",
+        "crates/connect-service/src/canonical_media.rs",
+        "crates/connect-service/src/canonical_media/owner_move.rs",
+        "crates/connect-service/src/canonical_media/owner_revocation.rs",
         "crates/connect-service/src/canonical_media/reconciliation.rs",
         "crates/connect-service/src/canonical_media/streams.rs",
+        "crates/connect-service/src/canonical_media/test_owner.rs",
+        "crates/connect-service/src/canonical_media/tests/mixer_writer.rs",
         "crates/connect-service/src/canonical_operations.rs",
         "crates/connect-service/src/canonical_operations/runtime.rs",
         "crates/connect-service/src/canonical_runtime.rs",
@@ -1408,6 +1702,7 @@
         "crates/connect-service/src/session_runtime/membership_journal.rs",
         "crates/connect-service/src/session_runtime/membership_journal/catalog.rs",
         "crates/connect-service/src/session_runtime/membership_journal/close_journal.rs",
+        "crates/connect-service/src/session_runtime/membership_journal/close_journal/driver.rs",
         "crates/connect-service/src/session_runtime/membership_journal/close_journal/ordered.rs",
         "crates/connect-service/src/session_runtime/membership_journal/delivery.rs",
         "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle.rs",
@@ -1433,10 +1728,46 @@
         "crates/connect-store/src/installation_ownership.rs",
         "crates/connect-store/src/installation_ownership/native_work.rs",
         "crates/connect-store/src/peer_authority/connection_media.rs",
+        "crates/connect-store/src/peer_authority/connection_media/credential_refresh.rs",
+        "crates/connect-store/src/peer_authority/connection_media/handoff.rs",
+        "crates/connect-store/src/peer_authority/connection_media/handoff/session_owner.rs",
         "crates/connect-store/src/peer_authority/connection_media/session_offer/control/session_policy.rs",
         "crates/connect-store/src/peer_authority/connection_media/session_offer/control_origin.rs",
         "crates/connect-store/src/peer_authority/session_admission.rs",
-        "crates/connect-store/src/session_admission/access.rs"
+        "crates/connect-store/src/session_admission/access.rs",
+        "sdk/python/connect_sdk/__init__.py",
+        "sdk/python/connect_sdk/client.py",
+        "sdk/python/connect_sdk/sdk_sessions.py",
+        "sdk/python/connect_sdk/sdk_types.py",
+        "sdk/tests/browser_sdk.test.mjs",
+        "sdk/tests/browser_sdk_types.mts",
+        "sdk/tests/codec_reconciliation.json",
+        "sdk/tests/fixtures/sdk_helper.mjs",
+        "sdk/tests/node_sdk_types.mts",
+        "sdk/tests/node_sessions.test.mjs",
+        "sdk/tests/python_sdk_positive.py",
+        "sdk/tests/test_python_sessions.py",
+        "sdk/typescript/dist/browser.d.ts",
+        "sdk/typescript/dist/browser_sdk.d.ts",
+        "sdk/typescript/dist/browser_sdk.js",
+        "sdk/typescript/dist/browser_sdk_consultations.d.ts",
+        "sdk/typescript/dist/browser_sdk_consultations.js",
+        "sdk/typescript/dist/browser_sdk_movements.js",
+        "sdk/typescript/dist/index.d.ts",
+        "sdk/typescript/dist/node_sdk.d.ts",
+        "sdk/typescript/dist/node_sdk.js",
+        "sdk/typescript/dist/node_sessions.d.ts",
+        "sdk/typescript/dist/node_sessions.js",
+        "sdk/typescript/dist/sdk_codec_reconciliation.d.ts",
+        "sdk/typescript/dist/sdk_codec_reconciliation.js",
+        "sdk/typescript/src/browser.ts",
+        "sdk/typescript/src/browser_sdk.ts",
+        "sdk/typescript/src/browser_sdk_consultations.ts",
+        "sdk/typescript/src/browser_sdk_movements.ts",
+        "sdk/typescript/src/index.ts",
+        "sdk/typescript/src/node_sdk.ts",
+        "sdk/typescript/src/node_sessions.ts",
+        "sdk/typescript/src/sdk_codec_reconciliation.ts"
       ],
       "checks": [
         [
@@ -1470,9 +1801,69 @@
         [
           "crates/connect-service/src/session_runtime/membership_journal/tests.rs",
           "codec_plan_commits_with_policy_and_recovers_its_separate_reference"
+        ],
+        [
+          "crates/connect-client/src/sdk/codec_reconciliation.rs",
+          "codec_policy_issues_a_distinct_portable_session_operation"
+        ],
+        [
+          "crates/connect-client/src/sdk/codec_reconciliation.rs",
+          "codec_observation_binds_scope_record_policy_and_terminal_counts"
+        ],
+        [
+          "crates/connect-client/src/sdk/codec_reconciliation.rs",
+          "codec_policy_omits_missing_work_and_rejects_null_or_sequence_references"
+        ],
+        [
+          "sdk/tests/browser_sdk.test.mjs",
+          "browser ${path} follows codec reconciliation after policy and re-reads after a signed wake"
+        ],
+        [
+          "sdk/tests/browser_sdk.test.mjs",
+          "browser rejects crossed codec references, revisions, records and unverifiable counts"
+        ],
+        [
+          "sdk/tests/node_sessions.test.mjs",
+          "Node follows the server-issued codec operation separately from policy and recovers across helpers"
+        ],
+        [
+          "sdk/tests/node_sessions.test.mjs",
+          "Node rejects crossed codec references and changed aggregate evidence"
+        ],
+        [
+          "sdk/tests/test_python_sessions.py",
+          "test_codec_policy_receipt_and_independent_operation_across_helpers"
+        ],
+        [
+          "sdk/tests/test_python_sessions.py",
+          "test_codec_rejects_crossed_references_and_changed_aggregate_evidence"
+        ],
+        [
+          "sdk/tests/browser_sdk.test.mjs",
+          "browser accepts omitted codec work and rejects null, positional and crossed policy references"
+        ],
+        [
+          "sdk/tests/node_sessions.test.mjs",
+          "Node rejects aggregate handles from a different policy, scope or command"
+        ],
+        [
+          "sdk/tests/test_python_sessions.py",
+          "test_codec_rejects_aggregate_from_a_different_policy_scope_or_command"
+        ],
+        [
+          "crates/connect-server/tests/support/canonical_native_connections/session_codecs.rs",
+          "production_session_codec_bad_confirmation_retains_partial_unknown_and_never_resubmits"
+        ],
+        [
+          "crates/connect-server/tests/support/canonical_native_connections/session_codecs.rs",
+          "production_session_codec_captured_success_retries_storage_without_another_offer"
+        ],
+        [
+          "crates/connect-server/tests/support/canonical_native_connections/session_codecs.rs",
+          "production_session_codec_preferences_select_current_policy_switch_live_peers_preserve_fallback_routes_and_replay"
         ]
       ],
-      "remaining": "Validate the authorized summary through status, cancellation and restart. Check zero eligible peers, mixed physical dispositions, lost replies and withdrawal before dispatch."
+      "remaining": "The aggregate became unknown in one run. A repeat reached a credential refusal. The capture test alternated between valid audio and a PCMA timeout. Resolve both across live endpoints and restart."
     },
     "CHANGE-17": {
       "title": "Verify a participant appearance against the accepted roster",
@@ -1647,6 +2038,9 @@
         "crates/connect-store/migrations/158_protected_ice.sql",
         "crates/connect-store/src/authority_writer_boundary/phase_ledger/scoped.rs",
         "crates/connect-store/src/connection_control.rs",
+        "crates/connect-store/src/connection_control/tests.rs",
+        "crates/connect-store/src/connection_control/tests/native_stream_authority/signal_fixture.rs",
+        "crates/connect-store/src/connection_control/tests/native_wire/offer_statements.rs",
         "crates/connect-store/src/ephemeral_journal.rs",
         "crates/connect-store/src/lib.rs",
         "crates/connect-store/src/operations/receipts.rs",
@@ -1664,6 +2058,7 @@
         "crates/connect-store/src/transitions/native_replacements/allocation/start/commit/scoped_mutation.rs",
         "crates/connect-store/src/transitions/native_replacements/presence.rs",
         "crates/connect-store/src/transitions/native_replacements/setup_steps.rs",
+        "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs",
         "crates/connect-store/src/transitions/native_streams.rs",
         "crates/connect-store/src/transitions/native_streams/dtmf.rs",
         "crates/connect-store/src/transitions/native_streams/dtmf/gateways.rs",
@@ -1695,6 +2090,14 @@
         [
           "crates/connect-store/src/protected_sdp/tests.rs",
           "protected_sdp_overlapping_binds_share_one_activation_and_preserve_live_stages"
+        ],
+        [
+          "crates/connect-store/src/protected_sdp/tests.rs",
+          "protected_sdp_committed_ice_backup_restores_exact_proposal_and_answer_and_cleans_orphans"
+        ],
+        [
+          "crates/connect-store/src/protected_sdp/tests.rs",
+          "protected_sdp_committed_ice_rejects_crossed_and_missing_objects_before_cleanup"
         ],
         [
           "crates/connect-store/src/protected_sdp/ice.rs",
@@ -1758,6 +2161,7 @@
         "sdk/tests/node_movements.test.mjs",
         "sdk/tests/reference_cases.json",
         "sdk/tests/test_python_movements.py",
+        "sdk/typescript/dist/browser_sdk.d.ts",
         "sdk/typescript/dist/browser_sdk.js",
         "sdk/typescript/dist/node_sdk.d.ts",
         "sdk/typescript/dist/node_sdk.js",
@@ -1807,7 +2211,8 @@
     "CHANGE-21": {
       "title": "Keep the incumbent channel active until the new channel is usable",
       "transactions": [
-        "TX-009"
+        "TX-009",
+        "TX-011"
       ],
       "requirements": [
         "CO-R040",
@@ -1829,10 +2234,12 @@
       ],
       "findings": [
         "ALIGN-034",
-        "ALIGN-051"
+        "ALIGN-051",
+        "ALIGN-041"
       ],
       "methods": [
-        "SDK-018"
+        "SDK-018",
+        "SDK-013"
       ],
       "functions": [
         "RS-229",
@@ -1845,25 +2252,109 @@
         "RS-232",
         "RS-234",
         "RS-235",
-        "RS-237"
+        "RS-237",
+        "RS-137",
+        "RS-224",
+        "RS-225",
+        "RS-447",
+        "RS-889",
+        "RS-890",
+        "RS-891",
+        "RS-892",
+        "RS-893",
+        "RS-894",
+        "RS-895",
+        "RS-896",
+        "RS-897",
+        "RS-898",
+        "RS-223",
+        "RS-227",
+        "RS-236",
+        "RS-899",
+        "RS-900",
+        "RS-901",
+        "RS-902",
+        "RS-903",
+        "RS-904",
+        "RS-905",
+        "RS-906",
+        "RS-907",
+        "RS-908",
+        "RS-909"
       ],
       "files": [
         "contracts/connect-transitions.md",
         "contracts/device-replacement.md",
+        "crates/connect-durable/src/worker.rs",
+        "crates/connect-durable/tests/operation_append.rs",
         "crates/connect-server/tests/behaviour/connection_replace.rs",
+        "crates/connect-server/tests/behaviour/replace_harness.rs",
         "crates/connect-server/tests/behaviour/replace_native.rs",
+        "crates/connect-server/tests/behaviour/replace_support.rs",
+        "crates/connect-server/tests/behaviour/replacement_allocation.rs",
+        "crates/connect-server/tests/behaviour/replacement_candidate.rs",
         "crates/connect-service/src/canonical_media/owner_execution.rs",
+        "crates/connect-service/src/canonical_media/owner_move.rs",
+        "crates/connect-service/src/canonical_media/owner_revocation.rs",
         "crates/connect-service/src/canonical_media/owner_turn.rs",
         "crates/connect-service/src/canonical_media/owner_video/public.rs",
+        "crates/connect-service/src/canonical_transitions.rs",
+        "crates/connect-service/src/canonical_transitions/replacement.rs",
+        "crates/connect-service/src/session_runtime/durable_admission.rs",
+        "crates/connect-service/src/session_runtime/durable_admission_tests.rs",
+        "crates/connect-service/src/session_runtime/replace.rs",
+        "crates/connect-service/src/session_runtime/replace/admission.rs",
         "crates/connect-service/src/session_runtime/replace/dispatch.rs",
         "crates/connect-service/src/session_runtime/replace/operations.rs",
         "crates/connect-service/src/session_runtime/replace/settlement.rs",
         "crates/connect-service/src/session_runtime/replace/tests/publication.rs",
+        "crates/connect-service/src/session_runtime/replace/tests/telephone.rs",
         "crates/connect-service/src/session_runtime/replace_adapter.rs",
         "crates/connect-service/src/session_runtime/replace_audio.rs",
         "crates/connect-service/src/session_runtime/replace_peer_tests.rs",
+        "crates/connect-service/src/session_runtime/replace_submit.rs",
+        "crates/connect-service/src/session_runtime/replace_target_tests.rs",
+        "crates/connect-service/src/session_runtime/replace_tests.rs",
+        "crates/connect-service/src/session_runtime/shadow_replace.rs",
+        "crates/connect-service/src/session_runtime/tests.rs",
+        "crates/connect-session-runtime/src/binding/tests.rs",
+        "crates/connect-session-runtime/src/connection/tests/custody/replacement.rs",
+        "crates/connect-session-runtime/src/handoff.rs",
+        "crates/connect-session-runtime/src/handoff/tests.rs",
+        "crates/connect-session-runtime/src/handoff/transfer.rs",
+        "crates/connect-session-runtime/src/lib.rs",
+        "crates/connect-session-runtime/src/membership/lifecycle/tests.rs",
+        "crates/connect-session-runtime/src/moves.rs",
+        "crates/connect-session-runtime/src/session.rs",
+        "crates/connect-session-runtime/src/session/admission.rs",
         "crates/connect-session-runtime/src/session/cut.rs",
+        "crates/connect-session-runtime/src/session/gate_tests.rs",
+        "crates/connect-session-runtime/src/session/publication.rs",
+        "crates/connect-session-runtime/tests/host.rs",
+        "crates/connect-session-runtime/tests/model.rs",
+        "crates/connect-session-runtime/tests/reference_traces.rs",
+        "crates/connect-session-runtime/tests/routes.rs",
+        "crates/connect-session-runtime/tests/runtime.rs",
+        "crates/connect-store/src/connection_control/tests/native_stream_authority/signal_fixture.rs",
+        "crates/connect-store/src/connection_control/tests/native_stream_authority/signal_fixture/movement.rs",
+        "crates/connect-store/src/connection_control/tests/replacement_sources/commit/scene_unary/runtime_parity.rs",
+        "crates/connect-store/src/peer_authority/connection_media/handoff.rs",
+        "crates/connect-store/src/peer_authority/connection_media/handoff/session_owner.rs",
+        "crates/connect-store/src/peer_authority/tests/controller_witness.rs",
+        "crates/connect-store/src/peer_authority/tests/runtime_replacement.rs",
+        "crates/connect-store/src/peer_authority/tests/runtime_replacement/membership.rs",
+        "crates/connect-store/src/peer_authority/tests/runtime_replacement/replay.rs",
+        "crates/connect-store/src/peer_authority/tests/runtime_replacement_target.rs",
         "crates/connect-store/src/protected_sdp/replacement.rs",
+        "crates/connect-store/src/runtime_membership/adapters.rs",
+        "crates/connect-store/src/runtime_membership/controller.rs",
+        "crates/connect-store/src/runtime_membership/generation.rs",
+        "crates/connect-store/src/transitions/handoff_source.rs",
+        "crates/connect-store/src/transitions/handoff_source/attempt.rs",
+        "crates/connect-store/src/transitions/handoff_source/owned.rs",
+        "crates/connect-store/src/transitions/mod.rs",
+        "crates/connect-store/src/transitions/native_handoffs.rs",
+        "crates/connect-store/src/transitions/native_handoffs/owned_journal.rs",
         "orchestration/connect.yaml"
       ],
       "checks": [
@@ -1898,9 +2389,161 @@
         [
           "crates/connect-server/tests/behaviour/replace_native.rs",
           "replace_native_target_lost_after_the_switch_keeps_the_completed_outcome"
+        ],
+        [
+          "crates/connect-server/tests/behaviour/connection_replace.rs",
+          "strict_replace_allocation_is_accepted_as_soon_as_status_says_preparing"
+        ],
+        [
+          "crates/connect-server/tests/behaviour/connection_replace.rs",
+          "replace_retry_with_same_operation_id_returns_original_and_moves_once"
+        ],
+        [
+          "crates/connect-server/tests/behaviour/connection_replace.rs",
+          "replace_interrupted_by_restart_does_not_complete_and_clients_rejoin"
+        ],
+        [
+          "crates/connect-server/tests/behaviour/connection_replace.rs",
+          "replace_completed_result_survives_restart"
+        ],
+        [
+          "crates/connect-server/tests/behaviour/replace_support.rs",
+          "pcmu_jitter_preserves_decode_continuity_but_a_missed_slot_resets_it"
+        ],
+        [
+          "crates/connect-store/src/peer_authority/tests/runtime_replacement_target.rs",
+          "target_requires_the_signed_device_bound_endpoint_current_controller_and_original_record"
+        ],
+        [
+          "crates/connect-store/src/peer_authority/tests/runtime_replacement.rs",
+          "signed_and_http_replacement_operations_hold_the_exact_original_until_reply"
+        ],
+        [
+          "crates/connect-store/src/peer_authority/tests/runtime_replacement.rs",
+          "held_operation_membership_proves_the_same_http_credential_without_sql"
+        ],
+        [
+          "crates/connect-store/src/peer_authority/tests/runtime_replacement.rs",
+          "stale_epoch_wrong_resources_different_owner_and_absent_permissions_never_authorize"
+        ],
+        [
+          "crates/connect-store/src/peer_authority/tests/runtime_replacement.rs",
+          "current_action_and_owner_retirement_apply_to_both_transports"
+        ],
+        [
+          "crates/connect-store/src/peer_authority/tests/runtime_replacement/membership.rs",
+          "rollback_preserves_but_commit_fences_before_the_writer_returns"
+        ],
+        [
+          "crates/connect-store/src/peer_authority/tests/runtime_replacement/membership.rs",
+          "first_session_after_startup_is_indexed_and_does_not_evict_an_unrelated_grant"
+        ],
+        [
+          "crates/connect-store/src/peer_authority/tests/runtime_replacement/membership.rs",
+          "actor_revocation_and_rejoin_cannot_reuse_the_original_epoch"
+        ],
+        [
+          "crates/connect-store/src/peer_authority/tests/runtime_replacement/membership.rs",
+          "terminal_history_is_authorized_independently_of_current_devices"
+        ],
+        [
+          "crates/connect-store/src/peer_authority/tests/runtime_replacement/membership.rs",
+          "roster_capacity_refusal_preserves_siblings_and_a_later_valid_load_recovers"
+        ],
+        [
+          "crates/connect-store/src/peer_authority/tests/runtime_replacement/membership.rs",
+          "joined_handle_updates_are_seen_by_the_runtime_without_a_second_installation"
+        ],
+        [
+          "crates/connect-store/src/peer_authority/tests/runtime_replacement/membership.rs",
+          "overflow_suppresses_active_duplicates_and_requires_a_positive_terminal_observation"
+        ],
+        [
+          "crates/connect-store/src/peer_authority/tests/runtime_replacement/membership.rs",
+          "a_role_change_wakes_only_the_frozen_membership_generation"
+        ],
+        [
+          "crates/connect-store/src/peer_authority/tests/runtime_replacement/replay.rs",
+          "signed_and_http_command_replay_require_the_original_epoch_and_live_replace_permission"
+        ],
+        [
+          "crates/connect-store/src/peer_authority/tests/runtime_replacement_target.rs",
+          "witness_expires_and_cannot_survive_installation_retirement"
+        ],
+        [
+          "crates/connect-store/src/peer_authority/tests/runtime_replacement_target.rs",
+          "released_witness_loses_each_exact_session_generation_before_writer_release"
+        ],
+        [
+          "crates/connect-store/src/peer_authority/tests/runtime_replacement_target.rs",
+          "target_witness_drops_all_guards_and_only_tracks_the_required_keys"
+        ],
+        [
+          "crates/connect-store/src/peer_authority/tests/runtime_replacement_target.rs",
+          "observed_public_appearance_fences_an_earlier_private_target"
+        ],
+        [
+          "crates/connect-store/src/peer_authority/tests/runtime_replacement_target.rs",
+          "controller_generation_cannot_revive_after_permission_loss_or_owner_retirement"
+        ],
+        [
+          "crates/connect-store/src/peer_authority/tests/runtime_replacement_target.rs",
+          "device_withdrawal_wakes_only_its_bound_endpoint_including_late_waiters"
+        ],
+        [
+          "crates/connect-store/src/peer_authority/tests/controller_witness.rs",
+          "target_admission_cannot_substitute_or_outlive_the_original_controller"
+        ],
+        [
+          "crates/connect-store/src/connection_control/tests/native_stream_authority/signal_fixture/movement.rs",
+          "only_active_engagement_admits_a_new_signed_or_http_move_and_replay_stays_separate"
+        ],
+        [
+          "crates/connect-server/tests/behaviour/connection_replace.rs",
+          "replace_before_session_start_is_refused_on_http_and_signed_native_without_reservation"
+        ],
+        [
+          "crates/connect-session-runtime/tests/model.rs",
+          "both_replacement_rules_require_published_engagement_before_reservation"
+        ],
+        [
+          "crates/connect-session-runtime/src/handoff/tests.rs",
+          "linked_and_standalone_handoffs_require_current_engagement"
+        ],
+        [
+          "crates/connect-store/src/peer_authority/connection_media/handoff/session_owner.rs",
+          "handoff_rejects_a_withdrawn_generation_at_cut_and_cannot_rebind_a_reserved_original"
+        ],
+        [
+          "crates/connect-store/src/peer_authority/connection_media/handoff/session_owner.rs",
+          "handoff_keeps_publication_if_the_session_changes_during_retirement"
+        ],
+        [
+          "crates/connect-durable/tests/operation_append.rs",
+          "fresh_acceptance_checks_once_after_the_last_savepoint_and_rolls_back_siblings"
+        ],
+        [
+          "crates/connect-durable/tests/operation_append.rs",
+          "older_handles_and_duplicate_acceptance_guards_poison_the_job"
+        ],
+        [
+          "crates/connect-service/src/session_runtime/durable_admission_tests.rs",
+          "withdrawn_intent_rolls_back_and_a_lost_ack_keeps_the_original_without_rechecking"
+        ],
+        [
+          "crates/connect-store/src/transitions/handoff_source/attempt.rs",
+          "ordinary_handoff_resume_requires_the_same_generation_runtime_and_unstarted_effect"
+        ],
+        [
+          "crates/connect-server/tests/behaviour/connection_replace.rs",
+          "replace_controller_revoked_mid_operation_never_completes_and_call_continues"
+        ],
+        [
+          "crates/connect-server/tests/behaviour/connection_replace.rs",
+          "replace_without_permission_is_refused_and_call_is_untouched"
         ]
       ],
-      "remaining": "A handshake, answer or decoder alone cannot authorize publication. Check bidirectional IO and endpoint confirmation on the current generation, cancellation before commit, no second public source, bounded drain and no rollback after publication. Requalify each transport."
+      "remaining": "The combined run refused two moves before restart and late target loss. Both passed in the small repeat. Reproduce and resolve the nondeterminism, retain duplex media through cut and verify cross-transport behavior."
     },
     "CHANGE-22": {
       "title": "Preserve the original cause of a participant departure",
@@ -1953,6 +2596,7 @@
       "files": [
         "contracts/connect-events.md",
         "crates/connect-client/src/sdk/events.rs",
+        "crates/connect-server/tests/support/canonical_native_connections.rs",
         "crates/connect-server/tests/support/canonical_native_connections/participants.rs",
         "crates/connect-service/src/canonical_native_streams/end.rs",
         "crates/connect-service/src/canonical_session_lifecycle.rs",
@@ -2009,6 +2653,10 @@
         ],
         [
           "crates/connect-server/tests/support/canonical_native_connections/participants.rs",
+          "production_participant_presence_joins_once_wait_correlates_sibling_offers"
+        ],
+        [
+          "crates/connect-server/tests/support/canonical_native_connections/participants.rs",
           "production_participant_presence_joins_once_across_connections_and_leaves_only_last_then_rejoins_same_session"
         ],
         [
@@ -2032,7 +2680,7 @@
           "test_live_and_resumed_journal_preserve_original_disconnected_epoch"
         ]
       ],
-      "remaining": "Compare each signed hint with the addressed original on cursor replay. Check leave, removal, transfer, confirmed final termination, last-connection loss after grace and re-entry."
+      "remaining": "The scoped sibling wake passed. The second connection still failed signed end with a 403 on both runs. Verify current owner authority on each connection, final departure and rejoin."
     },
     "CHANGE-23": {
       "title": "Validate the correlated control result before settlement",
@@ -2080,7 +2728,10 @@
         "RS-808"
       ],
       "files": [
+        "crates/connect-service/src/canonical_media.rs",
         "crates/connect-service/src/canonical_media/streams.rs",
+        "crates/connect-service/src/canonical_media/test_owner.rs",
+        "crates/connect-service/src/canonical_media/tests/mixer_writer.rs",
         "crates/connect-service/src/canonical_native_streams.rs",
         "crates/connect-service/src/canonical_native_streams/control.rs",
         "crates/connect-service/src/canonical_native_streams/control/chart.rs",
@@ -2260,16 +2911,28 @@
         "RS-796",
         "RS-797",
         "RS-798",
-        "RS-799"
+        "RS-799",
+        "RS-839",
+        "RS-840",
+        "RS-841",
+        "RS-842",
+        "RS-843",
+        "RS-844"
       ],
       "files": [
+        "crates/connect-durable/src/ids.rs",
         "crates/connect-durable/src/session_journal.rs",
+        "crates/connect-service/src/session_runtime/membership_journal.rs",
         "crates/connect-service/src/session_runtime/membership_journal/catalog.rs",
         "crates/connect-service/src/session_runtime/membership_journal/close_journal.rs",
+        "crates/connect-service/src/session_runtime/membership_journal/close_journal/driver.rs",
         "crates/connect-service/src/session_runtime/membership_journal/close_journal/ordered.rs",
+        "crates/connect-service/src/session_runtime/membership_journal/host.rs",
+        "crates/connect-service/src/session_runtime/membership_journal/recovery.rs",
         "crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close.rs",
         "crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close/mixed.rs",
-        "crates/connect-service/src/session_runtime/replace_wiring.rs"
+        "crates/connect-service/src/session_runtime/replace_wiring.rs",
+        "crates/connect-session-runtime/src/membership/conversation/close.rs"
       ],
       "checks": [
         [
@@ -2295,6 +2958,34 @@
         [
           "crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close/mixed.rs",
           "registration_never_accepts_an_unrecognized_or_crossed_subject"
+        ],
+        [
+          "crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close.rs",
+          "close_driver_joins_only_live_children_then_replays_the_same_terminal"
+        ],
+        [
+          "crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close.rs",
+          "close_losing_its_pin_after_admission_keeps_the_child_and_original_pending"
+        ],
+        [
+          "crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close.rs",
+          "close_archive_rejects_a_changed_roster_and_another_installation"
+        ],
+        [
+          "crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close.rs",
+          "close_rejected_before_commit_never_strands_an_empty_or_owned_room"
+        ],
+        [
+          "crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close.rs",
+          "close_stale_directory_preflight_keeps_the_owner_open"
+        ],
+        [
+          "crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close.rs",
+          "close_roster_never_delivers_to_a_withdrawn_member"
+        ],
+        [
+          "crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close.rs",
+          "dropping_a_close_waiter_cannot_abandon_the_queued_admission"
         ]
       ],
       "remaining": "Check the original directory against every child release. Refuse a missing historical roster. The installed owner still needs a verified historical directory, an explicit close command path and addressed delivery before active Conversations can close."
@@ -2347,19 +3038,28 @@
         "RS-746",
         "RS-747",
         "RS-748",
-        "RS-776"
+        "RS-776",
+        "RS-816",
+        "RS-817",
+        "RS-818",
+        "RS-832",
+        "RS-833"
       ],
       "files": [
         "crates/connect-durable/src/operations.rs",
         "crates/connect-durable/src/session_journal.rs",
         "crates/connect-durable/src/statement_probe.rs",
         "crates/connect-durable/src/worker_commit.rs",
+        "crates/connect-durable/tests/common/append_meter.rs",
+        "crates/connect-server/tests/behaviour/connection_offer.rs",
         "crates/connect-server/tests/behaviour/connection_offer_support.rs",
         "crates/connect-server/tests/behaviour/replace_harness.rs",
         "crates/connect-server/tests/runtime_offer_cost.rs",
         "crates/connect-server/tests/runtime_replace_cost.rs",
         "crates/connect-service/src/canonical_media/owner_turn.rs",
         "crates/connect-service/src/canonical_media/owner_video/public.rs",
+        "crates/connect-service/src/session_runtime/durable_binding.rs",
+        "crates/connect-service/src/session_runtime/durable_binding_tests.rs",
         "crates/connect-service/src/session_runtime/offer_journal/finish.rs",
         "crates/connect-service/src/session_runtime/replace/dispatch.rs",
         "crates/connect-service/src/session_runtime/replace_adapter.rs",
@@ -2367,9 +3067,14 @@
         "crates/connect-service/src/session_runtime/replace_submit.rs",
         "crates/connect-service/src/session_runtime/replace_submit_tests.rs",
         "crates/connect-session-runtime/src/session/cut.rs",
-        "crates/connect-store/src/native_handoff_pilot_for_test.rs"
+        "crates/connect-store/src/native_handoff_pilot_for_test.rs",
+        "crates/connect-store/tests/decision_journal.rs"
       ],
       "checks": [
+        [
+          "crates/connect-durable/src/statement_probe.rs",
+          "an_actual_trigger_counts_only_the_statements_that_execute"
+        ],
         [
           "crates/connect-server/tests/runtime_offer_cost.rs",
           "signed_offer_counts_durable_and_store_work_through_retirement"
@@ -2377,64 +3082,660 @@
         [
           "crates/connect-server/tests/runtime_replace_cost.rs",
           "signed_device_move_counts_store_and_durable_statements_through_terminal_reply"
+        ],
+        [
+          "crates/connect-server/tests/runtime_replace_cost.rs",
+          "reserved_move_rejects_an_unrelated_or_unaddressed_checkpoint"
+        ],
+        [
+          "crates/connect-store/src/native_handoff_pilot_for_test.rs",
+          "only_the_complete_causal_read_is_exempt_from_nested_accounting"
+        ],
+        [
+          "crates/connect-store/tests/decision_journal.rs",
+          "causal_page_is_a_top_level_read_on_the_real_operation_get"
+        ],
+        [
+          "crates/connect-server/tests/behaviour/connection_offer.rs",
+          "offer_answer_ready_and_retire"
+        ],
+        [
+          "crates/connect-server/tests/behaviour/connection_offer.rs",
+          "offer_without_permission_is_refused"
         ]
       ],
       "remaining": "Measure the entire command separately from each journal append. Include trigger bodies, controls, reads, VM progress and elapsed time. A count that includes only the journal cannot establish that the Store and effect writers have retired."
+    },
+    "CHANGE-28": {
+      "title": "Project the same Core Conversation after signed invitation and HTTP acceptance",
+      "transactions": [
+        "TX-001",
+        "TX-002",
+        "TX-009"
+      ],
+      "requirements": [
+        "CO-R007",
+        "CO-R008",
+        "CO-R024",
+        "CO-R026",
+        "CO-R034",
+        "CO-R037",
+        "CO-R040",
+        "CO-R041",
+        "CO-R042",
+        "CO-R043",
+        "CO-R044",
+        "CO-R053"
+      ],
+      "obligations": [
+        "OPS-001",
+        "OPS-002",
+        "OPS-003",
+        "OPS-004",
+        "OPS-005",
+        "OPS-006",
+        "OPS-007",
+        "OPS-010"
+      ],
+      "findings": [
+        "ALIGN-034"
+      ],
+      "methods": [
+        "SDK-007",
+        "SDK-008",
+        "SDK-018"
+      ],
+      "functions": [
+        "RS-071",
+        "RS-114",
+        "RS-813",
+        "RS-814",
+        "RS-815"
+      ],
+      "files": [
+        "crates/connect-client/src/canonical/tests/sdk_native.rs",
+        "crates/connect-client/src/canonical/tests/sdk_native/reconciliations.rs",
+        "crates/connect-client/src/canonical/tests/sdk_worker/operation_wait.rs",
+        "crates/connect-server/tests/behaviour/connection_offer_replay.rs",
+        "crates/connect-server/tests/behaviour/connection_offer_support.rs",
+        "crates/connect-server/tests/behaviour/replace_harness.rs",
+        "crates/connect-server/tests/behaviour/replace_support.rs",
+        "crates/connect-server/tests/support/canonical_native_connections.rs",
+        "crates/connect-server/tests/support/canonical_native_connections/codecs.rs",
+        "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/pilot_updates.rs",
+        "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone.rs",
+        "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial.rs",
+        "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/private_candidate/switched.rs",
+        "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/received.rs",
+        "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/received/authority.rs",
+        "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/received/restart.rs",
+        "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/private_primary.rs",
+        "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/private_primary/authority.rs",
+        "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/received.rs",
+        "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/retained.rs",
+        "crates/connect-server/tests/support/canonical_native_connections/dtmf.rs",
+        "crates/connect-server/tests/support/canonical_native_connections/participants.rs",
+        "crates/connect-server/tests/support/canonical_native_connections/session_codecs.rs",
+        "crates/connect-service/src/authentication.rs",
+        "crates/connect-service/src/canonical_runtime.rs",
+        "crates/connect-service/src/canonical_sessions.rs",
+        "crates/connect-service/src/session_runtime/membership_journal/host.rs",
+        "crates/connect-service/src/session_runtime/membership_journal/tests.rs",
+        "crates/connect-service/src/session_runtime/replace_wiring.rs"
+      ],
+      "checks": [
+        [
+          "crates/connect-service/src/canonical_sessions.rs",
+          "ordinary_http_decision_projects_a_checked_empty_core_under_its_existing_fence"
+        ],
+        [
+          "crates/connect-client/src/canonical/tests/sdk_native/reconciliations.rs",
+          "unavailable_resource_capture_can_end_original_connection_and_negotiate_fresh_handles_without_adopting_it"
+        ]
+      ],
+      "remaining": "Keep the business tenant on the public view. Resolve the installation through a current directory before projecting HTTP acceptance. Verify the signed invitation, HTTP answer and actual audio before evaluating a device switch."
+    },
+    "CHANGE-29": {
+      "title": "Wake observers after an unresolved physical result commits",
+      "transactions": [
+        "TX-004",
+        "TX-005",
+        "TX-006",
+        "TX-009",
+        "TX-020"
+      ],
+      "requirements": [
+        "CO-R024",
+        "CO-R026",
+        "CO-R033",
+        "CO-R034",
+        "CO-R035",
+        "CO-R044",
+        "CO-R053"
+      ],
+      "obligations": [
+        "OPS-001",
+        "OPS-002",
+        "OPS-003",
+        "OPS-005",
+        "OPS-006",
+        "OPS-007",
+        "OPS-010"
+      ],
+      "findings": [
+        "ALIGN-008",
+        "ALIGN-016",
+        "ALIGN-034"
+      ],
+      "methods": [
+        "SDK-015",
+        "SDK-016",
+        "SDK-017",
+        "SDK-018",
+        "SDK-022"
+      ],
+      "functions": [
+        "RS-237",
+        "RS-824",
+        "RS-825",
+        "RS-826",
+        "RS-827",
+        "RS-828",
+        "TS-130",
+        "TS-131",
+        "TS-132"
+      ],
+      "files": [
+        "contracts/connect-operations.md",
+        "crates/connect-client/src/sdk/operation_hints.rs",
+        "crates/connect-service/src/peer_authority/operation_delivery.rs",
+        "crates/connect-service/src/session_runtime/durable_binding.rs",
+        "crates/connect-service/src/session_runtime/durable_binding_tests.rs",
+        "crates/connect-service/src/session_runtime/ending/dispatch.rs",
+        "crates/connect-service/src/session_runtime/offer_journal/live/publication.rs",
+        "crates/connect-service/src/session_runtime/offer_journal/tests.rs",
+        "crates/connect-service/src/session_runtime/offer_journal/tests/lifetime/publication.rs",
+        "crates/connect-service/src/session_runtime/replace/settlement.rs",
+        "crates/connect-service/src/session_runtime/replace/tests/publication.rs",
+        "crates/connect-store/src/installation_ownership.rs",
+        "sdk/tests/browser_sdk.test.mjs",
+        "sdk/typescript/dist/browser_sdk.js",
+        "sdk/typescript/dist/operation_watch.js",
+        "sdk/typescript/src/browser_sdk.ts",
+        "sdk/typescript/src/operation_watch.ts"
+      ],
+      "checks": [
+        [
+          "crates/connect-service/src/session_runtime/durable_binding_tests.rs",
+          "committed_unknown_operation_wakes_the_store_observer_without_claiming_completion"
+        ],
+        [
+          "crates/connect-service/src/session_runtime/replace/tests/publication.rs",
+          "published_without_an_observed_result_is_never_completed"
+        ],
+        [
+          "crates/connect-service/src/session_runtime/offer_journal/tests/lifetime/publication.rs",
+          "a_held_observation_sees_success_only_after_the_stream_or_quality_receipt_is_published"
+        ],
+        [
+          "crates/connect-client/src/sdk/operation_hints.rs",
+          "unknown_during_a_read_wakes_both_lanes_without_retiring_either"
+        ],
+        [
+          "sdk/tests/browser_sdk.test.mjs",
+          "a signed unknown notice wakes both browser waits for one authorized read without redispatch"
+        ],
+        [
+          "sdk/tests/browser_sdk.test.mjs",
+          "foreign and crossed unknown notices leave both browser waits asleep"
+        ]
+      ],
+      "remaining": "Prove an unconfirmed physical result wakes an authorized signed reader with the same operation and record. The wake must not disclose private results, complete the operation or authorize another issue. Check Session end and replacement after restart."
+    },
+    "CHANGE-30": {
+      "title": "Hand the confirmed movement to the ordered Session allocator",
+      "transactions": [
+        "TX-009",
+        "TX-010",
+        "TX-011"
+      ],
+      "requirements": [
+        "CO-R012",
+        "CO-R025",
+        "CO-R033",
+        "CO-R040",
+        "CO-R044"
+      ],
+      "obligations": [
+        "OPS-001",
+        "OPS-002",
+        "OPS-003",
+        "OPS-004",
+        "OPS-005",
+        "OPS-006",
+        "OPS-007",
+        "OPS-010"
+      ],
+      "findings": [
+        "ALIGN-011",
+        "ALIGN-012"
+      ],
+      "methods": [
+        "SDK-011",
+        "SDK-012",
+        "SDK-013",
+        "SDK-018"
+      ],
+      "functions": [
+        "RS-834",
+        "RS-835",
+        "RS-845",
+        "RS-846",
+        "RS-847",
+        "RS-848",
+        "RS-849",
+        "RS-850"
+      ],
+      "files": [
+        "crates/connect-durable/src/lib.rs",
+        "crates/connect-durable/src/movement.rs",
+        "crates/connect-durable/src/operations.rs",
+        "crates/connect-durable/src/originals.rs",
+        "crates/connect-durable/src/session_journal.rs",
+        "crates/connect-durable/src/worker.rs",
+        "crates/connect-durable/src/worker_commit.rs",
+        "crates/connect-durable/src/worker_counts.rs",
+        "crates/connect-durable/src/worker_open.rs",
+        "crates/connect-durable/tests/movement.rs",
+        "crates/connect-durable/tests/operation_append.rs",
+        "crates/connect-service/src/session_runtime/membership_journal/topology.rs",
+        "crates/connect-service/src/session_runtime/offer_journal/tests/dispatch.rs",
+        "crates/connect-store/src/runtime_membership/topology.rs",
+        "crates/connect-store/src/transitions/native_consultations.rs",
+        "crates/connect-store/src/transitions/native_handoffs.rs",
+        "crates/connect-store/src/transitions/native_handoffs/owned_journal.rs",
+        "crates/connect-store/src/transitions/native_replacements/allocation/start/commit.rs",
+        "crates/connect-store/src/transitions/native_replacements/allocation/start/commit/recovery.rs",
+        "crates/connect-store/src/transitions/native_replacements/allocation/start/commit/scoped_mutation.rs",
+        "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs",
+        "crates/connect-store/src/transitions/native_returns/custody.rs"
+      ],
+      "checks": [
+        [
+          "crates/connect-durable/tests/movement.rs",
+          "shared_sequence_survives_movement_rollback_adoption_and_reopen_without_a_seed_read"
+        ],
+        [
+          "crates/connect-durable/tests/movement.rs",
+          "movement_conflict_and_commit_refusal_cannot_publish_or_advance_a_second_writer"
+        ],
+        [
+          "crates/connect-durable/tests/operation_append.rs",
+          "only_committed_namespace_misses_skip_sql_after_rollback_purge_and_reopen"
+        ],
+        [
+          "crates/connect-service/src/session_runtime/membership_journal/topology.rs",
+          "movement_checks_the_original_pin_and_revocation_at_commit"
+        ],
+        [
+          "crates/connect-service/src/session_runtime/membership_journal/topology.rs",
+          "a_joining_conversation_refuses_a_late_movement"
+        ],
+        [
+          "crates/connect-service/src/session_runtime/offer_journal/tests/dispatch.rs",
+          "the_shared_lookup_reads_once_when_cold_and_never_on_the_live_path"
+        ]
+      ],
+      "remaining": "Require no reseed, exact scope, revoked original, rollback and uncertain commit. Remove remaining ordinary events and legacy mutation writers."
+    },
+    "CHANGE-31": {
+      "title": "Transfer unused journal permits to mandatory holds",
+      "transactions": [
+        "TX-005",
+        "TX-009",
+        "TX-026"
+      ],
+      "requirements": [
+        "CO-R009",
+        "CO-R025",
+        "CO-R033",
+        "CO-R034"
+      ],
+      "obligations": [
+        "OPS-001",
+        "OPS-002",
+        "OPS-003",
+        "OPS-006",
+        "OPS-007"
+      ],
+      "findings": [
+        "ALIGN-050"
+      ],
+      "methods": [
+        "SDK-016",
+        "SDK-018"
+      ],
+      "functions": [
+        "RS-609",
+        "RS-836",
+        "RS-837",
+        "RS-838",
+        "RS-096",
+        "RS-610",
+        "RS-611",
+        "RS-864",
+        "RS-865",
+        "RS-866",
+        "RS-867",
+        "RS-868",
+        "RS-869",
+        "RS-870",
+        "RS-871",
+        "RS-872",
+        "RS-873",
+        "RS-874",
+        "RS-882",
+        "RS-883",
+        "RS-884",
+        "RS-885"
+      ],
+      "files": [
+        "crates/connect-durable/src/journal.rs",
+        "crates/connect-durable/src/transition_capacity.rs",
+        "crates/connect-durable/src/worker_commit.rs",
+        "crates/connect-durable/src/worker_open.rs",
+        "crates/connect-session-runtime/src/capacity/tests.rs",
+        "crates/connect-store/src/authority_facts.rs",
+        "crates/connect-store/src/authority_facts/tests.rs",
+        "crates/connect-store/src/connection_control.rs",
+        "crates/connect-store/src/connection_control/tests/native_wire.rs",
+        "crates/connect-store/src/conversations.rs",
+        "crates/connect-store/src/ephemeral_journal.rs",
+        "crates/connect-store/src/runtime_journal.rs",
+        "crates/connect-store/src/runtime_journal/tests/holds/offers.rs",
+        "crates/connect-store/src/session_control/ending/budget.rs",
+        "crates/connect-store/src/session_control/ending/budget/shared.rs",
+        "crates/connect-store/src/session_control/ending/budget/tests.rs",
+        "crates/connect-store/src/tasks/budget.rs",
+        "crates/connect-store/src/tasks/storage.rs",
+        "crates/connect-store/src/tasks/tests/cancellation_budget.rs"
+      ],
+      "checks": [
+        [
+          "crates/connect-store/src/session_control/ending/budget/tests.rs",
+          "warm_permits_cover_both_holds_and_the_single_immediate_append_without_sql"
+        ],
+        [
+          "crates/connect-store/src/session_control/ending/budget/tests.rs",
+          "a_store_commit_preempts_only_unused_permits_and_rollback_releases_only_the_new_hold"
+        ],
+        [
+          "crates/connect-store/src/session_control/ending/budget/tests.rs",
+          "large_holds_preserve_receipt_limits_writer_scope_and_duplicate_guards"
+        ],
+        [
+          "crates/connect-store/src/runtime_journal/tests/holds/offers.rs",
+          "task_cancellation_and_offer_cleanup_keep_their_own_last_slots"
+        ],
+        [
+          "crates/connect-store/src/authority_facts/tests.rs",
+          "journal_limits_use_exact_transaction_local_counts"
+        ],
+        [
+          "crates/connect-store/src/tasks/tests/cancellation_budget.rs",
+          "ordinary_work_cannot_spend_the_last_cancel_slot_and_matching_cancel_replays_at_capacity"
+        ],
+        [
+          "crates/connect-store/src/tasks/tests/cancellation_budget.rs",
+          "concurrent_cancellations_each_keep_their_own_reserved_records"
+        ],
+        [
+          "crates/connect-store/src/tasks/tests/cancellation_budget.rs",
+          "unobserved_expiry_keeps_reservation_until_its_durable_terminal_event"
+        ],
+        [
+          "crates/connect-store/src/tasks/tests/cancellation_budget.rs",
+          "terminal_transition_receipt_is_retained_but_cannot_authorize_new_work"
+        ],
+        [
+          "crates/connect-store/src/tasks/tests/cancellation_budget.rs",
+          "failed_cancellation_does_not_ack_or_consume_reservation_and_same_id_can_retry"
+        ],
+        [
+          "crates/connect-store/src/tasks/tests/cancellation_budget.rs",
+          "admission_without_terminal_room_rolls_back_task_and_creation_receipt"
+        ],
+        [
+          "crates/connect-store/src/tasks/tests/cancellation_budget.rs",
+          "lowering_configured_capacity_cannot_falsely_ack_cancellation_and_recovery_keeps_id"
+        ],
+        [
+          "crates/connect-store/src/session_control/ending/budget/tests.rs",
+          "permits_cannot_be_lent_to_another_installation_or_an_ownerless_handle"
+        ],
+        [
+          "crates/connect-store/src/session_control/ending/budget/tests.rs",
+          "memory_writer_requires_the_exact_private_uri_and_live_owner"
+        ],
+        [
+          "crates/connect-store/src/session_control/ending/budget/tests.rs",
+          "owner_retirement_after_charging_rolls_back_the_group_and_fences_warm_permits"
+        ],
+        [
+          "crates/connect-store/src/session_control/ending/budget/tests.rs",
+          "retirement_during_writer_setup_cannot_publish_the_first_period_or_activate"
+        ]
+      ],
+      "remaining": "One cold statement computes nine counts. Warm holds transfer permits in Rust. Check independent installation limits, rollback and saturation before retiring legacy occupancy reads."
+    },
+    "CHANGE-32": {
+      "title": "Distinguish opening and extending a Session under one SDK method",
+      "transactions": [
+        "TX-001"
+      ],
+      "requirements": [
+        "CO-R007",
+        "CO-R008",
+        "CO-R011",
+        "CO-R034",
+        "CO-R048",
+        "CO-R053"
+      ],
+      "obligations": [
+        "OPS-001",
+        "OPS-003",
+        "OPS-006",
+        "OPS-007"
+      ],
+      "findings": [
+        "ALIGN-014"
+      ],
+      "methods": [
+        "SDK-007"
+      ],
+      "functions": [
+        "RS-053",
+        "RS-055",
+        "RS-041",
+        "TS-013",
+        "TS-014",
+        "TS-055",
+        "TS-056",
+        "PY-007",
+        "PY-028"
+      ],
+      "files": [
+        "contracts/sdk-gate-6-api.json",
+        "crates/connect-client/src/canonical/tests/sdk_invitations.rs",
+        "crates/connect-client/src/canonical/tests/sdk_invitations/outbound.rs",
+        "crates/connect-client/src/sdk/control.rs",
+        "crates/connect-client/src/sdk/helper/session.rs",
+        "crates/connect-client/src/sdk/operation.rs",
+        "crates/connect-client/src/sdk/sessions.rs",
+        "sdk/python/connect_sdk/sdk_sessions.py",
+        "sdk/tests/browser_sdk.test.mjs",
+        "sdk/tests/node_sessions.test.mjs",
+        "sdk/tests/test_python_sessions.py",
+        "sdk/typescript/dist/browser_sdk.js",
+        "sdk/typescript/src/browser_sdk.ts",
+        "sdk/typescript/src/node_sessions.ts"
+      ],
+      "checks": [
+        [
+          "crates/connect-client/src/canonical/tests/sdk_invitations/outbound.rs",
+          "solo_addressed_and_additional_invitations_share_one_scoped_descriptor"
+        ],
+        [
+          "crates/connect-client/src/canonical/tests/sdk_invitations/outbound.rs",
+          "additional_invitation_refuses_duplicate_targets_and_nonadvancing_receipt"
+        ],
+        [
+          "crates/connect-client/src/canonical/tests/sdk_invitations/outbound.rs",
+          "advancing_receipt_with_a_different_invitation_precondition_stays_uncertain"
+        ],
+        [
+          "sdk/tests/test_python_sessions.py",
+          "test_solo_and_existing_session_invites_keep_original_scope_and_current_snapshot"
+        ],
+        [
+          "sdk/tests/test_python_sessions.py",
+          "test_session_inputs_fail_locally_without_silent_revision_or_empty_target_coercion"
+        ],
+        [
+          "sdk/tests/node_sessions.test.mjs",
+          "typed Session controls preserve scoped original operations, topology assertions and decision result types"
+        ],
+        [
+          "sdk/tests/node_sessions.test.mjs",
+          "invalid Session target/revision/update and restoration shapes never write helper input"
+        ],
+        [
+          "sdk/tests/browser_sdk.test.mjs",
+          "completed foreign result is not converted into a Session handle"
+        ],
+        [
+          "sdk/tests/browser_sdk.test.mjs",
+          "existing invitation accepts the exact next topology revision"
+        ],
+        [
+          "sdk/tests/browser_sdk.test.mjs",
+          "existing invitation rejects stale skipped or missing topology revisions"
+        ],
+        [
+          "sdk/tests/browser_sdk.test.mjs",
+          "typed browser ${path} solo invitation omits revision and creates no recipients"
+        ],
+        [
+          "sdk/tests/browser_sdk.test.mjs",
+          "typed browser ${path} existing Session invitation retains scope, NonEmpty targets and explicit topology revision"
+        ],
+        [
+          "sdk/tests/browser_sdk.test.mjs",
+          "Session updates and existing invitations reject ambiguous/empty/duplicate/oversize input before any IO"
+        ],
+        [
+          "sdk/tests/browser_sdk.test.mjs",
+          "direct invitation refuses a substituted record on the first status read"
+        ],
+        [
+          "crates/connect-client/src/canonical/tests/sdk_invitations/outbound.rs",
+          "direct_invitation_status_pins_the_signed_record_without_changing_portable_references"
+        ]
+      ],
+      "remaining": "Run both forms through the normal server with replay and concurrent topology changes. These SDK fixtures cover the request and reply boundaries."
     }
   },
   "sha256": {
     "contracts/connect-events.md": "69f4cd795fb8ff0f9fda9e46115cfcc274e337249884a20ac14998010e4d72d4",
-    "contracts/connect-operations.md": "16507403ec4a2b9afe5a0722c4711991b2a6d1bb1c11abf2f44e3cdfb13d8700",
+    "contracts/connect-operations.md": "3c0061bc7ad11e012cbcfd6138c71e4c6a11486739a836558210c5890f93cb33",
     "contracts/connect-uctp.md": "95564597f24cc47ade41d23da1171d29c1ed92c47a8a41933e1ea99a9173916c",
     "contracts/http-endpoints.json": "58829a8255cb5d2e72dc4c40ca6e258c309f996aca36bbe80fdc904f8eca0bc1",
     "contracts/native-signals-profile.md": "7e1125186ba3fa159ff7a033268b402b471a3d5032eb95ea0ce69df2a3eb19e9",
     "contracts/openapi-canonical-http.json": "24a6191b2e7599119df91dbed2c29ed173bf868285abd4013245f9f5db40396f",
     "contracts/openapi-events.json": "6ce539e5bc319bde8f4b1096844f78ebc9afc634a2d0f83c4dce23b8159f9f5b",
     "contracts/openapi-operations.json": "db8a4d06c7a9b5a278a00bf6a31039d323d082073d44c4b27845756ee2e29988",
+    "contracts/sdk-api/README.md": "000efd42c916b9cd711efd6c3f772be716ab1e5782471aee8b43c41e7d41810a",
+    "contracts/sdk-api/python/contract.py": "4f4ad1caa14136391ff581f314ddf98ca77802a4ab9019a037c7ed2b3c230197",
+    "contracts/sdk-api/rust/contract.rs": "d92b04dc974fc11ba6ed89d37cb569420d6bdc983151ae2c92374f578d24ee32",
+    "contracts/sdk-api/typescript/contract.ts": "20a4f2b5daecbd9d31db9d77b0017b8bafcf21e0a1387032a19617bdbe0eb34e",
+    "contracts/sdk-gate-6-api.json": "08a444c608ed3ce27081cdb3e434a499cbe618de910adb75f5b90fc17ef98a09",
+    "crates/connect-client/src/canonical.rs": "8b38f3c343da22945d5cdd91f9707ff523550df9a110174d1ccdba690ec33289",
+    "crates/connect-client/src/canonical/http.rs": "983c8c8f0f07e334b6b14ed8cc422aab8f94bfeb8927a182130a0ebf47e94785",
     "crates/connect-client/src/canonical/tests/sdk_decisions.rs": "fbb5cca0569693f5f1b940d60ffe3e3af64bc06fe2c878a1494648c688ba7c43",
+    "crates/connect-client/src/canonical/tests/sdk_invitations.rs": "9125e721ce3b649877e6e6f84300caed882bbe0a496d267848d573d36a4b0e7b",
+    "crates/connect-client/src/canonical/tests/sdk_invitations/outbound.rs": "147e076b20603079c84239bdd9764336af50ad3ef37717ded889431429c9f0d1",
     "crates/connect-client/src/canonical/tests/sdk_movements.rs": "c76323e160dce77c179dcb6a124e19865168182a7af021cf7ed9cdcd1472c6f0",
+    "crates/connect-client/src/canonical/tests/sdk_native.rs": "491fb0562601b32c7c7b3443165d721d395633e6868ee20ec936dfe7d84cb701",
+    "crates/connect-client/src/canonical/tests/sdk_native/reconciliations.rs": "20b14ada781793f55dfe0926dcd40ecd841af23cb52fcfafec9d8dc1cd9c2cc2",
     "crates/connect-client/src/canonical/tests/sdk_worker.rs": "1a3f69eab95f947f97c593623573ccf04a0abbecb077cde16d16f98e8d210730",
     "crates/connect-client/src/canonical/tests/sdk_worker/conversation.rs": "b1620f3965c8a689cfc45958dbf1fb963f45d08e7be4d1ab0cbc5d2ef4cdb2eb",
     "crates/connect-client/src/canonical/tests/sdk_worker/operation_wait.rs": "06aadd9d1edbd3ec29cd70b44498a046d944ba73e449e774f375af60e751deb6",
+    "crates/connect-client/src/sdk.rs": "189d5961f62c496a72f80103d5a35bb37997337834e01a685ffa768c282c837f",
+    "crates/connect-client/src/sdk/codec_reconciliation.rs": "d456d2597a3df7f0666e4f2e5cefeea61d65a026846d53e9a381b89655238f09",
+    "crates/connect-client/src/sdk/consultations.rs": "029ca5e9e334f0ac39900bdc8ec2175969406682fde4853886e55f78eaa6bd03",
+    "crates/connect-client/src/sdk/control.rs": "75aedb2dfba45636e8b86e35a47f5843443597e7ba4da37eefc8637ccd42a463",
     "crates/connect-client/src/sdk/conversation_commands.rs": "812f28b61a5232b901cfe8a742a79be46e86dc7695ff67a7470ea0fa516a992b",
-    "crates/connect-client/src/sdk/helper.rs": "90067022d180af800d11b8de7b6494f3ff6aeb547b749919416bfcb7f3611e5b",
+    "crates/connect-client/src/sdk/decisions.rs": "bc222f0c31b60c7bb7f858053234c56821620f2db05e3c17a11dab32999e1245",
+    "crates/connect-client/src/sdk/helper.rs": "9742b150b5f4be6312fab0e0685b8f88dcd1e77fa7036db87bb7791ca8ec00b7",
+    "crates/connect-client/src/sdk/helper/session.rs": "d666023d65ded3e6359592c2ec94f616e361e35e0fcba8f7dfed973664783f27",
     "crates/connect-client/src/sdk/movements.rs": "7e5475e198d6964eefe74b40c4c83032f9af491722c96efdc48992cd23bc7edd",
-    "crates/connect-client/src/sdk/operation.rs": "b6224b3d00c201fc7d486a22612f59b29846e1fc7e70dd3f699d8d197d118ebe",
+    "crates/connect-client/src/sdk/operation.rs": "6f92979fadd77f335a38a5629a196911e8e3a3836a55401c14172a034f0c7e41",
     "crates/connect-client/src/sdk/operation/history.rs": "4411a59d025aefab2b0f753dc4088e72a8fc4398e6f71a22974bfb26fb1c491b",
-    "crates/connect-client/src/sdk/operation_hints.rs": "1d74591530e3240a9ebd4a1441a1755c254f96f9ee35deffee68271ee31c3018",
+    "crates/connect-client/src/sdk/operation_hints.rs": "0b761b9f56f637e8d05985573947965a3c361dd1809d22d14f3886b5f9405ccf",
+    "crates/connect-client/src/sdk/sessions.rs": "7f84d657dccab3e1c695e0b00d4d844477b60e3fd44ec24fdb628bd54d0135b2",
     "crates/connect-client/src/sdk/worker.rs": "488c9a74bd06a6ca0fb6ee16a5888b5aa69b8c18414c46bf594b61eb6d9761c7",
     "crates/connect-durable/README.md": "ac03a7fed9646fcc3d4c7e56cde865d67f395ebe0693ee4b168ccc437ca1f931",
     "crates/connect-durable/migrations/014_installation_order.sql": "b934ae9c6d2b0153193ac2fc0009a26046ed40ad8c158d4dfbefa96cb846ed75",
     "crates/connect-durable/migrations/015_retire_purge_ledgers.sql": "e03c809aa0a34f3687b6e65e6765083b4a89c0aa8d9a0899f63bad12556a77f5",
     "crates/connect-durable/src/external_effects.rs": "3d603e4f58f66acf78c6ec50fdb9a2d200a65fcde67fbd20164457857c6df395",
-    "crates/connect-durable/src/ids.rs": "3bf639c1a7f967478cb8f637eba4f82aea59217c7cc71baafcbb3411003efb50",
-    "crates/connect-durable/src/journal.rs": "b30eeb40f0a94d3bde9f7fe4c3766cde67afef571fa8964151375b15baa0731d",
+    "crates/connect-durable/src/ids.rs": "bdb118b2505652525b6fd80fba338233b17eb2061016d4790b85150b61fe615a",
+    "crates/connect-durable/src/journal.rs": "b1e1685e7d14f804b7bf990ae6c63dfcd2d46015680f356a720b48837843f9f1",
     "crates/connect-durable/src/keys.rs": "9ea7b0305438f6757ba29e65b7f550512f5b1d9e26c98736a07deb206cc3d244",
-    "crates/connect-durable/src/lib.rs": "ab65fefea2baa538ee608ec44a1646c33b7db030e4c7429f1487e7eb93a41c88",
-    "crates/connect-durable/src/operations.rs": "4e604d140be2bb2d37ab9656be1c38dc602c4dc3c8ef966c86f9efa127ab9a24",
-    "crates/connect-durable/src/originals.rs": "f0f1c9bfc4540be3cc338d3cca9f72a7cf8e827a52ebb203c87e2ccfd0df46ac",
+    "crates/connect-durable/src/lib.rs": "d1a5daca51b420e789f03f331e683d333912ebb1dddb599e8943d8abbdad3d84",
+    "crates/connect-durable/src/movement.rs": "2174f9214720ea4c2eb521f94ec55e4e048d2bf8d4ac33766253845b42562529",
+    "crates/connect-durable/src/operations.rs": "3b3885d6d207ccce7bf6cfee9c8208005025fee4bd8871480165a6ace0192680",
+    "crates/connect-durable/src/originals.rs": "11f21e067e3724574ba519c2da12db9258fe4dfbe27b67eeeb5725412061ae3e",
     "crates/connect-durable/src/provisioning.rs": "f7906d5c5410067b428d9cc8136bcf00097f7db934ddf703a292c97fe8b4be15",
     "crates/connect-durable/src/replacement_expiry.rs": "aba2c691bf0f82028bdcbf4a4458f1cad4d65f2840111cbc353db61b721e03b7",
     "crates/connect-durable/src/schema.rs": "d492d333f9cb7657a71a24b72b33a5e690917d840a611b7a280b140589466bfc",
-    "crates/connect-durable/src/session_journal.rs": "845cfbab4691a8dd3b37d8adad6a177fe550c26e506f0b20484528f39c989ea3",
-    "crates/connect-durable/src/worker.rs": "6164b5f28027492280261f489afd53196f23166cc6afa6cebe43b645ed1ee9ea",
-    "crates/connect-durable/src/worker_commit.rs": "ecf2f1e1938dc04b2727bb4f9b405d546ab4fc33fea0a7cf55b8f8b47b9da398",
+    "crates/connect-durable/src/session_journal.rs": "42b725e4de10b1252c60ce5f507e89f4a6e7b849ceead182880ef95af9a54004",
+    "crates/connect-durable/src/statement_probe.rs": "30361d2155072e778c095ff68e9024a7c3bd290413c53f46cbeb32a88eb15767",
+    "crates/connect-durable/src/transition_capacity.rs": "061e637dcd1f03f698775bc618695d8033a45402cab3e63589306778b8f0957c",
+    "crates/connect-durable/src/worker.rs": "dfef30a76c177086da309fef3f15d23460a981247fa1af2e0782ea675f01f27c",
+    "crates/connect-durable/src/worker_commit.rs": "ab6ddc5baaf0885b23822d21825cd26e56ea6bb7c02c71f64df223e2b7bbb398",
     "crates/connect-durable/src/worker_counts.rs": "589b4535afe8d906244249cf5d342f45bc61100b66069fb7e38e93142ea72b69",
-    "crates/connect-durable/src/worker_open.rs": "955fc5459c2d2db3a92f60d27c9d31ae2468ee6c48ef4d55664490a3e42a060e",
+    "crates/connect-durable/src/worker_open.rs": "b251100fbcae9940a1e354ee573a6f4dfd12e1769ac39990accba015c96f5305",
     "crates/connect-durable/tests/boundaries.rs": "1236256b4390307dee43adb56b99ae7f5fd3543cf33bb717e27bd8080cd9321c",
     "crates/connect-durable/tests/budgets.rs": "a0af2722aecef1a528324d11e0b63f28ae624357ee425c8439808a0606de6142",
+    "crates/connect-durable/tests/common/append_meter.rs": "f1e15b7341215a5f6e4c2f7fa4a22e137046256c4449ad72ce518342957047bc",
     "crates/connect-durable/tests/common/mod.rs": "8b64085cb7e2d9a4a09916dc7361a3486fc35bc0b4542669c701844380f723d8",
     "crates/connect-durable/tests/counters.rs": "58f4082458762e98ccdd2409092139d3c2cb6a2278ff7d03afbb8c9467f97ee2",
     "crates/connect-durable/tests/installation_integrity.rs": "1e8a2c6de768ac727ff609d25abfd10a9d25ee4fee4f35badc52f9b1be075a23",
+    "crates/connect-durable/tests/movement.rs": "b5b11183e829d8f6a7b8fee56a1ac1c9ea958f915bb165c8c6144a739370e1b1",
+    "crates/connect-durable/tests/offer_source.rs": "99acd74a7df9639957c8a0e998267b5328763ee2309d4b58a082e35dcbd90aae",
+    "crates/connect-durable/tests/offer_source/expiry.rs": "2b7afa9d7456da63173656bec72785447551e3f4bfc894875e77cfd73dda5312",
+    "crates/connect-durable/tests/operation_append.rs": "fdd9c672f1c729dfccafb1730dbcdf5b830405633bd57c5df4936ab349b893c3",
     "crates/connect-durable/tests/original_namespace.rs": "58111f9b0e1959b2828aa3be0acf1f23d07ac38111ed5a406f38d7ca17fd4cb7",
     "crates/connect-durable/tests/session_journal.rs": "ba65c7f358f83679bf11c63388f932227b3b2717f5a685dda44e9f1d8c7a92a1",
+    "crates/connect-durable/tests/stream_reconcile/scope.rs": "592662d9de51af88f620498a70fc65ec3326e448ef88043a72ec092f7825ec52",
     "crates/connect-protocol/src/canonical_http.rs": "639ca8f4b71503148c0fb547ad5338a23931947db6d987700c000c12089d3999",
     "crates/connect-server/src/cli/canonical_recovery.rs": "a76c61054dd2b1368a6207685aee8b727d890a97d99d7927a7599e43c41d8724",
     "crates/connect-server/src/cli/recovery.rs": "1b10f4b3f74197e5ae0cddb6c2e6eaf42a2d124f863eabfe58fe1afafd98f5ab",
-    "crates/connect-server/tests/behaviour/connection_offer_replay.rs": "142ff7ed115ba7a6c6a40cd1481d88fa77829166a9e1d68404ef70198f43b3d4",
+    "crates/connect-server/tests/behaviour/connection_offer_replay.rs": "41e1e7d55de66704e064e4faae56dfe1e039da919361f6d6d130b8354e05bb4c",
+    "crates/connect-server/tests/behaviour/connection_offer_support.rs": "676ddbfe436ca2007a9da8339b021a2a6c24cdc3f5c8c5aa0a7a6055d1a85693",
+    "crates/connect-server/tests/behaviour/connection_replace.rs": "5c170ba7b8486c90163b5a226aa7aadb1eee77d46a2bd4f651dc8cd3d6c57c71",
+    "crates/connect-server/tests/behaviour/replace_harness.rs": "f47b418b7ed3195d8164daa7a782315d9f96fc92bdbb1da25ba57249c77a1d9d",
+    "crates/connect-server/tests/behaviour/replace_native.rs": "82dc30c3e09e645af961b11516634871cb468644c9fe0e4dfb866a689df379e2",
+    "crates/connect-server/tests/behaviour/replace_support.rs": "ab223ec22e12c6715cc36b56c8b800cdf7150e4ed26f8623fc60812d03e6f794",
+    "crates/connect-server/tests/behaviour/replacement_candidate.rs": "b23e356455e420a282b3222f00a32d3d08776696072dcc4aa7e464ac355125e1",
+    "crates/connect-server/tests/runtime_offer_cost.rs": "73b0836668f41f6224610c34cbb826e9d7ddfddbc9e5a9bed6da430a676aa214",
+    "crates/connect-server/tests/runtime_replace_cost.rs": "5900226fa5f00ef1091d018705e8319d7c0b825f19abf041c9935c10ad134879",
     "crates/connect-server/tests/support/canonical_auxiliary_clauses.rs": "922c3e3bbfedb9ec73b2259043cd54803697b72894d8f6c3def39005c330971a",
+    "crates/connect-server/tests/support/canonical_native_connections.rs": "c583084b93200ffe87e4b970ae775317615065911269b45e1c525ab98a7e63f0",
+    "crates/connect-server/tests/support/canonical_native_connections/codecs.rs": "bc2752fa103a65ccbd742c67848aee890cd2735f2b0e8c1679d473e16d22ab55",
+    "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/pilot_updates.rs": "dd9bcc1157bb58e13aa47c6c15d8be0b0ac2bc078b8a5e6f4820256ff2d611af",
     "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone.rs": "aa75000c3fa7d8b0c0263feb60fbb6ec4c0664b36c0073aabd2bc7510ac26e59",
-    "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial.rs": "e8d9f2363a43b1147d9fe6dc836f682251dd90dba0ba24af738c12ab4ffcd75d",
+    "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial.rs": "e0324ca673c7484f7e28e8356385ec0d62af06bcc00a2d17646a9ecca1e5c85f",
     "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/private_candidate/switched.rs": "aab90faa11fd6ffdd7a70864c7a416a74e15d6e9631fc8acf619bc54bd3b6b3a",
     "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/received.rs": "cfd8feb11871b5d3b943c717e1639dbd33dede26782d959e2f5f3505d431ab26",
     "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/received/authority.rs": "bb31edb4dab3c1db58d45935965f4b451b83ed871ec060a02987c3be090e7c0e",
@@ -2444,19 +3745,24 @@
     "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/received.rs": "8cd892db061d0e05811db12776b4ca4422fc20e60daf936e9765291b55424294",
     "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/retained.rs": "8632a7d3e8dab6b34c566e13ae9e6ff22317f4f2152f129daae4f33f7e520a88",
     "crates/connect-server/tests/support/canonical_native_connections/dtmf.rs": "2548a304dedd50fb4a0a5bda32ae185a2a24c0d5ae32b2cd34324ec6b3400879",
-    "crates/connect-server/tests/support/canonical_native_connections/participants.rs": "336afe75cd34060b199285cd53bb12d08849c81a103e4930ca56970a5e96bb08",
-    "crates/connect-server/tests/support/canonical_native_connections/session_codecs.rs": "49ce4cdea704f43647933a5e656479ff7b6960848e5ae16e8afa7fe69e6d9a0f",
+    "crates/connect-server/tests/support/canonical_native_connections/participants.rs": "f4cfcdf52b082dbc337208605d92170b9a1fd27cd07b46c527aeaa2e9d7b17d0",
+    "crates/connect-server/tests/support/canonical_native_connections/session_codecs.rs": "43bfe7d13256da721b3b8e89133b51f5ccaea85cd4d5c33d30921f70f7adea49",
     "crates/connect-service/src/canonical.rs": "b71bbe6636f5a4a8ff0a06eafe3c3f6ab9f0d67c18480c5c41a6ac2a92a847c8",
     "crates/connect-service/src/canonical_invitations/delivery.rs": "e1e30f932bc64105b32f29bf03f04e9b8d0a39a22bae79d083de0b304e7b267a",
+    "crates/connect-service/src/canonical_media.rs": "ca3e8374d4b572336c240fc60ef7c5a71ec0bb81f7e90e58579ffa4568e54254",
+    "crates/connect-service/src/canonical_media/owner_move.rs": "0ab0cbbea87d7bcf1fed814bde5a5d7f2a77428a2e3e2e6cb1fb7e895077bdd8",
+    "crates/connect-service/src/canonical_media/owner_revocation.rs": "10abc388ac6ccffacf291e3b93deb41f7b990467f6e3574aaf724d26e9f197d4",
     "crates/connect-service/src/canonical_media/reconciliation.rs": "edd667e9d8fecdddb11f40cb222888b0106037a14e75df1f2930d4584591c491",
     "crates/connect-service/src/canonical_media/streams.rs": "09cd575b20c8c2072f498b3b8228363521a3cbc5eb36dde810e0a0d6fbfac23d",
+    "crates/connect-service/src/canonical_media/test_owner.rs": "5ee22806b4e58c98f92197ecec9c3cd78313a084aec7732fd63493c61997866d",
+    "crates/connect-service/src/canonical_media/tests/mixer_writer.rs": "639b583c8e90f94fdaa837301089defb94038908127a4b97dcc121705a897d6a",
     "crates/connect-service/src/canonical_native/running.rs": "f1fc74078351f1caa660ce2cf28bd57fd3ea26521981a52a348149a3736d5bee",
     "crates/connect-service/src/canonical_native_dtmf.rs": "bb1c614f72bbbe91e7be50237c1ae5332eb310268e57b96ca6ab8c556a19b10c",
     "crates/connect-service/src/canonical_native_dtmf/gateways.rs": "8be2453a354ebb572cc866494cc5eec8808829c30ebaf0f54043f891709812b8",
     "crates/connect-service/src/canonical_native_dtmf/wait.rs": "cc4d625c5be24d8d214e96b8df14664283a77c4076ee8ff73c961b5c9ed36932",
     "crates/connect-service/src/canonical_native_streams/control.rs": "730064c4b0bb0f604c5f18ccaedc61d577e12b8ca60da7ab57f17358239116ff",
     "crates/connect-service/src/canonical_native_streams/end.rs": "0e74746b5bd1ee1ccfa1d8000f5da4b83435ec61a94b7d844b7a1b7f8b98fe22",
-    "crates/connect-service/src/canonical_native_streams/projection.rs": "cf3a06964c3c6ef13133cc325d20064c416eb4cea6432f6536fe41bc23b1a970",
+    "crates/connect-service/src/canonical_native_streams/projection.rs": "dd3c294ca0178905e891247bf06c5dc79a20ba3235771dd15a56591b5c4a9b33",
     "crates/connect-service/src/canonical_native_streams/selection.rs": "94478e5fd7d4b5e0f9b56c73c325c28cedc52792d3ca8c57f2656fc7dd07c606",
     "crates/connect-service/src/canonical_native_streams/selection/resources.rs": "d6e46d69d14701fc00f1a8050ef9d8b78d6683605fec9d916c87d8d85d090cd6",
     "crates/connect-service/src/canonical_native_streams/update.rs": "79331643069c68d4049717a64d42c88e50dc5bba3a776e999fac3c79ffdce122",
@@ -2474,29 +3780,36 @@
     "crates/connect-service/src/canonical_session_codecs/runtime.rs": "c52d036a912bfb89f4a283877ca337b5502aa4d4929e1e8f79ef1d1057b90f0b",
     "crates/connect-service/src/canonical_session_lifecycle.rs": "431bf9cec253ddcd761b277cf441889dea58d675cbe5f6e02e8198d0dee58a11",
     "crates/connect-service/src/canonical_session_lifecycle/interests.rs": "018895d2fd123b7b15b32a42fc2e1da6bb3f0eb0ce305c04fe820672d0156af9",
-    "crates/connect-service/src/canonical_sessions.rs": "d3a5d26cd0745c0661a87666d1eb4a5810d49ecc3c151cfc9b9e025caa8cd6eb",
-    "crates/connect-service/src/canonical_transitions/replacement.rs": "df421e41e6a28799529af335a1f3c1e811f0632bf0fe6d67037365c21f61150d",
+    "crates/connect-service/src/canonical_sessions.rs": "e01e558c1462edea7bcbb1fe599024872d5ffacd5c2911bb103048955303bd8e",
+    "crates/connect-service/src/canonical_subscriptions.rs": "deecbae2867e2721b58f8c3fc985dfe83ab5130eedcd1248e150afa9951b5efa",
+    "crates/connect-service/src/canonical_subscriptions/session_updates.rs": "d4ddd4eee659e6f04c05cfe90425f7f14434b74438a88d4167580d67c9718d81",
+    "crates/connect-service/src/canonical_transitions.rs": "78ea0a27ae108c9134baf7f0987aa4b97d6604e831de16251dc86d44cd184938",
+    "crates/connect-service/src/canonical_transitions/replacement.rs": "c6d6857cec374f2d8d06b6ef1a8d0a263840651530040fe72e3db203ac0040ac",
+    "crates/connect-service/src/credential_binding/tests.rs": "9b57cc71bc17912e9628c8f6d065d6ce337e866afb3b683b43f7b3e2cbb60325",
     "crates/connect-service/src/lib.rs": "357bf42411ae7a6cd705717209199ecd4ad03bb470fdd5747d820567e3986477",
     "crates/connect-service/src/peer_authority.rs": "ef363e328f95f318f9e270d18d80624f967f47d57ce68faf62679cbc8af499f0",
     "crates/connect-service/src/peer_authority/credential_refresh.rs": "a97df198320b5a9d4eeb33c46420e034d8a88b608c595d64ffa8271873349cb7",
     "crates/connect-service/src/peer_authority/invitations.rs": "cab813004df51bc1c690116ede871d758e99c3242eaeb951e9ce3a36ceb3dd4f",
     "crates/connect-service/src/peer_authority/operation_delivery.rs": "92d626391d00d0454621ef968c60ac2dc1a68292c478914da61ae536efc98e5c",
     "crates/connect-service/src/peer_authority/replacement.rs": "bb7a7903816574aeddf70e85408ea531dcba7626cf9944ba6597cc223ad0e887",
-    "crates/connect-service/src/session_runtime/durable_admission_tests.rs": "2da6010264e87c7ce5e4b1f24ad4a5d726a650525bb87769ad29bf5a2f1dddb9",
-    "crates/connect-service/src/session_runtime/durable_binding.rs": "6b6647a373c19c8e339eb2639f9312cafd0a1e94412ceb7b1230686c589857e6",
+    "crates/connect-service/src/session_runtime/durable_admission.rs": "0ae0a953a0a32c80dc850cbccb319a6eb9d9a355b137f0e0a840a5e2aff134e8",
+    "crates/connect-service/src/session_runtime/durable_admission_tests.rs": "62f26da7a87ca4bcfd6f44bead8fb408081241f2d20a2a1141257e7455b5252f",
+    "crates/connect-service/src/session_runtime/durable_binding.rs": "574d81583f3faf3cc415dbebc4eb4738c6417bfff7b448eb81d7d2adbda8fd64",
+    "crates/connect-service/src/session_runtime/durable_binding_tests.rs": "9bc4f5f807e9c67ac75363e1828218291aa038df8ab22a72c558bf117c8d89ca",
     "crates/connect-service/src/session_runtime/durable_lookup.rs": "0e8595ed1753e04a222b7d54ea20b546aff098773e9d5121429c0555432df482",
     "crates/connect-service/src/session_runtime/durable_mapping.rs": "b5435ff89a8bd7fddebaaaadbea17f16bba7cc9aa684ea0311df3f75d47f118c",
     "crates/connect-service/src/session_runtime/durable_open.rs": "8024064f79b33aa8a53cdb2389c7b9f370a3c91b2d03b7ee400585e26cd38c95",
     "crates/connect-service/src/session_runtime/durable_sink.rs": "30e0acf59d1cba9026444f3915f371f7c13fd8c56b33ea85bade7a0575a3c5b3",
-    "crates/connect-service/src/session_runtime/ending/dispatch.rs": "9beeb6573c49eec411e2764e224762250a096e7061f10aaa7c64d52050c1966e",
+    "crates/connect-service/src/session_runtime/ending/dispatch.rs": "85deab9a7db22632ab93fce4f67aeacfabbd88899fca078317fb00f02cd474e6",
     "crates/connect-service/src/session_runtime/ending/tests.rs": "bbfd49b5c465c9f3283f1472897ddaec3fc314c5481ca8971428937c81f140ce",
     "crates/connect-service/src/session_runtime/ending/tests/event_order.rs": "d4cd855be03cd423bae6afa38119d1709c8dcf3de36177fc8d6659353364087b",
     "crates/connect-service/src/session_runtime/ending/tests/local.rs": "392b62036917d030a478a08f0e5ec0c16c895aa2931105f56f91ea7a48c721a6",
     "crates/connect-service/src/session_runtime/ending/tests/restart_fence.rs": "99232d3dad1a95fce8664d06b1fc5e0f95821e1ebb37c4c1d15078543d362e1c",
-    "crates/connect-service/src/session_runtime/membership_journal.rs": "1eeb6a9c9d89495994210f905c8a68f41d1180b4101c6c8def57862aed4a0261",
-    "crates/connect-service/src/session_runtime/membership_journal/catalog.rs": "06733a2e9ebff5f9b4ada8e345e156fb3453d8472d97aeeab674f84c4b144d1c",
-    "crates/connect-service/src/session_runtime/membership_journal/close_journal.rs": "4307a7b25a6302b3751b5eb66f154d5027303bffc4ee5b671e305065ee94257d",
-    "crates/connect-service/src/session_runtime/membership_journal/close_journal/ordered.rs": "1b3fb6d891b1bf47afcad790b6e3298a6574ed3cc3b5c403735bdd2ddecdc1be",
+    "crates/connect-service/src/session_runtime/membership_journal.rs": "4026a759105275ff7275ace6273f4cde3fb79f7242d631ae208482592e854073",
+    "crates/connect-service/src/session_runtime/membership_journal/catalog.rs": "7b60ab35d51bbf4937eb3023d22e90673b4c7e5cc30a1e8ca6b58a686f02f84d",
+    "crates/connect-service/src/session_runtime/membership_journal/close_journal.rs": "e6ec6299bb2fe579ae419542f4c136e9cec926e37ac508aa107b9612637a19ed",
+    "crates/connect-service/src/session_runtime/membership_journal/close_journal/driver.rs": "4cedd565c3d6f7881a734af1708d3b4498da0775677870b7d168bf34eb05b19a",
+    "crates/connect-service/src/session_runtime/membership_journal/close_journal/ordered.rs": "3ab01e1e9b29a890b2336d19a925a80cbfd2a8aafaa31c08851fc8bc3a2e0903",
     "crates/connect-service/src/session_runtime/membership_journal/delivery.rs": "f3ea6c3299babb9dc7ae0046cc43fa59ffa2bc18f129c4be58217b06aa132320",
     "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle.rs": "dc7cd07e076b6fd39570c89338902a0d308b214f2f980d66b7914c7f8a96f43b",
     "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/departure.rs": "36e1e2fb0eea8c3fd9cd11f3af89436452f10c564fb4f4c849851aa7f2fca256",
@@ -2505,19 +3818,19 @@
     "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/receipt/tests.rs": "56d379e2c16aabfd9fafbe87c5e22a28928efadff76d74887c5fec4b49fc362d",
     "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/reconcile.rs": "aedf3be63e7b9de4446c9cca73a1ea73261250b90aa305a4e6c17fb8dc014484",
     "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/telephone.rs": "69a9a08cf51d525132343f72f72a4719c52c706bee57166445f46bb8076d4eab",
-    "crates/connect-service/src/session_runtime/membership_journal/host.rs": "0a088f41b3b963dde77f24535df4053fcb9fa3d0f453295fe162ee4ebf9d6fdb",
+    "crates/connect-service/src/session_runtime/membership_journal/host.rs": "774bb74b4b011a777a36b4ca80cbf4dafb29bfbc92cfbf31f79661874531e729",
     "crates/connect-service/src/session_runtime/membership_journal/projection.rs": "1460c38d80b703edf677861fc4a088c4a51317a1c2db1e8ccc927780a80ef5fa",
     "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs": "c91f0b257644d5c0ecb08c6322876735b1ef761c50e8458631254709c4a874ee",
     "crates/connect-service/src/session_runtime/membership_journal/projection/read.rs": "29422bdbb2a8f6bc6fc8bb35f473a573ae9fdff2bb3222ba06adc0107ea9386a",
     "crates/connect-service/src/session_runtime/membership_journal/projection/receipts.rs": "c2b47f88860c3e7514a0d2d30485fa4ac65871d94055b0535d804bc71ba70a9e",
     "crates/connect-service/src/session_runtime/membership_journal/races.rs": "b8125cb87907e618fcea02d484ab3ee0573161c6e2c57db03dffe9e8566bca5a",
     "crates/connect-service/src/session_runtime/membership_journal/receipt.rs": "acd74d9ca0adccfb47cbcd690801141de6ae2579d525866b5705990c71035376",
-    "crates/connect-service/src/session_runtime/membership_journal/recovery.rs": "d002eb30d2245f594e37a5d99d21bd35a18214ba3ea4b7ae4b4e952fedf76889",
-    "crates/connect-service/src/session_runtime/membership_journal/tests.rs": "7f9699662d8eb18a7d0235f84cd921cccb1c714fdbbd7960537784ce994d5dc6",
-    "crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close.rs": "32e283fbd4fb4815a68d172a7ef35617e15380bed7d10d0af9bc9e1be8d86972",
-    "crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close/mixed.rs": "3ad53e78fb0dd3849a3ffb02a40234e6fe5f38a1853c3adce631d7c1bfa0dc0b",
+    "crates/connect-service/src/session_runtime/membership_journal/recovery.rs": "a7de03b4fe5e9a72517c170935575f51eab0aa0241e39c9b64a814a59d28d28d",
+    "crates/connect-service/src/session_runtime/membership_journal/tests.rs": "95d92d16f4a20a76f5d7f754fb059024eb5875188e9a6dc02b28ca8b475b3e72",
+    "crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close.rs": "7fb6a343bf484d08d000eeb2877221e0766326a9a985f6968a34a49d6c0308e6",
+    "crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close/mixed.rs": "8b4e2214ac555f4633d4d1f07627aa60c3d9e538482d07fee9b87709859f3c6e",
     "crates/connect-service/src/session_runtime/membership_journal/tests/retained_original.rs": "d658e09fab08ad10b829ece030c51ea587980f906e0f74afa12c00d9d14244b8",
-    "crates/connect-service/src/session_runtime/membership_journal/topology.rs": "c86e64de041d0392c33df9bbf6ae253a7ddf1de8a45c7624d09ee4f778ee39d5",
+    "crates/connect-service/src/session_runtime/membership_journal/topology.rs": "ff62604d11f495e60eb4cecf8bf40932ef2105d9c49beb0045ac6fab9f3acd14",
     "crates/connect-service/src/session_runtime/membership_journal/withdrawal.rs": "9dd8526f5d30acc16497c910959d8645d4a7d58a9c1ba89225ee61e0f5a2f378",
     "crates/connect-service/src/session_runtime/offer_journal.rs": "7536c188d4bbf43e06cca4f2985414cf558aefc3731e914e954468ebb247ab6d",
     "crates/connect-service/src/session_runtime/offer_journal/attempt.rs": "eec939da6394c468c7a7802d09f03525668b2716c6478f5caca393eca284412d",
@@ -2526,83 +3839,124 @@
     "crates/connect-service/src/session_runtime/offer_journal/control/witness.rs": "7276bb2d1137ab07df69aee5a439538f8e4fe96b24c1796019b33d24077ef114",
     "crates/connect-service/src/session_runtime/offer_journal/finish.rs": "b367677a8a00d81c7f69603aa0221a423f6c15634578909f845fc0b510e4da52",
     "crates/connect-service/src/session_runtime/offer_journal/live.rs": "4cc139742d6be4a6ef16df8062e2f5d40e04c85814437a4333d15e70670921d5",
-    "crates/connect-service/src/session_runtime/offer_journal/live/publication.rs": "fe966d2ef492b1b1db2142084197ccb4611d9c1ba4b46ad10983d1291f05aead",
+    "crates/connect-service/src/session_runtime/offer_journal/live/publication.rs": "fec9269511beff2f03524e85367d7fcd30fbc6a4d69c02a6c9459187a56f6c81",
     "crates/connect-service/src/session_runtime/offer_journal/observation.rs": "99684a9375176d70b3b24ca37c212664c5e2c4c45c956d630dd444bc225e50db",
-    "crates/connect-service/src/session_runtime/offer_journal/tests.rs": "4ff20abd0b2ce0ac1dc8227b97df3374f99ce79b3ea1c5d6b63dfe3ea2cbdf5e",
+    "crates/connect-service/src/session_runtime/offer_journal/tests.rs": "b36f5cc4f0da71cf9bde7a375153df0d2eb95c42e36eb9ddc1f698201f2ff424",
     "crates/connect-service/src/session_runtime/offer_journal/tests/controls.rs": "cdcb09dbb132bacb539b88a743ddb8c6039ed54eb88e67f55025e4e0b2aec75e",
     "crates/connect-service/src/session_runtime/offer_journal/tests/controls/control_precommit.rs": "3258927332eacf89930b4f244ba8394a5572f7280fab79378da40d2ffc91a164",
-    "crates/connect-service/src/session_runtime/offer_journal/tests/dispatch.rs": "128a82f82a6e54341abf6cc3f1ea77bb32f1459f9fb5cd1d0362c171c53048e3",
+    "crates/connect-service/src/session_runtime/offer_journal/tests/dispatch.rs": "2230b7ea40aa42bd9e28c687b0f2dace9caaa9492f2dcce9052ea66fafe6b9ac",
     "crates/connect-service/src/session_runtime/offer_journal/tests/dispatch/controls.rs": "a68647418deb9700ce361f45a8f8c2f994f816c32e33260526a33e8a8eece197",
     "crates/connect-service/src/session_runtime/offer_journal/tests/lifetime.rs": "7db099672a9d5c2912a9d053484aa4803ed0d0d46a53e89e62379c46e7d3ff6e",
+    "crates/connect-service/src/session_runtime/offer_journal/tests/lifetime/publication.rs": "9c33636ab4844a6a032c1b41f754d42c53f8ca44e391e1c3a2c0d53213d753aa",
     "crates/connect-service/src/session_runtime/offer_journal/tests/lifetime/publication/reconciliation.rs": "2361709d60461d0c0198a9298089b1c334cd290e5bc16f697d8fdf4eb8c51e0b",
     "crates/connect-service/src/session_runtime/offer_journal/tests/receipts.rs": "94ae5828c812a1673fafe9fb4af1537dd9af744dc97f39b83e292d23bb159c11",
     "crates/connect-service/src/session_runtime/offer_journal/tests/uncertainty.rs": "074572dcd23d8909f33873c5eb2e25caeb0e2a7939d0e2d2471a4ac761b9c2f0",
     "crates/connect-service/src/session_runtime/projections/release.rs": "89773c9112460561e5e7975f889ff9d998223566ab32937758428e57ed070986",
-    "crates/connect-service/src/session_runtime/replace.rs": "5ffb8e2e8e7c40f0f817f550a832765896d3bfcb0d8d2a6b8f9cab04cece12d8",
+    "crates/connect-service/src/session_runtime/replace.rs": "8f7b6fab41ed31a1943e15bde210be133dc3f4fceefccc679634b34c13161292",
+    "crates/connect-service/src/session_runtime/replace/admission.rs": "e87310e43795ef9994a4c6af277f6442d3f9790fff66f6aa3870e1bf075682a8",
     "crates/connect-service/src/session_runtime/replace/decisions.rs": "4d02998270d70c35740c0f9a84e3d87d9fe9d668651b475c606d4b69c745ef9f",
     "crates/connect-service/src/session_runtime/replace/decisions/tests.rs": "80c64f69f2f8c993c5cef9bce3eefe10c8be65f0fcaeaa1b9245b9a1e66c8f64",
     "crates/connect-service/src/session_runtime/replace/dispatch.rs": "82489526cf7db9b916d17feaf6783a2d539419778210d24b9d4916953f04cce0",
     "crates/connect-service/src/session_runtime/replace/effects.rs": "107fd0a06bebeabe1762d2139fed5ebea47c2221946aab7c9882836244550747",
     "crates/connect-service/src/session_runtime/replace/observation.rs": "915498684eaf4c62f9be8c19a87b1169b8460d80e896110285ffd3fdc8d58676",
     "crates/connect-service/src/session_runtime/replace/operations.rs": "84c1bcac97cac495738010b3a04f11e91439a19349e4752046648fb142905601",
-    "crates/connect-service/src/session_runtime/replace/settlement.rs": "6c9d6e32307dfa913549e2a2dd248dbe7ad0418852d5474b0f366408efdd905a",
+    "crates/connect-service/src/session_runtime/replace/settlement.rs": "d8543a420346ab47255b3df7f5844f8bafa3c64d83daf6b507a21aabfbd58200",
     "crates/connect-service/src/session_runtime/replace/telephone/begin.rs": "05c82d6977d162e2b1bf4be8bc255aa5e9f9535e63674068a84d1ec304438204",
     "crates/connect-service/src/session_runtime/replace/telephone/call.rs": "11039532419c6402fe4a93f6ad892dd1507f15fc5f4ef06347a6e56bb6dd1a8e",
-    "crates/connect-service/src/session_runtime/replace/tests/publication.rs": "2a06717c16e9a30f3294be3920b826cd8ebf87b9f20e0a161077e1810dbd11bf",
+    "crates/connect-service/src/session_runtime/replace/tests/publication.rs": "15d6e76f9922af67184ec2ccfb49fe310ad46390a24269ba008ad82cec165dc1",
+    "crates/connect-service/src/session_runtime/replace/tests/telephone.rs": "68c44fc0c4c5c8fa1ae1e3f8c3baf4a6d9315d2e896f869c35ddcf51fac66a0a",
     "crates/connect-service/src/session_runtime/replace_adapter.rs": "dd259191258a524539812178fa8c9217716dfd7c8cccca14d00d8660015ae122",
     "crates/connect-service/src/session_runtime/replace_command_wire_tests.rs": "57fabfb0769982a26eb6447b84a9dc8aa040947c8254928fb6270688edbbe2b3",
     "crates/connect-service/src/session_runtime/replace_peer.rs": "940dcbe1f7d55435ead17cd3a7010a194bd962d0edc55494032a4bde7d6d4ea2",
     "crates/connect-service/src/session_runtime/replace_peer_tests.rs": "f2ed67e5281c1dc43258a4817de7f66ffbb8c9d1d52e231ce1632835e1d869c6",
     "crates/connect-service/src/session_runtime/replace_recovery_scope_tests.rs": "adaea3331c51b4acc29069dacf20f3f700ef469240b435ed6dce5cf2e576da8b",
     "crates/connect-service/src/session_runtime/replace_recovery_tests.rs": "3da637715cdea6960c187f92ddca50422e61919238c6d10a368500fedbc86cf3",
-    "crates/connect-service/src/session_runtime/replace_submit.rs": "06645585e807dd49b09b468d5d8b0f20e866ad976dd90b56e732b68cd78411aa",
+    "crates/connect-service/src/session_runtime/replace_submit.rs": "d838024d6c286ba293ad73cba790572e56a1d063ea2aa1be5ed84955fd04eede",
     "crates/connect-service/src/session_runtime/replace_submit_tests.rs": "387a4bef32e1a460163e37919b34242a22ed44c03308a3f035daf3d948a2e8e8",
-    "crates/connect-service/src/session_runtime/replace_tests.rs": "18e5f5c0feb80ba95250c72b1e84d9bd2b69b819e2149b470f6627405f7314b1",
-    "crates/connect-service/src/session_runtime/replace_wiring.rs": "1a94573f928f88fa5235cf1d5721beaeb07ea102ec5afc46d32435db781fb9fe",
+    "crates/connect-service/src/session_runtime/replace_target_tests.rs": "70ef2639fe91d747963e4b123f875bb743de4ed1551c4d7dac352ced029f1b1a",
+    "crates/connect-service/src/session_runtime/replace_tests.rs": "9f1224a9b327d89b42f3af436ecc51b81e18db59fa47bec107f8fd7440813340",
+    "crates/connect-service/src/session_runtime/replace_wiring.rs": "6a6ed41d2b96f6a6b8fdffb962f0d6f7bfbcb9cd7035ee4fd767a7b2b9bbf98d",
+    "crates/connect-service/src/session_runtime/shadow_replace.rs": "0d4a7ba1026de2914144326f2a28a2593a78289ce4be6fd0a248d075be0f6e70",
+    "crates/connect-service/src/session_runtime/tests.rs": "042f8aa071fdfe959801ffcb81db971df4e66c512378ac8688c7059bd493dfdb",
+    "crates/connect-service/src/session_update_pilot.rs": "f9dc0bb42e546009f6b766ccaa89b64028758225a0c0bcf8daf6f8a2673d81a9",
+    "crates/connect-session-runtime/src/binding/tests.rs": "53d56b216107c0cd0e9bf391b4edc7826e66c6a6353a8c224256ddaec056d82e",
+    "crates/connect-session-runtime/src/capacity/tests.rs": "07cc5231f0fda7bde2c2ea36687daecdb10940c13c2493bc6b1eeaeac56e27c3",
     "crates/connect-session-runtime/src/connection/mod.rs": "6e8682e49985cb10b6f86a6983de0f736647596655dc8c1ad68041c6987493a4",
     "crates/connect-session-runtime/src/connection/signal.rs": "b840192c955f7a39e90e0f17bebd3ff7902e0cf3b25dca4aefdbb994bedc48c4",
+    "crates/connect-session-runtime/src/connection/tests/custody/replacement.rs": "11c30e8317f33010e4b4fe525f94098abd5fa3041f3d271e970ace690d73fe51",
     "crates/connect-session-runtime/src/directory.rs": "2e96a8dafc1ecf5f6905fb9ceca43b1e65c0f3b362f717c7ef0fa9ed1a19f7a6",
     "crates/connect-session-runtime/src/directory/membership.rs": "3ece3b9803d31b5fc8f2c7485b8415e1934f9eb2cbff384f7a199cc9529f7c40",
+    "crates/connect-session-runtime/src/handoff.rs": "75b6b02f1a3a794cf6810026f02503aee87dff70e88fbda4d927fe3119de9981",
+    "crates/connect-session-runtime/src/handoff/tests.rs": "908c4fc4398949e5fcf175f78e62e2946f7eb9cd76e350e458a8a14c6a4fca0a",
+    "crates/connect-session-runtime/src/handoff/transfer.rs": "424856dbeb7cf19d71d3b37842fbf108d6d720b03b522d02ce493a2c7285ef14",
+    "crates/connect-session-runtime/src/lib.rs": "6197210af7315d8fef98ab85ebb7e9e4da9f5139fb9726890c60b514249c7131",
+    "crates/connect-session-runtime/src/membership/conversation/close.rs": "b72dddd1b8c13d48d4cc155c9d1ae15f0a486b6762c58b5927f5a1dc1e2d6e3c",
     "crates/connect-session-runtime/src/membership/lifecycle.rs": "bd3bd46d08f4356fc4ab0f70ce8861609b332192ad8f0112995669a0ecb74c87",
-    "crates/connect-session-runtime/src/membership/lifecycle/tests.rs": "f664f9682c95129d2bb631117672aa04d4e619866f2d194ac52b30eff490950c",
+    "crates/connect-session-runtime/src/membership/lifecycle/tests.rs": "dee6b94aae9e4e73166c88ff22933c176ecd70281e5008eb3750beea143fa9a4",
+    "crates/connect-session-runtime/src/moves.rs": "daeaedd376cd6a4bf9de7cc463da6085d7adf0efcb21c610bc4eb737f1a80d52",
+    "crates/connect-session-runtime/src/session.rs": "acedcda48b17b0bb2b9f2510ad70aba6468df611cb22967d852e7691c244782e",
+    "crates/connect-session-runtime/src/session/admission.rs": "b5609e8abb2aea8efd1f1e221071341e7662a1daa3882260f688852d309724dd",
+    "crates/connect-session-runtime/src/session/gate_tests.rs": "eb1b637f7930dd8e20793b57a949746fe6f91567bfe7bc3575e47aaa4e789a90",
+    "crates/connect-session-runtime/tests/host.rs": "afbc527bf25be7532f0a297ff5fc37870799f4fa05cc683b2464ca89d520aaa5",
+    "crates/connect-session-runtime/tests/model.rs": "5046bb358edb1753e913d881b1e35874201c0957778d54b07b6f498f924d6382",
+    "crates/connect-session-runtime/tests/reference_traces.rs": "4f673a52542a8955977d015836c75f921a0bb42df3d0eefe0490cd93b0dddbd3",
+    "crates/connect-session-runtime/tests/routes.rs": "33f113f9ba5b686bbf470f5e6671b50fde3b33a0e2abbe106f52e1ed799d81a8",
+    "crates/connect-session-runtime/tests/runtime.rs": "b41805b1522ce25128e6816594823637a2e9531cce3e49643b02dd3fa764c7bc",
     "crates/connect-store/Cargo.toml": "9c98c95a89be687486994ac8870be6fd774c27fe44c0ec33399bfc3a05202f99",
     "crates/connect-store/migrations/156_immutable_journal_decisions.sql": "f31ebd7baed18f272ae56bd8462ec5ab2f7bae269f75a70751df43df96dd466d",
     "crates/connect-store/migrations/157_signal_witnesses.sql": "8dcd6520c36ebfc7cd32645de6ec7cf16df24326136a20a1455f5ff7a186f26e",
     "crates/connect-store/migrations/158_protected_ice.sql": "5f0ed42b22d8cca3c4b06db911d0015a235cb2913db24602be1d205cf691696b",
+    "crates/connect-store/src/authority_facts.rs": "0fdb29a4a5f033b6298853848d0b1f806a119a34bda7b8419082f4992d65cf02",
+    "crates/connect-store/src/authority_facts/tests.rs": "274e3f37f2ef9dd59dfeb270da0751eb07d005c6026b67b2780ab0eed7d2bf9b",
     "crates/connect-store/src/authority_fences.rs": "3aa55299466c6e8421a654303f27fd2eae29caba8e06afb3aaa9905d32c9f0e4",
     "crates/connect-store/src/authority_writer_boundary.rs": "0a9f42e5867f2fdf7324ce5f5e4c4e8b58fd83fbb36df247e0029d70056880fc",
     "crates/connect-store/src/authority_writer_boundary/phase_ledger/scoped.rs": "15d6284d3c5628c3a463f421cbc9ebbca52d45061164ea4dfb4c94bb6b10f2f6",
     "crates/connect-store/src/authority_writer_boundary/schema.rs": "230740f3ae7825a2a67ccc2adf75ea0dc9ca5905846e289a7badd04d4c067634",
     "crates/connect-store/src/authority_writer_boundary/store_changes.rs": "4bc95f6858560b6829f4eb863df550011be30d0cf46ad61e7c5cfbe23652f0fa",
-    "crates/connect-store/src/connection_control.rs": "53df51957fd19852b016c62a5aa660a884c6bd80fed694d3dc4f97bedbeafc1d",
-    "crates/connect-store/src/connection_control/tests.rs": "2bd8485e869443e620c62dc74cea6d3063fe8207315d23f028976075e3b33b58",
+    "crates/connect-store/src/connection_control.rs": "77abaaf60a4d33b22e1b054373a1ba20b4cca702b043248e6504aafffa578706",
+    "crates/connect-store/src/connection_control/tests.rs": "438277166871768bfb146466d3ec867ce905662fbf22172457ed5328b50af52b",
     "crates/connect-store/src/connection_control/tests/native_stream_authority.rs": "a4dffcbb9eee8267fffa7228c23ef6e70bfcc12288c4fe0678d01246d0c0367d",
     "crates/connect-store/src/connection_control/tests/native_stream_authority/credential_refresh.rs": "8b9c0e3c60ee184d40987bab023ec79e0d3ec10923f01797003b7445997aa9f1",
     "crates/connect-store/src/connection_control/tests/native_stream_authority/dtmf.rs": "46ad1cf54976b77dcfc5fff28d9918bd4e3f19bd384fadcfc6e935433508e2d9",
     "crates/connect-store/src/connection_control/tests/native_stream_authority/dtmf_gateways.rs": "aa5cdc87808673e7542825f06bd1bc139c2bd4866eda3a2eb5b7fd892b03a7a5",
     "crates/connect-store/src/connection_control/tests/native_stream_authority/dtmf_recipients.rs": "1b5865f28cb4454972a8509f552c4a3c86f1dd79ec4bc9da88ba5eb8c178ae1a",
     "crates/connect-store/src/connection_control/tests/native_stream_authority/received_dtmf.rs": "b8d5a6e14a7783d2601b52b5e5a1f154fe07a00c7c47d4c1b4743f16289571f3",
-    "crates/connect-store/src/connection_control/tests/native_stream_authority/signal_fixture.rs": "ceb5b4c254a9816a2369d1c957d1aa857667f57677e77c9ad1634bcf1bd44d8e",
+    "crates/connect-store/src/connection_control/tests/native_stream_authority/signal_fixture.rs": "27f25c70a9cb9be033644829e6cd48c5c463f969bb85aa6161b9e05a679ef5a1",
+    "crates/connect-store/src/connection_control/tests/native_stream_authority/signal_fixture/movement.rs": "c73adfd578a93494554387f28ea5d779229a2b3eef053a5fbce9bcb78e053380",
     "crates/connect-store/src/connection_control/tests/native_stream_authority/sip_signal.rs": "2cef25403eeff11e9de764e7365cbe3289a67d2cf5f9199993b38499b9ff1abe",
+    "crates/connect-store/src/connection_control/tests/native_wire.rs": "6331d13fc63ae8c21fde63cbbd4448e096b233709b554652b0106567b9a33620",
+    "crates/connect-store/src/connection_control/tests/native_wire/offer_statements.rs": "ec970101e4e203d2d90fb9a3a7f4fa0ec83221e61a8aef62eb830ff8ad17eccb",
+    "crates/connect-store/src/connection_control/tests/replacement_sources/commit/scene_unary/runtime_parity.rs": "7fe7068498935d007dc7169ae8f42024883f3e75ef9dcb5e3b9cc681e34608b1",
     "crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/signal/audience/private_primary.rs": "c42fc1e52b298209efbf5511e02925b499ff956e83494f57d27cb5a64da90fac",
     "crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/signal/gateways.rs": "c23729e2406ab4f7cec2ae60493f7f1b413e1861a95342db7290beb4a9d622ed",
     "crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/signal/received.rs": "453cda2d172c39c4601f24a976c99a4bfe63035529ba8603f8a3a2213625d052",
     "crates/connect-store/src/connection_control/tests/sip_consultation/planning/signal.rs": "c894f636f05849c2487ca043955e034732ae05ee1ffac9070f6a806ef5170f50",
-    "crates/connect-store/src/ephemeral_journal.rs": "87988ed7182be8e7f7d73081366851848e63913ab554f43e3bc55c0a4d7dd13f",
-    "crates/connect-store/src/events/admission.rs": "56729edfd19e5271c91dac515f9cf59e89a8d4ab78487c44c873331a48a5c35c",
-    "crates/connect-store/src/events/journal.rs": "10cda9169223814024913f438e7691330ac76f878eafb1be4bd026abf7ed866c",
-    "crates/connect-store/src/events/mod.rs": "8b31e97e8ef85454b11dc5c5c6b0f2a8269e232214d0419bdc0df3b969dcac0d",
+    "crates/connect-store/src/conversations.rs": "823ae49d75aa7c26b226f25644bde127848976a977e0ef1ecc1bab75e97aa50b",
+    "crates/connect-store/src/cursor.rs": "6ff944f057b35c7c85e55e9d4f7255df7939038fd782d9a7532bf1eccbea0ce3",
+    "crates/connect-store/src/enrollment/tests.rs": "bf2a57c4a5095f2ff49ae0d8bfaa0599f95190806234fc521c93bf4ca02e218d",
+    "crates/connect-store/src/ephemeral_journal.rs": "1c4f625ce97aeccdb8f69922dbfb78758d2a025f9edbdfba6e3132dd556ba0dc",
+    "crates/connect-store/src/events/admission.rs": "90486caa5e9b258f2fdbb84c5c4288e02efc9cfec8969758021a65358a94c451",
+    "crates/connect-store/src/events/journal.rs": "9aa957492b145b5930678b82ce14609cf9d5a7de8aebd5c95d6d2a08453a389e",
+    "crates/connect-store/src/events/mod.rs": "aebb444834775844d76d50a12869ca1f356730041ca0b7d68a795cdf7601dd35",
     "crates/connect-store/src/events/order.rs": "6b51fa1de8bbb1188912bf530548ad226a79341aab93a2cd948d92bc196ddc1f",
     "crates/connect-store/src/events/session_inbox.rs": "1e717806d0af24e401db64507ae47dda60e73640435965f83c84c27bf7abc22d",
-    "crates/connect-store/src/events/snapshots.rs": "0a073cacc3113519f3b0856d33e0f596c57d13fbf7fc3ee5a9e98358c0b9c17e",
-    "crates/connect-store/src/events/tests.rs": "d8d814825d586ab59e7f1a4055bc081734971c39878114c44538c0a2b7a84f27",
+    "crates/connect-store/src/events/snapshot_test_probe.rs": "61fd19797b42b434f02bad3a09fe01e986d7d5de29cea8d9670d5b5fdf6c179b",
+    "crates/connect-store/src/events/snapshots.rs": "b5f8c07bf1231bd0e347b046b8749008fc04202044263caf47c2221b5e42c048",
+    "crates/connect-store/src/events/tests.rs": "a12dc49a69dc37d5da9747d9ca6b4d71fbf505f7f1755cf77db35df2a23ba78a",
+    "crates/connect-store/src/events/tests/continuation.rs": "dc3396289edd38f016e6e665d767b938c8b66165f00b44adb5020930ac4ffb9a",
     "crates/connect-store/src/installation_ownership.rs": "b802e8da5469e9f73ec4b3e20fe4ad767e8344145b19994e4754d9bda5758c7a",
     "crates/connect-store/src/installation_ownership/native_work.rs": "3ecaa276c4f84cfc964ccaa06682001492a8cbb2c8c406532f08512dbd334f33",
     "crates/connect-store/src/lib.rs": "058fa2f308b0500214dbadd1c1e8da504d9113f564e1b749f60d7a9f3c6f2854",
+    "crates/connect-store/src/native_handoff_pilot_for_test.rs": "307eb88f3edb38c64d6b88aa730d408938f229d5fd2033b1f7ba71d7dc2dee66",
     "crates/connect-store/src/operations/mod.rs": "54a46c7eed8099c18900b86a517bd4ec6b0aa0e805fe7847f1d921208b3f4fc3",
     "crates/connect-store/src/operations/namespace.rs": "04b7ebf416121593ef42c118e0702f7d46bb1f175a8c8a0ee77fe7ad0a12455b",
     "crates/connect-store/src/operations/receipts.rs": "6c500b5469da4f13c106b3a7070a7ba4aa2803a370c0d8e48635fa825a2eb5ab",
+    "crates/connect-store/src/peer_authority/admission.rs": "8ce9be0011b901b975e823b6563fdb0a12951b3a2d3133ecb4aeeb8bfbd37918",
+    "crates/connect-store/src/peer_authority/admission/checks.rs": "b6f06e594db9b1f36008465ecdc1ce248a22c6b3b9bc21ccf9c0c5e08bf382f1",
+    "crates/connect-store/src/peer_authority/binding.rs": "340407dbfc3d6c4fc84c1b3c454046dfcf0cbbc8162947ae88c26180076e615b",
     "crates/connect-store/src/peer_authority/connection_media.rs": "15296079c132e35b9f6ca5bd23c3e8c5373f2aa57f0b2374cfe3bcffdf711947",
+    "crates/connect-store/src/peer_authority/connection_media/handoff.rs": "a8fd7cb316f61813a14827b9e2c3085b9266fb5cc81eb7d9f1ce9ea0f88abb4e",
+    "crates/connect-store/src/peer_authority/connection_media/handoff/session_owner.rs": "cb468d09a70b149c4fbfc6f1086332b0635266eb9a5a681db73e38e17c9d80ac",
     "crates/connect-store/src/peer_authority/connection_media/session_offer/control/session_policy.rs": "73f2f2582922da42d4cb117f22d1efb6cc237d3670103ba528683c47539f491d",
     "crates/connect-store/src/peer_authority/connection_media/session_offer/control_origin.rs": "4fa7b185bf03f5b582f11c01e3ae60b4616b7159130a77f56166372c64cae803",
     "crates/connect-store/src/peer_authority/connection_projection.rs": "5a8ce1168937dcb325962c4f91cf77fe92b60bf1a71ffb584dc0c81fce25f4a6",
@@ -2611,25 +3965,55 @@
     "crates/connect-store/src/peer_authority/native_streams.rs": "4bae88ce5a265d456470b3675dc5d2835a3a4ca7f24938915f0051ba46221367",
     "crates/connect-store/src/peer_authority/runtime_replacement.rs": "63660c91d606394228feb3c6884a802f2eb3b9f2fadc05a1189dcdc373e6ba04",
     "crates/connect-store/src/peer_authority/session_admission.rs": "77f333293c0b949ab314a4a95b6e296d6cb4151688130cbf6f7f051b3314610f",
-    "crates/connect-store/src/peer_authority/tests.rs": "31431b2d9e9271146ea266f498912c7c624446f1d4019c0f87b6d75d341af00f",
+    "crates/connect-store/src/peer_authority/subscriptions.rs": "2d07a311fb8ec96cf34c8d22d764feeba5cc6dee90038402be01fa7401108531",
+    "crates/connect-store/src/peer_authority/tests.rs": "c56c426f07e606714d07aca10f9a73cd54188a906a87829b6cc88e8562b6f25c",
     "crates/connect-store/src/peer_authority/tests/operation_delivery.rs": "179e29dca7392c439c018ce0e20a894f8c93b370eb69b67e1596066c36882c1d",
+    "crates/connect-store/src/peer_authority/tests/runtime_replacement.rs": "f591981eb46126b2e7a95b8cb95ff3bb2fac5edbab78d46d76af47ed118a17e7",
+    "crates/connect-store/src/peer_authority/tests/runtime_replacement/membership.rs": "d6af539a3ebd150fbe4c0e6f20f2745cb90472c3c299e6f932517a97d90d1073",
+    "crates/connect-store/src/peer_authority/tests/runtime_replacement_target.rs": "95e0cdcfde7221b1d118bc3379fac73d560eb96941ae0700b0e90979defe391b",
+    "crates/connect-store/src/peer_authority/tests/session_control.rs": "f568910748cbcfe1e0e25d0b4f5070808beaf4107cea04576ab3a83c5b718296",
+    "crates/connect-store/src/peer_credentials.rs": "3ebf183b5779902d784b90370df0f8b74c34c1c8a96e4d2cd404f0e241f3c822",
+    "crates/connect-store/src/peer_credentials/lookup.rs": "b2cc485a0c02837aaeecf1e94bf02c68285272e7f868541064dddef554ddf796",
+    "crates/connect-store/src/peer_credentials/signing.rs": "e51655cc79071b79d051a855df25c9add774e12dcd33555938397ec8c09c2da1",
     "crates/connect-store/src/protected_sdp.rs": "8084c2dc3e7b5f36b627563641ddafd428939938c5ed801591282cc5572bdd83",
     "crates/connect-store/src/protected_sdp/ice.rs": "68cdb58db981b703dd9e778ec8872757b924c104fa82481c597b95162c3cc9c1",
     "crates/connect-store/src/protected_sdp/inventory.rs": "a2ab8ad83141e64544b72fab4628fb0ad0d41ae1afa602ebb3365cbbf0c30bf6",
     "crates/connect-store/src/protected_sdp/replacement.rs": "f09d74fa66f3f8153883a972d8455ee2bda2526042a1deb28ce30e69a0e55c21",
-    "crates/connect-store/src/protected_sdp/tests.rs": "bca63fb0bbc27ac2470de0fb36004db04701560ff752c5fe1497f453e0a81e27",
+    "crates/connect-store/src/protected_sdp/tests.rs": "d52e3a5a6645059be6e7b60864f5e34576029a870dc2d0d269dd59038603bd8e",
     "crates/connect-store/src/recovery.rs": "aa2239a9bbb51bcd9377ea377967c298b8d8cbfec496c1c574f2a31572940a54",
+    "crates/connect-store/src/runtime_journal.rs": "97fac92acb777fa52701bd0dc6b12ff6609cc19fe172a40f41143b981faf2554",
+    "crates/connect-store/src/runtime_journal/tests/holds/offers.rs": "a8a13b9a22ed5480030e1e8828eee1e15946afa0309b1a557e845628c4eaacd4",
+    "crates/connect-store/src/runtime_membership.rs": "c26a6f8c968417d2f315b8849bcef1c86dc604517a1c7be7bd904e549bf459c8",
+    "crates/connect-store/src/runtime_membership/adapters.rs": "3835c6b8fada1a4218b3374d027cc7d017b9bf4a77314a8002dc68784d002610",
+    "crates/connect-store/src/runtime_membership/controller.rs": "637980939cff769ca3aed07de846302b509502d77a5003f30e5aac9afb5ac7df",
+    "crates/connect-store/src/runtime_membership/generation.rs": "2e76c95266b869696d4fe59fbd37f725361dcaa39ef12bd805486054faf32dfd",
+    "crates/connect-store/src/runtime_membership/snapshots.rs": "ec13e1b1549aeff56b2d67d00a2512d21bd4284f85a7c4eaab8169b44b52e44a",
+    "crates/connect-store/src/runtime_membership/topology.rs": "2d16ed474535a9625aa2f4cbb282ec20166b2108dc870455e1d66c1be18815f5",
     "crates/connect-store/src/session_admission/access.rs": "d7b40e39b9d0065013a07ae602ed82b91eebcae4d370f5865e5229fe338c6919",
+    "crates/connect-store/src/session_control/ending/budget.rs": "7071f425ea1fedeede03d85947824955c353bcce4f2df59e1e70213cb11422a0",
+    "crates/connect-store/src/session_control/ending/budget/shared.rs": "bbac2eead0ef9632a31dd7f1cd0246337faa75e36e924ef82d77896a77ec3949",
+    "crates/connect-store/src/session_control/ending/budget/tests.rs": "040183e5f5a58557e6d70c76c3959918aa337b9ce04ff3b3f34e62b7e15a05d4",
+    "crates/connect-store/src/tasks/budget.rs": "eeeb00c5c706188a38eac26b709937390d48e6d372eb83be4cd7d446f5edf42d",
+    "crates/connect-store/src/tasks/storage.rs": "e58a64b69b4d1fe64b3969658601a66e1820b69d62bdc9bd9bbddc97e5082769",
     "crates/connect-store/src/transitions/actions.rs": "097e7562a887da18d1f3af0d0193d465f29fe00895b18a146d12b57b20e5dc64",
     "crates/connect-store/src/transitions/effects.rs": "d1d6f986a93cd810d06e7f654aa3b6a55807bc2c820fb5bb599ac833e3819cc0",
+    "crates/connect-store/src/transitions/handoff_source.rs": "1edbec62d4b8145aa4420b66c1fcce619b6af71b77c7c8b7f160fc02934bfb46",
+    "crates/connect-store/src/transitions/handoff_source/attempt.rs": "6fc2221e0d6470e53ff89cee39e924ed40c5cdc0b6e4b1e6f92c89499423a3fb",
+    "crates/connect-store/src/transitions/handoff_source/owned.rs": "3b5711ba3432a2d3023c2498400ee409f159e88d0cf99f79dbe74d8a9386cc9d",
     "crates/connect-store/src/transitions/initial_telephone/lifecycle.rs": "ce10094e1919e61c2c15c7c39d513a3d74a9149af5f0501d11c0531a33c0c493",
     "crates/connect-store/src/transitions/initial_telephone/media.rs": "0c3afd32a71244d2a153034dcda1abc795197bfbfd18a70bcada47afc13b9888",
+    "crates/connect-store/src/transitions/mod.rs": "1bd55e52137baabda75bdab9e711fcdeb378df67fa1f2fd8e0bac716fd429e5f",
+    "crates/connect-store/src/transitions/native_consultations.rs": "7e624ee794a8c85ba02b283243f5258457ae75d290f568053436fd18d7ae4fe1",
+    "crates/connect-store/src/transitions/native_handoffs.rs": "f42c6aebdd8f2290061c186eda18ff0b29d451f049a454b7f2400411af06784f",
+    "crates/connect-store/src/transitions/native_handoffs/owned_journal.rs": "23f87bc28fd76a9b98563d0e33cc1dbaff3fdbc07e27d4e78f12687838b5b4e3",
     "crates/connect-store/src/transitions/native_offers.rs": "22407e4f5ba0911f6f0282253534aa34d8b8e26ce5128b2a77e1b1bb2a3a2d24",
-    "crates/connect-store/src/transitions/native_replacements/allocation/start/commit.rs": "d87a63246b5f2d29b2e83da8fd85a529091a69676da541864fb801b12347c235",
+    "crates/connect-store/src/transitions/native_replacements/allocation/start/commit.rs": "1cd0874061bf26421de5d09d15fb79b7c61d7e266ab8132ac616f47d2d789819",
     "crates/connect-store/src/transitions/native_replacements/allocation/start/commit/recovery.rs": "7dd6f7d2e5d994b961a68aadb28ede5a15529eeae4a83a378d13af85c8203c54",
     "crates/connect-store/src/transitions/native_replacements/allocation/start/commit/scoped_mutation.rs": "29e3e6ec97a6402269b8800ed5032299b546ffadb843565a654b47f0ca06b494",
     "crates/connect-store/src/transitions/native_replacements/presence.rs": "a6bb8d868a0197330494a3eaeaf76eaf4b5266bbeeaad62b77b0af2177eabf04",
     "crates/connect-store/src/transitions/native_replacements/setup_steps.rs": "93e2324916f280e0522a7d0ec4a9fbf3a3136d4303c7d60f9c8a7e11e8240af8",
+    "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs": "977dfad4aa6d3bd0907db4716217f7dcc757f0b8ba763f9427e87fbbcb5a2dc4",
+    "crates/connect-store/src/transitions/native_returns/custody.rs": "91e532bc6aeba37e2b34496404fb8b9e83360bf90a66255bdd4c8e3f59331808",
     "crates/connect-store/src/transitions/native_streams.rs": "3d6750f9377f596cbb7ee047637ab66f17ea836b017b22ff3a6d5d97a019475a",
     "crates/connect-store/src/transitions/native_streams/dtmf.rs": "f011f6d14e69550ffed9f6f11261b38ff6fbf7f8477b3e06f77d16b41c9b375e",
     "crates/connect-store/src/transitions/native_streams/dtmf/gateways.rs": "b71582cb5d6e5bdeb7135112c892b92f315159d8a6f28252ccd7d9acc49a40d2",
@@ -2640,72 +4024,115 @@
     "crates/connect-store/src/transitions/rows.rs": "97cc47029d842d4d40c475ac9058b142f104b9b7c022e38a51395f038ffe3efc",
     "crates/connect-store/src/transitions/telephone_signals.rs": "1d7bd7b1db70427c7da5013cce81d7c3d7cb2e8bf7aaedca14d6e1ca57a5fdc7",
     "crates/connect-store/src/transitions/workers.rs": "9018a4c4113872573ba937358776f9734d3b66fe5c6bc2960cd8a5690590f961",
-    "crates/connect-store/tests/decision_journal.rs": "fe4ef10cc926403eb85f56da458a9a010b2de715f12a061a79ae2a36b2d1ebc3",
+    "crates/connect-store/tests/decision_journal.rs": "3dfde97a4c0576f0907cd6a8d64fafb493559f2adcfe9d13041a0a57960fe881",
     "crates/connect-store/tests/durable_startup.rs": "63c7e2aaf0436eb154651848a58d1699b3915cc31caec48c8e0389d125da8c6f",
     "crates/connect-store/tests/signal_witness.rs": "1199c1fb520a7489710cfe9966cf7fb17fa9c0b03055673be3f1eb198bf88507",
-    "sdk/python/connect_sdk/client.py": "7398eed4596d4e8d5224dda54a7f4d9fcba1a077a9a90034ff3ca5077f5e2ead",
+    "sdk/python/connect_sdk/__init__.py": "975228b8f09a98aff64d71a7feaebde828c0ce47f88c88a5707eb1be84592a07",
+    "sdk/python/connect_sdk/client.py": "78a770e6331a3e220646e370b74c55766f03cba1ca69765ec6d052e2de1a59da",
     "sdk/python/connect_sdk/sdk_movements.py": "7468c41d43c86dfcd8bc7ebf299f8a8af292f79a0b72ac3f70301cdf296ee5e3",
+    "sdk/python/connect_sdk/sdk_sessions.py": "96efec38c8c90f62aecb00a08d7558d8c4d42c67c7e47ba72fc975172aab78c2",
+    "sdk/python/connect_sdk/sdk_types.py": "9115101acc336145f75302661a7e3fb6406dbea83ceb937bdf8379c820382e5c",
     "sdk/tests/browser_media.test.mjs": "b39020112dc33f53b21d8b4450aa36465a359ebb00b1128bb408696ad51986b6",
-    "sdk/tests/browser_sdk.test.mjs": "c7578084cf9f7691b4f2298dbccf4eba7e6f7e825901383099d028d5b814b668",
+    "sdk/tests/browser_sdk.test.mjs": "02750e6d5cb7e52fc54f0f1cd6366418eed7a567aab636c1b4c5c5fdb3371bad",
     "sdk/tests/browser_sdk_conversation.test.mjs": "3c95816f5a2b6379c2e7dcbdfd71a59d5fe2ba8dba3decebcc37ee2f2f88bff4",
     "sdk/tests/browser_sdk_movements.test.mjs": "65b15ffda6b768ed8e2eeb4ede8e85ea69d427f55e84f689a364983026493d7c",
     "sdk/tests/browser_sdk_replacement_target.test.mjs": "9bdbee139c2994707e09a28666ea0903d085a7189b6b3035be52a763f78dac26",
+    "sdk/tests/browser_sdk_types.mts": "45937d7da7deef295819de0e9fb53425c95c9ceab05d30d1ad600c1f28bb6c08",
     "sdk/tests/browser_webrtc_bridge_news.test.mjs": "f529ab5b9b84a7dfcaec19fc4fe7ca6f259b9040454bdedd663fc1ab90ba8314",
     "sdk/tests/browser_webrtc_public_video_lifecycle.test.mjs": "19e9ee63b7c4d6617b572627ed21da3c2b8b85907a9883e62035ab5c801e3062",
     "sdk/tests/check_continuations.mjs": "88757dd94db288bb77500239b3c29edd31625e9156893c82d828f6afd437f7ed",
-    "sdk/tests/fixtures/sdk_helper.mjs": "6ed85cfdb3db4d66e3218cf84e56e47796f6624fc9b634cfdc7a1fd801ee9a2a",
+    "sdk/tests/codec_reconciliation.json": "bd48a5a27ac0560ee6b8b71778dd7e2d0fcb40f0a7e495eb291f3595e0c498e0",
+    "sdk/tests/fixtures/sdk_helper.mjs": "973db6f2e700bfe69bdb92160bf3cb25c84e9c4799da96b9d003506c469fa664",
     "sdk/tests/node_movements.test.mjs": "5695a1621074bbf552b63b79154922e0c91241d5c27576853ade34972a211d2d",
     "sdk/tests/node_sdk.test.mjs": "dc001211c31d0be46e3347ca5be34b3f8311a36a9178c3587bb7a823d4600366",
+    "sdk/tests/node_sdk_types.mts": "1545b2aad262e00452ae8cbd5d703f0ddcf9db21f18f20d9a64299efb0603477",
+    "sdk/tests/node_sessions.test.mjs": "ffa9f1700ece00a8ce1233ecb2a050fab0f12ced4d1b14b85b0e051518dff094",
     "sdk/tests/operation_watch.test.mjs": "2589d9302386c92c8d2a110205f5987f5ac4328e5197a70359d56d03e5c7251a",
+    "sdk/tests/python_sdk_positive.py": "8d7a10437b686a563d3a574664d3eb0e59cfdf0de9201ddb45a882a6d4b35720",
     "sdk/tests/reference_cases.json": "6f6d416ea74223ee8301588ef1b3ec756655ea6c91017a4a6789666b64a474a4",
     "sdk/tests/test_python_movements.py": "e7608a80e5287db8f73231f122eccdee20fd1e1942d21cae599ea54aa44447e7",
     "sdk/tests/test_python_sdk.py": "71bbc69463ebc3883e35e590e83f89cfc812206d7a87feb4ee390f05b7f7afde",
+    "sdk/tests/test_python_sessions.py": "57385c87a6a05a55cdf9b8e530479af244666713ecd03dd92d3cfe53feec8a37",
+    "sdk/typescript/dist/browser.d.ts": "201c6e728136677f537aa22bbec0a2645c2933ea640d20999f448d12ac5023e3",
     "sdk/typescript/dist/browser_client.js": "5120e4318079e62f9ef424e7943b54090248c8625a6c57a795a9bf4ce44e4046",
     "sdk/typescript/dist/browser_media.js": "4912e7363794f978a3d91d8884e293c28067621bd6e26614bd9339c6d663b0be",
     "sdk/typescript/dist/browser_native_readiness.js": "3e313d9fd43830f7ff09535e0e2c3c05b6a0f159737ab8921a8d7fa9a6aeef76",
-    "sdk/typescript/dist/browser_sdk.js": "a58569124cfb3eae8951f16b48f49ced70b324d84a5ba851f07481f11a0a1a1b",
+    "sdk/typescript/dist/browser_sdk.d.ts": "90980e3dc7f9eeac20e97a22bf5165c089df65f4d6071db94181ede9b1c668f0",
+    "sdk/typescript/dist/browser_sdk.js": "54ea325f0e2ad58e29a1d5b30c9a82901ef7d4529ef64814d0b63c1cef45e3d0",
+    "sdk/typescript/dist/browser_sdk_consultations.d.ts": "7b13f557a772b9ff748cb82c483e3fa77c056ad2517bf132d509756c4c2313b2",
+    "sdk/typescript/dist/browser_sdk_consultations.js": "67c0f4aa12d8f97a7e6c762b60b4f91045839259a3a512fe9e24a97d9c95867e",
     "sdk/typescript/dist/browser_sdk_events.d.ts": "38de80f1532e09e7bcb2ccee346442f6fa67a31fc1846e3d525d9b6162043124",
     "sdk/typescript/dist/browser_sdk_events.js": "741fa4f7334ee1c3c9dd0f73303d245bfb9aaebca7ff866a3cb186e996ca864c",
+    "sdk/typescript/dist/browser_sdk_movements.js": "5b2d9a42d29a80eb56ce4fb4a5865a7083680b4365ed264aae012f7b5bd66b69",
     "sdk/typescript/dist/browser_webrtc_public_video_lifecycle.js": "a85e8eae33122b3b625b62c8a2ff47b6cbc046c876654fb9e846619c6996fae1",
     "sdk/typescript/dist/browser_webrtc_public_video_readiness.d.ts": "143e911eac0650688830c7128a12112fd6a995091a465d919e81c337fa42c09d",
     "sdk/typescript/dist/browser_webrtc_public_video_readiness.js": "a8df84d137acc730bb32457d0140d543d004dbd81e398c0e31a1e8494ec6e3d6",
-    "sdk/typescript/dist/node_sdk.d.ts": "c7072b5db4328f853dec54e7c0d241f4619a684f3734a2ad63317d4c05f6c7f5",
-    "sdk/typescript/dist/node_sdk.js": "18f573b02c22e28da088013793971edbd7fe1a5de9b288c7fbe24ae53c62552c",
+    "sdk/typescript/dist/index.d.ts": "f90537c5071d7df227e907078cbf44d4f54689418a5d04f514f782925ab0b23f",
+    "sdk/typescript/dist/node_sdk.d.ts": "01c317c1a19e88b3b366fda6e6b1bcf9bd3ce9e49b449338b28e0a9b6b8bf432",
+    "sdk/typescript/dist/node_sdk.js": "46d7c894ce0f6e4cf1762bf59bea4b130f078255340d667d79e4c10532ed2ac1",
+    "sdk/typescript/dist/node_sessions.d.ts": "00351c0069686eb6819c701396ecc6dacf85ef3ed2d89f39cf1953db528577e2",
+    "sdk/typescript/dist/node_sessions.js": "9071328bd522f6fa7144d4d8329cf3384e28235dcffa409d6d830b755c3e9c59",
     "sdk/typescript/dist/operation_watch.d.ts": "47376e4df3cdd482276a081dd04abb1ed542063ee9c1ca7ab007e0c718395e75",
-    "sdk/typescript/dist/operation_watch.js": "191cbd517e23ea62884d364af6c3d7e3248b9947f1f206d831833c151084bc62",
+    "sdk/typescript/dist/operation_watch.js": "a54689baf2667a87b1f4aa93b518075eafb57950c139b132d2a3e835cf0d619f",
+    "sdk/typescript/dist/sdk_codec_reconciliation.d.ts": "d29fd211afe78a2c145fbe6ab38628c2811b00a4f0ef58b16c09acf7ba6924e6",
+    "sdk/typescript/dist/sdk_codec_reconciliation.js": "7c4c8c3030986961dbc1daa0190ebe6bebe17d084261b18e4f6704d2d7d24ae9",
     "sdk/typescript/dist/sdk_conversation_commands.d.ts": "ba793f814972ccee4b36d16fdc045e4eff19960255ce5a2ef9c31b4fe23a93b5",
     "sdk/typescript/dist/sdk_conversation_commands.js": "a2c2ee335378fa9847e445df12df5f645480f9e5d6bf2e1012a81a7aaea47f6e",
+    "sdk/typescript/src/browser.ts": "4a4e096ff6140789ce06a7c81fda4c3fb55fe521b316a77b3ca199e1c593a96a",
     "sdk/typescript/src/browser_client.ts": "5305c40f2fce952b89cfae689d4a95d4d8a2bacf426e46fb08cdadeec3624220",
     "sdk/typescript/src/browser_media.ts": "1f2ee3d2080ac5da99fcef499ec2a68dc209a873c9b0a23f70759c576d6b163a",
     "sdk/typescript/src/browser_native_readiness.ts": "659cb07c57417735c0b7225a6c99414a459a46d06e8aac280f1f41f0a90d407c",
-    "sdk/typescript/src/browser_sdk.ts": "143792690c3e86be0a33b2c6b7e46f117a80cfa7cc8850f2df3378739fb30df1",
+    "sdk/typescript/src/browser_sdk.ts": "b5ef60c055c001abcb5d0a210ab1f9f8de0166d4797835289fdf17b81564abe5",
+    "sdk/typescript/src/browser_sdk_consultations.ts": "d4641d141c6594fefa07a6e3a1f49e78710463655ce23779214932ffb8113e05",
     "sdk/typescript/src/browser_sdk_events.ts": "df93026a6cf46313f9dfa52727d50b0dd0329d1bcc9ec0cd4fe95e23e04fcffa",
+    "sdk/typescript/src/browser_sdk_movements.ts": "64807d6d6af34a1f74ceb678c1bd15bc4415de2bfb33f29a2a1fcaadb36911a2",
     "sdk/typescript/src/browser_webrtc_public_video_lifecycle.ts": "b0412db6d0fe999070a78de8d784e8cb8fd9bbf386538c1fe780c80244fc8a16",
     "sdk/typescript/src/browser_webrtc_public_video_readiness.ts": "3d2bddedf67d8b9d8e2ddc4fd2b4bcf114c9fbaedfcd18dfa678d6d0fb336333",
-    "sdk/typescript/src/node_sdk.ts": "82905f03c247e3a06e9fb450340c21525d4e77aa73dd17d83352f73c04bc38e0",
-    "sdk/typescript/src/operation_watch.ts": "eb196fb5fca06aef077561ffd22c12d3eca0047f02e130c0bc4650b5668f53fa",
+    "sdk/typescript/src/index.ts": "e271983d7ffb403c21e9ede26e7d5438b8bc5e4539c2b726659adbe96e93dce5",
+    "sdk/typescript/src/node_sdk.ts": "4963ced283769fede9ca26f27c2c6fe22218b569008219bbb0fce7524922234d",
+    "sdk/typescript/src/node_sessions.ts": "00fb72d3b709759565491faae8afb544c390c52872066db3b88e609466db4a46",
+    "sdk/typescript/src/operation_watch.ts": "85d6502533841e74b3862f1b0e89a108cf4157296f662c0338b20d8a34a46737",
+    "sdk/typescript/src/sdk_codec_reconciliation.ts": "c383f680c38ce0cc358c11f764fa3ebd327c76a01e8ca2d30dd5d362342c9979",
     "sdk/typescript/src/sdk_conversation_commands.ts": "9e2cd7f1258f557df09bff5968fc8021adbed49aa2e92d6680ea22691f387d2e"
   },
   "runs": {
     "client": {
-      "scope": "Client library selection on Mac arm64 with D2",
+      "scope": "Full Rust client library on Mac arm64 with D2",
       "runner": "cargo",
       "modules": {
         "RTEST-004": "canonical::tests::sdk_worker::conversation",
         "RTEST-009": "canonical::tests::sdk_worker::operation_wait",
         "RTEST-081": "sdk::operation::continuation_contract",
         "RTEST-085": "canonical::tests::sdk_movements",
-        "RTEST-122": "sdk::operation::continuation_contract"
+        "RTEST-122": "sdk::operation::continuation_contract",
+        "RTEST-150": "canonical::http::tests",
+        "RTEST-156": "sdk::codec_reconciliation::tests",
+        "RTEST-157": "sdk::codec_reconciliation::tests",
+        "RTEST-158": "sdk::codec_reconciliation::tests",
+        "RTEST-170": "sdk::operation_hints::tests",
+        "RTEST-274": "canonical::tests::sdk_invitations::outbound",
+        "RTEST-275": "canonical::tests::sdk_invitations::outbound",
+        "RTEST-283": "canonical::tests::sdk_invitations::outbound",
+        "RTEST-296": "canonical::tests::sdk_invitations::outbound"
       },
       "cases": {
         "RTEST-004": "Passed",
         "RTEST-009": "Passed",
         "RTEST-081": "Passed",
         "RTEST-085": "Passed",
-        "RTEST-122": "Passed"
+        "RTEST-122": "Passed",
+        "RTEST-150": "Passed",
+        "RTEST-156": "Passed",
+        "RTEST-157": "Passed",
+        "RTEST-158": "Passed",
+        "RTEST-170": "Passed",
+        "RTEST-274": "Passed",
+        "RTEST-275": "Passed",
+        "RTEST-283": "Passed",
+        "RTEST-296": "Passed"
       },
-      "inputs_sha256": "2619caa3f43daaa69f702bbde6913ade5396baf26f68cd4e810ba8ff50c6b757",
-      "log_sha256": "1d57b3ceb89778229f83c719aa489fd5b9c8198ae0361604e6fdf7be4f451e3b"
+      "inputs_sha256": "99e58e0912ec206dbae6be0cce75360aeb2095864d3dfdabd6ba113b6b669d41",
+      "log_sha256": "932d3e9516be6484216d5ae58d1e500b031356528f42f5db12de841c81d8ccce"
     },
     "node": {
       "scope": "Node and browser SDK selection on Mac arm64 with D2",
@@ -2721,8 +4148,8 @@
         "RTEST-086": "Passed",
         "RTEST-087": "Passed"
       },
-      "inputs_sha256": "d9bd82b3ac2d9e801003c93c02aac50431803efc784df88304157445a929e026",
-      "log_sha256": "d12c70e315b005c2adae36769f90a7924f7ae252217bd6ab9abe9dcebb54a005"
+      "inputs_sha256": "e8e47401ab4cf1e67b826da47730d98298e8c46419c43630f2289d33e9b1ff04",
+      "log_sha256": "a7c13d624a891c3406fefef31e8e11ddd399b6ffc3ee4da076bd08f0d4876160"
     },
     "python": {
       "scope": "Python SDK selection on Mac arm64 with D2",
@@ -2737,8 +4164,8 @@
         "RTEST-084": "Passed",
         "RTEST-088": "Passed"
       },
-      "inputs_sha256": "0bbe3ee792e5949667a12154e41ddaf5825456939fb233d709df04eca20bd73d",
-      "log_sha256": "5220124f00fa9fbef299dc8f039f06f39e070d48a8df4790ea6554643e0268c6"
+      "inputs_sha256": "74c34bbbf34ce41090306c9d355947bcc4f50e94b3772581bd08afb415573624",
+      "log_sha256": "5c3df759277497f8061b422b3be62283c7639a1d7130fddee77085ae667e4fb2"
     },
     "journal": {
       "scope": "Store journal, witness and startup integration targets on Mac arm64",
@@ -2747,16 +4174,20 @@
         "RTEST-001": "",
         "RTEST-002": "",
         "RTEST-044": "",
-        "RTEST-055": ""
+        "RTEST-055": "",
+        "RTEST-155": "",
+        "RTEST-177": ""
       },
       "cases": {
         "RTEST-001": "Passed",
         "RTEST-002": "Passed",
         "RTEST-044": "Passed",
-        "RTEST-055": "Passed"
+        "RTEST-055": "Passed",
+        "RTEST-155": "Passed",
+        "RTEST-177": "Passed"
       },
-      "inputs_sha256": "435dc0a39deea80f5d1a2ac839529ede7d7c7dcc75eecfc135401fd4269e71bd",
-      "log_sha256": "23feb72df967015437f1de5dc54f20099e28ea228c09b0f5a94fc8907d4a5a78"
+      "inputs_sha256": "161e307dbbfcfab4289b36aff261f2f40a6f2b1e1cd8e2696f42ba4da8db5747",
+      "log_sha256": "73156dc99f9947ac0deb719c7be83294d802442ae02f98e2806257a5aaf07fda"
     },
     "service": {
       "scope": "Service library selection on Mac arm64 with D2",
@@ -2821,71 +4252,104 @@
         "RTEST-142": "session_runtime::membership_journal::tests::conversation_close",
         "RTEST-143": "session_runtime::membership_journal::tests::conversation_close",
         "RTEST-144": "session_runtime::membership_journal::tests::conversation_close::mixed",
-        "RTEST-145": "session_runtime::membership_journal::tests::conversation_close::mixed"
+        "RTEST-145": "session_runtime::membership_journal::tests::conversation_close::mixed",
+        "RTEST-152": "canonical_sessions::http_projection_tests",
+        "RTEST-168": "session_runtime::durable_binding::tests",
+        "RTEST-169": "session_runtime::offer_journal::tests::lifetime::publication",
+        "RTEST-186": "session_runtime::membership_journal::topology::movement_tests",
+        "RTEST-187": "session_runtime::membership_journal::topology::movement_tests",
+        "RTEST-194": "session_runtime::membership_journal::tests::conversation_close",
+        "RTEST-195": "session_runtime::membership_journal::tests::conversation_close",
+        "RTEST-196": "session_runtime::membership_journal::tests::conversation_close",
+        "RTEST-197": "session_runtime::membership_journal::tests::conversation_close",
+        "RTEST-198": "session_runtime::membership_journal::tests::conversation_close",
+        "RTEST-199": "session_runtime::membership_journal::tests::conversation_close",
+        "RTEST-200": "session_runtime::membership_journal::tests::conversation_close",
+        "RTEST-212": "credential_binding::tests",
+        "RTEST-213": "canonical_subscriptions::session_updates::tests",
+        "RTEST-255": "session_runtime::offer_journal::tests::dispatch",
+        "RTEST-256": "session_update_pilot::tests"
       },
       "cases": {
-        "RTEST-003": "Unrun",
-        "RTEST-006": "Unrun",
-        "RTEST-007": "Unrun",
-        "RTEST-008": "Unrun",
-        "RTEST-013": "Unrun",
-        "RTEST-014": "Unrun",
-        "RTEST-015": "Unrun",
-        "RTEST-017": "Unrun",
-        "RTEST-018": "Unrun",
-        "RTEST-024": "Unrun",
-        "RTEST-025": "Unrun",
-        "RTEST-028": "Unrun",
-        "RTEST-029": "Unrun",
-        "RTEST-032": "Unrun",
-        "RTEST-045": "Unrun",
-        "RTEST-046": "Unrun",
-        "RTEST-047": "Unrun",
-        "RTEST-048": "Unrun",
-        "RTEST-049": "Unrun",
-        "RTEST-050": "Unrun",
-        "RTEST-051": "Unrun",
-        "RTEST-052": "Unrun",
-        "RTEST-053": "Unrun",
-        "RTEST-054": "Unrun",
-        "RTEST-063": "Unrun",
-        "RTEST-064": "Unrun",
-        "RTEST-065": "Unrun",
-        "RTEST-068": "Unrun",
-        "RTEST-069": "Unrun",
-        "RTEST-071": "Unrun",
-        "RTEST-072": "Unrun",
-        "RTEST-073": "Unrun",
-        "RTEST-074": "Unrun",
-        "RTEST-089": "Unrun",
-        "RTEST-092": "Unrun",
-        "RTEST-093": "Unrun",
-        "RTEST-094": "Unrun",
-        "RTEST-108": "Unrun",
-        "RTEST-109": "Unrun",
-        "RTEST-110": "Unrun",
-        "RTEST-111": "Unrun",
-        "RTEST-114": "Unrun",
-        "RTEST-115": "Unrun",
-        "RTEST-116": "Unrun",
-        "RTEST-117": "Unrun",
-        "RTEST-118": "Unrun",
-        "RTEST-119": "Unrun",
-        "RTEST-120": "Unrun",
-        "RTEST-121": "Unrun",
-        "RTEST-123": "Unrun",
-        "RTEST-124": "Unrun",
-        "RTEST-125": "Unrun",
-        "RTEST-138": "Unrun",
-        "RTEST-139": "Unrun",
-        "RTEST-140": "Unrun",
-        "RTEST-141": "Unrun",
-        "RTEST-142": "Unrun",
-        "RTEST-143": "Unrun",
-        "RTEST-144": "Unrun",
-        "RTEST-145": "Unrun"
+        "RTEST-003": "Passed",
+        "RTEST-006": "Passed",
+        "RTEST-007": "Passed",
+        "RTEST-008": "Passed",
+        "RTEST-013": "Passed",
+        "RTEST-014": "Passed",
+        "RTEST-015": "Passed",
+        "RTEST-017": "Passed",
+        "RTEST-018": "Passed",
+        "RTEST-024": "Passed",
+        "RTEST-025": "Passed",
+        "RTEST-028": "Passed",
+        "RTEST-029": "Passed",
+        "RTEST-032": "Passed",
+        "RTEST-045": "Passed",
+        "RTEST-046": "Passed",
+        "RTEST-047": "Passed",
+        "RTEST-048": "Passed",
+        "RTEST-049": "Passed",
+        "RTEST-050": "Passed",
+        "RTEST-051": "Passed",
+        "RTEST-052": "Passed",
+        "RTEST-053": "Passed",
+        "RTEST-054": "Passed",
+        "RTEST-063": "Passed",
+        "RTEST-064": "Passed",
+        "RTEST-065": "Passed",
+        "RTEST-068": "Passed",
+        "RTEST-069": "Passed",
+        "RTEST-071": "Passed",
+        "RTEST-072": "Passed",
+        "RTEST-073": "Passed",
+        "RTEST-074": "Passed",
+        "RTEST-089": "Passed",
+        "RTEST-092": "Passed",
+        "RTEST-093": "Passed",
+        "RTEST-094": "Passed",
+        "RTEST-108": "Passed",
+        "RTEST-109": "Passed",
+        "RTEST-110": "Passed",
+        "RTEST-111": "Passed",
+        "RTEST-114": "Passed",
+        "RTEST-115": "Passed",
+        "RTEST-116": "Passed",
+        "RTEST-117": "Passed",
+        "RTEST-118": "Passed",
+        "RTEST-119": "Passed",
+        "RTEST-120": "Passed",
+        "RTEST-121": "Passed",
+        "RTEST-123": "Passed",
+        "RTEST-124": "Passed",
+        "RTEST-125": "Passed",
+        "RTEST-138": "Passed",
+        "RTEST-139": "Passed",
+        "RTEST-140": "Passed",
+        "RTEST-141": "Passed",
+        "RTEST-142": "Passed",
+        "RTEST-143": "Passed",
+        "RTEST-144": "Passed",
+        "RTEST-145": "Passed",
+        "RTEST-152": "Passed",
+        "RTEST-168": "Passed",
+        "RTEST-169": "Passed",
+        "RTEST-186": "Passed",
+        "RTEST-187": "Passed",
+        "RTEST-194": "Passed",
+        "RTEST-195": "Passed",
+        "RTEST-196": "Passed",
+        "RTEST-197": "Passed",
+        "RTEST-198": "Passed",
+        "RTEST-199": "Passed",
+        "RTEST-200": "Passed",
+        "RTEST-212": "Passed",
+        "RTEST-213": "Passed",
+        "RTEST-255": "Passed",
+        "RTEST-256": "Passed"
       },
-      "inputs_sha256": "47adccca65b093fadaf9977f6f16b7125b23b6553f69c4e239a197a674c9dc8e"
+      "inputs_sha256": "dc7ad9a546c584f1352a950b5168756476a406a9ac5095f2a2934d132c439dcf",
+      "log_sha256": "fe6ee92e192b7b780dd7532f62be253baf586ad1b90736987c5e8348b63b20d9"
     },
     "store": {
       "scope": "Isolated Store modules on Mac arm64 with unrelated legacy test modules omitted",
@@ -2920,7 +4384,79 @@
         "RTEST-133": "connection_control::tests::native_stream_authority::received_dtmf",
         "RTEST-134": "connection_control::tests::native_stream_authority::received_dtmf",
         "RTEST-135": "connection_control::tests::native_stream_authority::received_dtmf",
-        "RTEST-136": "connection_control::tests::native_stream_authority::received_dtmf"
+        "RTEST-136": "connection_control::tests::native_stream_authority::received_dtmf",
+        "RTEST-153": "protected_sdp::tests",
+        "RTEST-154": "protected_sdp::tests",
+        "RTEST-173": "peer_authority::tests",
+        "RTEST-174": "enrollment::tests",
+        "RTEST-176": "native_handoff_pilot_for_test::shape_tests",
+        "RTEST-188": "session_control::ending::budget::tests",
+        "RTEST-189": "session_control::ending::budget::tests",
+        "RTEST-190": "session_control::ending::budget::tests",
+        "RTEST-191": "events::tests",
+        "RTEST-192": "events::tests",
+        "RTEST-193": "events::tests",
+        "RTEST-201": "peer_authority::tests::runtime_replacement::target",
+        "RTEST-202": "peer_authority::tests",
+        "RTEST-203": "peer_authority::tests",
+        "RTEST-204": "peer_authority::tests",
+        "RTEST-205": "events::tests",
+        "RTEST-206": "events::tests",
+        "RTEST-207": "events::tests",
+        "RTEST-208": "peer_authority::tests",
+        "RTEST-209": "events::tests",
+        "RTEST-210": "events::tests::continuation",
+        "RTEST-211": "events::tests::continuation",
+        "RTEST-214": "peer_authority::tests",
+        "RTEST-215": "peer_authority::tests",
+        "RTEST-216": "peer_authority::tests",
+        "RTEST-217": "events::tests",
+        "RTEST-218": "events::tests",
+        "RTEST-219": "events::tests",
+        "RTEST-220": "events::tests",
+        "RTEST-221": "events::tests",
+        "RTEST-222": "events::tests::continuation",
+        "RTEST-223": "peer_authority::tests::runtime_replacement",
+        "RTEST-224": "peer_authority::tests::runtime_replacement",
+        "RTEST-225": "peer_authority::tests::runtime_replacement",
+        "RTEST-226": "peer_authority::tests::runtime_replacement",
+        "RTEST-227": "peer_authority::tests::runtime_replacement::membership",
+        "RTEST-228": "peer_authority::tests::runtime_replacement::membership",
+        "RTEST-229": "peer_authority::tests::runtime_replacement::membership",
+        "RTEST-230": "peer_authority::tests::runtime_replacement::membership",
+        "RTEST-231": "peer_authority::tests::runtime_replacement::membership",
+        "RTEST-232": "peer_authority::tests::runtime_replacement::membership",
+        "RTEST-233": "peer_authority::tests::runtime_replacement::membership",
+        "RTEST-234": "peer_authority::tests::runtime_replacement::membership",
+        "RTEST-235": "peer_authority::tests::runtime_replacement::replay",
+        "RTEST-236": "peer_authority::tests::runtime_replacement::target",
+        "RTEST-237": "peer_authority::tests::runtime_replacement::target",
+        "RTEST-238": "peer_authority::tests::runtime_replacement::target",
+        "RTEST-239": "peer_authority::tests::runtime_replacement::target",
+        "RTEST-240": "peer_authority::tests::runtime_replacement::target",
+        "RTEST-241": "peer_authority::tests::runtime_replacement::target",
+        "RTEST-242": "peer_authority::tests::runtime_replacement::target::controller_witness",
+        "RTEST-243": "runtime_journal::tests::holds::offers",
+        "RTEST-244": "authority_facts::tests",
+        "RTEST-245": "tasks::tests::cancellation_budget",
+        "RTEST-246": "tasks::tests::cancellation_budget",
+        "RTEST-247": "tasks::tests::cancellation_budget",
+        "RTEST-248": "tasks::tests::cancellation_budget",
+        "RTEST-249": "tasks::tests::cancellation_budget",
+        "RTEST-250": "tasks::tests::cancellation_budget",
+        "RTEST-251": "tasks::tests::cancellation_budget",
+        "RTEST-252": "session_control::ending::budget::tests",
+        "RTEST-253": "session_control::ending::budget::tests",
+        "RTEST-254": "session_control::ending::budget::tests",
+        "RTEST-257": "session_control::ending::budget::tests",
+        "RTEST-258": "peer_authority::tests::session_control",
+        "RTEST-259": "peer_authority::tests",
+        "RTEST-260": "peer_authority::tests",
+        "RTEST-261": "peer_authority::tests",
+        "RTEST-262": "connection_control::tests::native_stream_authority::signal_fixture::movement",
+        "RTEST-266": "peer_authority::connection_media::handoff::session_owner::tests",
+        "RTEST-267": "peer_authority::connection_media::handoff::session_owner::tests",
+        "RTEST-271": "transitions::handoff_source::attempt::tests"
       },
       "cases": {
         "RTEST-019": "Passed",
@@ -2952,22 +4488,99 @@
         "RTEST-133": "Passed",
         "RTEST-134": "Passed",
         "RTEST-135": "Passed",
-        "RTEST-136": "Passed"
+        "RTEST-136": "Passed",
+        "RTEST-153": "Passed",
+        "RTEST-154": "Passed",
+        "RTEST-173": "Passed",
+        "RTEST-174": "Passed",
+        "RTEST-176": "Passed",
+        "RTEST-188": "Passed",
+        "RTEST-189": "Passed",
+        "RTEST-190": "Passed",
+        "RTEST-191": "Passed",
+        "RTEST-192": "Passed",
+        "RTEST-193": "Passed",
+        "RTEST-201": "Passed",
+        "RTEST-202": "Passed",
+        "RTEST-203": "Passed",
+        "RTEST-204": "Passed",
+        "RTEST-205": "Passed",
+        "RTEST-206": "Passed",
+        "RTEST-207": "Passed",
+        "RTEST-208": "Passed",
+        "RTEST-209": "Passed",
+        "RTEST-210": "Passed",
+        "RTEST-211": "Passed",
+        "RTEST-214": "Passed",
+        "RTEST-215": "Passed",
+        "RTEST-216": "Passed",
+        "RTEST-217": "Passed",
+        "RTEST-218": "Passed",
+        "RTEST-219": "Passed",
+        "RTEST-220": "Passed",
+        "RTEST-221": "Passed",
+        "RTEST-222": "Passed",
+        "RTEST-223": "Passed",
+        "RTEST-224": "Passed",
+        "RTEST-225": "Passed",
+        "RTEST-226": "Passed",
+        "RTEST-227": "Passed",
+        "RTEST-228": "Passed",
+        "RTEST-229": "Passed",
+        "RTEST-230": "Passed",
+        "RTEST-231": "Passed",
+        "RTEST-232": "Passed",
+        "RTEST-233": "Passed",
+        "RTEST-234": "Passed",
+        "RTEST-235": "Passed",
+        "RTEST-236": "Passed",
+        "RTEST-237": "Passed",
+        "RTEST-238": "Passed",
+        "RTEST-239": "Passed",
+        "RTEST-240": "Passed",
+        "RTEST-241": "Passed",
+        "RTEST-242": "Passed",
+        "RTEST-243": "Passed",
+        "RTEST-244": "Passed",
+        "RTEST-245": "Passed",
+        "RTEST-246": "Passed",
+        "RTEST-247": "Passed",
+        "RTEST-248": "Passed",
+        "RTEST-249": "Passed",
+        "RTEST-250": "Passed",
+        "RTEST-251": "Passed",
+        "RTEST-252": "Passed",
+        "RTEST-253": "Passed",
+        "RTEST-254": "Passed",
+        "RTEST-257": "Passed",
+        "RTEST-258": "Passed",
+        "RTEST-259": "Passed",
+        "RTEST-260": "Passed",
+        "RTEST-261": "Passed",
+        "RTEST-262": "Passed",
+        "RTEST-266": "Passed",
+        "RTEST-267": "Passed",
+        "RTEST-271": "Passed"
       },
-      "inputs_sha256": "c2073ffd01e824e6106affd97ab975ea87f65e24a952cbc5e120d246958a3030",
-      "log_sha256": "3ed69dc4890dedde01b364d155c96ca3825edf50095afc55fb7935f3b2fc68ea"
+      "inputs_sha256": "310e74f58cb963aa0077af5184495c64ef5c0313a5511bae68f6394e58636856",
+      "log_sha256": "ac3c7f7464406acfef1014f0d45d2da691dfd7301dd626b62069bad2ad890f23"
     },
     "server": {
       "scope": "Production server selections with test support on Mac arm64",
       "runner": "cargo",
       "modules": {
-        "RTEST-016": "connection_offer::replay"
+        "RTEST-016": "connection_offer::replay",
+        "RTEST-287": "connection_offer",
+        "RTEST-288": "connection_offer"
       },
       "integration_target": "behaviour_connection_offer",
       "cases": {
-        "RTEST-016": "Unrun"
+        "RTEST-016": "Passed",
+        "RTEST-287": "Passed",
+        "RTEST-288": "Passed"
       },
-      "inputs_sha256": "3342db2ad9b4ad6782ab0f58ae5d74ef85b90ae328e88fd4aebe9c726860838c"
+      "inputs_sha256": "e8dd7f7dab26dff2878eb08ddd8ff4b356c831731177d8ac9c6d02d13911ca87",
+      "log_sha256": "50b84a3ebdbab5086c4426c87912991ab4bc81662ffeb0e8ed3512be936f5fd2"
     },
     "durable": {
       "scope": "Ordered writer selections on Mac arm64 with D2",
@@ -2989,7 +4602,12 @@
         "RTEST-043": "",
         "RTEST-076": "ids::custody",
         "RTEST-137": "replacement_expiry::tests",
-        "RTEST-146": "worker::commit::tests"
+        "RTEST-146": "worker::commit::tests",
+        "RTEST-183": "",
+        "RTEST-184": "",
+        "RTEST-185": "",
+        "RTEST-268": "",
+        "RTEST-269": ""
       },
       "cases": {
         "RTEST-026": "Passed",
@@ -3008,87 +4626,127 @@
         "RTEST-043": "Passed",
         "RTEST-076": "Passed",
         "RTEST-137": "Passed",
-        "RTEST-146": "Passed"
+        "RTEST-146": "Passed",
+        "RTEST-183": "Passed",
+        "RTEST-184": "Passed",
+        "RTEST-185": "Passed",
+        "RTEST-268": "Passed",
+        "RTEST-269": "Passed"
       },
-      "log_sha256": "00059a2c29d788114fcda35b3a081b146990f3311ddc2218939e4731479565a6",
-      "inputs_sha256": "aa1281159f285fcadc949c2c4f51e4d87136589103bc77880d911536d3b8506e"
+      "log_sha256": "8a86cfc5d4803476222ac1e40882072b2fa8fc9ea83e728ed59de2b287de2b3b",
+      "inputs_sha256": "5eeb3b978046cfefc82eec68ed8974021d608d7c1d2c419cd92e4054b90d9f5d"
     },
     "retained": {
-      "scope": "Installed service and durable binding on Mac arm64. One unrelated wake test failed in this selection.",
+      "scope": "Installed service and durable binding on Mac arm64.",
       "runner": "cargo",
       "modules": {
         "RTEST-066": "session_runtime::durable_binding::tests::admission",
-        "RTEST-075": "session_runtime::membership_journal::tests::retained_original"
+        "RTEST-075": "session_runtime::membership_journal::tests::retained_original",
+        "RTEST-270": "session_runtime::durable_binding::tests::admission"
       },
       "cases": {
         "RTEST-066": "Passed",
-        "RTEST-075": "Passed"
+        "RTEST-075": "Passed",
+        "RTEST-270": "Passed"
       },
-      "log_sha256": "0fabf15e1cb8c480ae111dbae88725621c275694e70f198e7af0fe1ec71afcc7",
-      "inputs_sha256": "db99c715de78c12ea4d8202b97ca698c0e56b8030b27b1096b6653ad0005cb12"
+      "log_sha256": "fe6ee92e192b7b780dd7532f62be253baf586ad1b90736987c5e8348b63b20d9",
+      "inputs_sha256": "85c1a6721538933d9f195ba6889a4f8ab4dfda235fe552d0b1db6f7ad9379e3d"
     },
     "runtime": {
       "scope": "Session lifecycle library selection on Mac arm64 with D2",
       "runner": "cargo",
       "modules": {
         "RTEST-067": "connection::signal::tests",
-        "RTEST-070": "membership::lifecycle::tests"
+        "RTEST-070": "membership::lifecycle::tests",
+        "RTEST-264": "",
+        "RTEST-265": "handoff::tests"
       },
       "cases": {
         "RTEST-067": "Passed",
-        "RTEST-070": "Passed"
+        "RTEST-070": "Passed",
+        "RTEST-264": "Passed",
+        "RTEST-265": "Passed"
       },
-      "log_sha256": "369aae76cd3a30c673d0408d11da4f8c189c91011cb003dbfa2710d895537d5b",
-      "inputs_sha256": "a83e52a2c555cf68b12c94746598100b5530ad61f4c2e900f9e098b6c23e1d27"
+      "log_sha256": "779ffad649a162ab0d3c5da44fa853c81ce6a618b4caef5c499e17802102f1ed",
+      "inputs_sha256": "679d9ad250d0ba2d9052d5a475c10fd0ab0bbb9e5d051946475aa79bcd8e3f26"
     },
     "replacement": {
-      "scope": "Selected production replacement cases on Mac arm64",
+      "scope": "Mac arm64 production replacement batch. The completed restart and late target loss cases passed on repeat only. Keep both failures open.",
       "runner": "cargo",
       "modules": {
         "RTEST-096": "connection_replace",
         "RTEST-097": "connection_replace",
-        "RTEST-098": "connection_replace"
+        "RTEST-098": "connection_replace",
+        "RTEST-179": "connection_replace",
+        "RTEST-180": "connection_replace",
+        "RTEST-181": "connection_replace",
+        "RTEST-182": "connection_replace",
+        "RTEST-263": "connection_replace",
+        "RTEST-301": "connection_replace",
+        "RTEST-302": "connection_replace"
       },
       "cases": {
-        "RTEST-096": "Unrun",
-        "RTEST-097": "Unrun",
-        "RTEST-098": "Unrun"
+        "RTEST-096": "Passed",
+        "RTEST-097": "Passed",
+        "RTEST-098": "Passed",
+        "RTEST-179": "Passed",
+        "RTEST-180": "Passed",
+        "RTEST-181": "Passed",
+        "RTEST-182": "Failed",
+        "RTEST-263": "Passed",
+        "RTEST-301": "Passed",
+        "RTEST-302": "Passed"
       },
       "integration_target": "behaviour_connection_replace",
-      "inputs_sha256": "3a8d172d1367f59cf3ca8150e441d5ee1bf630115dfdc98a87120a2e1b4232bc"
+      "log_sha256": "dd6dcc9ac9dc0b05a0c3a3c76babd89aa9e3ec2769e19b3223344322810bf514",
+      "inputs_sha256": "826adf2719529b8eab54e2a378978fcf97aafbd283c435d7f919adf179a49df5"
     },
     "device": {
-      "scope": "Selected production replacement cases on Mac arm64",
+      "scope": "Mac arm64 production replacement batch. The completed restart and late target loss cases passed on repeat only. Keep both failures open.",
       "runner": "cargo",
       "modules": {
         "RTEST-099": "replace_native",
         "RTEST-100": "replace_native",
-        "RTEST-101": "replace_native"
+        "RTEST-101": "replace_native",
+        "RTEST-178": "replace_support"
       },
       "cases": {
-        "RTEST-099": "Unrun",
-        "RTEST-100": "Unrun",
-        "RTEST-101": "Unrun"
+        "RTEST-099": "Passed",
+        "RTEST-100": "Passed",
+        "RTEST-101": "Failed",
+        "RTEST-178": "Passed"
       },
       "integration_target": "behaviour_replace_mac",
-      "inputs_sha256": "3a8d172d1367f59cf3ca8150e441d5ee1bf630115dfdc98a87120a2e1b4232bc"
+      "log_sha256": "dd6dcc9ac9dc0b05a0c3a3c76babd89aa9e3ec2769e19b3223344322810bf514",
+      "inputs_sha256": "826adf2719529b8eab54e2a378978fcf97aafbd283c435d7f919adf179a49df5"
     },
     "presence": {
       "scope": "Selected presence checks on Mac arm64",
       "runner": "cargo",
       "modules": {
         "RTEST-102": "canonical_native_connections::participants",
-        "RTEST-126": "auxiliary_clauses"
+        "RTEST-126": "auxiliary_clauses",
+        "RTEST-289": "canonical_native_connections::consultation::groups::replacement::telephone::initial::received::authority",
+        "RTEST-290": "canonical_native_connections::consultation::groups::replacement::telephone::initial::received::restart",
+        "RTEST-291": "canonical_native_connections::dtmf",
+        "RTEST-292": "canonical_native_connections::session_codecs",
+        "RTEST-297": "canonical_native_connections::participants"
       },
       "cases": {
-        "RTEST-102": "Unrun",
-        "RTEST-126": "Unrun"
+        "RTEST-102": "Failed",
+        "RTEST-126": "Passed",
+        "RTEST-289": "Failed",
+        "RTEST-290": "Failed",
+        "RTEST-291": "Failed",
+        "RTEST-292": "Passed",
+        "RTEST-297": "Passed"
       },
       "integration_target": "gate6_canonical_runtime",
-      "inputs_sha256": "fa8ee4721efd568412399b77604eb6f3cf3d30f5fb14e3727f7949706717c223"
+      "log_sha256": "50b84a3ebdbab5086c4426c87912991ab4bc81662ffeb0e8ed3512be936f5fd2",
+      "inputs_sha256": "1a3a7d4228790466c6beb68e82645b2712dbf6897c93c124154a9e6a39b2b122"
     },
     "client_readers": {
-      "scope": "Selected client readers checks on Mac arm64",
+      "scope": "Full Rust client library on Mac arm64 with D2",
       "runner": "cargo",
       "modules": {
         "RTEST-103": "sdk::events::helper_delivery_tests"
@@ -3096,8 +4754,8 @@
       "cases": {
         "RTEST-103": "Passed"
       },
-      "log_sha256": "f21a5a06bd8d816a87740ddf8606fcd0fc585d133681425630c9378affaf54e4",
-      "inputs_sha256": "86aff58f844079db49b8c4621332ede6e5ebcebc9157476f77e96c8f8725a151"
+      "log_sha256": "932d3e9516be6484216d5ae58d1e500b031356528f42f5db12de841c81d8ccce",
+      "inputs_sha256": "d32e6b75bc42c2aba10a3210146890ef260f2ba07ab1df99835feec659ef1476"
     },
     "node_readers": {
       "scope": "Selected node readers checks on Mac arm64",
@@ -3107,7 +4765,7 @@
         "RTEST-105": "Passed"
       },
       "log_sha256": "8989bb776885e6063bb424888acbcc5f4ec035712c87e3ce3b894e6ded639d3c",
-      "inputs_sha256": "86aff58f844079db49b8c4621332ede6e5ebcebc9157476f77e96c8f8725a151"
+      "inputs_sha256": "d32e6b75bc42c2aba10a3210146890ef260f2ba07ab1df99835feec659ef1476"
     },
     "python_readers": {
       "scope": "Selected python readers checks on Mac arm64",
@@ -3119,7 +4777,7 @@
         "RTEST-106": "Passed"
       },
       "log_sha256": "500bf980cc17c9a546eb9ecdd619926f058350e2b038f581a535492c910694af",
-      "inputs_sha256": "86aff58f844079db49b8c4621332ede6e5ebcebc9157476f77e96c8f8725a151"
+      "inputs_sha256": "d32e6b75bc42c2aba10a3210146890ef260f2ba07ab1df99835feec659ef1476"
     },
     "controls": {
       "scope": "Selected controls checks on Mac arm64",
@@ -3130,8 +4788,8 @@
       "cases": {
         "RTEST-107": "Passed"
       },
-      "log_sha256": "369aae76cd3a30c673d0408d11da4f8c189c91011cb003dbfa2710d895537d5b",
-      "inputs_sha256": "519ef8767fa124dce2fbc7351beb16e3d3b382c70acdcbb5778f3890261837d9"
+      "log_sha256": "779ffad649a162ab0d3c5da44fa853c81ce6a618b4caef5c499e17802102f1ed",
+      "inputs_sha256": "6e17d40c7f716ba4b3b37ab740b7d2876ce30ac9ec6cf7b2d7f76415f4b06a86"
     },
     "projection": {
       "scope": "Core selection metadata on Mac arm64 with D2",
@@ -3140,9 +4798,10 @@
         "RTEST-147": "canonical_native_streams::projection::tests"
       },
       "cases": {
-        "RTEST-147": "Unrun"
+        "RTEST-147": "Passed"
       },
-      "inputs_sha256": "519ef8767fa124dce2fbc7351beb16e3d3b382c70acdcbb5778f3890261837d9"
+      "log_sha256": "fe6ee92e192b7b780dd7532f62be253baf586ad1b90736987c5e8348b63b20d9",
+      "inputs_sha256": "6e17d40c7f716ba4b3b37ab740b7d2876ce30ac9ec6cf7b2d7f76415f4b06a86"
     },
     "runtime_offer_cost": {
       "scope": "Server cost selection on Mac arm64 using D2",
@@ -3151,45 +4810,168 @@
         "RTEST-148": ""
       },
       "cases": {
-        "RTEST-148": "Unrun"
+        "RTEST-148": "Failed"
       },
       "integration_target": "runtime_offer_cost",
-      "inputs_sha256": "221c6440badcc0c44d135596883fd12dbe28650fc950860c821ab72758fd476c"
+      "log_sha256": "173cdb6ffab8551a91437fb18d972f35134a56ba12f3eae947264857d19a11ea",
+      "inputs_sha256": "e68a741c7adbdb213120bf839d009fe627587755bbb35c85c70372043427747c"
     },
     "runtime_replace_cost": {
       "scope": "Server cost selection on Mac arm64 using D2",
       "runner": "cargo",
       "modules": {
-        "RTEST-149": ""
+        "RTEST-149": "",
+        "RTEST-175": ""
       },
       "cases": {
-        "RTEST-149": "Unrun"
+        "RTEST-149": "Failed",
+        "RTEST-175": "Passed"
       },
       "integration_target": "runtime_replace_cost",
-      "inputs_sha256": "221c6440badcc0c44d135596883fd12dbe28650fc950860c821ab72758fd476c"
+      "log_sha256": "173cdb6ffab8551a91437fb18d972f35134a56ba12f3eae947264857d19a11ea",
+      "inputs_sha256": "e68a741c7adbdb213120bf839d009fe627587755bbb35c85c70372043427747c"
+    },
+    "counter": {
+      "scope": "SQLite trigger and append measurement on Mac arm64",
+      "runner": "cargo",
+      "modules": {
+        "RTEST-151": "statement_probe::tests"
+      },
+      "cases": {
+        "RTEST-151": "Passed"
+      },
+      "log_sha256": "1b994fd2ab48199adf63e9068e57185c68ae3786efdd9f909a88e595c6664246",
+      "inputs_sha256": "e68a741c7adbdb213120bf839d009fe627587755bbb35c85c70372043427747c"
+    },
+    "codec_node": {
+      "scope": "Session SDK requests and replies on Node and browser fixtures",
+      "runner": "node",
+      "cases": {
+        "RTEST-159": "Passed",
+        "RTEST-160": "Passed",
+        "RTEST-161": "Passed",
+        "RTEST-162": "Passed",
+        "RTEST-165": "Passed",
+        "RTEST-166": "Passed",
+        "RTEST-171": "Passed",
+        "RTEST-172": "Passed",
+        "RTEST-278": "Passed",
+        "RTEST-279": "Passed",
+        "RTEST-280": "Passed",
+        "RTEST-281": "Passed",
+        "RTEST-282": "Passed",
+        "RTEST-284": "Passed",
+        "RTEST-285": "Passed",
+        "RTEST-286": "Passed",
+        "RTEST-295": "Passed"
+      },
+      "log_sha256": "a7c13d624a891c3406fefef31e8e11ddd399b6ffc3ee4da076bd08f0d4876160",
+      "inputs_sha256": "851a5466b35fa842c96f8e18b6f903b69e74d7d43d48952da2cff4fa9f608139"
+    },
+    "codec_python": {
+      "scope": "Session SDK requests and replies on Python fixtures",
+      "runner": "unittest",
+      "modules": {
+        "RTEST-163": "test_python_sessions.TypedPythonSessions",
+        "RTEST-164": "test_python_sessions.TypedPythonSessions",
+        "RTEST-167": "test_python_sessions.TypedPythonSessions",
+        "RTEST-276": "test_python_sessions.TypedPythonSessions",
+        "RTEST-277": "test_python_sessions.TypedPythonSessions"
+      },
+      "cases": {
+        "RTEST-163": "Passed",
+        "RTEST-164": "Passed",
+        "RTEST-167": "Passed",
+        "RTEST-276": "Passed",
+        "RTEST-277": "Passed"
+      },
+      "log_sha256": "5c3df759277497f8061b422b3be62283c7639a1d7130fddee77085ae667e4fb2",
+      "inputs_sha256": "99d828a167b604e3e0b5b14db8da6ca9cd308f7b75b0a2d20a9c19c308ec9c13"
+    },
+    "expire_offer": {
+      "scope": "Scoped expiry and retry after reopen on Mac arm64 with D2",
+      "runner": "cargo",
+      "modules": {
+        "RTEST-272": "expiry"
+      },
+      "cases": {
+        "RTEST-272": "Passed"
+      },
+      "integration_target": "offer_source",
+      "log_sha256": "8a86cfc5d4803476222ac1e40882072b2fa8fc9ea83e728ed59de2b287de2b3b",
+      "inputs_sha256": "d3c1a5f570a7791c146525227f2267a52cc6bc019d31fddac70e6d0ad28b3d9b"
+    },
+    "expire_stream": {
+      "scope": "Scoped expiry and retry after reopen on Mac arm64 with D2",
+      "runner": "cargo",
+      "modules": {
+        "RTEST-273": "scope"
+      },
+      "cases": {
+        "RTEST-273": "Passed"
+      },
+      "integration_target": "stream_reconcile",
+      "log_sha256": "8a86cfc5d4803476222ac1e40882072b2fa8fc9ea83e728ed59de2b287de2b3b",
+      "inputs_sha256": "d3c1a5f570a7791c146525227f2267a52cc6bc019d31fddac70e6d0ad28b3d9b"
+    },
+    "codec_repeat": {
+      "scope": "Mac arm64 codec repeat. Capture passed in the combined selection, then timed out awaiting decoded PCMA. The policy case failed in both.",
+      "runner": "cargo",
+      "modules": {
+        "RTEST-293": "canonical_native_connections::session_codecs",
+        "RTEST-294": "canonical_native_connections::session_codecs"
+      },
+      "cases": {
+        "RTEST-293": "Failed",
+        "RTEST-294": "Failed"
+      },
+      "integration_target": "gate6_canonical_runtime",
+      "log_sha256": "4f3a9c75223151dc1d9b9768f45bcbf46bc4b275f8181a7af597c832e22f55b8",
+      "inputs_sha256": "e92c201e73179029d46ec634e7f4e49e9c0b4c61a184cdfd075979de59284841"
+    },
+    "native_wait": {
+      "scope": "Client library signed native fixtures on Mac arm64 with D2",
+      "runner": "cargo",
+      "modules": {
+        "RTEST-298": "canonical::tests::sdk_native::data::idle",
+        "RTEST-299": "canonical::tests::sdk_native::reconciliations",
+        "RTEST-300": "canonical::tests::sdk_native::reconciliations"
+      },
+      "cases": {
+        "RTEST-298": "Passed",
+        "RTEST-299": "Passed",
+        "RTEST-300": "Passed"
+      },
+      "log_sha256": "932d3e9516be6484216d5ae58d1e500b031356528f42f5db12de841c81d8ccce",
+      "inputs_sha256": "b07f05d3bb93a3bbe7bf21a6e59a5b69126eef5ebc5d0f0ae62d5d233e558d4a"
     }
   },
   "unchanged_inputs": {
     "contracts/connect-transitions.md": "a57869143cfa71597f74e75bf82cd3dda37df4f77f37e567e30dd443301c1068",
     "contracts/device-replacement.md": "de0fe7fbe1965a67ef74e74a3e27cd4ec3a1f6ca450b547f42745b887b2b9c8a",
+    "crates/connect-client/src/canonical/tests/sdk_native/data/idle.rs": "ddb2ed3d007d0f26ab0a37f2c0905ee5c9558c38a623c66c261990876028447e",
     "crates/connect-client/src/sdk/events.rs": "7d5b083fd7473e75762ebd9f5c22ae9d402f7e46820710f64dbcbec7b2b10077",
-    "crates/connect-durable/src/statement_probe.rs": "6f0a8910e8e11756695448fa5fd10a54190f1dab33ebcf486a1db2f29bfe572a",
-    "crates/connect-server/tests/behaviour/connection_offer_support.rs": "2fca5139c9a7bfa5a2072afa0d0e00a4f20ad1c0b3ce977cf7dc3af061166032",
-    "crates/connect-server/tests/behaviour/connection_replace.rs": "ee7d6a410f93843f3b89f7e010ef5c075391167348ad6ed05ae79e85d8e68df9",
-    "crates/connect-server/tests/behaviour/replace_harness.rs": "bcaf8723eae0dcf425cada243ce621f9f667777c68590b23ebbd76145862bff3",
-    "crates/connect-server/tests/behaviour/replace_native.rs": "757d32b495289237d291c38bdaf04a59a03a28aa60fc9154b729e3f3bfe4da79",
-    "crates/connect-server/tests/runtime_offer_cost.rs": "1fd372016f04a630abe6cafe83181b7396a3932e326093c04ed16339bca8bb50",
-    "crates/connect-server/tests/runtime_replace_cost.rs": "13c84452094ef02a49291c5288cd320dee0bb99e85247b3eae68d3ce6bbc26e3",
+    "crates/connect-server/tests/behaviour/connection_offer.rs": "48e08a92f8c3ae4bc51b79c1479e6b7c0812df0b4ea5e85c1512d97031ddd08d",
+    "crates/connect-server/tests/behaviour/replacement_allocation.rs": "07da0720a4b4b063cbae65885c1ea138a3c3e6d9dc71ee02f2e7a3acbcd3d7d2",
+    "crates/connect-service/src/authentication.rs": "535906aa0ff58fb1b8e951c6d06c086662aab6aa7f0b74a16c522d5c1eda39ad",
     "crates/connect-service/src/canonical_media/owner_execution.rs": "19a36e3b3a10364de8806a9c0d739ca23b49ba78b1b7e2fb0dc1860de263c716",
     "crates/connect-service/src/canonical_media/owner_turn.rs": "b053bceb6c011780007730728c898b8d6dbf871c3ce7ecbcfa46aec73f0c6ebf",
     "crates/connect-service/src/canonical_media/owner_video/public.rs": "9dff87ee6ee17f48543ac26ffa39698efe00cdb8d17b4a198ee2d5a198345506",
+    "crates/connect-service/src/canonical_media/streams/session.rs": "1c566ebf277e434a1e3e7ae0cf634fa89e2a3dc5e6565b50f951b664444290b9",
     "crates/connect-service/src/canonical_native_streams.rs": "f6de9d79dbd2ca4711cbba8a1fe93a300d696c83355b3780bb8383871e7f4ec4",
     "crates/connect-service/src/canonical_native_streams/control/chart.rs": "7c0e84f14d1757c7060bb614aabdca508a826eee67340046b9e541c069121ffd",
+    "crates/connect-service/src/credential_binding.rs": "f51ffed53181dbc76198e61dbdee5198ce61ae937faa3be001e9f9c519a6d675",
     "crates/connect-service/src/session_runtime/operation_wire_fixture.rs": "e48ae6dc43f62663de5057cab9578ed31bbeeeb46c5d657260ad575638a6d7a2",
     "crates/connect-service/src/session_runtime/replace_audio.rs": "1bd6ed5d684542ba439d9ac0792e5b33f956b3edddc7026010fe42c0fc216a8c",
     "crates/connect-session-runtime/src/session/cut.rs": "a14a809599406fe003aa598693f4906f195d4244b381d57385e6feb5d56f2f07",
+    "crates/connect-session-runtime/src/session/publication.rs": "44c871a58768a1cb2f899cf55310185abff1f4ba4e489692e433b97df67ac61d",
     "crates/connect-session-runtime/tests/connection_controls.rs": "448cbbad6ef7ebbf7a67fa754c3b50ef08cd0bbffa7332757aa90c0bd8ba0c25",
-    "crates/connect-store/src/native_handoff_pilot_for_test.rs": "9f625f0f3dd838dd9900f405b153e351b69831187f8ecf01c76afecbca51f472",
+    "crates/connect-store/src/peer_authority/connection_media/credential_refresh.rs": "e2625c13d561023597e71c7f8325bd58ccf7e70ba7737ca43a95b25c88381d69",
+    "crates/connect-store/src/peer_authority/connection_media/session_offer/control.rs": "24cc51635871657c88e8aa32375ae923b292d1787d445246922c5836f5a1dfc8",
+    "crates/connect-store/src/peer_authority/connection_media/session_offer/selection.rs": "c53091d30d29b869f4b0138758452edeac44162061cfe82916cac8bd3270f5d5",
+    "crates/connect-store/src/peer_authority/tests/controller_witness.rs": "73173e50f6476f8fc7162b7bf570de6e0548a83edd02fbecef7a293aaf075f5e",
+    "crates/connect-store/src/peer_authority/tests/runtime_replacement/replay.rs": "9d1dc93107c04e4ba441a5ea190fa32ec62d7b6c4980528ecf85231e405e323b",
+    "crates/connect-store/src/tasks/tests/cancellation_budget.rs": "4c89748804fc1b3ba51d86bc1facab89199affe21cda4581726caee0fc335285",
     "orchestration/connect.yaml": "2c6a7fe0085e67527c3a4b91680ff2a8ee7af748ed3040f2d09da97200abb252",
     "sdk/python/connect_sdk/event_validation.py": "4d3d162f119950390cedf0c3f16051759021e53bb4d4ff929e2c396459a35808",
     "sdk/python/connect_sdk/sdk_events.py": "a01d13cb7d2963edcd8e07950feff0511a5d185072b471285fa3468d8b06e53c",

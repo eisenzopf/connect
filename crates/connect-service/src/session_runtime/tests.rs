@@ -150,6 +150,7 @@ fn two_party_in(owner: &SessionRuntime, session: &str) -> SlotRef {
 
 fn replace(original: &str, durable: bool) -> MoveRequest {
     MoveRequest {
+        engagement: connect_session_runtime::SessionEngagement::Active,
         expected_revision: 1,
         original: o(original),
         digest: format!("digest-{original}"),

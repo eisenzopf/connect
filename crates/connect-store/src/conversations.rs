@@ -260,9 +260,7 @@ pub(crate) fn authorized_conversation(
     })
 }
 pub(crate) fn capacity(c: &Connection, events: u64, bytes: u64, store: &Store) -> Result<bool> {
-    let fits = crate::authority_facts::journal_fits(c, |stored| {
-        crate::tasks::budget::journal(c, store.limits.journal_events, stored, events)
-    })?;
+    let fits = crate::tasks::budget::journal(c, store.limits.journal_events, events)?;
     let stored_bytes: u64 = crate::authority_facts::one(
         c,
         "SELECT COALESCE(SUM(length(CAST(body AS BLOB))),0) FROM messages",

@@ -714,22 +714,10 @@ fn cancelled_invitation_observation_requires_its_exact_current_recipient_read_un
 #[cfg(feature = "test-support")]
 #[test]
 fn signed_owner_pilot_rechecks_session_visibility_and_rejects_a_queued_hint_after_key_revocation() {
-    let f = Fixture::new(600);
-    let mut invite = request(&f);
-    let Action::Invite { participants, .. } = &mut invite.action else {
-        panic!()
-    };
-    participants.clear();
+    let (f, original) = super::runtime_replacement::setup();
     let mut admission = f.request.clone();
-    admission.command = PeerCommand::SessionControl(invite.clone());
-    let proof = f.admit(&admission).unwrap();
-    f.store
-        .execute_session_control_with_peer(&f.user, invite.clone(), &proof)
-        .unwrap();
-    drop(proof);
-
     let mut subscribe = subscription(&f, 30);
-    subscribe.conversation_id = invite.conversation_id.clone();
+    subscribe.conversation_id = original.conversation.clone();
     admission.command = PeerCommand::Subscription(subscribe.clone());
     let initial = f.admit(&admission).unwrap();
     let (_, source) = f
@@ -739,10 +727,10 @@ fn signed_owner_pilot_rechecks_session_visibility_and_rejects_a_queued_hint_afte
     let source = source.unwrap();
     assert_eq!(
         source.pilot_membership().unwrap().0,
-        invite.by_participant.as_deref().unwrap()
+        original.participant.as_str()
     );
     f.store
-        .check_session_update_member(&source, &invite.session_id, &initial)
+        .check_session_update_member(&source, &original.session, &initial)
         .unwrap();
     assert!(f
         .store
@@ -753,7 +741,7 @@ fn signed_owner_pilot_rechecks_session_visibility_and_rejects_a_queued_hint_afte
     let wait = || AuthorityWait::new(Duration::from_secs(1));
     let writing = f
         .store
-        .session_update_authority(&source, &invite.session_id, &wait())
+        .session_update_authority(&source, &original.session, &wait())
         .unwrap();
     let store = f.store.clone();
     let admin = f.admin.clone();
@@ -776,6 +764,6 @@ fn signed_owner_pilot_rechecks_session_visibility_and_rejects_a_queued_hint_afte
     drop(writing);
     revoke.join().unwrap().unwrap();
     assert!(
-        matches!(f.store.session_update_authority(&source, &invite.session_id, &wait()), Err(e) if e.code == "forbidden")
+        matches!(f.store.session_update_authority(&source, &original.session, &wait()), Err(e) if e.code == "forbidden")
     );
 }

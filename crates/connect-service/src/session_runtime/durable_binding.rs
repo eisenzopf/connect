@@ -91,7 +91,10 @@ impl JournalWriter for connect_store::Store {
         if state.terminal()
             || matches!(
                 state,
-                OperationState::Preparing | OperationState::Ready | OperationState::Committing
+                OperationState::Preparing
+                    | OperationState::Ready
+                    | OperationState::Committing
+                    | OperationState::Unknown
             )
         {
             self.announce_runtime_operation(

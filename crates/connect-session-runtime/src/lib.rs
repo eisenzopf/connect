@@ -31,6 +31,8 @@ mod routes;
 mod session;
 mod slab;
 
+/// The lifecycle input to a move comes from the Session owner.
+pub use connect_orchestration::typed::connection_selection::SessionEngagement;
 pub use directory::{
     ResidentCursor, Runtime, RuntimeError, RuntimeStats, SessionKey, SlotRef, WithdrawalStamp,
 };

@@ -61,6 +61,22 @@ impl Client {
         {
             return Err(fail());
         }
+        // Creation and extension share a command. The original revision
+        // distinguishes a new Session (null) from extension at revision zero.
+        let record = if kind.command == "session.invite" {
+            if update.command_type.as_deref() != Some(kind.command)
+                || update.expected_revision != expected_revision
+                || batch.frames[0].original()["payload"]
+                    .get("expected_revision")
+                    .is_none()
+            {
+                return Err(fail());
+            }
+            let id = update.record_id.as_ref().ok_or_else(fail)?;
+            Some(id.as_str().parse().map_err(|_| fail())?)
+        } else {
+            None
+        };
         let result = update.result.clone().ok_or_else(fail)?;
         let outcome: Outcome = serde_json::from_value(result.clone()).map_err(|_| fail())?;
         // Membership receipt reads project current authorized metadata, so a
@@ -146,13 +162,14 @@ impl Client {
             return Err(fail());
         }
         (kind.decode)(result, self, &key)?;
-        Ok(Operation::new(
+        Ok(Operation::with_record(
             self.clone(),
             OperationReference {
                 key,
                 kind,
                 continuation: None,
             },
+            record,
         ))
     }
 }

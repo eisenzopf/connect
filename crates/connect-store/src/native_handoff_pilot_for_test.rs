@@ -48,11 +48,51 @@ enum Kind {
     Nested,
 }
 
+// CAUSAL_PAGE itself starts with "--". Compare the entire read-only
+// statement, including comments, without using the truncated display shape.
+// profile gives the original SQL. trace expands precisely three text bindings
+// (repeated in several predicates) and escapes a quote by doubling it.
+fn causal_page_read(mut sql: &str) -> Option<()> {
+    let mut template = crate::runtime_sql_indexes::CAUSAL_PAGE.trim();
+    if sql == template {
+        return Some(());
+    }
+    let mut bound = [None; 3];
+    while let Some((prefix, parameter)) = template.split_once("=?") {
+        let index = match *parameter.as_bytes().first()? {
+            b'1' => 0,
+            b'2' => 1,
+            b'3' => 2,
+            _ => return None,
+        };
+        let literal = sql.strip_prefix(prefix)?.strip_prefix("='")?;
+        let mut rest = literal;
+        loop {
+            let (_, tail) = rest.split_once('\'')?;
+            if let Some(next) = tail.strip_prefix('\'') {
+                rest = next;
+            } else {
+                sql = tail;
+                break;
+            }
+        }
+        let value = &literal[..literal.len() - sql.len()];
+        if bound[index].replace(value).is_some_and(|old| old != value) {
+            return None;
+        }
+        template = &parameter[1..];
+    }
+    (sql == template).then_some(())
+}
+
 impl Kind {
     fn from_sql(sql: &str) -> Self {
         let text = sql.trim_start();
         // sqlite3_trace emits trigger subprograms with a double-hyphen prefix.
         if text.starts_with("--") {
+            if causal_page_read(text.trim_end()).is_some() {
+                return Self::Select;
+            }
             return Self::Nested;
         }
         let end = text.bytes().take_while(u8::is_ascii_alphabetic).count();
@@ -769,6 +809,33 @@ fn shape(sql: &str) -> String {
 #[cfg(test)]
 mod shape_tests {
     #[test]
+    fn only_the_complete_causal_read_is_exempt_from_nested_accounting() {
+        use super::Kind;
+        let query = crate::runtime_sql_indexes::CAUSAL_PAGE;
+        let expanded = query
+            .replace("=?1", "='a''b'")
+            .replace("=?2", "='record'")
+            .replace("=?3", "='operation'");
+        for text in [query, expanded.as_str()] {
+            assert!(matches!(Kind::from_sql(text), Kind::Select));
+        }
+        for text in [
+            format!("-- {expanded}"),
+            expanded.replacen("='record'", "='foreign'", 1),
+            expanded.replace("LIMIT 100", "LIMIT 101"),
+            format!("{expanded}; DELETE FROM journal"),
+            "-- TRIGGER pilot_canary".into(),
+            "-- INSERT INTO journal VALUES(1)".into(),
+        ] {
+            assert!(matches!(Kind::from_sql(&text), Kind::Nested));
+        }
+        assert!(matches!(
+            Kind::from_sql("WITH x AS (SELECT 1) DELETE FROM journal"),
+            Kind::With
+        ));
+    }
+
+    #[test]
     fn values_never_survive_the_shape() {
         assert_eq!(
             super::shape(
@@ -827,6 +894,15 @@ impl Store {
             return Err(Error::storage());
         }
         let mut writer = self.connection()?;
+        // A future change to the matched template must never hide a write.
+        {
+            let causal = writer
+                .prepare(crate::runtime_sql_indexes::CAUSAL_PAGE)
+                .map_err(|_| Error::storage())?;
+            if !causal.readonly() || causal.parameter_count() != 3 {
+                return Err(Error::storage());
+            }
+        }
         let (result, writer_sql) = measured(|| -> rusqlite::Result<()> {
             let mut tx = writer.savepoint()?;
             tx.query_row("SELECT 1", [], |r| r.get::<_, i64>(0))?;

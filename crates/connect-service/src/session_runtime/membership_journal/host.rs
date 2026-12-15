@@ -267,13 +267,15 @@ impl Host {
         }
     }
 
-    pub(crate) async fn tenant(&self, cid: &str) -> ApiResult<String> {
+    /// Core scopes a Conversation by the same installation as its signed
+    /// principals. The business tenant label belongs to API projections only.
+    pub(crate) async fn projection_namespace(&self, cid: &str) -> ApiResult<TenantId> {
         let room = self.room(cid)?;
         let active = room.lock().await;
         active
             .as_ref()
             .filter(|a| a.provision.current())
-            .map(|a| a.directory.tenant_name())
+            .map(|a| a.directory.tenant.clone())
             .ok_or_else(Error::forbidden)
     }
 
@@ -343,7 +345,7 @@ impl Directory {
 impl Writer {
     /// Derive an installation-local address for a new public Session. A
     /// collision is rejected in both directions before admitting an opening.
-    fn allocate(directory: &Directory, id: &SessionId) -> i64 {
+    pub(super) fn allocate(directory: &Directory, id: &SessionId) -> i64 {
         let mut hash = Sha256::new();
         hash.update(b"connect/session-address/v1");
         hash.update(directory.tenant_k.to_be_bytes());

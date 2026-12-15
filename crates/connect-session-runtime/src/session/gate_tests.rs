@@ -142,6 +142,7 @@ fn floors_refuse_moves_except_the_consultations_own_transfer() {
     let k = o("k1");
     s.set_floor(&c("r"), Some(Floor::Held(k.clone())));
     let req = |variant, original: &str| MoveRequest {
+        engagement: crate::SessionEngagement::Active,
         expected_revision: 1,
         original: o(original),
         digest: "d".into(),
@@ -203,6 +204,7 @@ fn a_move_cannot_make_an_unpermitted_participant_a_source() {
         scope: RoleScope::Session,
     };
     let request = MoveRequest {
+        engagement: crate::SessionEngagement::Active,
         expected_revision: 1,
         original: o("h1"),
         digest: "d".into(),
@@ -248,6 +250,7 @@ fn transfer_cut_with(
         s.subscribe(e(src, rcv)).unwrap();
     }
     let request = MoveRequest {
+        engagement: crate::SessionEngagement::Active,
         expected_revision: 1,
         original: o("h1"),
         digest: "d".into(),
@@ -431,6 +434,7 @@ fn a_private_replacement_cannot_extend_the_incumbents_authorized_audience() {
     let original = o("private");
     let track = TrackId::new("audio").unwrap();
     s.admit_replacement(MoveRequest {
+        engagement: crate::SessionEngagement::Active,
         expected_revision: 1,
         original: original.clone(),
         digest: "d".into(),

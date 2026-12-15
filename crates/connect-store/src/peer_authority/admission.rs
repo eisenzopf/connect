@@ -250,8 +250,8 @@ impl Store {
                     self.acquire_authority(&scopes, wait)
                 })?
             } else {
-                // Plan once to learn which fences to hold, then check once more
-                // under them below. A plan that went stale in between retries.
+                // Discover the fences before acquisition and check the
+                // resulting projection under those fences below.
                 let scopes = {
                     let c = self.connection()?;
                     current(&c).map(|admission| admission.scopes)?
@@ -284,6 +284,15 @@ impl Store {
                     None => current(tx)?,
                 };
                 if !self.authority_covers(&guard, &scopes) {
+                    // A signed page gets one fresh check. Only an explicit
+                    // request or a subscriber wake can resume its cursor
+                    // with a wider set of readers.
+                    if matches!(
+                        &request.command,
+                        PeerCommand::Snapshot { .. } | PeerCommand::Subscription(_)
+                    ) {
+                        return Err(crate::events::admission::changed());
+                    }
                     return Ok(None);
                 }
                 let creation_id = match &request.command {

@@ -102,6 +102,21 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                 drop(live);
                 return Ok((original, None));
             } else {
+                let reservation = match submit.scope.source_pair() {
+                    Some(pair) => {
+                        let route = submit
+                            .scope
+                            .telephone
+                            .as_ref()
+                            .map(|leg| leg.account.witness.clone());
+                        Reservation::guarded(pair.intent_guard(route))
+                    }
+                    // Isolated media fixtures do not have an installed controller.
+                    #[cfg(test)]
+                    None => Reservation::default(),
+                    #[cfg(not(test))]
+                    None => return Err(ReplaceRefusal::Forbidden),
+                };
                 let tenant =
                     capacity_tenant(submit.key.keys.tenant).ok_or(ReplaceRefusal::Invalid)?;
                 let (journal, receipts) = self.carriers.budgets.budgets(&tenant);
@@ -137,7 +152,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                     original.clone(),
                     Live {
                         telephone: submit.scope.telephone.as_ref().map(|_| Box::default()),
-                        reservation: Some(Reservation::default()),
+                        reservation: Some(reservation),
                         record: AcceptRecord {
                             key: submit.key.clone(),
                             command_type: "connection.replace",
@@ -191,6 +206,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
             }
         }
         let request = MoveRequest {
+            engagement: grant.engagement,
             expected_revision,
             original: original.clone(),
             digest: submit.digest,

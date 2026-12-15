@@ -18,11 +18,18 @@ struct Endpoint {
     stream_revision: u64,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 struct Original {
     record: String,
     digest: String,
     expires_at: i64,
+    movement: crate::runtime_membership::Generation,
+}
+
+impl Original {
+    fn current(&self, now: i64) -> bool {
+        now < self.expires_at && self.movement.current()
+    }
 }
 
 #[derive(Default)]
@@ -36,7 +43,7 @@ struct Decisions {
 
 impl Decisions {
     fn reserve(&mut self, original: Original, now: i64) -> Result<()> {
-        if self.revoked || now >= original.expires_at {
+        if self.revoked || !original.current(now) {
             return Err(Error::forbidden());
         }
         match &self.original {
@@ -46,7 +53,13 @@ impl Decisions {
                     "Session is owned by another handoff",
                 ))
             }
-            Some(bound) if now >= bound.expires_at || self.published => Err(Error::forbidden()),
+            Some(bound)
+                if self.published
+                    || !bound.current(now)
+                    || !bound.movement.same(&original.movement) =>
+            {
+                Err(Error::forbidden())
+            }
             Some(_) => Ok(()),
             None => {
                 self.original = Some(original);
@@ -61,7 +74,7 @@ impl Decisions {
             && self
                 .original
                 .as_ref()
-                .is_some_and(|o| o.record == record && o.digest == digest && now < o.expires_at)
+                .is_some_and(|o| o.record == record && o.digest == digest && o.current(now))
     }
 
     fn cut<T>(
@@ -122,7 +135,7 @@ impl NativeSessionReservation {
     }
 
     pub fn current(&self) -> bool {
-        self.owner.eligible() && crate::now() < self.original.expires_at
+        self.owner.eligible() && self.original.current(crate::now())
     }
 
     /// Closure contains only the synchronous Core swap. No SQL, async waits,
@@ -322,6 +335,11 @@ impl NativeSessionOwner {
             return Err(Error::forbidden());
         };
         if !self.live()
+            || !origin.movement.current()
+            || state
+                .original
+                .as_ref()
+                .is_some_and(|bound| !bound.movement.same(&origin.movement))
             || state.revoked
             || state.published
             || !origin
@@ -383,7 +401,7 @@ impl NativeSessionOwner {
 
     pub(crate) fn reserve(
         self: &Arc<Self>,
-        record: &str,
+        origin: &NativeHandoffOrigin,
         digest: &str,
         expires_at: i64,
     ) -> Result<NativeSessionReservation> {
@@ -391,13 +409,14 @@ impl NativeSessionOwner {
             return Err(Error::forbidden());
         }
         let mut state = self.decisions.lock().map_err(|_| Error::storage())?;
-        if state.signed_record.as_deref() != Some(record) {
+        if state.signed_record.as_deref() != Some(origin.record_id()) {
             return Err(Error::forbidden());
         }
         let intent = Original {
-            record: record.into(),
+            record: origin.record_id().into(),
             digest: digest.into(),
             expires_at: expires_at.min(self.expires_at),
+            movement: origin.movement.clone(),
         };
         state.reserve(intent, crate::now())?;
         Ok(NativeSessionReservation {
@@ -665,13 +684,15 @@ mod tests {
             record: record.into(),
             digest: "plan".into(),
             expires_at: 60,
+            movement: Default::default(),
         }
     }
     #[test]
     fn owner_decisions_keep_exact_original_across_busy_and_fence_publication_once() {
         let mut state = Decisions::default();
-        state.reserve(original("one"), 1).unwrap();
-        state.reserve(original("one"), 2).unwrap();
+        let first = original("one");
+        state.reserve(first.clone(), 1).unwrap();
+        state.reserve(first, 2).unwrap();
         assert!(state.reserve(original("two"), 2).is_err());
         assert!(!state.cut("one", "plan", 3, || false, |v| *v).unwrap());
         assert!(state.cut("one", "plan", 4, || true, |v| *v).unwrap());
@@ -688,6 +709,47 @@ mod tests {
         );
         assert!(state.published);
     }
+    #[test]
+    fn handoff_rejects_a_withdrawn_generation_at_cut_and_cannot_rebind_a_reserved_original() {
+        let mut state = Decisions::default();
+        let first = original("one");
+        state.reserve(first.clone(), 1).unwrap();
+        assert!(!state.cut("one", "plan", 2, || false, |v| *v).unwrap());
+        // A compatible roster can still have the same record, plan, role
+        // and participants after reconnect. It cannot carry the old cut.
+        let rejoined = original("one");
+        assert!(state.reserve(rejoined.clone(), 3).is_err());
+        let mut withdrawals = crate::runtime_membership::Withdrawals::default();
+        withdrawals.invalidate(&first.movement);
+        assert!(!first.current(4) && rejoined.current(4));
+        assert!(state.reserve(first, 4).is_err());
+        assert!(state.reserve(rejoined, 4).is_err());
+        assert!(state
+            .cut(
+                "one",
+                "plan",
+                4,
+                || panic!("withdrawn Session must not enter Core"),
+                |_: &()| true,
+            )
+            .is_err());
+        assert!(!state.published);
+    }
+
+    #[test]
+    fn handoff_keeps_publication_if_the_session_changes_during_retirement() {
+        let mut state = Decisions::default();
+        let first = original("one");
+        state.reserve(first.clone(), 1).unwrap();
+        assert!(state.cut("one", "plan", 2, || true, |v| *v).unwrap());
+        let mut withdrawals = crate::runtime_membership::Withdrawals::default();
+        withdrawals.invalidate(&first.movement);
+        assert!(!first.current(3));
+        assert!(state.published);
+        assert!(!state.active("one", "plan", 3));
+        assert!(state.reserve(original("one"), 3).is_err());
+    }
+
     #[test]
     fn owner_decisions_refuse_revocation_and_expiry_immediately_before_physical_entry() {
         for revoked in [false, true] {

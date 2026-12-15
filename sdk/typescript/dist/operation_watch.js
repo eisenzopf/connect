@@ -4,7 +4,8 @@ export function operationNotice(frame) {
         frame.in_reply_to === undefined &&
         frame.payload.journal_hint === undefined &&
         frame.payload.record_id === undefined &&
-        typeof frame.operation_id === "string"
+        typeof frame.operation_id === "string" &&
+        frame.payload.operation_id === frame.operation_id
         ? frame.operation_id
         : undefined;
 }

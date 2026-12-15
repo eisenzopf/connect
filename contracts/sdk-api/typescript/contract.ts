@@ -414,7 +414,26 @@ export type ConnectionUpdate =
           readonly streams?: NonEmpty<StreamId>;
           readonly codecPreferences: NonEmpty<string>;
       };
+export interface CodecReconciliationCounts {
+    readonly targets: number;
+    readonly queued: number;
+    readonly preparing: number;
+    readonly updated: number;
+    readonly unchanged: number;
+    readonly refused: number;
+    readonly unavailable: number;
+    readonly cancelled: number;
+    readonly superseded: number;
+    readonly unknown: number;
+}
+export interface CodecReconciliationOutcome {
+    readonly sessionId: SessionId;
+    readonly policyOperationId: OperationId;
+    readonly policyRevision: Revision<"topology">;
+    readonly counts: CodecReconciliationCounts;
+}
 export interface Session {
+    codecReconciliation(): Operation<CodecReconciliationOutcome> | undefined;
     inviteParticipants(
         input: {
             to: NonEmpty<ParticipantId>;
@@ -645,6 +664,7 @@ export interface OperationKinds {
     readonly session_consult_return: OperationKind<Session>;
     readonly session_handoff: OperationKind<HandoffResult>;
     readonly session_update: OperationKind<Session>;
+    readonly session_codec_reconcile: OperationKind<CodecReconciliationOutcome>;
     readonly session_end: OperationKind<Session>;
     readonly connection_offer: OperationKind<Connection>;
     readonly connection_update: OperationKind<ConnectionUpdateReceipt>;

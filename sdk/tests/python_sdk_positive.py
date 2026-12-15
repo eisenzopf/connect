@@ -7,7 +7,7 @@ from connect_sdk import (
     IdentityId, MessageAcceptance, MessageId, MutationOptions, NonEmpty, Operation,
     OperationId, Participant, ParticipantId, RequestOptions,
     Connection, ConnectionId, ConnectionUpdateReceipt, OfferedStream,
-    Quality, Session, SessionDecision, SessionId, StreamId, StreamRevision,
+    Quality, CodecReconciliationOutcome, Session, SessionDecision, SessionId, StreamId, StreamRevision,
     StreamSelectionReceipt, StreamTarget, TopologyRevision,
     CandidateTarget, ConsultInput, ConsultationOperation, ConsultationResult, EndpointId,
     EndpointTarget, HandoffInput, HandoffResult, MoveInput, MoveResult, SessionRole,
@@ -42,6 +42,12 @@ async def session_control(client: Client, options: RequestOptions, mutation: Mut
     invited = await room.sessions.invite(SessionId('session'), [], 'voice', 'intent', {'audio':['g.711-mu']}, mutation)
     assert_type(invited, Operation[Session])
     session = (await invited.wait(options)).value
+    codec = session.codec_reconciliation()
+    assert_type(codec, Operation[CodecReconciliationOutcome] | None)
+    if codec is not None:
+        saved = codec.reference_json()
+        restored = client.operations.restore(saved,client.operation_kinds.session_codec_reconcile)
+        assert_type((await restored.wait(options)).value, CodecReconciliationOutcome)
     assert_type(await session.reject(486, 'unavailable', TopologyRevision(2), mutation), Operation[SessionDecision])
     offered = await session.connections.offer(ConnectionId('connection'), NonEmpty(OfferedStream(StreamId('audio'), 'audio', 'sendrecv', NonEmpty('g.711-mu'))), mutation)
     assert_type(offered, Operation[Connection])

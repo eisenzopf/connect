@@ -73,9 +73,7 @@ pub(super) fn event_data(
     data: &TaskEventData,
     store: &Store,
 ) -> Result<()> {
-    let fits = crate::authority_facts::journal_fits(c, |stored| {
-        super::budget::journal(c, store.limits.journal_events, stored, 1)
-    })?;
+    let fits = super::budget::journal(c, store.limits.journal_events, 1)?;
     if !fits {
         return Err(Error::new(
             "capacity-exceeded",

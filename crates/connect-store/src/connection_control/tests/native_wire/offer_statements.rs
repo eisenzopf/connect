@@ -55,10 +55,17 @@ pub(in crate::connection_control::tests) fn complete_offer(
     request: &crate::PeerAuthorityRequest,
     step: &mut dyn FnMut(&'static str),
 ) -> (crate::NativeOfferLease, Arc<crate::NativeMediaOrigin>) {
+    let crate::PeerCommand::NativeConnectionOffer(intent) = &request.command else {
+        panic!("expected the original offer")
+    };
     let proof = f.admit(request);
     step("prepare");
     f.store
-        .prepare_native_offer_with_peer(&f.keys[actor], &proof, Some(EndpointTransport::Quic))
+        .prepare_native_offer_with_peer(
+            &f.keys[actor],
+            &proof,
+            Some(intent.endpoint_transport().unwrap()),
+        )
         .unwrap();
     step("begin");
     let (attempt, _) = f

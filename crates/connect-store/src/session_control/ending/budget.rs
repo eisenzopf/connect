@@ -3,8 +3,14 @@
 //! Never wait for SQL with the reservation ledger locked.
 mod offers;
 mod shared;
+#[cfg(test)]
+mod tests;
 use super::*;
-use std::{collections::HashMap, sync::Mutex};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
 
 #[cfg(test)]
 #[derive(Clone, Copy, Default)]
@@ -69,9 +75,17 @@ pub(crate) fn pending(c: &Connection) -> (u64, u64) {
 }
 
 struct Limits {
+    // A cloned journal configuration never keeps the installation alive.
+    owner: Weak<InstallationOwnership>,
+    memory: Option<Memory>,
     book: Arc<Book>,
     journal: u64,
     receipts: u64,
+}
+
+struct Memory {
+    marker: PathBuf,
+    uri: PathBuf,
 }
 
 impl Store {
@@ -80,27 +94,61 @@ impl Store {
         &self,
         journal: durable::TransitionJournal,
     ) -> Result<durable::TransitionJournal> {
-        let Some(owner) = self.runtime_ownership.permit(&self.path)? else {
-            return Ok(journal);
-        };
-        Ok(journal.with_capacity(Arc::new(Limits {
-            book: owner.facts().session_budget().clone(),
-            journal: self.limits.journal_events,
-            receipts: self.limits.operation_receipts,
-        })))
+        Ok(journal.with_capacity(Arc::new(Limits::new(self)?)))
     }
 }
 
 impl Limits {
-    fn admission(&self, c: &Connection, receipts: i64) -> durable::Result<shared::Usage> {
+    fn new(store: &Store) -> Result<Self> {
+        let owner = store.require_runtime_owner()?;
+        Ok(Self {
+            owner: Arc::downgrade(&owner),
+            memory: store.is_ephemeral().then(|| Memory {
+                marker: store.path().to_owned(),
+                uri: store.transition_database().to_owned(),
+            }),
+            book: owner.facts().session_budget().clone(),
+            journal: store.limits.journal_events,
+            receipts: store.limits.operation_receipts,
+        })
+    }
+
+    fn owner(&self) -> durable::Result<Arc<InstallationOwnership>> {
+        self.owner
+            .upgrade()
+            .filter(|owner| owner.current())
+            .ok_or(durable::Error::Forbidden("retired journal owner"))
+    }
+
+    fn check_receipts(&self, receipts: i64) -> durable::Result<()> {
         if u64::try_from(receipts).map_err(|_| durable::Error::Storage)? > self.receipts {
             return Err(durable::Error::Busy);
         }
-        self.book.usage(c)
+        Ok(())
     }
 }
 
 impl durable::TransitionCapacity for Limits {
+    fn installation_lease(
+        &self,
+        opening: Option<(&Path, bool)>,
+    ) -> durable::Result<Option<Arc<dyn Send + Sync>>> {
+        let owner = self.owner()?;
+        if let Some((database, ephemeral)) = opening {
+            let path = match (&self.memory, ephemeral) {
+                (None, false) => database,
+                (Some(memory), true) if database == memory.uri.as_path() => memory.marker.as_path(),
+                _ => return Err(durable::Error::Forbidden("foreign journal database")),
+            };
+            // Check the physical owner once at startup. The memory VFS
+            // additionally requires the exact name of this activation.
+            owner
+                .check(path)
+                .map_err(|_| durable::Error::Forbidden("foreign journal database"))?;
+        }
+        Ok(Some(owner))
+    }
+
     fn reserve_offer(
         &self,
         c: &Connection,
@@ -109,15 +157,15 @@ impl durable::TransitionCapacity for Limits {
         reserve: u16,
         receipts: i64,
     ) -> durable::Result<()> {
-        let usage = self.admission(c, receipts)?;
+        let _owner = self.owner()?;
+        self.check_receipts(receipts)?;
         let reserve = u64::from(reserve);
-        let mut t = self.book.lock()?;
-        if reserve == 0 || t.reserved(op) {
+        if reserve == 0 {
             return Err(durable::Error::Conflict("invalid offer reservation"));
         }
-        // One accept now, r finish deliveries, r-1 lifetime deliveries.
-        t.reserve(usage, 2 * reserve - 1, 1, self.journal)?;
-        t.charged += 2 * reserve - 1;
+        // Promise r finish deliveries and r-1 lifetime deliveries. The
+        // immediate acceptance must fit now, but append spends it once.
+        let mut t = self.book.hold(c, op, 2 * reserve - 1, 1, self.journal)?;
         t.offers.insert(
             op,
             offers::Offer::Pending {
@@ -136,6 +184,7 @@ impl durable::TransitionCapacity for Limits {
         reserve: u16,
         receipts: i64,
     ) -> durable::Result<()> {
+        let _owner = self.owner()?;
         if !(1..=257).contains(&reserve) {
             return Err(durable::Error::Invalid("invalid replacement reserve"));
         }
@@ -143,15 +192,8 @@ impl durable::TransitionCapacity for Limits {
         // writes no acceptance event and needs at least the issuer's terminal
         // delivery, including when closed out by recovery.
         let deliveries = (u64::from(reserve) - 1).max(1);
-        let usage = self.admission(c, receipts)?;
-        let mut t = self.book.lock()?;
-        if t.reserved(op) {
-            return Err(durable::Error::Conflict(
-                "duplicate replacement reservation",
-            ));
-        }
-        t.reserve(usage, deliveries, 0, self.journal)?;
-        t.charged += deliveries;
+        self.check_receipts(receipts)?;
+        let mut t = self.book.hold(c, op, deliveries, 0, self.journal)?;
         t.replacements.insert(
             op,
             Replacement {
@@ -163,6 +205,7 @@ impl durable::TransitionCapacity for Limits {
     }
 
     fn retiring(&self, row: &durable::OperationRecord, events: usize) -> durable::Result<()> {
+        let _owner = self.owner()?;
         self.book.lock()?.retire(row, events)
     }
 
@@ -173,6 +216,7 @@ impl durable::TransitionCapacity for Limits {
         finishing: &[durable::OperationRecord],
         retiring: Option<durable::OpKey>,
     ) -> durable::Result<u64> {
+        let _owner = self.owner()?;
         let rows = rows as u64;
         let covered = if retiring.is_some() {
             rows

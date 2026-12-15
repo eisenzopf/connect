@@ -84,7 +84,7 @@ impl Store {
         ) {
             return Err(Error::forbidden());
         }
-        let mut reader = self.snapshot_reader.take(Some(wait))?;
+        let mut reader = OperationSql::snapshot(self, Some(wait))?;
         let identity = actor_from_connection(&reader, credential)?.identity_id;
         let held = self.try_acquire_authority(&[crate::AuthorityScope::identity(
             &identity,
@@ -133,6 +133,11 @@ impl Store {
             return Err(Error::forbidden());
         }
         let origin = NativeHandoffOrigin {
+            movement: crate::runtime_membership::adapters::movement(
+                &tx,
+                &request.conversation_id,
+                &request.session_id,
+            )?,
             tenant,
             owner: Arc::downgrade(&self.require_runtime_owner()?),
             runtime: self.runtime_epoch().to_owned(),

@@ -152,7 +152,7 @@ fn every_term_competes_for_the_same_budget() {
     admit(&mut l, 4, "a", Kind::DataWrite).unwrap();
     admit(&mut l, 5, "a", Kind::DtmfDelivery).unwrap();
     assert_eq!(l.held(Scope::All), u(1 + 1 + 5 + 1 + 1, 1 + 1 + 1));
-    // tasks/storage.rs appends one task event: budget::journal(limit, stored, 1).
+    // tasks/storage.rs appends one task event: budget::journal(connection, limit, 1).
     let j = budget(10);
     assert!(l.fits(Scope::All, j, budget(10), u(1, 0)));
     assert!(!l.fits(Scope::All, j, budget(10), u(2, 0)));

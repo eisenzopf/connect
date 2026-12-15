@@ -73,6 +73,7 @@ pub(crate) struct Directory {
     // A standalone, unprovisioned shard has no Store witness.
     provisioning: Option<connect_store::RuntimeSessionDirectory>,
     conversation_revision: u64,
+    owner_identity: IdentityId,
     closed: bool,
     pub conversation_k: i64,
     pub conversation: ConversationId,
@@ -141,6 +142,7 @@ impl Directory {
             display_names: HashMap::new(),
             provisioning: None,
             conversation_revision: revision,
+            owner_identity: owner_id,
             closed: false,
             owner: Arc::new(Mutex::new(owner)),
             generation: AtomicU64::new(1),
@@ -282,12 +284,13 @@ struct Turn {
     limits: SessionLimits,
 }
 
+#[derive(Clone)]
 pub(crate) struct Writer {
     pub catalog: Arc<Catalog>,
     pub delivery: Arc<delivery::DeliveryIndex>,
     pub views: Arc<projection::Views>,
     pub host: Arc<host::Host>,
-    pub bindings: Mutex<Catalog>,
+    pub bindings: Arc<Mutex<Catalog>>,
     pub gate: Arc<Gate>,
     pub runtime: Arc<Runtime>,
     pub journal: Arc<Durable>,

@@ -7,6 +7,77 @@ async fn media(client: &mut CanonicalClient, cid: &str, name: &str) -> u16 {
         .as_u64()
         .unwrap() as u16
 }
+
+// Answering the native callback can precede publication of the offer.
+// A sibling on the same physical peer cannot prove this Connection ready.
+async fn published_media(
+    f: &Fixture,
+    config: &CanonicalClientConfig,
+    client: &mut CanonicalClient,
+    cid: &str,
+    name: &str,
+) -> u16 {
+    let handle = media(client, cid, name).await;
+    wait_native_operation(f, &config.credential, cid, &format!("{name}-offer")).await;
+    handle
+}
+
+#[tokio::test]
+async fn production_participant_presence_joins_once_wait_correlates_sibling_offers() {
+    use connect_store::{OperationStateChange, StoreChange, StoreChangeSignal};
+    use futures_util::FutureExt;
+
+    let (sender, mut wake) = tokio::sync::broadcast::channel(8);
+    let signal = NativeOperationSignal {
+        conversation: "room".into(),
+        operation: "presence-second-offer".into(),
+        sender,
+    };
+    let target = OperationStateChange {
+        owner_id: "alice".into(),
+        operation_id: signal.operation.clone(),
+        record_id: "second".into(),
+        state: "completed".into(),
+        revision: 3,
+        conversation_id: None,
+        session_id: None,
+        progress: false,
+    };
+    for sibling in [
+        OperationStateChange {
+            operation_id: "presence-first-offer".into(),
+            ..target.clone()
+        },
+        OperationStateChange {
+            owner_id: "bob".into(),
+            record_id: "foreign".into(),
+            ..target.clone()
+        },
+        OperationStateChange {
+            conversation_id: Some("another-room".into()),
+            ..target.clone()
+        },
+        OperationStateChange {
+            state: "committing".into(),
+            ..target.clone()
+        },
+    ] {
+        signal.changed(&StoreChange::Operation(sibling));
+    }
+    assert!(native_operation_changed(&mut wake, "second")
+        .now_or_never()
+        .is_none());
+    // A completion arriving during the first HTTP read must remain visible.
+    signal.changed(&StoreChange::Operation(target.clone()));
+    assert!(native_operation_changed(&mut wake, "second")
+        .now_or_never()
+        .is_some());
+    signal.changed(&StoreChange::OperationLost(target));
+    assert!(native_operation_changed(&mut wake, "second")
+        .now_or_never()
+        .is_some());
+}
+
 pub(super) async fn flow(client: &CanonicalClient, handle: u16, start: u32) {
     for seq in start..start + 30 {
         client
@@ -44,8 +115,7 @@ pub(super) async fn cover_accepted_peer(
     ]);
     let config = party_with_scope(f, &f.peer.identity_id, 237, vec!["audio".into()], scope);
     let mut client = CanonicalClient::open(config.clone()).await.unwrap();
-    let handle = media(&mut client, cid, "accepted-peer-bootstrap").await;
-    wait_native_operation(f, &config.credential, cid, "accepted-peer-bootstrap-offer").await;
+    let handle = published_media(f, &config, &mut client, cid, "accepted-peer-bootstrap").await;
     flow(&client, handle, 1).await;
     if let Some(observer) = observer {
         let joined = peer_event(observer, "session.participant.joined", cid).await;
@@ -177,12 +247,14 @@ async fn production_participant_presence_joins_once_across_connections_and_leave
                 .collect::<Vec<_>>()
         };
         let mut coverage = cover_accepted_peer(&f, &cid, Some(&mut peer)).await;
-        let first = media(&mut source, &cid, "presence-first").await;
+        let first = published_media(&f, &f.client, &mut source, &cid, "presence-first").await;
         quiet(&mut peer).await;
         assert_eq!(appearances().len(), 0);
         flow(&source, first, 1).await;
-        let started = peer_event(&mut peer, "session.started", &cid).await;
+        // The last ready Participant contributes its join to the start batch.
+        // The two signed hints must preserve the original journal order.
         let joined = peer_event(&mut peer, "session.participant.joined", &cid).await;
+        let started = peer_event(&mut peer, "session.started", &cid).await;
         end_coverage(&mut coverage, &cid, Some(&mut peer)).await;
         let participant = joined.original()["payload"]["participant"].clone();
         let pid = participant["participant_id"].as_str().unwrap().to_owned();
@@ -208,7 +280,8 @@ async fn production_participant_presence_joins_once_across_connections_and_leave
                 .timestamp(),
             original.participant.joined_at
         );
-        let second = media(&mut source, &cid, "presence-second").await;
+        let second = published_media(&f, &f.client, &mut source, &cid, "presence-second").await;
+        assert_ne!(first, second, "live sibling audio handles must be distinct");
         flow(&source, second, 101).await;
         quiet(&mut peer).await;
         assert_eq!(appearances().len(), 1);
@@ -240,7 +313,7 @@ async fn production_participant_presence_joins_once_across_connections_and_leave
             left.original()["payload"]["reason"],
             "all-connections-ended"
         );
-        let third = media(&mut source, &cid, "presence-third").await;
+        let third = published_media(&f, &f.client, &mut source, &cid, "presence-third").await;
         flow(&source, third, 201).await;
         let rejoined = peer_event(&mut peer, "session.participant.joined", &cid).await;
         assert_eq!(
@@ -273,6 +346,14 @@ async fn production_participant_presence_joins_once_across_connections_and_leave
                 .count(),
             1
         );
+        assert!(observed.windows(2).any(|pair| matches!(
+            pair,
+            [JournalData::SessionParticipantJoined(join), JournalData::SessionStarted(start)]
+                if join.fact_id == original.fact_id
+                    && start.participants_present.contains(&pid)
+                    && start.active_connections.iter().any(|connection|
+                        connection.connid == "presence-first" && connection.participant_id == pid)
+        )));
         let current = appearances();
         assert_eq!(current.len(), 2);
         assert_eq!(
@@ -424,8 +505,8 @@ async fn production_reconnect_grace_preserves_same_session_ignores_silence_and_e
         let mut coverage = cover_accepted_peer(&f, &cid, Some(&mut peer)).await;
         let first = media(&mut source, &cid, "grace-first").await;
         flow(&source, first, 1).await;
-        peer_event(&mut peer, "session.started", &cid).await;
         peer_event(&mut peer, "session.participant.joined", &cid).await;
+        peer_event(&mut peer, "session.started", &cid).await;
         end_coverage(&mut coverage, &cid, Some(&mut peer)).await;
         tokio::time::sleep(Duration::from_millis(2200)).await;
         quiet(&mut peer).await;
@@ -566,8 +647,8 @@ async fn production_default_thirty_second_loss_grace_ends_once_and_requires_new_
         let mut coverage = cover_accepted_peer(&f, &cid, Some(&mut peer)).await;
         let first = media(&mut source, &cid, "default-grace-first").await;
         flow(&source, first, 1).await;
-        peer_event(&mut peer, "session.started", &cid).await;
         peer_event(&mut peer, "session.participant.joined", &cid).await;
+        peer_event(&mut peer, "session.started", &cid).await;
         end_coverage(&mut coverage, &cid, Some(&mut peer)).await;
         end_native_connection(
             &mut source,
@@ -712,8 +793,8 @@ async fn production_current_native_offer_in_flight_survives_grace_and_reconnects
         let mut coverage = cover_accepted_peer(&f, &cid, Some(&mut peer)).await;
         let first = media(&mut source, &cid, "pending-first").await;
         flow(&source, first, 1).await;
-        peer_event(&mut peer, "session.started", &cid).await;
         peer_event(&mut peer, "session.participant.joined", &cid).await;
+        peer_event(&mut peer, "session.started", &cid).await;
         end_coverage(&mut coverage, &cid, Some(&mut peer)).await;
         end_native_connection(
             &mut source,

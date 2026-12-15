@@ -1,5 +1,7 @@
 //! Offers and moves share a single operation ID namespace and row layout.
 mod common;
+#[path = "offer_source/expiry.rs"]
+mod expiry;
 use common::*;
 use connect_durable::*;
 use rusqlite::Connection;

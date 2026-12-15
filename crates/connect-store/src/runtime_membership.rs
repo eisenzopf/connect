@@ -206,7 +206,9 @@ impl Index {
                 "Session membership is changing",
             ));
         }
-        let Some(session) = directory.sessions.get(session_id) else {
+        let session = directory.sessions.get(session_id);
+        self.observe_event_source(session_id, session, index.limits.sessions)?;
+        let Some(session) = session else {
             return Ok(None);
         };
         if !observing && !session.generation.current() {

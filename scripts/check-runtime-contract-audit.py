@@ -194,7 +194,7 @@ def generate():
         'sdk/typescript/src/browser_sdk_raw.ts:91','sdk/typescript/src/node_raw.ts:253','sdk/python/connect_sdk/sdk_raw.py:192'])))
     add('</section>')
     add(section('methods','02   Typed entry points',
-        ref('contracts/sdk-gate-6-api.json:69','SDK revision 6')+
+        ref('contracts/sdk-gate-6-api.json:69','SDK revision 7')+
         ' specifies 28 methods. All 28 have shared source bindings in Rust, Node, browser and Python. Node and Python delegate through the managed Rust helper. '
         'The frozen contract marks every method as awaiting implementation qualification. Method presence alone cannot establish equivalent behavior.'))
     shared = methods.keys()-{k for action in audit['actions'] for k in action['methods']}

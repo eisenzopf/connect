@@ -3,19 +3,26 @@
 use event_listener::Event;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc,
+    Arc, OnceLock,
 };
 
 #[derive(Default)]
 struct State {
     withdrawn: AtomicBool,
     wake: Event,
+    handoff_nonce: OnceLock<uuid::Uuid>,
 }
 
 #[derive(Clone, Default)]
 pub(crate) struct Generation(Arc<State>);
 
 impl Generation {
+    /// Private to this live generation. Only an ordinary handoff reservation
+    /// needs a nonce. It is never persisted or reconstructed after restart.
+    pub(crate) fn handoff_nonce(&self) -> &uuid::Uuid {
+        self.0.handoff_nonce.get_or_init(uuid::Uuid::new_v4)
+    }
+
     pub(crate) fn same(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }

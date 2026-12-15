@@ -1,5 +1,6 @@
 import { type ConversationCloseOptions, type MessageHistoryQuery, type CanonicalHistoryPage, type SdkReceiptAcknowledgement } from "./sdk_conversation_commands.js";
 import { type BrowserRawCanonical } from "./browser_sdk_raw.js";
+import { type SdkCodecReconciliationOutcome } from "./sdk_codec_reconciliation.js";
 import type { WebRtcAudioHandoffSelection, WebRtcVideoHandoffSelection } from "./browser_webrtc_public_video_lifecycle.js";
 export type { WebRtcAudioHandoffSelection, WebRtcVideoHandoffSelection } from "./browser_webrtc_public_video_lifecycle.js";
 import { type BrowserRenderRetirement } from "./browser_render_retirement.js";
@@ -141,6 +142,7 @@ export declare const browserOperationKinds: Readonly<{
     session_invite: BrowserOperationKind<BrowserSession>;
     session_accept: BrowserOperationKind<BrowserSession>;
     session_update: BrowserOperationKind<BrowserSession>;
+    session_codec_reconcile: BrowserOperationKind<SdkCodecReconciliationOutcome>;
     session_end: BrowserOperationKind<BrowserSession>;
     session_reject: BrowserOperationKind<BrowserSessionDecision>;
     session_cancel: BrowserOperationKind<BrowserSessionDecision>;
@@ -211,6 +213,7 @@ export declare class BrowserSdkClient {
         session_invite: BrowserOperationKind<BrowserSession>;
         session_accept: BrowserOperationKind<BrowserSession>;
         session_update: BrowserOperationKind<BrowserSession>;
+        session_codec_reconcile: BrowserOperationKind<SdkCodecReconciliationOutcome>;
         session_end: BrowserOperationKind<BrowserSession>;
         session_reject: BrowserOperationKind<BrowserSessionDecision>;
         session_cancel: BrowserOperationKind<BrowserSessionDecision>;
@@ -302,6 +305,7 @@ export declare class BrowserSession {
     readonly id: SessionId;
     readonly receiptSnapshot?: BrowserSessionSnapshot | undefined;
     readonly receiptConsultationReturn?: BrowserConsultationReturnReceipt | undefined;
+    private readonly codecWork?;
     readonly connections: {
         /** Target-owned physical preparation for an existing endpoint move.
          * Start capture and render the returned Connection while completion is
@@ -326,7 +330,8 @@ export declare class BrowserSession {
             purpose?: "handoff-preparation";
         }, options: BrowserSdkMutationOptions) => Promise<BrowserOperation<BrowserConnection>>;
     };
-    constructor(client: BrowserSdkClient, conversationId: ConversationId, id: SessionId, receiptSnapshot?: BrowserSessionSnapshot | undefined, receiptConsultationReturn?: BrowserConsultationReturnReceipt | undefined);
+    constructor(client: BrowserSdkClient, conversationId: ConversationId, id: SessionId, receiptSnapshot?: BrowserSessionSnapshot | undefined, receiptConsultationReturn?: BrowserConsultationReturnReceipt | undefined, codecWork?: BrowserOperation<SdkCodecReconciliationOutcome> | undefined);
+    codecReconciliation(): BrowserOperation<SdkCodecReconciliationOutcome> | undefined;
     refresh(options: BrowserSdkRequestOptions): Promise<BrowserSessionSnapshot>;
     handoff(input: BrowserHandoffInput, options: BrowserSdkMutationOptions): Promise<BrowserOperation<BrowserHandoffResult>>;
     consult(input: BrowserConsultInput, options: BrowserSdkMutationOptions): Promise<BrowserOperation<BrowserConsultationResult>>;

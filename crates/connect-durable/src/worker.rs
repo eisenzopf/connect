@@ -17,7 +17,7 @@
 //! [`Error::Storage`]. No closure is retried. If SQLite can no longer
 //! prove rollback, the worker retires. Only a fresh verified installation
 //! owner can rebuild the counters and reconcile the original receipts.
-//! A Session commit guard runs after the last savepoint. A refusal there
+//! A Session or acceptance guard runs after the last savepoint. A refusal there
 //! rolls back the entire transaction, including any jobs that may have read
 //! the denied proposal. No sibling is silently reissued.
 //!
@@ -110,9 +110,7 @@ pub struct Done<R> {
 
 #[derive(Default)]
 struct Published {
-    // Set under the same SQLite writer lock by a guarded physical receipt.
-    // Rebase once after that transaction finishes, including rollback.
-    pub(crate) movement_appended: AtomicBool,
+    sequence: Arc<crate::movement::Sequence>,
     live_operations: AtomicI64,
     journal_events: AtomicI64,
     journal_deliveries: AtomicI64,
@@ -172,11 +170,32 @@ impl Tx<'_> {
         Ok(())
     }
 
+    /// Fence a new operation acceptance at the same group boundary. Only
+    /// this job's provisional handle may register its one nonblocking
+    /// predicate. A replay or an older committed handle cannot supply it.
+    pub fn guard_accept_commit(
+        &mut self,
+        accepted: &crate::Accepted,
+        current: impl Fn() -> bool + Send + 'static,
+    ) -> Result<()> {
+        if self.session_guard.is_some()
+            || !self
+                .issuance
+                .as_ref()
+                .is_some_and(|issued| Arc::ptr_eq(issued, &accepted.issuance))
+        {
+            return self.poison(Error::Conflict("expected this job's fresh acceptance"));
+        }
+        self.session_guard = Some(Box::new(current));
+        Ok(())
+    }
+
     /// Reads inside this transaction, for example the unfinished rows that
     /// restart recovery judges and then closes in the same transaction.
     pub fn reads(&self) -> Reads<'_> {
         Reads {
             sql: self.sql,
+            originals: None,
             installation: self.installation,
             periods: self.periods,
         }
@@ -225,6 +244,8 @@ impl Tx<'_> {
 
 /// Reads on the worker connection, ordered after every earlier write.
 pub struct Reads<'c> {
+    // Only an ordered, committed read may rule out an absent operation.
+    pub(crate) originals: Option<&'c crate::originals::Originals>,
     pub(crate) sql: &'c Connection,
     pub(crate) installation: &'c [u8; 16],
     pub(crate) periods: &'c [Period],
@@ -242,6 +263,18 @@ struct Ran {
 /// Runs the job's closure; given no transaction (it could not start), it
 /// answers the caller with [`Error::Storage`] without running the closure.
 type WriteRun = Box<dyn for<'t, 'c> FnOnce(Option<&'t mut Tx<'c>>) -> Option<Ran> + Send>;
+
+/// A failed external COMMIT must release parked waiters even when no
+/// further work arrives. A full queue already gives the worker a turn.
+pub(crate) struct MovementWake(mpsc::WeakSender<Job>);
+
+impl MovementWake {
+    pub(crate) fn fence(&self) {
+        if let Some(sender) = self.0.upgrade() {
+            let _ = sender.try_send(Job::Other(Box::new(|_| {})));
+        }
+    }
+}
 
 enum Job {
     Write { run: WriteRun, solo: bool },
@@ -315,10 +348,12 @@ impl Durable {
         self.retired.lookup(owner, operation)
     }
 
-    pub(crate) fn mark_movement(&self) {
-        self.published
-            .movement_appended
-            .store(true, std::sync::atomic::Ordering::Release);
+    pub(crate) fn movement_wake(&self) -> Result<MovementWake> {
+        Ok(MovementWake(self.sender()?.downgrade()))
+    }
+
+    pub(crate) fn sequence(&self) -> &Arc<crate::movement::Sequence> {
+        &self.published.sequence
     }
 
     /// The owner epoch this process stamps on its rows.
@@ -432,6 +467,8 @@ impl Durable {
             let before = meter::snapshot();
             let value = body(&Reads {
                 sql: &state.connection,
+                originals: (!state.fenced && state.connection.is_autocommit())
+                    .then_some(&state.live.originals),
                 installation: &state.installation,
                 periods: &state.periods,
             })?;

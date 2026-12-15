@@ -1380,6 +1380,7 @@ impl Store {
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
+        let tx = connect_durable::MovementTransaction::new(tx);
         timing.body();
         #[cfg(test)]
         crate::scoped_phase_timing::mark("publication-body-start");
@@ -1824,9 +1825,7 @@ impl Store {
             #[cfg(test)]
             crate::scoped_phase_timing::mark("publication-before-commit");
             timing.committing();
-            tx.commit().map_err(|_| Error::storage())?;
-            successful_commit.set(true);
-            pending.committed()?;
+            pending.commit(tx, || successful_commit.set(true))?;
             Ok(())
         });
         let published = if let Some(installation) = installation.as_ref() {

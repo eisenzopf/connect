@@ -125,6 +125,7 @@ fn session() -> Session {
 
 fn replace(drain: u64) -> MoveRequest {
     MoveRequest {
+        engagement: connect_session_runtime::SessionEngagement::Active,
         expected_revision: 1,
         original: o("op7"),
         digest: "d".into(),
@@ -383,6 +384,7 @@ fn m04_definite_preparation_refusal_keeps_the_original_route() {
     .unwrap();
     let before: Vec<Edge> = s.edges().cloned().collect();
     let request = MoveRequest {
+        engagement: connect_session_runtime::SessionEngagement::Active,
         expected_revision: 1,
         original: o("h1"),
         digest: "h".into(),

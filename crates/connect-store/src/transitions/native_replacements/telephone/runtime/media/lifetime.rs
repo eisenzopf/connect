@@ -500,6 +500,7 @@ impl Store {
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
+        let tx = connect_durable::MovementTransaction::new(tx);
         let row = rows::by_record(&tx, &p.record)?;
         admission::require_row(self, &held, &row)?;
         if !self.authority_covers(&held, &derive(&tx)?) {
@@ -633,8 +634,7 @@ impl Store {
         ready.replaces = Some(s.source_connection_id.clone());
         require_origin(&tx, &origin, false)?;
         drop(ledger);
-        tx.commit().map_err(|_| Error::storage())?;
-        pending.committed()?;
+        pending.commit(tx, || {})?;
         self.remember_session_ready(crate::session_lifecycle::ReadyOrigin::Telephone(
             origin.clone(),
         ))?;

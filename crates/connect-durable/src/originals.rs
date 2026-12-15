@@ -55,6 +55,10 @@ impl Originals {
         self.names.remove(&name);
     }
 
+    pub(crate) fn holds_operation(&self, name: Name) -> bool {
+        matches!(self.names.get(&name), Some(Owner::Operation))
+    }
+
     pub(crate) fn check_operation(
         &self,
         name: Name,

@@ -177,7 +177,10 @@ fn checkpointer(
 
 /// Seed the key bounds and the ledgers: each writer reads its own tables'
 /// `max(key)` and ledger row. O(1) in the number of rows.
-fn seed(connection: &Connection) -> Result<(Keys, Tally, Vec<Period>)> {
+fn seed(
+    connection: &Connection,
+    transition: Option<&TransitionJournal>,
+) -> Result<(Keys, Tally, Vec<Period>)> {
     let mut keys = Keys::default();
     let mut tally = Tally::default();
     let mut periods = Vec::new();
@@ -185,7 +188,7 @@ fn seed(connection: &Connection) -> Result<(Keys, Tally, Vec<Period>)> {
     provisioning::seed(connection, &mut keys)?;
     membership::seed(connection, &mut keys)?;
     operations::seed(connection, &mut keys, &mut tally)?;
-    journal::seed(connection, &mut keys, &mut tally, &mut periods)?;
+    journal::seed(connection, &mut keys, &mut tally, &mut periods, transition)?;
     external_effects::seed(connection, &mut keys)?;
     crate::session_journal::seed(connection, &mut keys)?;
     Ok((keys, tally, periods))
@@ -231,6 +234,12 @@ impl Durable {
         if config.installation_id.iter().all(|b| *b == 0) {
             return Err(Error::Invalid("installation ID"));
         }
+        // Reject foreign writers before creating or migrating a file. Hold
+        // the physical installation through seeding and the ready handshake.
+        let _installation = crate::transition_capacity::installation_lease(
+            config.transition_journal.as_ref(),
+            Some((path, lease.is_some())),
+        )?;
         let ids = IdCodec::new(&config.id_secret)?;
         let installation = config.installation_id;
         let retired = Arc::new(crate::replacement_expiry::Index::new(
@@ -252,7 +261,8 @@ impl Durable {
                 let opened =
                     open_connection(&path, &config, lease.is_some()).and_then(|connection| {
                         let before = meter::snapshot();
-                        let (mut keys, mut tally, periods) = seed(&connection)?;
+                        let (mut keys, mut tally, periods) =
+                            seed(&connection, config.transition_journal.as_ref())?;
                         let cost = meter::since(before);
                         let before = meter::snapshot();
                         let mut originals = crate::originals::Originals::new(worker_retired);
@@ -289,6 +299,12 @@ impl Durable {
                         } else {
                             None
                         };
+                        // A startup callback or concurrent shutdown can
+                        // retire an installation before its worker is ready.
+                        let _current = crate::transition_capacity::installation_lease(
+                            config.transition_journal.as_ref(),
+                            None,
+                        )?;
                         Ok((
                             connection,
                             (keys, tally, periods, (tenants, period, originals)),
@@ -304,10 +320,16 @@ impl Durable {
                 ) = match opened {
                     Ok(opened) => opened,
                     Err(error) => {
+                        // Release a private writer claim before reporting a
+                        // failed opening so immediate retry can reclaim it.
+                        drop(lease);
                         let _ = ready.send(Err(error));
                         return;
                     }
                 };
+                shared
+                    .sequence
+                    .initialize(keys.session_seq, keys.shared_journal);
                 let mut state = State {
                     fenced: false,
                     signals: Default::default(),

@@ -263,6 +263,7 @@ fn attach_phone(r: &Rig, phone: &str, participant: &str, role: Option<&str>) {
 fn phone_submit(phone: &str, participant: &str, operation: &str) -> (ReplaceGrant, ReplaceSubmit) {
     let identity = format!("idn-{participant}");
     let grant = ReplaceGrant {
+        engagement: connect_session_runtime::SessionEngagement::Active,
         identity: identity.clone(),
         participant_identity: identity.clone(),
         target_identity: identity.clone(),

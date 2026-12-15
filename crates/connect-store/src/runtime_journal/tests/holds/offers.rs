@@ -280,3 +280,67 @@ async fn settlement_of_an_unknown_offer_releases_or_rebinds_its_retirement() {
         assert_eq!(count(&store), before + if succeeded { 5 } else { 3 });
     }
 }
+
+#[tokio::test]
+async fn task_cancellation_and_offer_cleanup_keep_their_own_last_slots() {
+    use connect_protocol::tasks::{
+        TaskCommand, TaskDefinition, TaskOutcome, TaskPermission, TaskRequest, TaskScope, TaskState,
+    };
+    for free in [7, 8] {
+        let (_dir, mut store, owner, key, cid) = fixture();
+        let start = count(&store);
+        // A task takes one event and promises a terminal event. The offer
+        // needs one immediate event plus five finish and retirement slots.
+        store.limits.journal_events = start + free;
+        let db = writer(&store);
+        let request = TaskRequest::new(TaskCommand::Create {
+            request_id: "mixed-admission".into(),
+            definition: TaskDefinition {
+                conversation_id: cid.clone(),
+                scope: TaskScope {
+                    sms_enrollments: Vec::new(),
+                    operations: vec![TaskPermission::Send],
+                    recipients: vec![owner.clone()],
+                },
+                expires_at: crate::now() + 600,
+                initiating_event_id: None,
+            },
+        });
+        let TaskOutcome::Record(task) = store.execute_task(&key, &request).unwrap() else {
+            panic!("expected admitted task")
+        };
+        assert_eq!(count(&store), start + 1);
+        let result = admit(&store, &db, &owner, &cid).await;
+        if free == 7 {
+            assert!(matches!(result, Err(d::Error::Busy)));
+            assert_eq!(held(&store), 0);
+            assert_eq!(count(&store), start + 1);
+            assert_eq!(db.counters().live_operations, 0);
+            continue;
+        }
+        let handle = result.unwrap();
+        assert_eq!(held(&store), 5);
+        assert!(!fits_one(&store));
+        let cancel = TaskRequest::new(TaskCommand::Cancel {
+            task_id: task.id.clone(),
+            request_id: "mixed-cancel".into(),
+            reason: Some("Done".into()),
+        });
+        let stopped = store.execute_task(&key, &cancel).unwrap();
+        assert!(matches!(&stopped, TaskOutcome::Record(t) if t.state == TaskState::Cancelled));
+        assert_eq!(store.execute_task(&key, &cancel).unwrap(), stopped);
+        assert_eq!(count(&store), start + 3);
+        assert_eq!(held(&store), 5);
+        assert!(!fits_one(&store));
+        let rows = ["rt-cancel", "rt-left-1", "rt-left-2"].map(|tag| entry(tag, &owner, &cid));
+        db.write(move |tx| {
+            tx.finish(handle, d::Outcome::Cancelled(None))?;
+            tx.append_transition_journal(&rows)
+        })
+        .await
+        .unwrap();
+        assert_eq!(held(&store), 0);
+        assert_eq!(count(&store), start + 6);
+        assert!(fits_one(&store));
+    }
+}

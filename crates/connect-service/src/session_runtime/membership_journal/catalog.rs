@@ -51,9 +51,10 @@ impl Catalog {
         .await
     }
 
-    /// Scan every subject before any recovered owner is made visible. Until
-    /// the installation can supply the original directory at each cut, it
-    /// must not activate even an apparently complete close.
+    /// Scan every subject before any recovered owner is made visible.
+    /// The original directory is evidence of the old cut only. Until every
+    /// installed writer honors the close fence and the inbox serves subject
+    /// 6, starting with a close would reopen the room on other paths.
     pub(crate) async fn load_installed(
         journal: &Arc<Durable>,
         receipt_capacity: u64,
@@ -62,15 +63,18 @@ impl Catalog {
             .map_err(|_| Storage::Invalid("Conversation close capacity"))?;
         let (catalog, closes) = Self::load_registered(journal, capacity).await?;
         if closes.requires_history() {
+            closes
+                .verify_archives(journal)
+                .map_err(|_| Storage::Invalid("invalid Conversation close archive"))?;
             return Err(Storage::Invalid(
-                "missing historical Conversation directory",
+                "Conversation close publication unavailable",
             ));
         }
         Ok(catalog)
     }
 
     /// A private scan is not authority to publish a close. Recovery must
-    /// verify each Session and supply the historical roster to Ordered::restore.
+    /// verify each Session and the sealed historical roster via Ordered::restore.
     pub(super) async fn load_registered(
         journal: &Arc<Durable>,
         capacity: usize,

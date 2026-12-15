@@ -68,6 +68,9 @@ impl<T> Operation<T> {
         evidence_id: String,
         options: MutationOptions,
     ) -> Result<Operation<DecisionReceipt>> {
+        if self.reference().key().command == codec_reconciliation::COMMAND {
+            return Err(Error::local(ErrorKind::Unsupported));
+        }
         crate::canonical::Identifier::try_from(evidence_id.clone())
             .map_err(|_| Error::local(ErrorKind::Validation))?;
         self.decide(

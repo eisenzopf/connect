@@ -194,6 +194,7 @@ export type {
     SessionId,
 } from "./browser_sdk.js";
 
+export type { SdkCodecReconciliationCounts, SdkCodecReconciliationOutcome } from "./sdk_codec_reconciliation.js";
 export type { BrowserRtcConfiguration } from "./browser_sdk_webrtc.js";
 export {
     browserInputDevices,

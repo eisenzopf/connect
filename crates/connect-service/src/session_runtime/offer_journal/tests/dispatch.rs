@@ -418,7 +418,9 @@ fn the_shared_lookup_reads_once_when_cold_and_never_on_the_live_path() {
     let mut foreign = key.clone();
     foreign.keys.principal += 1;
     assert!(sink.lookup(&foreign).unwrap().is_none());
-    assert_eq!(sink.spent().data_statements(), 2);
+    // The ordered writer excludes an unclaimed principal locally. A name
+    // hit would still need the original scope and current authority.
+    assert_eq!(sink.spent().data_statements(), 1);
     let stale = sink.offers.observe(&key).unwrap().unwrap();
     drop(active);
     let late = connect_store::PeerOperationClaim {
@@ -433,6 +435,6 @@ fn the_shared_lookup_reads_once_when_cold_and_never_on_the_live_path() {
     };
     assert!(stale.prepare_cancel(&late).is_err());
     identify();
-    assert_eq!(sink.spent().data_statements(), 3);
+    assert_eq!(sink.spent().data_statements(), 2);
     assert_eq!(db.counters().live_operations, 1);
 }

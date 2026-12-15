@@ -31,6 +31,16 @@ impl Member {
     }
 }
 
+impl Session {
+    // ORCH-REPLACE and ORCH-HANDOFF begin only in active engagement.
+    // Grace retains the previous public state until reconnect or end.
+    pub(super) fn movement_active(&self) -> bool {
+        self.view.is_open()
+            && self.view.session.state == "active"
+            && self.reconnect_deadline.is_none()
+    }
+}
+
 impl Index {
     /// A new move needs two distinct, present original members. Capture
     /// their physical witnesses under the very same Session generation.
@@ -40,7 +50,8 @@ impl Index {
         pair: &crate::RuntimeController,
     ) -> Result<RuntimeControllerMembership> {
         self.inspect(pair.source.session_id(), |session| {
-            if session.tenant != pair.tenant
+            if !session.movement_active()
+                || session.tenant != pair.tenant
                 || session.view.session.conversation_id != pair.source.conversation_id()
                 || session.view.initiator_identity != pair.initiator
                 || !session

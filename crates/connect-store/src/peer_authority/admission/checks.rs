@@ -45,6 +45,51 @@ pub(super) fn checked_for_admission(
     session_offer: bool,
     runtime_session: Option<&session_admission::Context<'_>>,
 ) -> Result<Checked> {
+    collect(
+        store,
+        c,
+        req,
+        Check::Admission { recover_due },
+        replacement,
+        session_offer,
+        runtime_session,
+    )
+}
+
+enum Check {
+    Admission { recover_due: bool },
+    HeldPage,
+}
+
+impl Store {
+    /// The page executor checks the last credential's exact projection.
+    /// Earlier credentials still need independent source discovery.
+    pub(in crate::peer_authority) fn checked_page_sources(
+        &self,
+        c: &Connection,
+        req: &PeerAuthorityRequest,
+    ) -> Result<(CredentialMetadata, Vec<AuthorityScope>)> {
+        if !matches!(
+            req.command,
+            PeerCommand::Snapshot { .. } | PeerCommand::Subscription(_)
+        ) {
+            return Err(Error::forbidden());
+        }
+        let checked = collect(self, c, req, Check::HeldPage, None, false, None)?;
+        Ok((checked.metadata, checked.scopes))
+    }
+}
+
+fn collect(
+    store: &Store,
+    c: &Connection,
+    req: &PeerAuthorityRequest,
+    check: Check,
+    replacement: Option<runtime_replacement::Subject<'_>>,
+    session_offer: bool,
+    runtime_session: Option<&session_admission::Context<'_>>,
+) -> Result<Checked> {
+    let recover_due = matches!(check, Check::Admission { recover_due: true });
     let mut membership = None;
     let mut offer_member = None;
     let mut credential_sources = credential_witness::Sources::default();
@@ -52,30 +97,15 @@ pub(super) fn checked_for_admission(
         return Err(Error::forbidden());
     }
     let mut result = None;
-    let mut identity = None;
     let mut expires_at = i64::MAX;
     let mut scopes = vec![];
-    for credential in &req.credentials {
-        let meta = crate::peer_credentials::credential_metadata(c, credential)?;
-        if identity.as_ref().is_some_and(|id| {
-            id != &(
-                meta.actor.identity_id.clone(),
-                meta.tenant_id.clone(),
-                meta.installation_id.clone(),
-            )
-        }) {
-            return Err(Error::forbidden());
-        }
-        identity = Some((
-            meta.actor.identity_id.clone(),
-            meta.tenant_id.clone(),
-            meta.installation_id.clone(),
-        ));
-        // The same key lookup proves the signed Device's identity, type,
-        // platform, tenant and enrollment binding for every command.
-        let key = crate::peer_credentials::signed_device_key(
+    for (index, credential) in req.credentials.iter().enumerate() {
+        // Collect the exact Device and credential in a single fresh row
+        // both when discovering scopes and when checking under the fences.
+        let (meta, key) = crate::peer_credentials::signed_credential(
             c,
-            &meta,
+            credential,
+            result.as_ref().map(|(prior, _)| prior),
             &req.device,
             &req.key_id,
             &req.algorithm,
@@ -87,10 +117,16 @@ pub(super) fn checked_for_admission(
             return Err(Error::forbidden());
         }
         expires_at = expires_at.min(meta.actor.expires_at).min(key.expires_at);
-        scopes = vec![AuthorityScope::identity(
+        // A narrower final credential cannot release a source reader
+        // required by an earlier credential. Merge the complete set below.
+        scopes.push(AuthorityScope::identity(
             &meta.actor.identity_id,
             AuthorityMode::Read,
-        )?];
+        )?);
+        if matches!(check, Check::HeldPage) && index + 1 == req.credentials.len() {
+            result = Some((meta, key));
+            continue;
+        }
         if runtime_session.is_some()
             || credential_witness::controller(&req.command)
             || matches!(&req.command, PeerCommand::NativeConnectionOffer(_))
@@ -193,11 +229,26 @@ pub(super) fn checked_for_admission(
                 }) {
                     return Err(Error::forbidden());
                 }
+                // Only the delivering credential owns the subscription lease.
+                // A preceding signer must still authorize this cursor and all
+                // its projected sources, but can never consume or renew the
+                // delivery lease. The final actor validates the original
+                // query unchanged here or inside the held page executor.
+                let source_query;
+                let query = if index + 1 < req.credentials.len() && command.query.lease.is_some() {
+                    source_query = connect_protocol::events::EventQuery {
+                        lease: None,
+                        ..command.query.clone()
+                    };
+                    &source_query
+                } else {
+                    &command.query
+                };
                 scopes.extend(read_validation(crate::events::admission::event_scopes(
                     c,
                     &meta.actor,
                     &command.conversation_id,
-                    &command.query,
+                    query,
                     store,
                 ))?)
             }

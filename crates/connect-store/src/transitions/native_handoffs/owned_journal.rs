@@ -122,7 +122,7 @@ fn reserve(
     // All precommit failures roll back without occupying the in-memory plan.
     // Reserve while the SQL writes are still invisible and the exact writer is
     // held. A COMMIT error retains the original because its outcome is unknown.
-    let reservation = owner.reserve(origin.record_id(), &hash, expiry)?;
+    let reservation = owner.reserve(origin, &hash, expiry)?;
     tx.commit().map_err(|_| Error::storage())?;
     Ok(Some(NativeHandoffLease {
         prepared_writer_scopes: Some(scopes),

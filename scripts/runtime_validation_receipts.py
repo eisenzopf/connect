@@ -1,7 +1,9 @@
 """Check regression references and, when supplied, their private execution logs."""
 import hashlib
 import re
+from collections import defaultdict
 from pathlib import PurePosixPath
+from shlex import join
 
 
 def require(ok, message):
@@ -80,6 +82,58 @@ def validate_receipts(manifest, register):
     return outcomes
 
 
+def node_names(name):
+    """The browser fixtures expand one declaration into two or four tests."""
+    matrix = ' ${path}/${algorithm}'
+    if name.endswith(matrix):
+        return [name.removesuffix(matrix) + f' {transport}/{algorithm}'
+                for transport in ('webtransport', 'wss-webrtc') for algorithm in ('EdDSA', 'ES256')]
+    if '${path}' in name:
+        return [name.replace('${path}', path) for path in ('webtransport', 'wss-webrtc')]
+    return [name]
+
+
+def regression_batches(manifest, register, groups):
+    """Report each selected original once and combine exact filters by build target."""
+    reviews = manifest['reviews']
+    unknown = set(groups) - reviews.keys()
+    require(not unknown, 'Unknown change groups ' + ', '.join(sorted(unknown)))
+    selected = {tuple(ref) for g in groups for ref in reviews[g]['checks']}
+    tests = references(register)
+    batches = defaultdict(dict)
+    for run in manifest['runs'].values():
+        for key in run['cases']:
+            path, case = tests[key]
+            if (path, case) not in selected:
+                continue
+            name, cargo = test_identity(run, key, (path, case))
+            if cargo:
+                crate = PurePosixPath(path).parts[1]
+                target = '--lib' if cargo[0].startswith('unittests ') else cargo[1]
+                batches[('cargo', crate)][key] = (target, name)
+            elif run['runner'] == 'node':
+                batches[('node', path)][key] = node_names(case)
+            else:
+                batches[('unittest', 'sdk/tests')][key] = run['modules'][key] + '.' + case
+    require(sum(map(len, batches.values())) == len(selected), 'Missing or duplicate regression')
+    for (runner, area), cases in sorted(batches.items()):
+        if runner == 'cargo':
+            args = ['cargo', 'test', '--locked', '--offline', '--no-fail-fast', '-p', area]
+            if area in {'connect-durable', 'connect-store', 'connect-service', 'connect-server'}:
+                args.extend(['--features', 'test-support'])
+            for target in sorted({target for target, _ in cases.values()}):
+                args.extend(['--lib'] if target == '--lib' else ['--test', target])
+            args.extend(['--', '--exact', '--test-threads=1'])
+            args.extend(sorted({name for _, name in cases.values()}))
+        elif runner == 'node':
+            pattern = '|'.join(re.escape(name) for names in cases.values() for name in names)
+            args = ['node', '--test', '--test-reporter=spec', '--test-name-pattern=^(?:' + pattern + ')$', area]
+        else:
+            args = ['env', 'PYTHONPATH=sdk/python:sdk/tests', 'python3', '-B', '-m', 'unittest', '-v',
+                    *sorted(cases.values())]
+        yield sorted(cases), join(args)
+
+
 def log_result(run, key, ref, log):
     """Match the actual runner identity. A summary or a namesake cannot qualify a case."""
     runner = run['runner']
@@ -92,11 +146,8 @@ def log_result(run, key, ref, log):
         pattern = re.compile(r'^test ' + re.escape(name) + r' \.\.\. (ok|FAILED|ignored)\b', re.M)
         hits = [hit for block in blocks if prefix.match(block) for hit in pattern.findall(block)]
     elif runner == 'node':
-        matrix = ' ${path}/${algorithm}'
-        names = [name.removesuffix(matrix) + f' {transport}/{algorithm}'
-                 for transport in ('webtransport', 'wss-webrtc') for algorithm in ('EdDSA', 'ES256')
-                 ] if name.endswith(matrix) else [name]
         hits = []
+        names = node_names(name)
         for variant in names:
             found = re.findall(r'^([✔✖]) ' + re.escape(variant) + r' \(', log, re.M)
             if len(found) != 1:

@@ -318,11 +318,7 @@ impl crate::Store {
         // This convenience path has no durable reservation. Check the
         // actual insert count inside the transaction so a duplicate at
         // capacity still succeeds without spending another writer's hold.
-        if written != 0
-            && !crate::authority_facts::journal_fits(&tx, |used| {
-                crate::tasks::budget::journal(&tx, self.limits.journal_events, used, 0)
-            })?
-        {
+        if written != 0 && !crate::tasks::budget::journal(&tx, self.limits.journal_events, 0)? {
             return Err(Error::new(
                 "capacity-exceeded",
                 "Runtime journal capacity exhausted",

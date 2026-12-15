@@ -2,7 +2,7 @@
   "format": "connect/action-expectations/1",
   "model_table_sha256": "13450133ef845001fc74caab8697d33268d882a0b946be39469fb5f46c3ac721",
   "yaml_sha256": "f055a124377bba3655f5eb84abda724d306e7a4d0c32e01736144256bb60c313",
-  "sdk_revision": 6,
+  "sdk_revision": 7,
   "actions": {
     "Conversation.open": {
       "contract": [
@@ -359,7 +359,8 @@
         "ORCH-HANDOFF/begin",
         "ORCH-CONNECTION-CONFIRM/private-ready",
         "ORCH-REPLACE/request-publish",
-        "ORCH-NOTIFY/after-cut"
+        "ORCH-NOTIFY/after-cut-no-drain",
+        "ORCH-NOTIFY/after-cut-revoked"
       ],
       "boundary": "The incoming side of session.handoff needs current evidence for its actual target. The publication guard is shared with moves.",
       "must": "Transfer speaking responsibility to the admitted target while retaining the customer Connection and Session.",
@@ -389,7 +390,8 @@
         "ORCH-HANDOFF/begin",
         "ORCH-HANDOFF/begin-linked",
         "ORCH-REPLACE/request-publish",
-        "ORCH-NOTIFY/after-cut",
+        "ORCH-NOTIFY/after-cut-no-drain",
+        "ORCH-NOTIFY/after-cut-revoked",
         "ORCH-RETURN/begin",
         "ORCH-RETURN/restored",
         "ORCH-RETURN/refused",
@@ -481,6 +483,10 @@
         "ORCH-RENEGOTIATE/preserve",
         "ORCH-REPAIR/connection.update:ice-restart",
         "ORCH-REPLACE/begin",
+        "ORCH-REPLACE/request-publish",
+        "ORCH-NOTIFY/after-cut",
+        "ORCH-NOTIFY/after-cut-no-drain",
+        "ORCH-NOTIFY/after-cut-revoked",
         "ORCH-RENEGOTIATE/unresolved",
         "ORCH-SIGNAL/quality-applied",
         "ORCH-SIGNAL/quality-refused",
@@ -859,7 +865,7 @@
     "contracts/connect-events.md": "69f4cd795fb8ff0f9fda9e46115cfcc274e337249884a20ac14998010e4d72d4",
     "contracts/connect-media-v2.md": "79d582e875d1c13b58903bc0c38d081c145b4b0d777656e2a1acc80302619de1",
     "contracts/connect-media-vp8-v1.md": "1a7665a3fb49447eb755b160b872af6c0f8b9a341e51d573778167fbd866aff3",
-    "contracts/connect-operations.md": "16507403ec4a2b9afe5a0722c4711991b2a6d1bb1c11abf2f44e3cdfb13d8700",
+    "contracts/connect-operations.md": "3c0061bc7ad11e012cbcfd6138c71e4c6a11486739a836558210c5890f93cb33",
     "contracts/connect-records.md": "fa2e6354b24e3e8f1454b5696cba7766fc8bfc9c946102c2de4a0a2e611af5ca",
     "contracts/connect-task-access-v1.md": "0a1ece5af39804024d2ec1537e00bef9dac88fd7ac3632dc7f4af82410a3fe74",
     "contracts/connect-task-v1.md": "7eba70da25b02fd23b0b9d57343c3b990dce0d60defa256f9de23d9a88dc4b67",
@@ -998,19 +1004,19 @@
     "contracts/schemas/uctp-envelope-2.schema.json": "b817ae9d4e6685e353c152dad2f6a995cc836e9176bd06d773f0396ca80c66e8",
     "contracts/schemas/webrtc-public-video-1.schema.json": "642afe5f7c164ef0be193a5a0a0ad2b765a01c770af2c0b63235ba6bab2467bf",
     "contracts/schemas/webrtc-public-video-bridge-1.schema.json": "4c1e06a53d423a1e30a6c2c4e406c791b7e5b80f9bc6155345c2045569847b4b",
-    "contracts/sdk-api/README.md": "a4de4f167eee6ae6febe2c4ad837f719e68280c79da1b25711cd042158e05703",
-    "contracts/sdk-api/python/contract.py": "d669e571fadacc399b90c93e85b36f69f61c79994fc4e4b71945d1077963a1d0",
+    "contracts/sdk-api/README.md": "000efd42c916b9cd711efd6c3f772be716ab1e5782471aee8b43c41e7d41810a",
+    "contracts/sdk-api/python/contract.py": "4f4ad1caa14136391ff581f314ddf98ca77802a4ab9019a037c7ed2b3c230197",
     "contracts/sdk-api/python/negative.py": "1d532cadbf1738c5aed643ac2dcacf60914f60f6abcaf715b75c6543e367c5d0",
     "contracts/sdk-api/python/outline.py": "556df4a36656e9ded6d71d8e73c558ca47b8c91438d0c4db4591f5ad4dbc1b10",
-    "contracts/sdk-api/rust/contract.rs": "5a80b77de450a734ad0543d9f22e369cd1796e0c7f8515b92faf45eee0a1883f",
+    "contracts/sdk-api/rust/contract.rs": "d92b04dc974fc11ba6ed89d37cb569420d6bdc983151ae2c92374f578d24ee32",
     "contracts/sdk-api/rust/negative.rs": "26f949a3401e53c25d9a649df79559e99e705e4ed3c8bea14dd7fbfa2bc7f97c",
     "contracts/sdk-api/rust/outline.rs": "5e082c3f60f88ce803b5bf884bdd5e0258eadd20c778a216418e762efefd1742",
     "contracts/sdk-api/typescript/browser.tsconfig.json": "0bbb4b46d4a74fbd787a13c85e60459e6054db4f261ad62a97c39fae4e7bcc37",
-    "contracts/sdk-api/typescript/contract.ts": "3b2349c276e6db975922454386072f2fa9629aa940daa32dec6000ab637f013b",
+    "contracts/sdk-api/typescript/contract.ts": "20a4f2b5daecbd9d31db9d77b0017b8bafcf21e0a1387032a19617bdbe0eb34e",
     "contracts/sdk-api/typescript/negative.ts": "284001c2bf193ae72ee1713d541a7a29d8d740df13ce9eda4681ce78d80f156f",
     "contracts/sdk-api/typescript/node.tsconfig.json": "8758e6bdb14d4ba1f11ee54d05a28c29047347fcb5e1fd152e7073fbde5f14b5",
     "contracts/sdk-api/typescript/outline.ts": "d29674ab0a05715cdea4742fd25c03ae749e9804f73a862d9f346ac0432abccf",
-    "contracts/sdk-gate-6-api.json": "4382f6b40186235de0ae15a21ea198dfa4adcbd40e1d8d013de791b207ce1cbf",
+    "contracts/sdk-gate-6-api.json": "08a444c608ed3ce27081cdb3e434a499cbe618de910adb75f5b90fc17ef98a09",
     "contracts/uctp-gate-6-requirements.json": "c21ef7e8b9068520303638047252022a93891a46ab59ee588f810c8ba69677da",
     "contracts/uctp-vectors/browser-canonical.json": "66421ab712525feeedc80bb36613bbc3e7285e6aeb4717f66468788057bc101b",
     "contracts/uctp-vectors/gate6-envelope.json": "11f7d0e881d19471bed5465a52299f5bfd81235bbe84ab5d4483301d8253fd27",
@@ -1020,7 +1026,7 @@
     "contracts/webrtc-public-video-precut-bridge.md": "2107e6ea77bc5659509e47f966036b74e1ae3e597e071e2d539e624ae6c43356",
     "contracts/webrtc-public-video.md": "0b07c5610ef4550e7b04d75b6eca88609bf31cfc464f448e066dd8e2c3a7363b"
   },
-  "journal_sha256": "9f1fccdfaeacc225e1c94072c88ce26408f98223612fb3753bd9238199c615a1",
+  "journal_sha256": "483af53cdd47b1eb767c73163f4af7a5008f7fbea84bace5cd9e02166115fbc5",
   "transactions_sha256": "11cf02e499d2596b7f0e3e17d1f6402a5e244cf8a8dbf3d07388991fda5ad0e4",
   "related_rule_flows": {
     "Participant.join": [
@@ -1040,7 +1046,8 @@
       "select"
     ],
     "Connection.renegotiate": [
-      "signal"
+      "signal",
+      "handoff"
     ]
   },
   "model_sha256": "907ce87ddc4bc8b310879b4a175fbeb2b18749795443102f2de58bd9e9d142b6",

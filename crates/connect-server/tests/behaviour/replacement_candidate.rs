@@ -218,12 +218,7 @@ async fn cancelled_candidate_preserves_the_same_terminal_record_and_revision_aft
     drop(controller);
     let _ = target.client.shutdown().await;
     host.restart().await;
-    let mut controller = Controller {
-        http: connect_client::canonical::CanonicalHttpClient::open(host.http_config(&token))
-            .await
-            .unwrap(),
-        token,
-    };
+    let mut controller = Controller::resume(&host, token).await;
     let after = controller.status(&command).await.unwrap();
     let replay = controller.http.transition(command.clone()).await.unwrap();
     for receipt in [after, replay] {

@@ -38,7 +38,9 @@ impl NativeHandoffRead {
         &self.selection
     }
     pub fn current(&self) -> bool {
-        if self.session_owner.as_ref().is_some_and(|s| !s.eligible()) {
+        if !self.selection.origin.movement.current()
+            || self.session_owner.as_ref().is_some_and(|s| !s.eligible())
+        {
             return false;
         }
         crate::now() < self.expires_at && self.reads.values().all(NativeMediaRead::current)
@@ -352,7 +354,7 @@ impl NativeHandoffSelection {
         wait: &crate::AuthorityWait,
         validate: impl Fn(&Connection) -> Result<()>,
     ) -> Result<NativeHandoffRead> {
-        let mut reader = store.snapshot_reader.take(Some(wait))?;
+        let mut reader = crate::transitions::OperationSql::snapshot(store, Some(wait))?;
         let (scopes, original_expiry) = {
             let tx = reader.transaction().map_err(|_| Error::storage())?;
             validate(&tx)?;

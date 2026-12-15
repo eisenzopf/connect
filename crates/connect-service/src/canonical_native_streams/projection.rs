@@ -107,16 +107,35 @@ fn controller_projection(
 #[cfg(test)]
 mod tests {
     use super::controller_projection;
+    use crate::canonical_media::test_owner::{owner, principal};
     use rvoip_core::{
-        identity::{AuthenticationMethod, IdentityAssurance},
         ids::{ConnectionId, ConversationId, SessionId},
         staged_streams::{
-            ControlResult, PortPreparation, StagedMediaAdapter, StreamControlError,
-            StreamController, StreamHandleAllocator,
+            ControlResult, MediaAuthorityLease, MediaOwner, MediaPolicy, MediaScope,
+            PortPreparation, StagedMediaAdapter, StreamControlError, StreamController,
+            StreamHandleAllocator,
         },
-        AuthenticatedPrincipal,
     };
     use std::sync::Arc;
+
+    struct BoundController(MediaOwner);
+    impl MediaAuthorityLease for BoundController {
+        fn authority(&self) -> &MediaOwner {
+            &self.0
+        }
+    }
+    impl MediaPolicy for BoundController {
+        fn current(&self, scope: &MediaScope<'_>) -> ControlResult<Box<dyn MediaAuthorityLease>> {
+            if scope.connection != self.0.connection.connection()
+                || scope.conversation != self.0.member.conversation()
+                || scope.session != self.0.presence.session()
+                || scope.principal.subject != self.0.member.identity().as_str()
+            {
+                return Err(StreamControlError::Authority);
+            }
+            Ok(Box::new(Self(self.0.clone())))
+        }
+    }
 
     struct NoMedia;
 
@@ -134,24 +153,16 @@ mod tests {
 
     #[tokio::test]
     async fn selection_projection_distinguishes_empty_from_retired_at_the_same_revision() {
-        let dir = tempfile::tempdir().unwrap();
-        let store =
-            connect_store::Store::initialize(&dir.path().join("state.sqlite3"), Default::default())
-                .unwrap();
+        let cid = ConversationId::from_string("room");
+        let sid = SessionId::from_string("call");
+        let receiver = ConnectionId::from_string("receiver");
+        let policy = BoundController(owner("observer", &cid, &sid, &receiver));
         let controller = StreamController::new(
-            ConversationId::from_string("room"),
-            SessionId::from_string("call"),
-            ConnectionId::from_string("receiver"),
-            AuthenticatedPrincipal {
-                subject: "observer".into(),
-                tenant: Some("tenant".into()),
-                issuer: Some("issuer".into()),
-                scopes: Vec::new(),
-                expires_at: Some(chrono::Utc::now() + chrono::Duration::minutes(5)),
-                method: AuthenticationMethod::Bearer,
-                assurance: IdentityAssurance::Anonymous,
-            },
-            crate::canonical_media::Policy::new(Arc::new(store), 8),
+            cid,
+            sid,
+            receiver,
+            principal("observer"),
+            Arc::new(policy),
             Arc::new(NoMedia),
             Arc::new(StreamHandleAllocator::default()),
             2,

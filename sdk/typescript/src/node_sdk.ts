@@ -49,6 +49,7 @@ import {
     type SdkStreamSelectionReceipt,
 } from "./node_connections.js";
 import {
+    bindCodecWork,
     createSessions,
     sessionSnapshot,
     type SdkSession,
@@ -64,6 +65,7 @@ import {
     type JsonObject,
 } from "./uctp_json.js";
 import { identifier } from "./uctp_wire.js";
+import { codecCommand, codecContext, codecOutcome } from "./sdk_codec_reconciliation.js";
 import { SdkHelper, NodeSdkError, object } from "./sdk_helper.js";
 import type { OperationKey as CanonicalOperationKey } from "./canonical_error.js";
 import {
@@ -274,6 +276,7 @@ type KindName =
     | "session_invite"
     | "session_accept"
     | "session_update"
+    | "session_codec_reconcile"
     | "session_end"
     | "session_reject"
     | "session_cancel"
@@ -543,14 +546,32 @@ function session(
     key: OperationKey,
 ): SdkSession {
     if (
-        !object(value, ["id", "conversationId"]) ||
+        !object(value, ["id", "conversationId", "codecReconciliation"]) ||
         value.id !== key.scope.sessionId ||
         value.conversationId !== key.scope.conversationId
     )
         return protocol();
-    return client.conversations
+    const handle = client.conversations
         .byId(value.conversationId as ConversationId)
         .sessions.byId(value.id as SessionId);
+    if ("codecReconciliation" in value) {
+        if (key.command !== "session.update") return protocol();
+        try {
+            const work = client.operations.restore(
+                value.codecReconciliation,
+                client.operationKinds.session_codec_reconcile,
+            );
+            const saved = work.referenceJson() as JsonObject;
+            if (work.reference.scope.conversationId !== handle.conversationId ||
+                work.reference.scope.sessionId !== handle.id ||
+                codecContext(saved.continuation, work.reference.operationId, protocol)
+                    .policy_operation_id !== key.operationId) return protocol();
+            bindCodecWork(handle, work);
+        } catch {
+            return protocol();
+        }
+    }
+    return handle;
 }
 function consultation(
     value: Json,
@@ -813,6 +834,13 @@ const operationKinds = Object.freeze({
     session_invite: kind("session_invite", "session.invite", session),
     session_accept: kind("session_accept", "session.accept", session),
     session_update: kind("session_update", "session.update", session),
+    session_codec_reconcile: kind("session_codec_reconcile", codecCommand,
+        (value, _client, key, saved) => codecOutcome(
+            value, key.scope.sessionId,
+            codecContext((saved as JsonObject).continuation, key.operationId, protocol),
+            protocol,
+        ),
+    ),
     session_end: kind("session_end", "session.end", session),
     session_reject: kind("session_reject", "session.reject", sessionDecision),
     session_cancel: kind("session_cancel", "session.cancel", sessionDecision),
@@ -1056,7 +1084,9 @@ export class NodeClient {
             movement ||
             k.name === "session_consult" ||
             k.name === "session_consult_return";
-        if (
+        if (k.name === "session_codec_reconcile") {
+            codecContext(copy.continuation, copy.operation_id, invalid);
+        } else if (
             movement
                 ? !movementContext(
                       copy.continuation,
@@ -1801,6 +1831,10 @@ export class SdkOperation<T> {
     #observedRecord?: string;
     private observe(value: Json): SdkOperationSnapshot {
         const observed = snapshot(value, this.reference);
+        if (this.reference.command === codecCommand &&
+            (!observed.recordId ||
+             !["accepted","preparing","completed","unknown","cancelled"].includes(observed.state)))
+            return protocol();
         if (observed.recordId !== undefined) {
             if (
                 this.#observedRecord !== undefined &&
@@ -1926,6 +1960,8 @@ export class SdkOperation<T> {
         },
         options: SdkMutationOptions,
     ): Promise<SdkOperation<SdkDecisionReceipt>> {
+        if (this.reference.command === codecCommand)
+            throw new NodeSdkError("unsupported", "not-submitted");
         if (
             !input ||
             !["completed", "cancelled", "failed"].includes(input.outcome) ||

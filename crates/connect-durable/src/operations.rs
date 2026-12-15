@@ -728,7 +728,7 @@ pub(crate) fn purge_batch(
            AND op_k NOT IN ({}) AND NOT EXISTS ({})
            AND (command<5 OR command>8 OR command=6 OR NOT ({}))
            RETURNING tenant_k,owner_k,operation_id,digest,command,op_k,
-           EXISTS(SELECT 1 FROM durable_operation_outcomes x WHERE x.op_k=durable_operations.op_k),
+           op_k IN (SELECT op_k FROM durable_operation_outcomes),
            conversation_id,session_id,connection_id,actor_participant_id,actor_epoch,
            initiator_identity,retained_identity,retained_connection_id,candidate_connection_id",
             crate::external_effects::OPEN_OPERATIONS,
@@ -852,14 +852,23 @@ impl crate::Durable {
 }
 
 impl Reads<'_> {
-    /// The stored record for idempotent replay and status: one read on the
-    /// unique key.
+    /// The original-name ledger rules out misses on the ordered owner.
+    /// A match only selects the reader. It never authorizes a response.
     pub fn operation(
         &self,
         owner: PrincipalKey,
         operation_id: &[u8],
     ) -> Result<Option<OperationRecord>> {
         check::key_bytes(operation_id, "operation_id")?;
+        if self.originals.is_some_and(|names| {
+            !names.holds_operation(crate::originals::Name::new(
+                owner.tenant,
+                owner.key,
+                operation_id,
+            ))
+        }) {
+            return Ok(None);
+        }
         Ok(read(self.sql, owner.key, operation_id)?.filter(|record| record.owner == owner))
     }
 

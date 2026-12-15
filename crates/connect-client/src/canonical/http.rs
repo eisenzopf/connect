@@ -5,6 +5,13 @@ use crate::application::{ApplicationClient, ApplicationClientConfig};
 use connect_protocol::canonical_http as contract;
 use tokio_util::sync::CancellationToken;
 
+fn rejection_error(status: u16, rejection: contract::Rejection) -> ClientError {
+    if rejection.profile != contract::PROFILE || rejection.problem.code != status {
+        return ClientError::Protocol;
+    }
+    remote_error(u64::from(status))
+}
+
 pub struct CanonicalHttpClient {
     pub(super) application: ApplicationClient,
     pub(super) record_download: Option<records::RecordDownload>,
@@ -44,12 +51,7 @@ impl CanonicalHttpClient {
                     if !status.is_success() {
                         let rejection: contract::Rejection =
                             serde_json::from_slice(bytes).map_err(|_| ClientError::Protocol)?;
-                        if rejection.profile != contract::PROFILE
-                            || rejection.problem.code != status.as_u16()
-                        {
-                            return Err(ClientError::Protocol);
-                        }
-                        return Err(remote_error(rejection.problem.code as u64));
+                        return Err(rejection_error(status.as_u16(), rejection));
                     }
                     let value: discovery::TransportDiscovery =
                         serde_json::from_slice(bytes).map_err(|_| ClientError::Protocol)?;
@@ -127,12 +129,7 @@ impl CanonicalHttpClient {
                 cancellation,
                 move |status, bytes| {
                     if let Ok(rejection) = serde_json::from_slice::<contract::Rejection>(bytes) {
-                        if rejection.profile != contract::PROFILE
-                            || status.as_u16() != rejection.problem.code
-                        {
-                            return Err(ClientError::Protocol);
-                        }
-                        return Err(remote_error(rejection.problem.code as u64));
+                        return Err(rejection_error(status.as_u16(), rejection));
                     }
                     let response: contract::ReplyBatch =
                         serde_json::from_slice(bytes).map_err(|_| ClientError::Protocol)?;
@@ -178,5 +175,51 @@ impl CanonicalHttpClient {
                 },
             )
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expired_operation_http_and_signed_reply_share_the_closed_gone_refusal() {
+        let problem = contract::Problem::from_error(&connect_protocol::Error::new(
+            "gone",
+            "private operation diagnostics",
+        ));
+        assert_eq!(problem.code, 410);
+        assert_eq!(problem.reason, "operation_gone");
+        let mut rejection = contract::Rejection {
+            profile: contract::PROFILE.into(),
+            problem: problem.clone(),
+        };
+        rejection.problem.reason = "private upstream diagnostic".into();
+        assert!(matches!(
+            rejection_error(403, rejection.clone()),
+            ClientError::Protocol
+        ));
+        let ClientError::Application(http) = rejection_error(410, rejection) else {
+            panic!("HTTP expiry refusal");
+        };
+        let mut raw = envelope("error", json!(problem));
+        raw["cid"] = json!("room");
+        raw["in_reply_to"] = json!("get-result");
+        let batch = ReplyBatch {
+            request_id: "get-result".into(),
+            frames: vec![Envelope::from_value(raw).unwrap()],
+        };
+        let ClientError::Application(signed) = batch.ack().unwrap_err() else {
+            panic!("signed expiry refusal");
+        };
+        assert_eq!(signed, http);
+        assert_eq!(signed.code, "gone");
+        assert!(!signed.message.contains("private"));
+        assert!(
+            matches!(remote_error(404), ClientError::Application(error) if error.code == "not-found")
+        );
+        assert!(
+            matches!(remote_error(403), ClientError::Application(error) if error.code == "forbidden")
+        );
     }
 }
