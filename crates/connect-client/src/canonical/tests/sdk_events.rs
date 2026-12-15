@@ -504,68 +504,51 @@ async fn eight_live_readers_are_bounded_and_closing_one_releases_capacity_withou
 }
 
 #[tokio::test]
-async fn managed_helper_preserves_owned_initialization_and_exact_pending_fact_across_short_polls() {
+async fn managed_helper_preserves_owned_initialization_and_exact_pending_fact_across_abandoned_waits(
+) {
     use sdk::helper::{ManagedClient, Request};
     let (client, host, signal) = client(Case::DropStart).await;
     let control = client.clone();
     let managed = ManagedClient::new(client);
-    let poll = |ack: serde_json::Value, ready| -> Request {
+    let wait = |ack: serde_json::Value, ready| -> Request {
         serde_json::from_value(json!({"timeout_ms":1000,"action":{"type":"events_poll","reader_id":"reader","conversation_id":"conv_one","after":"base","acknowledged":ack,"ready":ready}})).unwrap()
     };
     let started = signal.notified();
     tokio::pin!(started);
     started.as_mut().enable();
-    let initial = managed
-        .execute(poll(serde_json::Value::Null, true))
-        .await
-        .unwrap();
-    assert_eq!(initial["ready"], false);
-    started.await;
-    // More than one short poll interval elapses while the original signed ACK
-    // is deliberately held. The one owned SDK initialization must survive.
-    tokio::time::sleep(Duration::from_millis(60)).await;
-    let still_pending = managed
-        .execute(poll(serde_json::Value::Null, true))
-        .await
-        .unwrap();
-    assert_eq!(still_pending["ready"], false);
+    // The server has sent an event but holds the signed initialization ACK.
+    // Abandon only the bridge future after the server observes the request.
+    {
+        let first = managed.execute(wait(serde_json::Value::Null, true));
+        tokio::pin!(first);
+        tokio::select! {
+            _ = &mut started => {}
+            _ = &mut first => panic!("a pending lease cannot manufacture a reply"),
+        }
+    }
     signal.notify_one();
-    let mut opened = false;
-    for _ in 0..20 {
-        let reply = managed
-            .execute(poll(serde_json::Value::Null, true))
-            .await
-            .unwrap();
-        if reply["ready"] == true {
-            assert_eq!(reply["cursor"], "base");
-            opened = true;
-            break;
-        }
-    }
-    assert!(opened);
-    let mut original = None;
-    for _ in 0..20 {
-        let reply = managed
-            .execute(poll(serde_json::Value::Null, false))
-            .await
-            .unwrap();
-        if !reply["event"].is_null() {
-            original = Some(reply["event"].clone());
-            break;
-        }
-    }
-    let fact = original.unwrap();
+    let initial = managed
+        .execute(wait(serde_json::Value::Null, true))
+        .await
+        .unwrap();
+    assert_eq!(initial["ready"], true);
+    assert_eq!(initial["cursor"], "base");
+    let fact = managed
+        .execute(wait(serde_json::Value::Null, false))
+        .await
+        .unwrap()["event"]
+        .clone();
     assert_eq!(fact["eventId"], "event-1");
     for _ in 0..2 {
         let reply = managed
-            .execute(poll(serde_json::Value::Null, false))
+            .execute(wait(serde_json::Value::Null, false))
             .await
             .unwrap();
         assert_eq!(reply["event"], fact);
         assert_eq!(reply["cursor"], "base");
     }
     let error = managed
-        .execute(poll(
+        .execute(wait(
             json!({"event_id":"foreign","cursor":fact["cursor"]}),
             false,
         ))
@@ -573,12 +556,12 @@ async fn managed_helper_preserves_owned_initialization_and_exact_pending_fact_ac
         .unwrap_err();
     assert_eq!(error.kind, ErrorKind::Validation);
     let reply = managed
-        .execute(poll(serde_json::Value::Null, false))
+        .execute(wait(serde_json::Value::Null, false))
         .await
         .unwrap();
     assert_eq!(reply["event"], fact);
     let accepted = managed
-        .execute(poll(
+        .execute(wait(
             json!({"event_id":fact["eventId"],"cursor":fact["cursor"]}),
             true,
         ))
@@ -586,7 +569,35 @@ async fn managed_helper_preserves_owned_initialization_and_exact_pending_fact_ac
         .unwrap();
     assert_eq!(accepted["cursor"], "base");
     assert!(accepted["event"].is_null());
-    query(&control).await;
+    // A quiet invitation waits independently from a live query. Closing the
+    // exact reader must wake its waiter without waiting for the minute budget.
+    let incoming = |kind: &str, id: &str| -> Request {
+        serde_json::from_value(json!({
+            "timeout_ms":60000,
+            "action":{"type":kind,"reader_id":id,"acknowledged":null}
+        }))
+        .unwrap()
+    };
+    let pending = managed.execute(incoming("incoming_poll", "idle"));
+    let controls = async {
+        let error = managed
+            .execute(incoming("incoming_close", "foreign"))
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Conflict);
+        query(&control).await;
+        managed
+            .execute(incoming("incoming_close", "idle"))
+            .await
+            .unwrap()
+    };
+    let (waited, closed) = tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::join!(biased; pending, controls)
+    })
+    .await
+    .unwrap();
+    assert_eq!(waited.unwrap_err().kind, ErrorKind::Cancelled);
+    assert_eq!(closed["closed"], true);
     let close:Request=serde_json::from_value(json!({"timeout_ms":1000,"action":{"type":"events_close","reader_id":"reader","conversation_id":"conv_one"}})).unwrap();
     assert_eq!(managed.execute(close).await.unwrap()["closed"], true);
     managed.close(options()).await.unwrap();

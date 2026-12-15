@@ -50,7 +50,8 @@ pub struct OfferAuthority {
     pub initiator_identity: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ReplacementAuthority {
     /// Missing only before destination capture, or on records before v9.
     pub transport: Option<ReplacementTransport>,
@@ -131,6 +132,21 @@ impl OperationSource {
     pub fn session_end(&self) -> Option<&OfferAuthority> {
         match self.authority.as_ref()? {
             OperationAuthority::SessionEnd(a) => Some(a),
+            _ => None,
+        }
+    }
+
+    /// Admission identity for a journaled device command. The Session
+    /// initiator and the participant making an offer may be different.
+    pub fn device_issuer(&self) -> Option<&OfferAuthority> {
+        match self.authority.as_ref()? {
+            OperationAuthority::Offer(a)
+            | OperationAuthority::End(a)
+            | OperationAuthority::Update(a)
+            | OperationAuthority::Subscribe(a)
+            | OperationAuthority::Unsubscribe(a)
+            | OperationAuthority::Advertise(a)
+            | OperationAuthority::Reconcile { actor: a, .. } => Some(a),
             _ => None,
         }
     }

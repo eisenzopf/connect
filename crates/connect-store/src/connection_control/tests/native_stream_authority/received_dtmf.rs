@@ -1,12 +1,98 @@
 //! Controlled journal/authorization facts only; no physical SIP/native IO claim.
 use super::*;
 use crate::{NativeDtmfRecipient, ReceivedDtmfBatch, ReceivedDtmfPreparation};
+use connect_durable::session_journal::SUBJECT_SIGNAL;
 use connect_protocol::{
     native_dtmf::SubmissionDisposition as D,
     received_dtmf::{SourceKind, SourceObservation},
     transitions::{OperationAction, OperationState},
 };
 use std::sync::Arc;
+
+#[derive(Debug, PartialEq)]
+struct Fact {
+    seq: i64,
+    original: i64,
+    attempt: Option<i64>,
+    terminal: bool,
+    body: serde_json::Value,
+}
+
+// The fixture has exactly one telephone observation. Validate the complete
+// private chain, including zero recipient delivery rows and exact revisions.
+fn facts(store: &Store, kinds: &[i64]) -> Vec<Fact> {
+    let c = store.connection().unwrap();
+    let mut q = c
+        .prepare(
+            "SELECT seq,original_seq,attempt_seq,terminal,body,kind,revision,
+            (SELECT count(*) FROM durable_journal_deliveries d WHERE d.seq=f.seq)
+         FROM durable_journal_facts f WHERE subject_kind=?1 ORDER BY seq",
+        )
+        .unwrap();
+    let mut rows = q.query([SUBJECT_SIGNAL]).unwrap();
+    let mut facts = Vec::new();
+    while let Some(row) = rows.next().unwrap() {
+        assert_eq!(row.get::<_, i64>(5).unwrap(), kinds[facts.len()]);
+        assert_eq!(row.get::<_, usize>(6).unwrap(), facts.len() + 1);
+        assert_eq!(row.get::<_, i64>(7).unwrap(), 0);
+        let raw: Vec<u8> = row.get(4).unwrap();
+        let json = std::str::from_utf8(&raw[..raw.len() - 32]).unwrap();
+        for private in [
+            "digits",
+            "actual-sip-observation",
+            "original-registration",
+            "actual-sip-call@fixture",
+            "actual-sip-core",
+        ] {
+            assert!(!json.contains(private), "private signal metadata persisted");
+        }
+        facts.push(Fact {
+            seq: row.get(0).unwrap(),
+            original: row.get(1).unwrap(),
+            attempt: row.get(2).unwrap(),
+            terminal: row.get(3).unwrap(),
+            body: serde_json::from_str(json).unwrap(),
+        });
+    }
+    assert_eq!(facts.len(), kinds.len());
+    for (fact, kind) in facts.iter().zip(kinds) {
+        assert_eq!(
+            fact.original,
+            if *kind == 1 { fact.seq } else { facts[0].seq }
+        );
+        if *kind == 4 {
+            assert_eq!(fact.attempt, Some(fact.seq));
+        }
+    }
+    facts
+}
+
+fn check_open(fact: &Fact, b: &ReceivedDtmfBatch, n: &crate::NativeMediaOrigin) {
+    let open = &fact.body["Open"];
+    assert_eq!(open["record"], b.record_id());
+    assert_eq!(open["operation"], b.operation_id());
+    assert_eq!(open["expires"], b.expires_at());
+    let observation = &open["observation"]["Telephone"];
+    assert!(observation["observation_id"]
+        .as_str()
+        .unwrap()
+        .starts_with("obs_"));
+    assert_eq!(
+        observation["received_at"],
+        json!(b.observation().received_at)
+    );
+    assert_eq!(observation["duration_ms"], b.observation().duration_ms);
+    let targets = open["targets"].as_object().unwrap();
+    assert_eq!(targets.len(), 1);
+    let recipient = &targets[n.offer_record_id()];
+    assert_eq!(recipient["connection_id"], n.connection_id());
+    assert_eq!(recipient["participant_id"], n.participant_id());
+    assert_eq!(recipient["membership_epoch"], n.membership_epoch());
+    assert_eq!(recipient["registration_tag"].as_str().unwrap().len(), 64);
+    assert_eq!(fact.attempt, None);
+    assert!(!fact.terminal);
+}
+
 fn observed() -> SourceObservation {
     SourceObservation {
         kind: SourceKind::SipInfo,
@@ -96,26 +182,8 @@ fn received_dtmf_freezes_real_sip_facts_and_original_expiry_without_a_native_sou
         panic!()
     };
     assert_eq!(before, replay);
-    let c = f.store.connection().unwrap();
-    assert_eq!(
-        c.query_row("SELECT count(*) FROM native_dtmf_sources", [], |r| r
-            .get::<_, u32>(0))
-            .unwrap(),
-        0
-    );
-    assert_eq!(
-        c.query_row("SELECT count(*) FROM received_dtmf_sources", [], |r| r
-            .get::<_, u32>(0))
-            .unwrap(),
-        1
-    );
-    assert_eq!(
-        c.query_row("SELECT attempted FROM received_dtmf_recipients", [], |r| {
-            r.get::<_, bool>(0)
-        })
-        .unwrap(),
-        false
-    );
+    let chain = facts(&f.store, &[2]);
+    check_open(&chain[0], &b, &n);
 }
 #[test]
 fn received_dtmf_reserves_one_actual_frame_before_local_submission_and_cannot_rewrite_it() {
@@ -221,7 +289,7 @@ fn received_dtmf_current_source_and_recipient_named_permissions_are_independent_
 fn received_dtmf_conflicting_physical_id_or_expired_input_cannot_reserve_another_effect() {
     let (f, n, p) = sip_signal::fixture();
     let o = observed();
-    let _b = freeze(&f, &n, &p, o.clone());
+    let b = freeze(&f, &n, &p, o.clone());
     let mut changed = o.clone();
     changed.digits = "6".into();
     assert_eq!(
@@ -240,15 +308,8 @@ fn received_dtmf_conflicting_physical_id_or_expired_input_cannot_reserve_another
             .prepare_received_dtmf(crate::SipSignalOrigin::Initial(p.clone()), o, vec![])
             .is_err());
     }
-    assert_eq!(
-        f.store
-            .connection()
-            .unwrap()
-            .query_row("SELECT count(*) FROM received_dtmf_sources", [], |r| r
-                .get::<_, u32>(0))
-            .unwrap(),
-        1
-    );
+    let chain = facts(&f.store, &[2]);
+    check_open(&chain[0], &b, &n);
 }
 #[test]
 fn received_dtmf_empty_or_disqualified_audience_has_no_operation_or_recovery_work() {
@@ -290,8 +351,7 @@ fn received_dtmf_empty_or_disqualified_audience_has_no_operation_or_recovery_wor
         }
         // Includes trigger work and writes rolled back before returning.
         assert_eq!(f.store.connection().unwrap().total_changes(), before);
-        assert_eq!(f.count("received_dtmf_sources"), 0);
-        assert_eq!(f.count("received_dtmf_recipients"), 0);
+        facts(&f.store, &[]);
         let path = f.store.path.clone();
         drop(f.signal_writer);
         drop(f.store);
@@ -303,18 +363,7 @@ fn received_dtmf_empty_or_disqualified_audience_has_no_operation_or_recovery_wor
         assert!(successor
             .prepare_received_dtmf(origin, input, candidates())
             .is_err());
-        assert_eq!(
-            successor
-                .connection()
-                .unwrap()
-                .query_row(
-                    "SELECT count(*) FROM operations WHERE command_type='dtmf.send'",
-                    [],
-                    |r| r.get::<_, u64>(0)
-                )
-                .unwrap(),
-            0
-        );
+        facts(&successor, &[]);
     }
 }
 #[test]
@@ -335,6 +384,7 @@ fn received_dtmf_empty_audience_does_not_bypass_source_authority() {
         "forbidden"
     );
     assert_eq!(f.store.connection().unwrap().total_changes(), before);
+    facts(&f.store, &[]);
 }
 #[test]
 fn received_dtmf_cancel_waits_for_owned_read_and_prevents_new_physical_attempts() {
@@ -395,13 +445,20 @@ fn received_dtmf_successor_records_reserved_uncertainty_without_replaying_input(
                 },
             )
             .unwrap();
+        assert_eq!(r.record_id, b.record_id());
+        let chain = facts(&successor, if attempted { &[2, 4] } else { &[2] });
+        check_open(&chain[0], &b, &n);
+        assert_eq!(
+            r.problem.as_ref().unwrap()["signal"]["recipients"][0]["frame_id"],
+            json!(attempted.then_some("original-frame"))
+        );
         export(&r);
         assert_eq!(
             r.state,
             if attempted {
                 OperationState::Unknown
             } else {
-                OperationState::Failed
+                OperationState::Interrupted
             }
         );
         assert_eq!(
@@ -424,43 +481,55 @@ fn received_dtmf_recovery_waits_for_physical_read_release_before_settling_expiry
     f.store
         .try_start_received_dtmf_write(&r, "original-frame")
         .unwrap();
-    // A live reader cannot be bypassed by a fixture SQL expiry change.
+    let other = f.store.try_received_dtmf_read(&b.targets()[0]).unwrap();
+    let before = facts(&f.store, &[2, 4]);
+    check_open(&before[0], &b, &n);
+    let deadline = chrono::DateTime::from_timestamp(b.expires_at(), 0).unwrap();
+    std::thread::sleep((deadline - chrono::Utc::now()).to_std().unwrap_or_default());
+    assert!(!r.current());
+    assert!(!other.current());
+    assert!(f.store.try_received_dtmf_read(&b.targets()[0]).is_err());
     assert!(f
         .store
-        .connection()
-        .unwrap()
-        .execute(
-            "UPDATE operations SET expires_at=?2 WHERE record_id=?1",
-            params![b.record_id(), crate::now() - 1],
-        )
+        .try_start_received_dtmf_write(&r, "original-frame")
         .is_err());
-    // Let the original bounded observation actually expire while retaining
-    // its physical Read owner, then prove recovery still drains that owner.
-    while crate::now() < b.expires_at() {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert!(!r.current());
-    std::thread::scope(|scope| {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let s = &f.store;
-        let worker = scope.spawn(move || {
-            let result = s.recover_received_dtmf(1);
-            tx.send(result).unwrap();
-        });
-        assert!(rx.recv_timeout(Duration::from_millis(60)).is_err());
-        assert_eq!(
-            f.store
-                .connection()
-                .unwrap()
-                .query_row("SELECT closed FROM received_dtmf_sources", [], |r| r
-                    .get::<_, bool>(0))
-                .unwrap(),
-            false
-        );
+
+    // Restart recovery cannot steal an in-flight frame. Only the actual
+    // worker can report its uncertain submission after the final release.
+    assert_eq!(f.store.recover_received_dtmf(1).unwrap(), 0);
+    let mut wake = crate::NativeRecoveryWait::default();
+    assert_eq!(
+        f.store
+            .try_record_received_dtmf_outcome_waiting(&b.targets()[0], D::OutcomeUnknown, &mut wake)
+            .unwrap_err()
+            .code,
+        "authority-busy"
+    );
+    assert!(wake.blocked());
+    assert_eq!(facts(&f.store, &[2, 4]), before);
+    assert_eq!(get(&f, &b).unwrap().state, OperationState::Preparing);
+    {
+        use std::{
+            future::Future,
+            task::{Context, Waker},
+        };
+        let mut wait = std::pin::pin!(wake.released());
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(wait.as_mut().poll(&mut cx).is_pending());
+        drop(other);
+        assert!(wait.as_mut().poll(&mut cx).is_pending());
         drop(r);
-        assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap().unwrap(), 1);
-        worker.join().unwrap();
-    });
+        assert!(wait.as_mut().poll(&mut cx).is_ready());
+    }
+    f.store
+        .try_record_received_dtmf_outcome_waiting(&b.targets()[0], D::OutcomeUnknown, &mut wake)
+        .unwrap();
+    assert_eq!(get(&f, &b).unwrap().state, OperationState::Unknown);
+    let after = facts(&f.store, &[2, 4, 6]);
+    assert_eq!(after[..2], before);
+    assert_eq!(after[2].attempt, Some(after[1].seq));
+    assert!(!after[2].terminal);
+    assert_eq!(after[2].body["Outcome"]["disposition"], "outcome_unknown");
 }
 #[test]
 fn received_dtmf_metadata_owner_and_sql_seals_refuse_forged_provenance() {
@@ -475,8 +544,74 @@ fn received_dtmf_metadata_owner_and_sql_seals_refuse_forged_provenance() {
             }
         )
         .is_err());
-    let c = f.store.connection().unwrap();
-    for sql in ["UPDATE received_dtmf_sources SET observation_json=json_set(observation_json,'$.digits','9')", "UPDATE received_dtmf_recipients SET registration_id='replacement'", "DELETE FROM received_dtmf_sources", "DELETE FROM received_dtmf_recipients"] {assert!(c.execute(sql,[]).is_err(),"{sql}");}
+    let read = f.store.try_received_dtmf_read(&b.targets()[0]).unwrap();
+    f.store
+        .try_start_received_dtmf_write(&read, "sealed-frame")
+        .unwrap();
+    drop(read);
+    f.store
+        .try_record_received_dtmf_outcome(&b.targets()[0], D::LocalSubmitted)
+        .unwrap();
+
+    // Corrupt an offline copy only. The seal authenticates the source and
+    // registration, and the linked attempts cannot lose a predecessor.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("forgery.sqlite3");
+    f.store.backup(&path).unwrap();
+    let c = rusqlite::Connection::open(&path).unwrap();
+    let ids = f.signal_writer.as_ref().unwrap().ids();
+    let recover = || crate::session_signal::Index::recover(&c, ids, 1);
+    assert!(recover().is_ok());
+    for fault in ["source", "registration", "erase-source", "erase-attempt"] {
+        c.execute_batch("SAVEPOINT adversary").unwrap();
+        match fault {
+            "source" => alter_open(&c, |open| {
+                open["observation"]["Telephone"]["duration_ms"] = json!(238);
+            }),
+            "registration" => alter_open(&c, |open| {
+                open["targets"][n.offer_record_id()]["registration_tag"] = json!("a".repeat(64));
+            }),
+            _ => {
+                let kind = if fault == "erase-source" { 2 } else { 4 };
+                assert_eq!(
+                    c.execute(
+                        "DELETE FROM durable_journal_facts WHERE subject_kind=?1 AND kind=?2",
+                        params![SUBJECT_SIGNAL, kind],
+                    )
+                    .unwrap(),
+                    1
+                );
+            }
+        }
+        assert!(recover().is_err(), "accepted {fault}");
+        c.execute_batch("ROLLBACK TO adversary; RELEASE adversary")
+            .unwrap();
+        assert!(recover().is_ok());
+    }
+}
+
+fn alter_open(c: &rusqlite::Connection, change: impl FnOnce(&mut serde_json::Value)) {
+    let body: Vec<u8> = c
+        .query_row(
+            "SELECT body FROM durable_journal_facts WHERE subject_kind=?1 AND kind=2",
+            [SUBJECT_SIGNAL],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let (payload, seal) = body.split_at(body.len() - 32);
+    let mut value: serde_json::Value = serde_json::from_slice(payload).unwrap();
+    change(&mut value["Open"]);
+    let mut changed = serde_json::to_vec(&value).unwrap();
+    changed.extend_from_slice(seal);
+    assert_ne!(body, changed);
+    assert_eq!(
+        c.execute(
+            "UPDATE durable_journal_facts SET body=?2 WHERE subject_kind=?1 AND kind=2",
+            params![SUBJECT_SIGNAL, changed],
+        )
+        .unwrap(),
+        1
+    );
 }
 
 #[test]
@@ -490,22 +625,13 @@ fn received_dtmf_snapshot_digest_covers_original_source_observation() {
     let c = rusqlite::Connection::open(&path).unwrap();
     // Adversarial offline copy only: live source custody remains immutable.
     // Logical row digests must detect changed contents even in such a copy.
-    let mutation = "UPDATE received_dtmf_sources SET observation_json=json_set(observation_json,'$.digits','9')";
-    assert!(c.execute(mutation, []).is_err());
-    let triggers = c.prepare("SELECT name,sql FROM sqlite_schema WHERE type='trigger' AND tbl_name='received_dtmf_sources' ORDER BY name").unwrap()
-        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))).unwrap()
-        .collect::<rusqlite::Result<Vec<_>>>().unwrap();
-    assert!(!triggers.is_empty());
-    for (name, _) in &triggers {
-        c.execute_batch(&format!("DROP TRIGGER \"{}\"", name.replace('"', "\"\"")))
-            .unwrap();
-    }
-    c.execute(mutation, []).unwrap();
-    // Restore the exact schema: this tests row digest coverage, not a missing
-    // guard. The live Store and all production guard rules are untouched.
-    for (_, sql) in &triggers {
-        c.execute_batch(sql).unwrap();
-    }
+    alter_open(&c, |open| {
+        open["observation"]["Telephone"]["duration_ms"] = json!(238);
+    });
+    assert!(
+        crate::session_signal::Index::recover(&c, f.signal_writer.as_ref().unwrap().ids(), 1,)
+            .is_err()
+    );
     drop(c);
     let changed = crate::Store::inspect_snapshot(&path).unwrap();
     assert_eq!(changed.schema, original.schema);
@@ -526,7 +652,15 @@ fn received_dtmf_snapshot_digest_covers_recipient_write_reservation() {
         .unwrap();
     drop(read);
     let after = f.store.backup(&dir.path().join("after.sqlite3")).unwrap();
-    assert_eq!(get(&f, &batch).unwrap(), operation);
+    let mut reserved = get(&f, &batch).unwrap();
+    assert_eq!(reserved.revision, operation.revision + 1);
+    assert!(reserved.updated_at >= operation.updated_at);
+    // Only the durable attempt's revision and timestamp are public.
+    reserved.revision = operation.revision;
+    reserved.updated_at = operation.updated_at;
+    assert_eq!(reserved, operation);
+    let chain = facts(&f.store, &[2, 4]);
+    assert_eq!(chain[1].body["Start"]["frame"], "reserved-original-frame");
     assert_eq!(before.schema, after.schema);
     assert_eq!(before.installation_id, after.installation_id);
     assert_ne!(before.digest, after.digest);
@@ -553,26 +687,7 @@ fn received_dtmf_original_writer_drains_before_once_only_reservation() {
         .prepare_received_dtmf(source.clone(), observation.clone(), recipients())
         .unwrap_err();
     assert_eq!(error.code, "authority-busy");
-    {
-        let c = f.store.connection().unwrap();
-        assert_eq!(
-            c.query_row("SELECT count(*) FROM received_dtmf_sources", [], |row| row
-                .get::<_, u32>(
-                0
-            ))
-            .unwrap(),
-            0
-        );
-        assert_eq!(
-            c.query_row(
-                "SELECT count(*) FROM operation_effects WHERE provider='received-dtmf'",
-                [],
-                |row| row.get::<_, u32>(0)
-            )
-            .unwrap(),
-            0
-        );
-    }
+    facts(&f.store, &[]);
     assert!(held.current());
     drop(held);
     let batch = freeze(&f, &n, &p, observation.clone());
@@ -594,25 +709,12 @@ fn received_dtmf_original_writer_drains_before_once_only_reservation() {
     assert_eq!(replay.record_id, batch.record_id());
     assert_eq!(replay.expires_at, Some(batch.expires_at()));
     assert_eq!(replay.state, OperationState::Preparing);
-    let c = f.store.connection().unwrap();
-    assert_eq!(
-        c.query_row("SELECT count(*) FROM received_dtmf_sources", [], |row| row
-            .get::<_, u32>(
-            0
-        ))
-        .unwrap(),
-        1
-    );
-    assert_eq!(
-        c.query_row(
-            "SELECT count(*) FROM operation_effects WHERE provider='received-dtmf'",
-            [],
-            |row| row.get::<_, u32>(0)
-        )
-        .unwrap(),
-        1
-    );
-    assert_eq!(c.query_row("SELECT count(*) FROM received_dtmf_recipients WHERE attempted!=0 OR frame_id IS NOT NULL OR disposition IS NOT NULL", [], |row| row.get::<_, u32>(0)).unwrap(), 0);
+    let chain = facts(&f.store, &[2]);
+    check_open(&chain[0], &batch, &n);
+    assert_eq!(replay.effects.len(), 1);
+    assert_eq!(replay.effects[0].provider, "received-dtmf");
+    assert_eq!(replay.effects[0].attempt, 1);
+    assert_eq!(replay.effects[0].submission_generation, 1);
 }
 
 #[test]
@@ -644,16 +746,11 @@ fn received_dtmf_historical_outcome_drains_actual_frame_read_and_survives_cancel
         "authority-busy"
     );
     assert!(read.current());
-    {
-        let c = f.store.connection().unwrap();
-        let (attempted, frame, disposition): (bool, String, Option<String>) = c.query_row(
-            "SELECT attempted,frame_id,disposition FROM received_dtmf_recipients WHERE operation_record_id=?1",
-            [batch.record_id()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        ).unwrap();
-        assert!(attempted);
-        assert_eq!(frame, "actual-original-frame");
-        assert_eq!(disposition, None);
-    }
+    let before = facts(&f.store, &[2, 4]);
+    check_open(&before[0], &batch, &n);
+    assert_eq!(before[1].body["Start"]["frame"], "actual-original-frame");
+    assert_eq!(before[1].body["Start"]["target"], n.offer_record_id());
+    assert!(!before[1].terminal);
     drop(read);
     f.store
         .execute_operation_action(
@@ -682,15 +779,226 @@ fn received_dtmf_historical_outcome_drains_actual_frame_read_and_survives_cancel
         result.result.as_ref().unwrap()["recipients"][0]["frame_id"],
         "actual-original-frame"
     );
-    let c = f.store.connection().unwrap();
-    assert_eq!(c.query_row("SELECT count(*) FROM operation_effects WHERE operation_record_id=?1 AND provider='received-dtmf' AND attempt=1 AND submission_generation=1", [batch.record_id()], |row| row.get::<_, u32>(0)).unwrap(), 1);
+    let after = facts(&f.store, &[2, 4, 1, 5]);
+    assert_eq!(after[..2], before);
+    assert_eq!(after[2].body["Cancel"]["original"], after[0].seq);
+    assert!(after[2].terminal);
+    assert_eq!(after[3].attempt, Some(after[1].seq));
+    assert!(after[3].terminal);
+    assert_eq!(after[3].body["Outcome"]["target"], n.offer_record_id());
+    assert_eq!(after[3].body["Outcome"]["disposition"], "local_submitted");
+    assert_eq!(result.effects.len(), 1);
+    assert_eq!(result.effects[0].provider, "received-dtmf");
+    assert_eq!(result.effects[0].attempt, 1);
+    assert_eq!(result.effects[0].submission_generation, 1);
+}
+
+#[test]
+fn received_dtmf_rollback_preserves_each_captured_disposition_without_more_io() {
+    for disposition in [D::NotStarted, D::LocalSubmitted, D::OutcomeUnknown] {
+        let (f, n, p) = sip_signal::fixture();
+        let b = freeze(&f, &n, &p, observed());
+        let target = &b.targets()[0];
+        let issued = disposition != D::NotStarted;
+        if issued {
+            let read = f.store.try_received_dtmf_read(target).unwrap();
+            f.store
+                .try_start_received_dtmf_write(&read, "original-frame")
+                .unwrap();
+        }
+        let kinds: &[i64] = if issued { &[2, 4] } else { &[2] };
+        let before = facts(&f.store, kinds);
+        let db = rusqlite::Connection::open(f.store.path()).unwrap();
+        db.execute_batch(&format!(
+            "CREATE TRIGGER fail_received BEFORE INSERT ON durable_journal_facts
+                WHEN NEW.subject_kind={SUBJECT_SIGNAL}
+                BEGIN SELECT RAISE(ABORT,'controlled rollback'); END;"
+        ))
+        .unwrap();
+        assert!(f
+            .store
+            .try_record_received_dtmf_outcome(target, disposition)
+            .is_err());
+        assert_eq!(facts(&f.store, kinds), before);
+        assert_eq!(get(&f, &b).unwrap().state, OperationState::Preparing);
+        assert!(f.store.try_received_dtmf_read(target).is_err());
+        db.execute_batch("DROP TRIGGER fail_received").unwrap();
+        let different = if issued {
+            D::NotStarted
+        } else {
+            D::LocalSubmitted
+        };
+        assert!(f
+            .store
+            .try_record_received_dtmf_outcome(target, different)
+            .is_err());
+        assert_eq!(f.store.signal_writer_restored().unwrap(), 1);
+        assert_eq!(f.store.signal_writer_restored().unwrap(), 0);
+        let (kind, state) = match disposition {
+            D::LocalSubmitted => (5, OperationState::Completed),
+            D::OutcomeUnknown => (6, OperationState::Unknown),
+            D::NotStarted => (3, OperationState::Failed),
+        };
+        let mut expected = kinds.to_vec();
+        expected.push(kind);
+        let after = facts(&f.store, &expected);
+        assert_eq!(after[..before.len()], before);
+        let result = after.last().unwrap();
+        assert_eq!(result.body["Outcome"]["disposition"], json!(disposition));
+        assert_eq!(result.terminal, disposition != D::OutcomeUnknown);
+        assert_eq!(result.attempt, issued.then(|| before[1].seq));
+        assert_eq!(get(&f, &b).unwrap().state, state);
+        assert!(f.store.try_received_dtmf_read(target).is_err());
+    }
+}
+
+#[test]
+fn received_dtmf_reader_blocks_only_its_own_receipt() {
+    let (f, n, p) = sip_signal::fixture();
+    let first = freeze(&f, &n, &p, observed());
+    let mut later = observed();
+    later.observation_id = "another-sip-observation".into();
+    let second = freeze(&f, &n, &p, later);
+    let read = f.store.try_received_dtmf_read(&first.targets()[0]).unwrap();
+    let mut wake = crate::NativeRecoveryWait::default();
     assert_eq!(
-        c.query_row(
-            "SELECT count(*) FROM received_dtmf_recipients WHERE operation_record_id=?1",
-            [batch.record_id()],
-            |row| row.get::<_, u32>(0)
-        )
-        .unwrap(),
-        1
+        f.store
+            .try_record_received_dtmf_outcome_waiting(&first.targets()[0], D::NotStarted, &mut wake)
+            .unwrap_err()
+            .code,
+        "authority-busy"
     );
+    f.store
+        .try_record_received_dtmf_outcome(&second.targets()[0], D::NotStarted)
+        .unwrap();
+    assert_eq!(get(&f, &second).unwrap().state, OperationState::Failed);
+    assert_eq!(get(&f, &first).unwrap().state, OperationState::Preparing);
+    assert!(read.current());
+    drop(read);
+    // Release occurred before the first wait. The armed listener retained it.
+    use std::{
+        future::Future,
+        task::{Context, Waker},
+    };
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(std::pin::pin!(wake.released())
+        .as_mut()
+        .poll(&mut cx)
+        .is_ready());
+    f.store
+        .try_record_received_dtmf_outcome(&first.targets()[0], D::NotStarted)
+        .unwrap();
+    assert_eq!(get(&f, &first).unwrap().state, OperationState::Failed);
+}
+
+#[test]
+fn one_refused_receipt_cannot_block_a_sibling_after_writer_recovery() {
+    let (f, n, p) = sip_signal::fixture();
+    let first = freeze(&f, &n, &p, observed());
+    let mut later = observed();
+    later.observation_id = "other-physical-observation".into();
+    let second = freeze(&f, &n, &p, later);
+    let sql = rusqlite::Connection::open(f.store.path()).unwrap();
+    // Both operations have the same owner. Refuse the smaller ID first
+    // so returning on that error would always starve its sibling.
+    let (lo, hi): (i64, i64) = sql
+        .query_row(
+            "SELECT min(seq), max(seq) FROM durable_journal_facts WHERE subject_kind=?1",
+            [SUBJECT_SIGNAL],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    let (first, second, first_seq) = if first.operation_id() < second.operation_id() {
+        (first, second, lo)
+    } else {
+        (second, first, hi)
+    };
+    sql.execute_batch(&format!(
+        "CREATE TRIGGER reject_both BEFORE INSERT ON durable_journal_facts
+         WHEN NEW.subject_kind={SUBJECT_SIGNAL} BEGIN SELECT RAISE(ABORT,'test rollback'); END;"
+    ))
+    .unwrap();
+    for batch in [&first, &second] {
+        assert!(f
+            .store
+            .try_record_received_dtmf_outcome(&batch.targets()[0], D::NotStarted)
+            .is_err());
+    }
+    sql.execute_batch(&format!(
+        "DROP TRIGGER reject_both;
+         CREATE TRIGGER reject_first BEFORE INSERT ON durable_journal_facts
+         WHEN NEW.subject_kind={SUBJECT_SIGNAL} AND NEW.original_seq={first_seq}
+         BEGIN SELECT RAISE(ABORT,'first receipt still blocked'); END;"
+    ))
+    .unwrap();
+    assert!(f.store.signal_writer_restored().is_err());
+    assert_eq!(get(&f, &first).unwrap().state, OperationState::Preparing);
+    assert_eq!(get(&f, &second).unwrap().state, OperationState::Failed);
+    sql.execute_batch("DROP TRIGGER reject_first").unwrap();
+    assert_eq!(f.store.signal_writer_restored().unwrap(), 1);
+    assert_eq!(f.store.signal_writer_restored().unwrap(), 0);
+    assert_eq!(get(&f, &first).unwrap().state, OperationState::Failed);
+    let count: i64 = sql
+        .query_row(
+            "SELECT count(*) FROM durable_journal_facts WHERE subject_kind=?1",
+            [SUBJECT_SIGNAL],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        count, 4,
+        "one original and one refusal per target, no physical attempts"
+    );
+}
+
+#[test]
+fn ready_signal_listener_rechecks_direction_without_reviving_media_or_surviving_revocation() {
+    use std::future::Future;
+    use std::task::{Context, Waker};
+    let (f, _, leases) = signal_fixture::native_pair();
+    let native = leases[1].origin();
+    let (_, changed) = native.session_offer_lifetime().unwrap();
+    let mut changed = std::pin::pin!(changed);
+    let mut cx = Context::from_waker(Waker::noop());
+    let operations = |ops: &str| {
+        f.change_fixture()
+            .execute(
+                "UPDATE credentials SET operations=?2 WHERE id=?1",
+                params![f.keys[1], ops],
+            )
+            .unwrap();
+    };
+    let read = |receive: bool| {
+        assert_eq!(native.session_offer_custody(), Some(true));
+        assert_eq!(native.session_offer_live(), Some(false));
+        assert!(f.store.try_native_media_read(native, None).is_err());
+        let c = f.store.connection().unwrap();
+        let (_, scopes, until) = f.store.native_signal_facts_at(&c, native).unwrap();
+        let interval = f.store.try_acquire_authority(&scopes).unwrap();
+        let held = f
+            .store
+            .native_signal_read_in(&c, native, interval, until)
+            .unwrap();
+        let actor = f.store.native_signal_actor(&c, native).unwrap();
+        assert_eq!(actor.permits("dtmf.receive"), receive);
+        assert!(!actor.permits("dtmf.send"));
+        assert!(held.current());
+        assert!(f.store.native_dtmf_origin_snapshot(&c, native).is_ok());
+        assert!(f.store.native_media_route_actor(&c, native).is_err());
+    };
+    operations(r#"["conversation.get","conversation.subscribe","dtmf.receive"]"#);
+    read(true);
+    operations(r#"["conversation.get","conversation.subscribe"]"#);
+    read(false);
+    operations(r#"["conversation.get","conversation.subscribe","dtmf.receive","dtmf.send"]"#);
+    read(true);
+    assert!(changed.as_mut().poll(&mut cx).is_pending());
+    f.change_fixture()
+        .execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&f.keys[1]])
+        .unwrap();
+    assert!(changed.as_mut().poll(&mut cx).is_ready());
+    assert_eq!(native.session_offer_custody(), Some(false));
+    let c = f.store.connection().unwrap();
+    assert!(f.store.native_signal_facts_at(&c, native).is_err());
+    assert!(f.store.native_signal_actor(&c, native).is_err());
 }

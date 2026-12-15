@@ -240,6 +240,14 @@ impl Durable {
             config.transition_journal.as_ref(),
             Some((path, lease.is_some())),
         )?;
+        let claim = match config
+            .transition_journal
+            .as_ref()
+            .and_then(|journal| journal.capacity.as_ref())
+        {
+            Some(capacity) => capacity.claim_writer()?,
+            None => None,
+        };
         let ids = IdCodec::new(&config.id_secret)?;
         let installation = config.installation_id;
         let retired = Arc::new(crate::replacement_expiry::Index::new(
@@ -258,6 +266,7 @@ impl Durable {
             .name("connect-durable".into())
             .spawn(move || {
                 let lease = lease;
+                let _claim = claim;
                 let opened =
                     open_connection(&path, &config, lease.is_some()).and_then(|connection| {
                         let before = meter::snapshot();
@@ -266,25 +275,31 @@ impl Durable {
                         let cost = meter::since(before);
                         let before = meter::snapshot();
                         let mut originals = crate::originals::Originals::new(worker_retired);
-                        let accepted = operations::restore_names(
+                        let mut accepted = operations::restore_names(
                             &connection,
                             &mut originals,
                             tally.closed_op_k,
                             keys.shared_operations,
                         )?;
-                        let restored = crate::session_journal::restore_names(
+                        let mut restored = crate::session_journal::Retention::default();
+                        let moves = crate::movement_ledger::Ledger::restore(
                             &connection,
-                            0,
-                            keys.shared_operations,
+                            &installation,
+                            IdCodec::new(&config.id_secret)?,
+                            &mut keys,
+                            &tally,
+                            &mut accepted,
+                            &mut restored,
                             &mut originals,
+                            shared.devices.clone(),
+                            config
+                                .transition_journal
+                                .as_ref()
+                                .and_then(|j| j.capacity.as_deref()),
                         )?;
-                        if restored.high > keys.op {
-                            keys.op = restored.high;
-                            keys.operation_tail_removed = true;
-                        }
                         tally.purged_total = restored.count;
                         if tally.purged_total > keys.op {
-                            return Err(Error::Invalid("inconsistent receipt retention"));
+                            return Err(Error::Invalid("journal retirement count"));
                         }
                         let (tenants, period) = journal::rebuild_tenants(
                             &connection,
@@ -307,14 +322,14 @@ impl Durable {
                         )?;
                         Ok((
                             connection,
-                            (keys, tally, periods, (tenants, period, originals)),
+                            (keys, tally, periods, (tenants, period, originals, moves)),
                             (cost, rebuild),
                             checkpoint,
                         ))
                     });
                 let (
                     connection,
-                    (keys, tally, periods, (tenants, period, originals)),
+                    (keys, tally, periods, (tenants, period, originals, moves)),
                     cost,
                     checkpoint,
                 ) = match opened {
@@ -323,6 +338,7 @@ impl Durable {
                         // Release a private writer claim before reporting a
                         // failed opening so immediate retry can reclaim it.
                         drop(lease);
+                        drop(_claim);
                         let _ = ready.send(Err(error));
                         return;
                     }
@@ -341,6 +357,7 @@ impl Durable {
                     keys,
                     tally,
                     live: Live {
+                        moves,
                         tenants,
                         period,
                         originals,

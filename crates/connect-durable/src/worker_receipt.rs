@@ -4,7 +4,61 @@
 use super::{oneshot, write_to, Arc, Done, Durable, Error, Job, Result, Tx};
 use std::sync::Mutex;
 
+/// One queue position for an unsubmitted write. Keep the writer alive until
+/// after the permit drops, including when the waiting task is cancelled.
+pub struct WriteSlot {
+    permit: tokio::sync::mpsc::OwnedPermit<Job>,
+    writer: Arc<Durable>,
+}
+
+impl WriteSlot {
+    pub fn belongs_to(&self, writer: &Arc<Durable>) -> bool {
+        Arc::ptr_eq(&self.writer, writer)
+    }
+}
+
 impl Durable {
+    /// Wait for bounded queue capacity, even when only reads are draining.
+    /// Keep the actual slot until submission so another producer cannot take
+    /// the position between the wake and the owner's blocking handoff.
+    pub async fn wait_for_queue_space(self: &Arc<Self>) -> Result<WriteSlot> {
+        let permit = self
+            .sender()?
+            .clone()
+            .reserve_owned()
+            .await
+            .map_err(|_| Error::Closed)?;
+        Ok(WriteSlot {
+            permit,
+            writer: self.clone(),
+        })
+    }
+
+    /// A released queue position belongs only to this writer, and is not
+    /// evidence of either a prior commit or permission to repeat external IO.
+    pub fn write_observed_in_slot<R, F>(
+        self: &Arc<Self>,
+        slot: Option<WriteSlot>,
+        body: F,
+        completed: impl FnOnce(Result<Done<R>>) + Send + 'static,
+    ) -> Result<()>
+    where
+        F: for<'t, 'c> FnOnce(&'t mut Tx<'c>) -> Result<R> + Send + 'static,
+        R: Send + 'static,
+    {
+        let Some(slot) = slot else {
+            return self.try_write_observed(body, completed);
+        };
+        if !slot.belongs_to(self) {
+            return Err(Error::Closed);
+        }
+        slot.permit.send(Job::Write {
+            run: write_to(body, completed),
+            solo: false,
+        });
+        Ok(())
+    }
+
     /// Queue an owner transaction without waiting for capacity. The completion
     /// belongs to the writer, even when the requesting future has been dropped.
     /// Success follows the outer commit. A rejection can follow a proven

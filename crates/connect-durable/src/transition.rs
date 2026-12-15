@@ -5,7 +5,11 @@ use crate::{Error, Result, Tx};
 use rusqlite::Connection;
 use std::{any::Any, sync::Arc};
 
+type Project<Entry> = fn(&Entry) -> Result<Option<crate::movement_ledger::Projection>>;
+type DeviceProject<Entry> = fn(&Entry) -> Result<Option<crate::device_ledger::Projection>>;
 struct Appender<Entry> {
+    device: Option<DeviceProject<Entry>>,
+    project: Option<Project<Entry>>,
     write: fn(&Connection, &[Entry]) -> Result<usize>,
     bytes: fn(&Entry) -> usize,
 }
@@ -17,6 +21,8 @@ pub struct TransitionJournal {
     pub(crate) register: fn(&Connection) -> bool,
     conversation: fn(&Connection, i64) -> Result<Option<String>>,
     append: Arc<dyn Any + Send + Sync>,
+    pub(crate) movement: bool,
+    pub(crate) device: bool,
     pub(crate) capacity: Option<Arc<dyn crate::TransitionCapacity>>,
     pub(crate) ending: Option<Arc<dyn Any + Send + Sync>>,
 }
@@ -37,10 +43,49 @@ impl TransitionJournal {
         Self {
             register,
             conversation,
-            append: Arc::new(Appender { write, bytes }),
+            append: Arc::new(Appender {
+                write,
+                bytes,
+                project: None,
+                device: None,
+            }),
+            movement: false,
+            device: false,
             capacity: None,
             ending: None,
         }
+    }
+
+    /// Register the installed Store's sealed owner projection. A native
+    /// replacement then uses only the ordered Session fact writer.
+    pub fn with_movement<Entry: 'static>(mut self, project: Project<Entry>) -> Self {
+        let previous = self
+            .append
+            .downcast_ref::<Appender<Entry>>()
+            .expect("registered journal type");
+        self.append = Arc::new(Appender {
+            write: previous.write,
+            bytes: previous.bytes,
+            project: Some(project),
+            device: previous.device,
+        });
+        self.movement = true;
+        self
+    }
+
+    pub fn with_device<Entry: 'static>(mut self, project: DeviceProject<Entry>) -> Self {
+        let previous = self
+            .append
+            .downcast_ref::<Appender<Entry>>()
+            .expect("registered journal type");
+        self.append = Arc::new(Appender {
+            write: previous.write,
+            bytes: previous.bytes,
+            project: previous.project,
+            device: Some(project),
+        });
+        self.device = true;
+        self
     }
 }
 
@@ -61,8 +106,54 @@ impl Tx<'_> {
             ));
         };
         self.charge_append(entries.len())?;
+        let mut first = 0;
+        if self.movement.finishing() {
+            for (i, entry) in entries.iter().enumerate() {
+                let mut consume = || -> Result<bool> {
+                    if let Some(p) = append
+                        .device
+                        .map(|project| project(entry))
+                        .transpose()?
+                        .flatten()
+                    {
+                        if self.project_device(p)? {
+                            return Ok(true);
+                        }
+                    }
+                    if let Some(p) = append
+                        .project
+                        .map(|project| project(entry))
+                        .transpose()?
+                        .flatten()
+                    {
+                        return self.project_move(p);
+                    }
+                    Ok(false)
+                };
+                match consume() {
+                    Err(e) => return self.poison(e),
+                    Ok(false) => continue,
+                    Ok(true) => {}
+                }
+                if first < i {
+                    self.append_ordinary(append, &entries[first..i])?;
+                }
+                first = i + 1;
+            }
+        }
+        if first == entries.len() {
+            return Ok(());
+        }
+        self.append_ordinary(append, &entries[first..])
+    }
+
+    fn append_ordinary<Entry>(
+        &mut self,
+        append: &Appender<Entry>,
+        entries: &[Entry],
+    ) -> Result<()> {
         #[cfg(feature = "test-support")]
-        let _journal_scope = crate::statement_probe::JournalScope::enter();
+        let _journal_scope = crate::statement_probe::JournalScope::on(self.sql);
         match (append.write)(self.sql, entries) {
             Ok(count) if count == entries.len() => {
                 // Count variable bodies too. A single large outcome can spend

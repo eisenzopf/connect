@@ -213,6 +213,7 @@ pub(crate) fn capture(c: &Connection, capture: &Capture<'_>, store: &Store) -> R
         )?;
         let same:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1 AND tenant_id=?2 AND closed=0)",params![candidate.view.conversation_id,tenant],|r|r.get(0)).map_err(|_|Error::storage())?;
         if !same
+            || crate::session_media::fenced(c, &candidate.view.conversation_id)?
             || !actor.permits_recipient(&candidate.identity_id)
             || member.participant_id != candidate.view.participant_id
             || member.membership_epoch != candidate.view.membership_epoch

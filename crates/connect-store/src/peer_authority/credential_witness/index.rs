@@ -32,6 +32,7 @@ impl Index {
         &self,
         changes: &BTreeSet<Key>,
         dtmf_only: &BTreeSet<Key>,
+        native_operations: &BTreeSet<Key>,
     ) -> Result<()> {
         let mut index = self.0.lock().map_err(|_| Error::storage())?;
         let mut revoked = Vec::new();
@@ -43,6 +44,11 @@ impl Index {
         };
         for key in changes {
             invalidate(key);
+            if !native_operations.contains(key) {
+                if let Some(physical) = key.affected_native_physical() {
+                    invalidate(&physical);
+                }
+            }
             if let Some(route) = key.affected_telephone_credential() {
                 if !dtmf_only.contains(key) {
                     invalidate(&route);

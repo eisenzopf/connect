@@ -1253,7 +1253,8 @@
         "end_expires_at",
         "end_uncertain",
         "uncertain",
-        "closed_at"
+        "closed_at",
+        "ready_record_id"
       ]
     },
     "native_connection_flow_facts": {

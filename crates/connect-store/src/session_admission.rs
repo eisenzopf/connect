@@ -14,6 +14,7 @@ use std::{
 };
 
 mod access;
+mod explicit_close;
 pub(crate) use access::require_get;
 pub use access::RuntimeSessionAdmission;
 
@@ -80,7 +81,7 @@ impl RuntimeSessionDirectory {
 pub(crate) struct Directories(Mutex<HashMap<String, Weak<RuntimeSessionProvisioning>>>);
 
 impl Directories {
-    fn live(&self, cid: &str) -> Result<Option<RuntimeSessionDirectory>> {
+    pub(crate) fn live(&self, cid: &str) -> Result<Option<RuntimeSessionDirectory>> {
         let current = self
             .0
             .lock()
@@ -149,11 +150,36 @@ impl Store {
         wait: &AuthorityWait,
         extra: &[AuthorityScope],
     ) -> Result<(RuntimeSessionDirectory, Arc<AuthorityGuardSet>)> {
+        self.hold_session_mode(cid, wait, extra, AuthorityMode::Read)
+    }
+
+    pub(crate) fn hold_close_directory(
+        &self,
+        cid: &str,
+        wait: &AuthorityWait,
+    ) -> Result<(RuntimeSessionDirectory, Arc<AuthorityGuardSet>)> {
+        self.hold_session_mode(cid, wait, &[], AuthorityMode::Write)
+    }
+
+    fn hold_session_mode(
+        &self,
+        cid: &str,
+        wait: &AuthorityWait,
+        extra: &[AuthorityScope],
+        mode: AuthorityMode,
+    ) -> Result<(RuntimeSessionDirectory, Arc<AuthorityGuardSet>)> {
         connect_protocol::transitions::id(cid)?;
         let owner = self.require_runtime_owner()?;
         let registry = &owner.session_directories;
         if let Some(live) = registry.live(cid)? {
-            let guard = if extra.is_empty() {
+            let guard = if matches!(mode, AuthorityMode::Write) {
+                let scopes = live
+                    .scopes
+                    .iter()
+                    .map(AuthorityScope::write_scope)
+                    .collect::<Vec<_>>();
+                self.acquire_authority(&scopes, wait)?
+            } else if extra.is_empty() {
                 self.acquire_authority(&live.scopes, wait)?
             } else {
                 let mut scopes = live.scopes.clone();
@@ -169,7 +195,7 @@ impl Store {
         // before waiting, then bind to one complete committed generation.
         let scopes = {
             let db = self.try_connection_with_wait(wait)?;
-            crate::authority_admission::conversation_scopes(&db, cid, AuthorityMode::Read)?
+            crate::authority_admission::conversation_scopes(&db, cid, mode)?
         };
         let mut scopes = scopes;
         scopes.extend_from_slice(extra);

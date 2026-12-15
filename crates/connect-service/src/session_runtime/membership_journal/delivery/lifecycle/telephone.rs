@@ -6,6 +6,27 @@ use connect_protocol::{Error, Result as ApiResult};
 use connect_store::{RuntimeSessionMedia, RuntimeSessionStatus, RuntimeTelephoneFlow};
 
 impl RuntimeSessionMedia for SessionRuntime {
+    fn conversation_can_issue(&self, cid: &str) -> bool {
+        self.membership.get().is_some_and(|writer| {
+            (!writer.catalog.has_closes || writer.host.close_history_ready())
+                && writer
+                    .host
+                    .closes
+                    .try_read()
+                    .is_ok_and(|records| !records.contains_key(cid))
+        })
+    }
+
+    fn conversation_close(
+        &self,
+        cid: &str,
+    ) -> ApiResult<Option<connect_store::RuntimeConversationClose>> {
+        let writer = self.membership.get().ok_or_else(journal::unpublished)?;
+        if writer.catalog.has_closes && !writer.host.close_history_ready() {
+            return Err(journal::unpublished());
+        }
+        writer.host.closure(cid)
+    }
     fn snapshot_ready(&self, conversation: &str) -> bool {
         self.membership
             .get()
@@ -53,6 +74,12 @@ impl RuntimeSessionMedia for SessionRuntime {
         let delivery = &writer.delivery;
         let events = delivery.events.get().ok_or_else(Error::storage)?;
         let directory = delivery.directory(sid).ok_or_else(Error::forbidden)?;
+        if self
+            .conversation_close(directory.conversation.as_str())?
+            .is_some()
+        {
+            return Err(Error::forbidden());
+        }
         let session = SessionId::new(sid).map_err(|_| Error::forbidden())?;
         let key = SessionKey {
             tenant: directory.tenant.clone(),

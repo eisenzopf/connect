@@ -47,6 +47,23 @@ fn begin(r: &Rig, within: u64) -> ReplaceSubmit {
     request
 }
 
+// Advance one observed failure at a time. No clock or retry loop
+// manufactures an acknowledgment for the outstanding original.
+async fn held_attempts(r: &Rig, attempts: u32) {
+    for expected in 1..=attempts {
+        r.sink.refusal(&r.sink.reservation_failed).await;
+        assert_eq!(r.sink.pending.calls.load(Ordering::Acquire), expected);
+        if expected != attempts {
+            r.sink.progress.signal_commit_for_test();
+        }
+    }
+}
+
+fn release_ack(r: &Rig) {
+    r.sink.pending.hold.store(false, Ordering::Release);
+    r.sink.progress.signal_commit_for_test();
+}
+
 fn check_fenced(r: &Rig) {
     assert!(!r.media.effects.lock().unwrap().iter().any(
         |effect| matches!(effect, Effect::Prepare { original, .. } if *original == o("pending"))
@@ -59,10 +76,7 @@ async fn lost_ack_retries_only_the_same_intent_and_does_not_block_another_sessio
     let r = rig();
     let request = begin(&r, 60_000);
     let original = o("pending");
-    eventually("past the first retry window", || {
-        r.sink.pending.calls.load(Ordering::Acquire) >= 6
-    })
-    .await;
+    held_attempts(&r, 6).await;
     let committed = r.replacer.stored(&request.key).unwrap().unwrap();
     assert_eq!(committed.state, DurableState::Accepted);
     for _ in 0..8 {
@@ -107,7 +121,7 @@ async fn lost_ack_retries_only_the_same_intent_and_does_not_block_another_sessio
     })
     .await;
     check_fenced(&r);
-    r.sink.pending.hold.store(false, Ordering::Release);
+    release_ack(&r);
     let observed = r.replacer.accepted(r.slot, &original).await.unwrap();
     assert_eq!(observed.record_id, committed.accepted.record_id);
     prepared(&r, "pending").await;
@@ -124,10 +138,7 @@ async fn an_uncertain_reservation_settles_a_cancel_or_expiry_only_after_its_own_
         let r = rig();
         let request = begin(&r, if cancel { 60_000 } else { 40 });
         let id = o("pending");
-        eventually("ambiguous reply", || {
-            r.sink.pending.calls.load(Ordering::Acquire) >= 5
-        })
-        .await;
+        held_attempts(&r, 5).await;
         let first = r.replacer.stored(&request.key).unwrap().unwrap();
         if cancel {
             // The public API cannot observe an accepted record while its
@@ -153,7 +164,7 @@ async fn an_uncertain_reservation_settles_a_cancel_or_expiry_only_after_its_own_
             Units::default()
         );
         check_fenced(&r);
-        r.sink.pending.hold.store(false, Ordering::Release);
+        release_ack(&r);
         eventually("deferred exact settlement", || {
             finished(&r, "pending").is_some()
         })
@@ -190,10 +201,7 @@ async fn an_uncertain_reservation_settles_a_cancel_or_expiry_only_after_its_own_
 async fn shutdown_joins_the_reservation_lane_without_inventing_a_reply() {
     let r = rig();
     let request = begin(&r, 60_000);
-    eventually("delayed retry", || {
-        r.sink.pending.calls.load(Ordering::Acquire) >= 5
-    })
-    .await;
+    held_attempts(&r, 5).await;
     let owner = r.replacer.owner();
     assert!(
         owner
@@ -201,8 +209,7 @@ async fn shutdown_joins_the_reservation_lane_without_inventing_a_reply() {
             .await
     );
     let attempts = r.sink.pending.calls.load(Ordering::Acquire);
-    r.sink.pending.hold.store(false, Ordering::Release);
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    release_ack(&r);
     assert_eq!(attempts, r.sink.pending.calls.load(Ordering::Acquire));
     assert_eq!(
         r.replacer.stored(&request.key).unwrap().unwrap().state,
@@ -224,10 +231,7 @@ async fn abandoning_reply_waiters_does_not_retain_one_sender_per_retry() {
     let r = rig();
     let request = begin(&r, 60_000);
     let id = o("pending");
-    eventually("issued", || {
-        r.sink.pending.calls.load(Ordering::Acquire) >= 1
-    })
-    .await;
+    held_attempts(&r, 1).await;
     let receivers = || {
         r.carriers
             .lock()
@@ -268,7 +272,7 @@ async fn abandoning_reply_waiters_does_not_retain_one_sender_per_retry() {
         r.replacer.accepted(r.slot, &id),
         async {
             eventually("two live waiters", || receivers() == Some(2)).await;
-            r.sink.pending.hold.store(false, Ordering::Release);
+            release_ack(&r);
         }
     );
     let expected = r.replacer.stored(&request.key).unwrap().unwrap().accepted;
@@ -276,5 +280,67 @@ async fn abandoning_reply_waiters_does_not_retain_one_sender_per_retry() {
     assert_eq!(b.unwrap().record_id, expected.record_id);
     assert_eq!(receivers(), None);
     assert_eq!(r.sink.writes().accepts, 1);
+    r.stop.cancel();
+}
+
+#[tokio::test]
+async fn exact_retry_resumes_an_unanswered_intent_without_an_unrelated_commit() {
+    let r = rig();
+    let request = begin(&r, 60_000);
+    held_attempts(&r, 1).await;
+    let first = r.replacer.stored(&request.key).unwrap().unwrap();
+    let mut changed = request.clone();
+    changed.digest.push('x');
+    assert_eq!(
+        r.replacer.submit(r.slot, &grant(), changed),
+        Err(ReplaceRefusal::Conflict)
+    );
+    assert_eq!(
+        r.replacer.status(r.slot, &o("pending")),
+        ReplaceStatus::Accepted
+    );
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(3)).await;
+    tokio::time::resume();
+    assert_eq!(r.sink.pending.calls.load(Ordering::Acquire), 1);
+    check_fenced(&r);
+    r.sink.pending.hold.store(false, Ordering::Release);
+    r.replacer.submit(r.slot, &grant(), request).unwrap();
+    let accepted = r.replacer.accepted(r.slot, &o("pending")).await.unwrap();
+    assert_eq!(accepted.record_id, first.accepted.record_id);
+    assert_eq!(r.sink.pending.calls.load(Ordering::Acquire), 2);
+    assert_eq!(r.sink.writes().accepts, 1);
+    r.stop.cancel();
+}
+
+#[tokio::test]
+async fn command_replay_wakes_only_the_exact_pending_intent_and_withholds_its_reply() {
+    let r = rig();
+    let (request, command) = super::peer_resources::with_command("pending");
+    let key = request.key.clone();
+    r.sink.pending.hold.store(true, Ordering::Release);
+    r.replacer.submit(r.slot, &grant(), request).unwrap();
+    held_attempts(&r, 1).await;
+    let first = r.replacer.stored(&key).unwrap().unwrap();
+    let pending = |command| {
+        assert!(matches!(
+            r.replacer.command_replay(&key, command),
+            Err(e) if e.code == "authority-busy"
+        ));
+    };
+    let mut changed = command.clone();
+    changed.expected_revision += 1;
+    pending(&changed);
+    super::ordering::next_session_barrier(&r).await;
+    assert_eq!(r.sink.pending.calls.load(Ordering::Acquire), 1);
+    check_fenced(&r);
+    // With no other writer commit, the same signed/HTTP command can wake
+    // the one parked job. This lookup still answers pending.
+    r.sink.pending.hold.store(false, Ordering::Release);
+    pending(&command);
+    let accepted = r.replacer.accepted(r.slot, &o("pending")).await.unwrap();
+    assert_eq!(accepted.record_id, first.accepted.record_id);
+    assert_eq!(r.sink.pending.calls.load(Ordering::Acquire), 2);
+    assert_eq!(r.sink.writes().accepts, 2); // one original and the barrier
     r.stop.cancel();
 }

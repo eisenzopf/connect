@@ -40,7 +40,11 @@ impl AssistantJoin {
 
     /// Only one host job can own this appearance, even after that job drains.
     pub fn claim(&self) -> bool {
-        self.lifetime.current() && !self.claimed.swap(true, Ordering::AcqRel)
+        self.current() && !self.claimed.swap(true, Ordering::AcqRel) && self.current()
+    }
+
+    pub fn current(&self) -> bool {
+        self.lifetime.current()
     }
 
     /// A normal Session leave retains the exact conversation membership.
@@ -65,7 +69,14 @@ impl Session {
     ) {
         let next = next.filter(|s| {
             s.tenant == self.tenant
+                && s.id == self.id
+                && s.source == self.source
+                && s.view.conversation_k == self.view.conversation_k
                 && s.view.is_open()
+                && matches!(
+                    s.view.session.state.as_str(),
+                    "accepted" | "ready" | "active"
+                )
                 && s.view.session.conversation_id == self.view.session.conversation_id
         });
         let current = next.and_then(|s| s.original.get(pid)).filter(|m| {
@@ -75,6 +86,11 @@ impl Session {
                 && m.kind == prior.kind
         });
         if let Some(previous) = prior.assistant.get() {
+            // A late projection from before a committed removal cannot
+            // republish this join or relabel it as a voluntary departure.
+            if !previous.current() {
+                return;
+            }
             if let Some(member) = current {
                 if member.present_role.is_some() && member.assistant.set(previous.clone()).is_ok() {
                     return;
@@ -99,6 +115,35 @@ impl Session {
     }
 }
 
+impl Index {
+    /// A committed Conversation removal can precede publication of the
+    /// Session withdrawal. Retire only this exact original appearance.
+    pub(crate) fn withdraw_assistant(&self, member: &connect_protocol::membership::MemberView) {
+        let Some(index) = self.0.get() else { return };
+        let mut retired = Withdrawals::default();
+        let directory = index.directory.read().unwrap_or_else(|e| e.into_inner());
+        let key = Key::new("participant", &member.participant_id, None);
+        for sid in directory.dependents.get(&key).into_iter().flatten() {
+            let Some(session) = directory.sessions.get(sid.as_ref()) else {
+                continue;
+            };
+            let Some(old) = session.original.get(&member.participant_id) else {
+                continue;
+            };
+            if session.view.session.conversation_id == member.conversation_id
+                && old.epoch == member.membership_epoch
+                && old.identity == member.identity_id
+            {
+                if let Some(join) = old.assistant.get() {
+                    retired.invalidate(&join.lifetime);
+                }
+            }
+        }
+        // Drop the roster before dispatching notifications.
+        drop(directory);
+    }
+}
+
 impl Store {
     /// Match a committed Accept notification to the current original member.
     /// A late replay from an earlier join in the same epoch cannot start work.
@@ -119,6 +164,18 @@ impl Store {
         let Some(session) = directory.sessions.get(request.session_id.as_str()) else {
             return Ok(None);
         };
+        if directory
+            .suspended
+            .contains_key(request.session_id.as_str())
+            || !session.generation.current()
+            || !session.view.is_open()
+            || !matches!(
+                session.view.session.state.as_str(),
+                "accepted" | "ready" | "active"
+            )
+        {
+            return Ok(None);
+        }
         if session.view.session.conversation_id != request.conversation_id
             || !session
                 .source
@@ -129,7 +186,11 @@ impl Store {
         }
         Ok(session.original.iter().find_map(|(pid, member)| {
             let join = member.assistant.get()?;
-            (member.identity == actor.identity_id
+            (join.current()
+                && member.active
+                && member.present_role.is_some()
+                && member.epoch == join.epoch
+                && member.identity == actor.identity_id
                 && request.by_participant.as_ref().is_none_or(|by| by == pid)
                 && request.expected_revision == Some(join.accepted_at_revision))
             .then(|| join.clone())

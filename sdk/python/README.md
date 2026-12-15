@@ -12,6 +12,17 @@ Install the candidate wheel with `python -m pip install --no-index ./rudeless_co
 Use the SDK examples and documentation shipped alongside the matching candidate.
 Candidate packaging and complete platform qualification are still in progress.
 
+The Python participant client sends one bounded wait to its Rust helper for
+each quiet event or invitation read. Operation waits and reader waits share
+the helper with ordered commands. A cancelled waiter leaves the durable
+operation intact. The reader acknowledges only deliveries it has returned,
+and Rust checks current access before exposing a retained delivery again.
+Close readers explicitly to release their subscriptions.
+
+Use `Cancellation` with `RequestOptions` for cross-thread cancellation.
+Custom signals must expose `is_cancelled` and an async `wait_cancelled()`
+that wakes every waiter, including those registered after cancellation.
+
 Source and API documentation: https://github.com/eisenzopf/connect
 
 MIT licensed; see LICENSE.

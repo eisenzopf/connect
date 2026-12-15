@@ -117,11 +117,13 @@ fn scoped_transitions_reject_delete_primary_key_and_table_changes() {
         Transition::new(&c, Some(&old), Some(&foreign)).is_err(),
         "primary key changed"
     );
-    let different = Row::new(
-        Table::Sessions,
-        vec![Value::Null; Table::Sessions.columns().len()],
+    // Keep the same key so only the table mismatch can reject this row.
+    let mut different = Row::new(
+        Table::Effects,
+        vec![Value::Null; Table::Effects.columns().len()],
     )
     .unwrap();
+    different.set("id", old.get("id").unwrap().clone()).unwrap();
     assert!(
         Transition::new(&c, Some(&old), Some(&different)).is_err(),
         "table changed"

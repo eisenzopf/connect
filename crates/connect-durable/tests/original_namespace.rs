@@ -42,8 +42,8 @@ async fn two_owners_cannot_claim_the_same_original_before_or_after_reopen() {
     let fx = fixture(&d).await;
     let peer = principals(&d, fx, "peer", 1).await[0];
     let first = accept(&d, fx, "native").await;
-    assert_eq!(add(&d, fx.owner, "session").await.unwrap(), 1);
-    assert_eq!(add(&d, peer, "native").await.unwrap(), 2);
+    assert_eq!(add(&d, fx.owner, "session").await.unwrap(), 2);
+    assert_eq!(add(&d, peer, "native").await.unwrap(), 3);
     for reopen in [false, true] {
         if reopen {
             d.close();
@@ -67,7 +67,7 @@ async fn two_owners_cannot_claim_the_same_original_before_or_after_reopen() {
                 .value
                 .unwrap()
                 .seq,
-            1
+            2
         );
     }
     d.close();
@@ -185,19 +185,40 @@ async fn explicit_retirement_keeps_the_digest_and_fences_all_new_admissions() {
             Err(Error::Conflict(_))
         ));
         assert_eq!(d.purge_operations(i64::MAX, 16).await.unwrap().removed, 0);
-        let fact = d
-            .read(move |r| r.session_original(fx.tenant.get(), fx.owner.get(), "original"))
+        let page = d
+            .read(move |r| {
+                assert!(r
+                    .session_result(fx.tenant.get(), fx.owner.get(), "original")?
+                    .is_none());
+                assert!(r
+                    .session_subject(
+                        fx.tenant.get(),
+                        connect_durable::session_journal::SUBJECT_RECEIPT,
+                        op.get(),
+                        0,
+                        8
+                    )?
+                    .is_empty());
+                // Internal recovery still needs both the original and the proof
+                // of retirement. Neither is an authorized result lookup.
+                r.session_recovery(0, 4)
+            })
             .await
             .unwrap()
-            .value
-            .unwrap()
-            .fact;
-        connect_durable::session_journal::verify_expiry(&fact).unwrap();
+            .value;
+        assert_eq!(page.len(), 3);
+        let fact = &page[2].fact;
+        assert_eq!(
+            fact.subject_kind,
+            connect_durable::session_journal::SUBJECT_RETENTION
+        );
+        assert_eq!(fact.actor_k, fx.owner.get());
         assert_eq!(fact.subject_k, op.get());
-        assert_eq!(fact.body.len(), 2);
-        assert!(fact.deliveries.is_empty());
+        assert_eq!(fact.body.len(), 9);
+        assert_eq!(&fact.body[1..], &op.get().to_be_bytes());
+        assert!(page.iter().all(|e| e.fact.deliveries.is_empty()));
         assert_eq!(count(&path, "durable_operation_outcomes"), 0);
-        assert_eq!(count(&path, "durable_journal_facts"), 1);
+        assert_eq!(count(&path, "durable_journal_facts"), 3);
     }
     let fresh = accept(&d, fx, "fresh").await;
     assert_eq!(fresh.op().get(), op.get() + 1);
@@ -220,8 +241,8 @@ async fn expiry_insert_failure_rolls_back_retirement_and_original_owner() {
     assert!(d.purge_operations(i64::MAX, 16).await.is_err());
     sql.execute_batch("DROP TRIGGER fail_expiry").unwrap();
     assert_eq!(d.counters().live_operations, 1);
-    assert_eq!(count(&path, "durable_operation_outcomes"), 1);
-    assert_eq!(count(&path, "durable_journal_facts"), 0);
+    assert_eq!(count(&path, "durable_operation_outcomes"), 0);
+    assert_eq!(count(&path, "durable_journal_facts"), 2);
     assert!(matches!(
         d.write(move |tx| tx.accept(intent(fx, b"still-live")))
             .await
@@ -257,19 +278,20 @@ async fn explicit_range_is_atomic_across_the_expiry_batch_boundary() {
         .await
         .is_err());
     assert_eq!(d.counters().live_operations, 257);
-    assert_eq!(count(&path, "durable_journal_facts"), 0);
-    assert_eq!(count(&path, "durable_operations"), 257);
+    assert_eq!(count(&path, "durable_journal_facts"), 514);
+    assert_eq!(count(&path, "durable_operations"), 0);
     sql.execute_batch("DROP TRIGGER fail_tail").unwrap();
     let report = d
         .purge_operation_range(1, i64::MAX, i64::MAX)
         .await
         .unwrap();
     assert_eq!((report.removed, report.batches), (257, 1));
-    assert_eq!(report.cost.data_statements(), 3);
+    assert_eq!(report.cost.data_statements(), 1);
     assert_eq!(d.counters().live_operations, 0);
     d.close();
     let d = open(&path);
-    assert_eq!(count(&path, "durable_journal_facts"), 257);
+    // Two retirement ranges (256 + 1) share a single multi-row INSERT.
+    assert_eq!(count(&path, "durable_journal_facts"), 516);
     for n in [0, 255, 256] {
         assert!(matches!(
             d.write(move |tx| tx.accept(intent(fx, format!("old-{n}").as_bytes())))

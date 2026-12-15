@@ -1,15 +1,7 @@
 //! Wait for the Store to commit something, instead of asking it on a timer.
 use connect_store::{Store, StoreChange, StoreChangeSignal};
-use std::{
-    sync::{Arc, OnceLock},
-    time::Duration,
-};
+use std::sync::{Arc, OnceLock};
 use tokio::sync::watch;
-
-/// The least time between two reads of work that commits keep changing.
-const SPACING: Duration = Duration::from_millis(100);
-/// Deadlines and leases pass without a commit, and count in seconds.
-const CLOCK: Duration = Duration::from_secs(1);
 
 struct Signal(watch::Sender<u64>);
 impl StoreChangeSignal for Signal {
@@ -23,7 +15,8 @@ impl StoreChangeSignal for Signal {
 #[derive(Default)]
 pub(crate) struct StoreCommits(OnceLock<Arc<Signal>>);
 impl StoreCommits {
-    /// Waits for commits from now on. Without the Store's hints it keeps time.
+    /// A recovery hint only. The caller must also have an authoritative
+    /// work source and its own shutdown and deadline subscriptions.
     pub(crate) fn waiter(&self, store: &Store) -> CommitWaiter {
         if self.0.get().is_none() {
             let signal = Arc::new(Signal(watch::Sender::new(0)));
@@ -35,17 +28,22 @@ impl StoreCommits {
         }
         CommitWaiter {
             commits: self.0.get().map(|signal| signal.0.subscribe()),
-            read: None,
         }
     }
 }
 
 /// It remembers a commit made while nobody waited.
+#[derive(Default)]
 pub(crate) struct CommitWaiter {
     commits: Option<watch::Receiver<u64>>,
-    read: Option<tokio::time::Instant>,
 }
 impl CommitWaiter {
+    pub(crate) fn registered(&self) -> bool {
+        self.commits
+            .as_ref()
+            .is_some_and(|commits| commits.has_changed().is_ok())
+    }
+
     /// Arm before the attempted read. A commit during that read remains
     /// observable if the worker must recover from a failure.
     pub(crate) fn arm(&mut self) {
@@ -64,62 +62,67 @@ impl CommitWaiter {
         // work notifications and the actual deadline.
         std::future::pending().await
     }
-
-    /// Returns when rows or the second may have changed since the last call,
-    /// never sooner than `SPACING`. `again` asks for the next turn regardless.
-    pub(crate) async fn next(&mut self, again: bool) {
-        tokio::time::sleep(SPACING).await;
-        if let (false, Some(commits)) = (again, &mut self.commits) {
-            let _ = tokio::time::timeout(CLOCK - SPACING, commits.changed()).await;
-        }
-    }
-    /// For a loop with a tick of its own: whether rows or the second may have
-    /// changed since this last said so. Ask before reading, never after.
-    pub(crate) fn due(&mut self) -> bool {
-        let committed = self.commits.as_mut().is_none_or(|commits| {
-            let changed = commits.has_changed().unwrap_or(true);
-            commits.mark_unchanged();
-            changed
-        });
-        let due = committed || self.read.is_none_or(|read| read.elapsed() >= CLOCK);
-        if due {
-            self.read = Some(tokio::time::Instant::now());
-        }
-        due
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::time::{Duration, Instant};
 
-    #[tokio::test]
+    fn waiter(signal: &Signal) -> CommitWaiter {
+        CommitWaiter {
+            commits: Some(signal.0.subscribe()),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_commit_ends_every_wait_and_is_not_lost_meanwhile() {
         let signal = Signal(watch::Sender::new(0));
-        async fn waited(commits: &mut CommitWaiter, again: bool) -> Duration {
-            let start = tokio::time::Instant::now();
-            commits.next(again).await;
-            start.elapsed()
-        }
-        let waiter = || CommitWaiter {
-            commits: Some(signal.0.subscribe()),
-            read: None,
-        };
-        let (mut one, mut two, mut three) = (waiter(), waiter(), waiter());
-        assert!(three.due(), "the first read");
-        assert!(!three.due());
-        assert!(waited(&mut one, false).await >= CLOCK - Duration::from_millis(5));
-        // Committed before the wait began, as during the caller's own read.
+        let (mut one, mut two) = (waiter(&signal), waiter(&signal));
         signal.committed();
-        assert!(waited(&mut one, false).await < CLOCK / 2);
-        assert!(waited(&mut two, false).await < CLOCK / 2);
-        assert!(waited(&mut one, true).await < CLOCK / 2);
-        assert!(three.due() && !three.due());
-        let mut unheard = CommitWaiter {
-            commits: None,
-            read: None,
-        };
-        assert!(waited(&mut unheard, false).await < CLOCK / 2);
-        assert!(unheard.due() && unheard.due());
+        one.arm();
+        two.arm();
+        // Registration precedes the scan. Even a commit that completes
+        // inside the scan wakes both observers on their first poll.
+        signal.committed();
+        let start = Instant::now();
+        tokio::select! { biased;
+            _ = one.committed() => {},
+            _ = tokio::task::yield_now() => panic!("first observer lost the commit"),
+        }
+        tokio::select! { biased;
+            _ = two.committed() => {},
+            _ = tokio::task::yield_now() => panic!("second observer lost the commit"),
+        }
+        assert_eq!(start.elapsed(), Duration::ZERO);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn idle_recovery_never_invents_a_commit_on_clock_or_registration_loss() {
+        let signal = Signal(watch::Sender::new(0));
+        let mut armed = waiter(&signal);
+        signal.committed();
+        armed.arm();
+        let mut missing = CommitWaiter { commits: None };
+        let mut closed = waiter(&Signal(watch::Sender::new(0)));
+        assert!(armed.registered());
+        assert!(!missing.registered() && !closed.registered());
+        tokio::select! { biased;
+            _ = armed.committed() => panic!("replayed a commit preceding the scan"),
+            _ = missing.committed() => panic!("absent registration became a commit"),
+            _ = closed.committed() => panic!("lost registration became a commit"),
+            _ = tokio::time::sleep(Duration::from_secs(3600)) => {},
+        }
+        let pending = armed.committed();
+        tokio::pin!(pending);
+        tokio::select! { biased;
+            _ = &mut pending => panic!("clock woke recovery"),
+            _ = tokio::task::yield_now() => {},
+        }
+        signal.committed();
+        tokio::select! { biased;
+            _ = &mut pending => {},
+            _ = tokio::task::yield_now() => panic!("late publication lost"),
+        }
     }
 }

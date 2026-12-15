@@ -20,6 +20,29 @@ pub struct RuntimeCredentialWitness {
 }
 
 impl RuntimeCredentialWitness {
+    /// An installed, directly signed listener can outlive an operation-list
+    /// change. Copy the exact identity, signing key, device and expiry pins.
+    /// Only its own credential uses the physical loss boundary, never an
+    /// issuer, delegated grant or another credential in the invocation.
+    pub(super) fn native_physical(
+        &self,
+        owner: &Arc<InstallationOwnership>,
+        actor: &crate::Actor,
+    ) -> Result<Option<Self>> {
+        if !actor.permits("dtmf.receive") && !actor.permits("dtmf.send") {
+            return Ok(None);
+        }
+        if !self.current() || self.pins.owner.as_ptr() != Arc::as_ptr(owner) {
+            return Err(Error::forbidden());
+        }
+        let mut keys: BTreeSet<_> = self.dependencies().cloned().collect();
+        if !keys.remove(&Key::new("credential", &actor.credential_id, None)) {
+            return Err(Error::forbidden());
+        }
+        keys.insert(Key::native_physical_credential(&actor.credential_id));
+        Sources(keys).pin(owner, self.until)
+    }
+
     /// Two admissions for the same credential still have distinct pins.
     pub(super) fn dependencies(&self) -> impl Iterator<Item = &Key> {
         self.pins.dependencies()

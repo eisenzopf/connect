@@ -48,22 +48,48 @@ impl Key {
         (self.relation == "credential").then(|| Self::telephone_credential(&self.id))
     }
 
-    /// Only the direct SIP route pin distinguishes DTMF-only reductions.
-    /// Restore plain credential keys for every other existing consumer.
-    /// An additional full loss in the same transaction always wins.
-    pub(crate) fn normalize_dtmf(changes: &mut BTreeSet<Self>) -> BTreeSet<Self> {
+    pub(crate) fn native_physical_credential(id: &str) -> Self {
+        Self::new("native-physical-credential", id, None)
+    }
+
+    pub(crate) fn affected_native_physical(&self) -> Option<Self> {
+        (self.relation == "credential").then(|| Self::native_physical_credential(&self.id))
+    }
+
+    /// Preserve ordinary invalidation for every command, packet and media
+    /// dependency. Only the two named physical pins can survive a reduction.
+    /// A second, broader loss in the same transaction always wins.
+    pub(crate) fn normalize_credentials(
+        changes: &mut BTreeSet<Self>,
+    ) -> (BTreeSet<Self>, BTreeSet<Self>) {
         let markers = changes
             .extract_if(.., |k| {
-                k.relation == "credential" && k.subject.as_deref() == Some("dtmf-only")
+                k.relation == "credential"
+                    && matches!(
+                        k.subject.as_deref(),
+                        Some("dtmf-only" | "dtmf-and-native" | "native-operations")
+                    )
             })
             .collect::<Vec<_>>();
-        markers
-            .into_iter()
-            .filter_map(|mut key| {
-                key.subject = None;
-                changes.insert(key.clone()).then_some(key)
-            })
-            .collect()
+        let (mut sip, mut native) = (BTreeSet::new(), BTreeSet::new());
+        for mut key in markers {
+            let marker = key.subject.take();
+            if !changes.insert(key.clone()) {
+                sip.remove(&key);
+                native.remove(&key);
+                continue;
+            }
+            if matches!(marker.as_deref(), Some("dtmf-only" | "dtmf-and-native")) {
+                sip.insert(key.clone());
+            }
+            if matches!(
+                marker.as_deref(),
+                Some("native-operations" | "dtmf-and-native")
+            ) {
+                native.insert(key);
+            }
+        }
+        (sip, native)
     }
 
     /// Facts a signed peer's credential binding is derived from.

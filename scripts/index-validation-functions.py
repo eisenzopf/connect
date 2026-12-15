@@ -6,6 +6,8 @@ import csv
 import hashlib
 import json
 import re
+import subprocess
+import sys
 from collections import defaultdict
 from pathlib import Path
 
@@ -113,9 +115,13 @@ def build():
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--write', action='store_true')
+    args = parser.parse_args()
+    # The writer map and the call graph must agree on the same checkout.
+    # A changed owner requires separate review before regenerating either.
+    subprocess.run([sys.executable, '-B', str(ROOT/'scripts/check-runtime-writer-inventory.py')], check=True)
     data = build()
     text = json.dumps(data, ensure_ascii=False, indent=1)+'\n'
-    if parser.parse_args().write:
+    if args.write:
         OUT.write_text(text)
     if OUT.read_text() != text:
         raise SystemExit('Stale source index. Review functions and regenerate with --write.')

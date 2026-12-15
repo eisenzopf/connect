@@ -131,9 +131,9 @@ pub fn visit_published_replacements_in(
     let mut rows = statement
         .query(params![conversation_key, session])
         .map_err(storage)?;
-    let mut count = 0;
+    let mut found = crate::movement_ledger::published(c, conversation_key, session, limit)?;
     while let Some(row) = rows.next().map_err(storage)? {
-        if count == limit {
+        if found.len() == limit {
             return Err(Error::Invalid(
                 "replacement history exceeds snapshot budget",
             ));
@@ -146,10 +146,15 @@ pub fn visit_published_replacements_in(
         {
             return Err(Error::Invalid("malformed replacement history"));
         }
-        visit(record)?;
-        count += 1;
+        found.push(record);
     }
-    Ok(())
+    found.sort_unstable_by_key(|row| {
+        (
+            row.source.as_ref().and_then(|s| s.expected_revision),
+            row.op,
+        )
+    });
+    found.into_iter().try_for_each(&mut visit)
 }
 
 // The schema and the typed keys are both non-null. IS preserves index
@@ -191,6 +196,7 @@ pub(crate) fn seed(c: &Connection, keys: &mut Keys, tally: &mut Tally) -> Result
         .map_err(storage)?;
     keys.shared_operations = shared;
     keys.op = max;
+    keys.legacy_high = max;
     keys.operation_tail_removed = false;
     tally.purged_total = 0;
     Ok(())
@@ -203,21 +209,31 @@ pub(crate) fn restore_names(
     shared: bool,
 ) -> Result<std::collections::HashMap<i64, i64>> {
     let mut current = std::collections::HashMap::new();
-    let mut query = c
-        .prepare(if shared {
-            concat!(
-                "SELECT b.tenant_k,b.owner_k,b.operation_id,b.op_k,EXISTS (SELECT 1 FROM ",
-                crate::provisioning::public_owner!("b.owner_k"),
-                " p LEFT JOIN main.operations o ON o.tenant_id=p.tenant_id AND o.owner_id=p.owner_id
+    let receipts = if shared {
+        concat!(
+            "SELECT b.tenant_k,b.owner_k,b.operation_id,b.op_k,EXISTS (SELECT 1 FROM ",
+            crate::provisioning::public_owner!("b.owner_k"),
+            " p LEFT JOIN main.operations o ON o.tenant_id=p.tenant_id AND o.owner_id=p.owner_id
                  AND o.operation_id=CAST(b.operation_id AS TEXT)
              WHERE p.tenant_k=b.tenant_k AND o.operation_id IS NULL) FROM durable_operations b"
-            )
-        } else {
-            "SELECT tenant_k,owner_k,operation_id,op_k,1 FROM durable_operations"
-        })
+        )
+    } else {
+        "SELECT tenant_k,owner_k,operation_id,op_k,1 FROM durable_operations"
+    };
+    let mut query = c
+        .prepare(&format!(
+            "{receipts}{}",
+            crate::provisioning::OWNER_DIRECTORY
+        ))
         .map_err(storage)?;
     let mut rows = query.query([]).map_err(storage)?;
     while let Some(row) = rows.next().map_err(storage)? {
+        if row.get_ref(3).map_err(storage)?.data_type() == rusqlite::types::Type::Null {
+            names
+                .principals
+                .insert(row.get(1).map_err(storage)?, row.get(0).map_err(storage)?);
+            continue;
+        }
         let name = crate::originals::Name::new(
             row.get(0).map_err(storage)?,
             row.get(1).map_err(storage)?,
@@ -239,7 +255,7 @@ pub(crate) fn restore_names(
     Ok(current)
 }
 
-fn check_reserve(command: Command, reserve: Option<u16>) -> Result<()> {
+pub(crate) fn check_reserve(command: Command, reserve: Option<u16>) -> Result<()> {
     match (command.capacity_kind(), reserve) {
         (Some(CapacityKind::Native), Some(_)) => Ok(()),
         (Some(CapacityKind::Native), None) => Err(Error::Invalid(
@@ -373,6 +389,13 @@ impl Tx<'_> {
         check::key_bytes(intent.operation_id, "operation_id")?;
         check::assigned(intent.owner.key, self.keys.principal, "owner key")?;
         check_reserve(intent.command, intent.terminal_reserve)?;
+        if source.is_none()
+            && intent.journal.is_none()
+            && crate::movement_ledger::standalone(intent.command)
+            && self.live.originals.principals.get(&intent.owner.key) != Some(&intent.owner.tenant)
+        {
+            return Err(Error::Invalid("owner key"));
+        }
         let name =
             crate::originals::Name::new(intent.owner.tenant, intent.owner.key, intent.operation_id);
         self.live
@@ -391,6 +414,33 @@ impl Tx<'_> {
         }
         if intent.journal.is_some_and(|key| key <= 0) {
             return Err(Error::Invalid("journal conversation key"));
+        }
+        // Previously stored rows retain their exact owner through retry.
+        // A journal original can never be mistaken for a legacy one.
+        if source.is_none()
+            && intent.journal.is_none()
+            && crate::movement_ledger::standalone(intent.command)
+            && (!self.live.originals.holds_operation(name)
+                || self.live.moves.lookup(name).is_some())
+        {
+            return self.accept_receipt(intent, name);
+        }
+        if intent.command == Command::ConnectionReplace
+            && self.transition.is_some_and(|j| j.movement)
+            && transport == Some(crate::ReplacementTransport::Native)
+        {
+            if intent.session.is_some() {
+                return Err(Error::Invalid(
+                    "native replacement must name the installed Session",
+                ));
+            }
+            return self.accept_move(
+                intent,
+                source.ok_or(Error::Invalid("missing movement scope"))?,
+            );
+        }
+        if self.live.moves.lookup(name).is_some() {
+            return Err(Error::Conflict("operation ID already in use"));
         }
         let now = now_ms();
         let op = self.keys.op.checked_add(1).ok_or(Error::Storage)?;
@@ -451,6 +501,7 @@ impl Tx<'_> {
                 }
             }
             self.claim_original(name, crate::originals::Owner::Operation)?;
+            self.keys.legacy_high = op;
             self.keys.operation_tail_removed = false;
             self.keys.op = op;
             self.tenant_add(intent.owner.tenant, 1, 0);
@@ -572,6 +623,36 @@ impl Tx<'_> {
             return Err(Error::Conflict("missing control device signal or result"));
         }
         check::payload(payload, check::MAX_OUTCOME, "outcome")?;
+        if self.live.moves.receipt(accepted.op()) {
+            let from = if accepted.committing {
+                OperationState::Committing
+            } else {
+                OperationState::Accepted
+            };
+            return self.answer_receipt(
+                accepted.op(),
+                accepted.revision,
+                from,
+                state,
+                code,
+                payload,
+                Some(accepted),
+            );
+        }
+        if self.live.moves.record(accepted.op()).is_some() {
+            self.live.moves.require_current(accepted)?;
+            let from = if accepted.committing {
+                OperationState::Committing
+            } else {
+                OperationState::Accepted
+            };
+            let row =
+                self.finish_move(accepted.op(), accepted.revision, from, state, code, payload)?;
+            if publication {
+                self.pending_control_publications += 1
+            }
+            return Ok(row);
+        }
         let finished_at = now_ms();
         let result = self
             .sql
@@ -609,6 +690,11 @@ impl Tx<'_> {
         close: Close,
     ) -> Result<OperationRecord> {
         let (state, code) = match (from, close) {
+            (OperationState::Accepted, Close::Unknown)
+                if self.reads().movement_setup_pending(op) =>
+            {
+                (OperationState::Unknown, None)
+            }
             (OperationState::Accepted, Close::Interrupted) => {
                 (OperationState::Failed, Some(FailureCode::Interrupted))
             }
@@ -618,6 +704,12 @@ impl Tx<'_> {
             (OperationState::Committing, Close::Unknown) => (OperationState::Unknown, None),
             _ => return Err(Error::Invalid("close-out does not apply to that state")),
         };
+        if self.live.moves.receipt(op) {
+            return self.answer_receipt(op, from_revision, from, state, code, None, None);
+        }
+        if self.live.moves.record(op).is_some() {
+            return self.finish_move(op, from_revision, from, state, code, None);
+        }
         let finished_at = now_ms();
         // from is a closed Rust enum checked above; these are the only
         // two valid predecessor codes. Reuse SQLite's typed state constants.
@@ -656,6 +748,22 @@ impl Tx<'_> {
         }
         check::payload(payload, check::MAX_OUTCOME, "outcome")?;
         let finished_at = now_ms();
+        if self.live.moves.receipt(op) {
+            return self.answer_receipt(
+                op,
+                from_revision,
+                OperationState::Unknown,
+                state,
+                code,
+                payload,
+                None,
+            );
+        }
+        if self.live.moves.record(op).is_some() {
+            return Err(Error::Forbidden(
+                "movement resolution requires attributed evidence",
+            ));
+        }
         let mut settled = self
             .sql
             .prepare_cached(&format!("UPDATE durable_operations SET state=?3,code=?4,finished_at=?5,revision=?6 WHERE op_k=?1 AND revision=?2 AND state=6 RETURNING {CORE},{KEY},{ADMISSION}"))
@@ -719,9 +827,19 @@ pub(crate) fn purge_batch(
     high: i64,
     finished_before: i64,
 ) -> Result<i64> {
+    let mut removed = 0;
+    if low <= tx.keys.legacy_high {
+        removed = retire_legacy(tx, low, high.min(tx.keys.legacy_high), finished_before)?;
+    }
+    Ok(removed + tx.retire_journal_range(low, high, finished_before)?)
+}
+
+fn retire_legacy(tx: &mut Tx<'_>, low: i64, high: i64, finished_before: i64) -> Result<i64> {
     use crate::session_journal::{Fact, Phase, SUBJECT_EXPIRY};
     static DELETE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let delete = DELETE.get_or_init(|| {
+        // SQLite buffers the entire RETURNING projection. Keep the nine
+        // authorization fields out of that buffer for unbound operations.
         format!(
             "DELETE FROM durable_operations WHERE op_k BETWEEN ?1 AND ?2 AND state BETWEEN 3 AND 5
            AND code IS NOT 1 AND finished_at<=?3
@@ -729,11 +847,15 @@ pub(crate) fn purge_batch(
            AND (command<5 OR command>8 OR command=6 OR NOT ({}))
            RETURNING tenant_k,owner_k,operation_id,digest,command,op_k,
            op_k IN (SELECT op_k FROM durable_operation_outcomes),
-           conversation_id,session_id,connection_id,actor_participant_id,actor_epoch,
-           initiator_identity,retained_identity,retained_connection_id,candidate_connection_id",
+           CASE WHEN actor_participant_id IS NOT NULL AND command={} THEN json_object(
+             'conversation',conversation_id,'session',session_id,'source',connection_id,
+             'participant',actor_participant_id,'epoch',actor_epoch,'initiator',initiator_identity,
+             'retained_owner',retained_identity,'retained',retained_connection_id,
+             'candidate',candidate_connection_id) END",
             crate::external_effects::OPEN_OPERATIONS,
             crate::session_journal::PINNED_OPERATIONS,
-            crate::session_invitees::retained("durable_operations.op_k")
+            crate::session_invitees::retained("durable_operations.op_k"),
+            Command::ConnectionReplace.code()
         )
     });
     let at = now_ms();
@@ -804,22 +926,34 @@ impl crate::Durable {
             .ok()
             .filter(|b| *b > 0)
             .ok_or(Error::Invalid("purge batch"))?;
-        let high = self
-            .write_solo(|tx| Ok(tx.keys.op.min(tx.tally.closed_op_k)))
-            .await?
-            .value;
+        let width = batch.min(crate::session_journal::MAX_FACTS as i64);
         let mut report = PurgeReport::default();
-        let mut low = 1;
-        while low <= high {
-            let top = low
-                .saturating_add(batch.min(crate::session_journal::MAX_FACTS as i64) - 1)
-                .min(high);
+        let mut low = 1_i64;
+        let mut cutoff = None;
+        loop {
+            // Capture the committed horizon in the first batch. A concurrent
+            // period close must not extend this sweep, and a cutoff-only job
+            // would add an unreported BEGIN IMMEDIATE and COMMIT.
             let done = self
-                .write_solo(move |tx| purge_batch(tx, low, top, finished_before))
+                .write_solo(move |tx| {
+                    let high = cutoff.unwrap_or_else(|| tx.keys.op.min(tx.tally.closed_op_k));
+                    let top = low.saturating_add(width - 1).min(high);
+                    let removed = if low <= top {
+                        purge_batch(tx, low, top, finished_before)?
+                    } else {
+                        0
+                    };
+                    Ok((high, top, removed))
+                })
                 .await?;
-            report.removed += done.value;
+            let (high, top, removed) = done.value;
             report.cost = report.cost + done.cost;
-            report.batches += 1;
+            report.removed += removed;
+            report.batches += u64::from(low <= top);
+            if top == high {
+                break;
+            }
+            cutoff = Some(high);
             low = top + 1;
         }
         Ok(report)
@@ -869,22 +1003,39 @@ impl Reads<'_> {
         }) {
             return Ok(None);
         }
+        let name = crate::originals::Name::new(owner.tenant, owner.key, operation_id);
+        if let Some(row) = self.moves.ok_or(Error::Storage)?.lookup(name) {
+            return Ok(Some(row.clone()));
+        }
         Ok(read(self.sql, owner.key, operation_id)?.filter(|record| record.owner == owner))
     }
 
     pub fn operation_by_key(&self, op: OpKey) -> Result<Option<OperationRecord>> {
+        let moves = self.moves.ok_or(Error::Storage)?;
+        if moves.retention.expired.contains(&op) {
+            return Ok(None);
+        }
+        if let Some(row) = moves.record(op) {
+            return Ok(Some(row.clone()));
+        }
         read_by_key(self.sql, op.0)
     }
 
     /// Rows restart recovery judges: Accepted, Committing and Unknown, every
     /// owner epoch included. Reads only the partial index.
     pub fn unfinished_operations(&self) -> Result<Vec<OperationRecord>> {
-        self.sql
+        let mut rows=self.sql
             .prepare_cached(&format!("SELECT {CORE},{ADMISSION},op_k,revision,{STATUS},CASE WHEN finished_at IS NULL THEN committing_at END,{KEY} FROM durable_operations o INDEXED BY durable_operations_open WHERE o.state=6 OR o.state<=2 ORDER BY o.op_k"))
             .map_err(storage)?
             .query_map([], keyed_outcome)
             .map_err(storage)?
             .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(storage)
+            .map_err(storage)?;
+        rows.extend(self.moves.ok_or(Error::Storage)?.unfinished());
+        rows.sort_unstable_by_key(|r| r.op);
+        Ok(rows)
     }
 }
+
+pub(crate) const MOVE_KEY_COLLISION: &str =
+    "EXISTS (SELECT 1 FROM durable_operations o WHERE o.op_k=f.subject_k)";

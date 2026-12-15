@@ -22,6 +22,14 @@ pub(super) struct Scope {
 }
 
 impl Scope {
+    pub(super) fn target(&self) -> (&str, &str) {
+        (&self.endpoint, &self.device)
+    }
+
+    pub(super) fn generation(&self) -> u64 {
+        self.generation
+    }
+
     pub(super) fn matches_origin(&self, origin: &connect_store::NativeMediaOrigin) -> bool {
         origin.runtime_connection_id() == self.runtime && origin.generation() == self.generation
     }

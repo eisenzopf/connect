@@ -186,11 +186,11 @@ impl State {
         if changes.is_empty() {
             return false;
         }
-        let dtmf_only = if changes.iter().any(established::Key::peer_binding) {
+        let (dtmf_only, native_operations) = if changes.iter().any(established::Key::peer_binding) {
             store_changes::push(&mut slot.committed_changes, StoreChange::PeerAuthority);
-            established::Key::normalize_dtmf(&mut changes)
+            established::Key::normalize_credentials(&mut changes)
         } else {
-            BTreeSet::new()
+            Default::default()
         };
         let Some(registry) = self.registry.upgrade() else {
             return true;
@@ -198,7 +198,7 @@ impl State {
         if let Some(owner) = &slot.owner {
             if owner
                 .credential_generations
-                .invalidate(&changes, &dtmf_only)
+                .invalidate(&changes, &dtmf_only, &native_operations)
                 .is_err()
             {
                 return true;

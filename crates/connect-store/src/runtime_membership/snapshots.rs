@@ -258,6 +258,26 @@ impl Index {
             .flatten())
     }
 
+    /// A signed signal wake must expire with the same original membership
+    /// that authorized its status read. Presence is not needed for recovery.
+    pub(crate) fn signal_issuer(
+        &self,
+        actor: &Actor,
+        cid: &str,
+        sid: &str,
+        participant: &str,
+        epoch: u64,
+    ) -> Result<Generation> {
+        self.resolve(sid, |live| {
+            live.view.session.conversation_id == cid
+                && actor.permits_recipient(&live.view.initiator_identity)
+                && live.original.get(participant).is_some_and(|m| {
+                    m.active && m.epoch == epoch && m.identity == actor.identity_id
+                })
+        })?
+        .ok_or_else(Error::forbidden)
+    }
+
     /// Resolve all names in the same committed roster. Appearance history
     /// and explicit history shares never satisfy the original epoch check.
     pub(crate) fn matches_original(

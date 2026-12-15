@@ -152,7 +152,12 @@ pub(super) async fn setup_started<T>(
 /// control-only connection for the same signed Participant.
 pub(super) async fn setup_handoff_with_source(f: Fixture) -> (Running, (), CanonicalClientConfig) {
     setup_started_session_profile_with_source(
-        f, (), "codec-target-offer", "codec-source-offer", capabilities(), None,
+        f,
+        (),
+        "codec-target-offer",
+        "codec-source-offer",
+        capabilities(),
+        None,
         json!({"audio":["g.711-mu","g.711-a"]}),
     )
     .await
@@ -489,57 +494,73 @@ pub(super) async fn decoded_audio(
                 continue;
             }
             assert_eq!(packet.stream_local_id, th);
-            // Independent FFmpeg G.711 decoding proves real non-silent audio,
-            // rather than trusting a negotiated codec name or payload type.
-            use std::{
-                io::Write,
-                process::{Command, Stdio},
-            };
-            let mut decoder = Command::new("ffmpeg")
-                .args([
-                    "-v",
-                    "error",
-                    "-f",
-                    if target_pt == 8 { "alaw" } else { "mulaw" },
-                    "-ar",
-                    "8000",
-                    "-ac",
-                    "1",
-                    "-i",
-                    "pipe:0",
-                    "-f",
-                    "s16le",
-                    "pipe:1",
-                ])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap();
-            decoder
-                .stdin
-                .take()
-                .unwrap()
-                .write_all(&packet.rtp.payload)
-                .unwrap();
-            let output = decoder.wait_with_output().unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            if output
-                .stdout
-                .chunks_exact(2)
-                .map(|s| i16::from_le_bytes([s[0], s[1]]))
-                .any(|s| s.unsigned_abs() > 500)
+            // Skip only exact digital silence. Running a process on the
+            // executor for every idle packet can starve the paired sender
+            // and both physical readers, particularly in current-thread tests.
+            let silence = if target_pt == 8 { 0x55 } else { 0x7f };
+            if packet
+                .rtp
+                .payload
+                .iter()
+                .all(|byte| *byte & 0x7f == silence)
             {
+                continue;
+            }
+            let signal = tokio::task::spawn_blocking(move || {
+                // Independent FFmpeg G.711 decoding proves real non-silent audio,
+                // rather than trusting a negotiated codec name or payload type.
+                use std::{
+                    io::Write,
+                    process::{Command, Stdio},
+                };
+                let mut decoder = Command::new("ffmpeg")
+                    .args([
+                        "-v",
+                        "error",
+                        "-f",
+                        if target_pt == 8 { "alaw" } else { "mulaw" },
+                        "-ar",
+                        "8000",
+                        "-ac",
+                        "1",
+                        "-i",
+                        "pipe:0",
+                        "-f",
+                        "s16le",
+                        "pipe:1",
+                    ])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                decoder
+                    .stdin
+                    .take()
+                    .unwrap()
+                    .write_all(&packet.rtp.payload)
+                    .unwrap();
+                let output = decoder.wait_with_output().unwrap();
+                assert!(
+                    output.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                output
+                    .stdout
+                    .chunks_exact(2)
+                    .map(|s| i16::from_le_bytes([s[0], s[1]]))
+                    .any(|s| s.unsigned_abs() > 500)
+            })
+            .await
+            .expect("G.711 decoder worker");
+            if signal {
                 break;
             }
         }
     });
     let (_, r) = tokio::join!(send, receive);
-    r.expect("native codec replacement must deliver actual decoded PCMA");
+    r.unwrap_or_else(|_| panic!("native codec replacement must deliver decoded audio (source PT {source_pt}, target PT {target_pt}, first sequence {sequence})"));
 }
 #[tokio::test]
 async fn production_native_codec_change_confirms_decoded_pcma_preserves_old_audio_and_replays_without_reapplying(

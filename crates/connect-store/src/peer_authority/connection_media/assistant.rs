@@ -1,7 +1,9 @@
 //! Explicit actual native assistant destination and its current public audience.
 use super::*;
 use serde_json::Value;
+mod admission;
 mod provider;
+mod ready;
 pub use provider::{
     AssistantContextFailure, AssistantProviderApplied, AssistantProviderAttempt,
     AssistantProviderClosed, AssistantProviderContext, AssistantProviderCreated,
@@ -10,6 +12,7 @@ pub use provider::{
     AssistantProviderUpdate, AssistantProviderUpdateApplied, AssistantProviderUpdateExport,
     AssistantProviderUpdateRejected, AssistantProviderUpdateStatus,
 };
+pub(crate) use ready::register as register_assistant_ready;
 
 /// One bounded current interval for a server-owned assistant export. The JSON
 /// is data, not a future grant. Retain this read through the exact bounded IO;
@@ -281,7 +284,7 @@ impl Store {
     ) -> Result<NativeAssistantContextRead> {
         let connection = || match wait {
             Some(wait) => self.try_connection_with_wait(wait),
-            None => self.try_connection(),
+            None => self.assistant_connection(),
         };
         // Only the native footprint is needed before taking authority.
         // Resolve the context, audience and endpoint once under that guard.
@@ -291,7 +294,7 @@ impl Store {
         };
         let held = match wait {
             Some(wait) => self.acquire_authority(&needed, wait)?,
-            None => self.try_acquire_authority(&needed)?,
+            None => self.assistant_authority(&needed)?,
         };
         let c = connection()?;
         let f = resolve(self, &c, target, context_credential, provider_endpoint)?;

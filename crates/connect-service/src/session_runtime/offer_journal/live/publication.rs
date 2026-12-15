@@ -60,9 +60,9 @@ impl Registered {
             self.inner.scope.record.clone(),
             committed,
             self.inner.scope.observed_generation,
-            Some(writer.ids()),
+            &writer,
         )?;
-        let Status::Stored(done) = observation.status else {
+        let Status::Stored(done, _) = observation.status else {
             return Err(Error::storage());
         };
         if (!done.state.terminal() && done.state != OperationState::Unknown)

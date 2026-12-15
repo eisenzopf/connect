@@ -1,4 +1,4 @@
-//! Current opaque-memory authority covers every public provider audio poll.
+//! Current opaque-memory authority covers every public provider audio frame.
 use super::*;
 pub(super) async fn forward(
     service: &Arc<Service>,
@@ -13,32 +13,28 @@ pub(super) async fn forward(
     capture: &mut Option<crate::agent_observations::Capture>,
 ) -> Result<bool> {
     let mut queue = crate::private_vapi::AudioQueue::default();
+    // PCMU frame pacing only. Authority has its own event and exact deadline.
     let mut tick = tokio::time::interval(Duration::from_millis(20));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut guard: Option<AssistantProviderContextRead> = None;
-    let mut refresh = tokio::time::Instant::now();
+    let mut guard = memory_read(service, context, applied).await?;
     loop {
         tokio::select! {biased;
             _=stop.cancelled()=>return Ok(false),
+            _=guard.changed()=>{
+                drop(guard);
+                queue=crate::private_vapi::AudioQueue::default();
+                guard=memory_read(service,context,applied).await?;
+            },
             request=updates.recv()=>match request {
                 Some(request)=>{
-                    guard=None;queue=crate::private_vapi::AudioQueue::default();
+                    drop(guard);
+                    queue=crate::private_vapi::AudioQueue::default();
                     updates::process(service,context,applied,socket,stop,status,ended,capture,request).await?;
-                    refresh=tokio::time::Instant::now();
+                    guard=memory_read(service,context,applied).await?;
                 },None=>return Ok(false)
             },
             _=tick.tick()=>{
-                if tokio::time::Instant::now()>=refresh || guard.as_ref().is_none_or(|g|!g.current()) {
-                    guard=None;
-                    let s=service.clone();let c=context.clone();let p=applied.clone();
-                    match blocking(move||s.try_assistant_memory_read(&c,&p)).await {
-                        Ok(read)=>guard=Some(read),
-                        Err(e) if matches!(e.code.as_str(),"authority-busy"|"storage-unavailable")=>{},
-                        Err(e)=>return Err(e),
-                    }
-                    refresh=tokio::time::Instant::now()+Duration::from_millis(100);
-                }
-                if guard.as_ref().is_some_and(|g|g.current()) {
+                if guard.current() {
                     native.send_pcmu(&queue.frame(tokio::time::Instant::now()))
                         .map_err(|_|problem_error("assistant-native-ended"))?;
                 }
@@ -49,8 +45,8 @@ pub(super) async fn forward(
                     Err(connect_client::ClientError::Timeout)=>continue,
                     Err(_)=>return Err(problem_error("assistant-native-ended")),
                 };
-                if let Some(read)=guard.as_ref().filter(|g|g.current()) {
-                    current_io(read,async {
+                if guard.current() {
+                    current_io(&guard,async {
                         tokio::time::timeout(Duration::from_millis(100),socket.send(Message::Binary(packet.into())))
                             .await.map_err(|_|problem_error("provider-media-timeout"))?
                             .map_err(|_|problem_error("provider-media-ended"))
@@ -59,7 +55,7 @@ pub(super) async fn forward(
             },
             frame=socket.next()=>match frame {
                 Some(Ok(Message::Binary(bytes)))=>{
-                    if guard.as_ref().is_some_and(|g|g.current()) {
+                    if guard.current() {
                         queue.push(&bytes,tokio::time::Instant::now());
                     }
                 },

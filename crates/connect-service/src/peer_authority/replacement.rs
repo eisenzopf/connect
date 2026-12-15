@@ -194,7 +194,7 @@ pub(super) fn admit(
         };
         if let Some(record) = observed {
             return Ok((
-                store.admit_runtime_session_get(request, identity, &record, wait)?,
+                store.admit_runtime_session_status(request, identity, &record, wait)?,
                 None,
             ));
         }

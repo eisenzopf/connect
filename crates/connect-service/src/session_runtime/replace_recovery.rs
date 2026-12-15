@@ -9,6 +9,8 @@
 //! This is the only place durable records inform the replace path.
 #[path = "replace_recovery_journal.rs"]
 mod closeouts;
+#[path = "replace_recovery_lifetimes.rs"]
+mod lifetimes;
 use super::durable_binding::JournalWriter;
 use super::durable_sink::{offer_id, replacement_id, session_end_id};
 use connect_durable as durable;
@@ -94,9 +96,9 @@ fn effect_phase(state: durable::EffectState) -> EffectPhase {
     }
 }
 
-/// Plan and apply recovery in one durable transaction. `now_ms` is wall time
-/// in Unix milliseconds, the unit of `expires_at`. Each close-out's journal
-/// entry is appended by `journal` in the same transaction.
+/// Close unfinished operations in one transaction, then retire prior device
+/// registrations before serving. `now_ms` is wall time in Unix milliseconds,
+/// the unit of `expires_at`. Each release is an idempotent lifetime observation.
 pub(crate) async fn recover_unfinished(
     durable: &durable::Durable,
     journal: Arc<dyn JournalWriter>,
@@ -116,7 +118,8 @@ async fn recover_with_cost(
     let current = current_epoch.to_string();
     let ids = durable.ids().clone();
     let unit = journal.unit().map_err(|_| durable::Error::Storage)?;
-    durable
+    let releases = journal.clone();
+    let done = durable
         .write(move |tx| {
             let (operations, effects) = {
                 let reads = tx.reads();
@@ -161,6 +164,15 @@ async fn recover_with_cost(
                     return Err(durable::Error::Invalid(
                         "invalid unfinished Session operation",
                     ));
+                };
+                // A private invocation can be outstanding before the public
+                // device cut. Keep custody across restart until its observation.
+                let phase = if phase == OperationPhase::Accepted
+                    && tx.reads().movement_setup_pending(record.op)
+                {
+                    OperationPhase::Committing
+                } else {
+                    phase
                 };
                 inputs.push(recovery::OperationRecord {
                     record: record.op.get().to_string().into(),
@@ -259,8 +271,13 @@ async fn recover_with_cost(
                 unit,
             ))
         })
-        .await
-        .map(|done| (done.value.0, done.cost))
+        .await?;
+    let (recovered, unit) = done.value;
+    drop(unit);
+    // Completed operations are absent from unfinished_operations. Recover
+    // their lost local registrations, independently of operation settlement.
+    let cost = lifetimes::retire(durable, releases).await?;
+    Ok((recovered, done.cost + cost))
 }
 
 #[cfg(test)]

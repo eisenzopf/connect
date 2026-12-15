@@ -76,7 +76,7 @@ struct Direction {
     granted: OnceLock<DirectedEdgeWitness>,
     source_role: Option<connect_store::SessionLifetime>,
     telephone_role: Option<connect_store::RuntimeTelephoneRole>,
-    retained: Weak<Connection>,
+    retained: crate::back_reference::BackRef<Connection>,
     successor: Successor,
     expires: chrono::DateTime<chrono::Utc>,
 }
@@ -84,10 +84,10 @@ struct Direction {
 #[derive(Clone)]
 enum Successor {
     Native {
-        physical: Weak<crate::canonical_runtime::Physical>,
+        physical: crate::back_reference::BackRef<crate::canonical_runtime::Physical>,
         origin: Arc<NativeMediaOrigin>,
     },
-    Telephone(Weak<owner_telephone::line::Line>),
+    Telephone(crate::back_reference::BackRef<owner_telephone::line::Line>),
 }
 impl Successor {
     fn current(

@@ -255,3 +255,22 @@ count, data reads and writes, controls, changed rows, trigger invocations and
 body statements, SQLite VM steps and elapsed time. Report per append and for
 the whole request. Include failed attempts, rollback, lost acknowledgements,
 revocation and restart. Count protected object IO separately.
+
+### Private library receipts and retirement
+
+An operation admitted by the library without a public source or Conversation
+journal address has no delivery audience. Keep its original binary ID, tenant,
+principal, command, digest, revision and any reserved capacity in the Rust
+operation owner. Persist immutable admission, attempted effects and outcomes
+as private journal facts. A private receipt never authorizes a physical action,
+proves a Session membership or projects an event. A scoped operation cannot
+use this path to omit its source, delivery or closure requirements.
+
+A closed period and the eligible time cutoff are both required to retire a
+completed private receipt. Unsettled, interrupted, ambiguous, pinned or
+retryable work stays recoverable. For one owner a bounded list of eligible
+answers shares one authenticated retirement fact. Replay verifies each
+original and its outcome before removing access to any answer. Preserve the
+original ID and digest after restart. Identical retries return gone, while
+changed intent conflicts. Account for payloads in the proof. Retirement
+removes access to the answer and does not claim physical erasure.

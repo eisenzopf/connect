@@ -209,3 +209,30 @@ impl SessionRuntime {
         })
     }
 }
+
+#[cfg(test)]
+impl SessionRuntime {
+    /// Hold one outstanding recording through the real release waiter.
+    /// The cancellation signal proves the Session actually entered its
+    /// fence. Neither a timer nor an empty connection list can complete it.
+    pub(crate) fn hold_recording_for_close_test(
+        self: &Arc<Self>,
+        slot: SlotRef,
+    ) -> (CancellationToken, Retirement) {
+        let stop = CancellationToken::new();
+        let mut all = self.joins.lock(slot);
+        let pending = all.entry(slot).or_default();
+        pending.writes += 1;
+        pending
+            .offers
+            .insert(OriginalId::new("test-release").unwrap(), stop.clone());
+        (
+            stop,
+            Retirement {
+                owner: self.clone(),
+                slot,
+                committed: false,
+            },
+        )
+    }
+}

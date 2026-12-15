@@ -175,6 +175,14 @@ impl Open {
                         .audience
                         .as_ref()
                         .ok_or(durable::Error::Invalid("no registered offer audience"))?;
+                    // Unknown has no public event. Persist the registration
+                    // on the outcome so only an actual lifetime can retire.
+                    let scope = open
+                        .request
+                        .ready
+                        .as_ref()
+                        .ok_or(durable::Error::Invalid("missing registered origin"))?;
+                    tx.record_device_registration(&record, scope.generation())?;
                     entries.extend(
                         audience
                             .connection_events(&ids, &record, None)

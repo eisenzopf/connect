@@ -90,9 +90,7 @@ impl Store {
         let context = &receipt.context;
         original_runtime(self, context)?;
         let (_held, mut c) = self.try_assistant_recording_connection(context)?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = self.assistant_recording_transaction(&mut c)?;
         bound(&tx, context)?;
         let (rejected,problem):(Option<i64>,Option<String>)=tx.query_row("SELECT rejected_at,problem FROM native_assistant_providers WHERE delivery_id=?1 AND creation_started=1 AND provider_ref IS ?2 AND delivered_at IS NULL AND export_started=?3",params![context.delivery,receipt.reference,receipt.export],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|Error::forbidden())?;
         if rejected.is_some() {
@@ -122,11 +120,9 @@ impl Store {
         let context = &created.context;
         original_runtime(self, context)?;
         let (_held, mut c) = self.try_assistant_recording_connection(context)?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = self.assistant_recording_transaction(&mut c)?;
         bound(&tx, context)?;
-        if tx.execute("UPDATE native_assistant_providers SET end_started=1,end_expires_at=?3 WHERE delivery_id=?1 AND provider_ref=?2 AND end_started=0 AND closed_at IS NULL",params![context.delivery,created.reference,crate::now()+5]).map_err(|_|Error::storage())?!=1 {return Err(Error::new("reconciliation-required","Provider cleanup already attempted"));}
+        if tx.execute("UPDATE native_assistant_providers SET end_started=1,end_expires_at=?3 WHERE delivery_id=?1 AND provider_ref=?2 AND end_started=0 AND end_uncertain=0 AND closed_at IS NULL",params![context.delivery,created.reference,crate::now()+5]).map_err(|_|Error::storage())?!=1 {return Err(Error::new("reconciliation-required","Provider cleanup already attempted"));}
         tx.commit().map_err(|_| Error::storage())?;
         Ok(AssistantProviderEnd {
             context: context.clone(),
@@ -137,9 +133,7 @@ impl Store {
         let context = &end.context;
         original_runtime(self, context)?;
         let (_held, mut c) = self.try_assistant_recording_connection(context)?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = self.assistant_recording_transaction(&mut c)?;
         bound(&tx, context)?;
         if tx.execute("UPDATE native_assistant_providers SET end_uncertain=1 WHERE delivery_id=?1 AND provider_ref=?2 AND end_started=1 AND closed_at IS NULL",params![context.delivery,end.reference]).map_err(|_|Error::storage())?!=1{return Err(Error::forbidden());}
         progress(&tx, &context.delivery, self)?;
@@ -149,11 +143,9 @@ impl Store {
         let context = &closed.context;
         original_runtime(self, context)?;
         let (_held, mut c) = self.try_assistant_recording_connection(context)?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = self.assistant_recording_transaction(&mut c)?;
         bound(&tx, context)?;
-        let before:Option<i64>=tx.query_row("SELECT closed_at FROM native_assistant_providers WHERE delivery_id=?1 AND provider_ref=?2 AND end_started=1",params![context.delivery,closed.reference],|r|r.get(0)).map_err(|_|Error::forbidden())?;
+        let before:Option<i64>=tx.query_row("SELECT closed_at FROM native_assistant_providers WHERE delivery_id=?1 AND provider_ref=?2 AND end_started=1 AND end_uncertain=0",params![context.delivery,closed.reference],|r|r.get(0)).map_err(|_|Error::forbidden())?;
         if before.is_some() {
             return Ok(());
         }

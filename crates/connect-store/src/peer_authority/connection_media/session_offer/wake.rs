@@ -26,7 +26,7 @@ impl Active {
             self.generation.clone()
         };
         let role = self.presence.role_generation();
-        let credential = self.credentials.clone();
+        let credential = self.custody_credential(phase).clone();
         let endpoint = self.endpoint.clone();
         let wake = async move {
             if phase == RETIRED {

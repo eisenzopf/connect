@@ -52,12 +52,47 @@ struct Empty {
     _cut: tokio::sync::OwnedRwLockWriteGuard<()>,
 }
 
+// Count the original and each retained dependency against the same
+// installation bound the ordered recovery fold enforces.
+struct Capacity<'a>(&'a AtomicU64, u64);
+impl Drop for Capacity<'_> {
+    fn drop(&mut self) {
+        if self.1 != 0 {
+            self.0.fetch_sub(self.1, MemoryOrder::AcqRel);
+        }
+    }
+}
+
+/// Continuation owns the original cut and child commands, never a grant.
+/// Only the same live terminal slot may supply a retryable joined proposal.
+pub(in crate::session_runtime::membership_journal) struct Children {
+    reservation: Reservation,
+    ticket: Ticket,
+    first: Entry,
+    requests: Vec<(Child, Request, SlotRef)>,
+    releases: Vec<i64>,
+    resumed: Option<SlotRef>,
+    directory: std::sync::Weak<Directory>,
+    generation: u64,
+}
+
+impl Children {
+    // A live cut can prove that this owner never issued the next child.
+    // Recovery after restart has no such proof.
+    pub(super) fn same_cut(&self, dir: &Arc<Directory>) -> bool {
+        self.resumed.is_none()
+            && self.directory.ptr_eq(&Arc::downgrade(dir))
+            && self.generation == dir.generation.load(MemoryOrder::Acquire)
+            && dir.provisioning.as_ref().is_some_and(|p| p.current())
+    }
+}
+
 struct Work {
     empty: Option<Empty>,
     reservation: Reservation,
     ticket: Ticket,
     first: Fact,
-    requests: Vec<(Child, Request)>,
+    requests: Vec<(Child, Request, SlotRef)>,
 }
 
 impl Writer {
@@ -90,6 +125,9 @@ impl Writer {
             owned: &[],
         };
         let scope = checkpoint.scope(&issuer.identity_id, &command.operation, &command.options)?;
+        if let Some(status) = self.host.replay_close(&scope)? {
+            return Ok(Err(status));
+        }
         let existing = {
             let mut owner = dir.owner.lock().map_err(|_| Refusal::Unavailable)?;
             if owner.is_fenced() {
@@ -108,6 +146,13 @@ impl Writer {
         };
         if let Some(status) = existing {
             return Ok(Err(status));
+        }
+        if command
+            .options
+            .expected_revision
+            .is_some_and(|r| r != dir.revision())
+        {
+            return Err(Refusal::Conflict);
         }
         let mut owned = Vec::new();
         let mut requests = Vec::new();
@@ -173,7 +218,7 @@ impl Writer {
             };
             request.normalize().map_err(|_| Refusal::InvalidRequest)?;
             owned.push((session, key));
-            requests.push((child, request));
+            requests.push((child, request, slot));
         }
         let checkpoint = Checkpoint {
             owned: &owned,
@@ -182,7 +227,7 @@ impl Writer {
         let plan = Plan {
             scope,
             revision: dir.revision(),
-            children: requests.iter().map(|(child, _)| child.clone()).collect(),
+            children: requests.iter().map(|(child, _, _)| child.clone()).collect(),
         };
         // Complete all fallible evidence preparation before fencing.
         let first = checkpoint.encode_first(
@@ -191,6 +236,15 @@ impl Writer {
             chrono::Utc::now().timestamp_millis(),
         )?;
         let reservation = Reservation::verified(&self.journal, &first)?;
+        let count = plan.children.len() as u64 + 1;
+        self.host
+            .close_receipts
+            .fetch_update(MemoryOrder::AcqRel, MemoryOrder::Acquire, |used| {
+                used.checked_add(count)
+                    .filter(|n| *n <= command.capacity as u64)
+            })
+            .map_err(|_| Refusal::Capacity)?;
+        let mut capacity = Capacity(&self.host.close_receipts, count);
         let (ticket, empty) = if plan.children.is_empty() {
             let proposal = EmptyProposal::stage(
                 &dir.owner,
@@ -220,6 +274,19 @@ impl Writer {
                 status => return Ok(Err(status)),
             }
         };
+        let mut closes = self.host.closes.write().map_err(|_| Refusal::Unavailable)?;
+        if closes.contains_key(dir.conversation.as_str()) {
+            return Err(Refusal::Conflict);
+        }
+        closes.insert(
+            dir.conversation.as_str().into(),
+            Record {
+                scope: ticket.plan().scope.clone(),
+                status: connect_store::RuntimeConversationClose::Closing,
+                finalize: None,
+            },
+        );
+        capacity.1 = 0;
         Ok(Ok(Work {
             ticket,
             first,
@@ -229,7 +296,11 @@ impl Writer {
         }))
     }
 
-    async fn append_close(&self, fact: Fact, guard: Guard) -> connect_durable::Result<i64> {
+    pub(super) async fn append_close(
+        &self,
+        fact: Fact,
+        guard: Guard,
+    ) -> connect_durable::Result<i64> {
         self.journal
             .write_retained(move |tx| {
                 let ids = tx.append_session_facts(&[fact])?;
@@ -243,26 +314,48 @@ impl Writer {
     /// The dispatching owner retains this future through completion. Losing
     /// a client never authorizes another child issue. Only confirmed, joined
     /// Session end receipts can advance the YAML owner to its final append.
+    #[cfg(test)]
     pub(in crate::session_runtime::membership_journal) async fn close_explicit(
         &self,
         command: Command,
     ) -> Result<Next, Refusal> {
+        self.close_mounted(command, None).await
+    }
+
+    pub(super) async fn close_mounted(
+        &self,
+        command: Command,
+        cut: Option<Arc<connect_store::AuthorityGuardSet>>,
+    ) -> Result<Next, Refusal> {
         let writer = self.clone();
-        tokio::spawn(async move { writer.close_retained(command).await })
+        tokio::spawn(async move { writer.close_retained(command, cut).await })
             .await
             .map_err(|_| Refusal::Unavailable)?
     }
 
-    async fn close_retained(&self, command: Command) -> Result<Next, Refusal> {
+    async fn close_retained(
+        &self,
+        command: Command,
+        cut: Option<Arc<connect_store::AuthorityGuardSet>>,
+    ) -> Result<Next, Refusal> {
+        let generation = command.directory.generation.load(MemoryOrder::Acquire);
         let guard = command.guard(self.clock);
+        let reserved = self.reserve_close(&command, &guard)?;
+        let freshly_admitted = cut.is_some();
+        drop(cut);
         let Work {
             empty,
             reservation,
             ticket,
             first,
             requests,
-        } = match self.reserve_close(&command, &guard)? {
+        } = match reserved {
             Ok(work) => work,
+            Err(Next::Pending) => {
+                return self
+                    .finish_recovered(&command, guard, freshly_admitted)
+                    .await
+            }
             Err(current) => return Ok(current),
         };
         let admission = !requests.is_empty();
@@ -280,8 +373,18 @@ impl Writer {
                     if let Some(staged) = empty {
                         staged.proposal.install()?;
                     }
-                } else if admission {
-                    command.observe(&ticket, Observation::AdmissionRefused)?;
+                } else {
+                    if admission {
+                        command.observe(&ticket, Observation::AdmissionRefused)?;
+                    }
+                    self.host
+                        .closes
+                        .write()
+                        .map_err(|_| Refusal::Unavailable)?
+                        .remove(command.directory.conversation.as_str());
+                    self.host
+                        .close_receipts
+                        .fetch_sub(requests.len() as u64 + 1, MemoryOrder::AcqRel);
                 }
                 return Err(match e {
                     Storage::Forbidden(_) => Refusal::Forbidden,
@@ -290,77 +393,174 @@ impl Writer {
                 });
             }
         };
-        let terminal = if admission {
+        if admission {
             let Next::EndOwned(join) = command.observe(&ticket, Observation::Admitted(sequence))?
             else {
                 return Err(Refusal::WrongState);
             };
-            let mut releases = Vec::with_capacity(requests.len());
-            let total = requests.len();
-            for (child, request) in requests {
-                if !guard() {
-                    return Err(Refusal::Forbidden);
-                }
-                let proof = Admission {
-                    actor: command.actor.clone(),
-                    directory: command.directory.clone(),
-                    closing: Some(join.clone()),
-                    record_retention: Some(command.retention.clone()),
-                    session_k: child
-                        .generation
-                        .try_into()
-                        .map_err(|_| Refusal::WrongScope)?,
-                    occurred_ms: chrono::Utc::now().timestamp_millis(),
-                    deadline: command.deadline,
-                    initial: false,
-                    original_request: None,
-                    gateway_digest: None,
-                    pending: None,
-                    codec: None,
-                };
-                let pinned = guard.clone();
-                let host = self.host.clone();
-                let result = self
-                    .execute_ordered(
-                        proof,
-                        request,
-                        move || pinned(),
-                        move |slot, decision, _| host.dispatch(slot, decision),
-                    )
-                    .await?;
-                let Outcome::Applied { seq, .. } = result else {
-                    return Err(Refusal::Conflict);
-                };
-                releases.push(seq);
-                let action = command.observe(
-                    &ticket,
-                    Observation::Joined {
-                        child,
-                        release_sequence: seq,
+            return self
+                .finish_children(
+                    &command,
+                    guard,
+                    Children {
+                        reservation,
+                        ticket: join,
+                        first: Entry {
+                            seq: sequence,
+                            fact: first,
+                        },
+                        releases: Vec::with_capacity(requests.len()),
+                        requests,
+                        resumed: None,
+                        directory: Arc::downgrade(&command.directory),
+                        generation,
                     },
-                )?;
-                match (releases.len() == total, action) {
-                    (false, Next::Pending) | (true, Next::Append(_)) => {}
-                    _ => return Err(Refusal::WrongState),
-                }
+                )
+                .await;
+        }
+        self.publish_terminal(&command, &ticket, sequence, first.occurred_ms)
+    }
+
+    pub(super) async fn finish_children(
+        &self,
+        command: &Command,
+        guard: Guard,
+        mut work: Children,
+    ) -> Result<Next, Refusal> {
+        let total = work.requests.len();
+        while work.releases.len() < total {
+            let (child, request, reserved_slot) = work.requests[work.releases.len()].clone();
+            let key = SessionKey {
+                tenant: command.directory.tenant.clone(),
+                session: child.session.clone(),
+            };
+            let slot = self
+                .runtime
+                .resolve(&key)
+                .map_err(|_| Refusal::Unavailable)?;
+            if slot != reserved_slot {
+                return Ok(Next::Pending);
             }
-            let terminal = reservation.final_fact(
-                &self.journal,
-                &Entry {
-                    seq: sequence,
-                    fact: first,
+            if let Some(original) = work.resumed {
+                // Neither missing slots nor a later incarnation prove release.
+                if original != slot
+                    || self.runtime.read(slot, |s| s.awaiting_terminal_commit()) != Ok(true)
+                {
+                    return Ok(Next::Pending);
+                }
+            } else if !guard() {
+                // No attempt was started. Retain the exact, still-unissued
+                // tail only while its original provisioned cut is live.
+                // Never enter this path after handing a child to the owner.
+                if work.same_cut(&command.directory) {
+                    let mut closes = self.host.closes.write().map_err(|_| Refusal::Unavailable)?;
+                    let record = closes
+                        .get_mut(command.directory.conversation.as_str())
+                        .filter(|r| {
+                            r.scope == work.ticket.plan().scope
+                                && matches!(
+                                    r.status,
+                                    connect_store::RuntimeConversationClose::Closing
+                                )
+                                && r.finalize.is_none()
+                        })
+                        .ok_or(Refusal::WrongScope)?;
+                    record.finalize = Some(installed::Resume::Unissued(Box::new(work)));
+                }
+                return Err(Refusal::Forbidden);
+            }
+            let proof = Admission {
+                actor: command.actor.clone(),
+                directory: command.directory.clone(),
+                closing: Some(work.ticket.clone()),
+                record_retention: Some(command.retention.clone()),
+                session_k: child
+                    .generation
+                    .try_into()
+                    .map_err(|_| Refusal::WrongScope)?,
+                occurred_ms: chrono::Utc::now().timestamp_millis(),
+                deadline: command.deadline,
+                initial: false,
+                original_request: None,
+                gateway_digest: None,
+                pending: None,
+                codec: None,
+            };
+            let pinned = guard.clone();
+            let host = self.host.clone();
+            let result = self
+                .execute_ordered(
+                    proof,
+                    request,
+                    move || pinned(),
+                    move |slot, decision, _| host.dispatch(slot, decision),
+                )
+                .await;
+            let seq = match result {
+                Ok(Outcome::Applied { seq, .. }) => seq,
+                Ok(_) => return Err(Refusal::Conflict),
+                Err(error) => {
+                    // The Session owner alone decides whether this exact original
+                    // has a confirmed join and a rolled-back receipt. An unknown
+                    // or still submitted proposal cannot be issued by a retry.
+                    if self.runtime.read(slot, |s| s.awaiting_terminal_commit()) == Ok(true) {
+                        work.resumed = Some(slot);
+                        let mut closes =
+                            self.host.closes.write().map_err(|_| Refusal::Unavailable)?;
+                        let record = closes
+                            .get_mut(command.directory.conversation.as_str())
+                            .filter(|r| r.scope == work.ticket.plan().scope && r.finalize.is_none())
+                            .ok_or(Refusal::WrongScope)?;
+                        record.finalize = Some(installed::Resume::Child(Box::new(work)));
+                    }
+                    return Err(error);
+                }
+            };
+            work.resumed = None;
+            work.releases.push(seq);
+            let action = command.observe(
+                &work.ticket,
+                Observation::Joined {
+                    child,
+                    release_sequence: seq,
                 },
-                &releases,
-                chrono::Utc::now().timestamp_millis(),
             )?;
-            self.append_close(terminal, guard)
-                .await
-                .map_err(|_| Refusal::Unavailable)?
-        } else {
-            sequence
+            match (work.releases.len() == total, action) {
+                (false, Next::Pending) | (true, Next::Append(_)) => {}
+                _ => return Err(Refusal::WrongState),
+            }
+        }
+        let terminal = work.reservation.final_fact(
+            &self.journal,
+            &work.first,
+            &work.releases,
+            chrono::Utc::now().timestamp_millis(),
+        )?;
+        let occurred = terminal.occurred_ms;
+        let sequence = self
+            .append_joined_close(&work.ticket, &command.directory.owner, terminal, guard)
+            .await?;
+        self.publish_terminal(command, &work.ticket, sequence, occurred)
+    }
+
+    fn publish_terminal(
+        &self,
+        command: &Command,
+        ticket: &Ticket,
+        terminal: i64,
+        occurred: i64,
+    ) -> Result<Next, Refusal> {
+        let result = command.observe(ticket, Observation::Committed(terminal))?;
+        let Next::Closed { revision, sequence } = result else {
+            return Err(Refusal::WrongState);
         };
-        let result = command.observe(&ticket, Observation::Committed(terminal))?;
-        drop(self.host.publication());
+        self.host.publish_close(
+            &ticket.plan().scope,
+            revision,
+            sequence,
+            &command.options,
+            occurred,
+        )?;
         Ok(result)
     }
 }

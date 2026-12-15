@@ -21,7 +21,7 @@ pub use participant_routes::SelectedEndpointBinding;
 mod audience;
 mod canonical_control;
 mod conversation_control;
-pub use conversation_control::IdleDecision;
+pub use conversation_control::{IdleAdmission, IdleDecision};
 mod conversation_queries;
 mod conversations;
 mod cursor;
@@ -52,6 +52,7 @@ mod messages;
 pub mod native_prepared_begin_observation_for_test;
 mod operational;
 mod operations;
+pub mod session_signal;
 mod transitions;
 pub use transitions::provider_sessions::{
     ProviderIncomingVoiceResolution, ProviderIncomingVoiceResolutionCapture,
@@ -219,7 +220,9 @@ mod runtime_sql_indexes;
 mod session_control;
 mod session_lifecycle;
 mod session_media;
-pub use session_media::{RuntimeSessionMedia, RuntimeSessionStatus, RuntimeTelephoneFlow};
+pub use session_media::{
+    RuntimeConversationClose, RuntimeSessionMedia, RuntimeSessionStatus, RuntimeTelephoneFlow,
+};
 mod session_participant_lifecycle;
 mod session_reconnect;
 pub use session_reconnect::Reconnect;
@@ -270,7 +273,7 @@ pub use tasks::{
 mod cached_sql;
 pub(crate) mod native_stream_projection;
 mod wake;
-pub const SCHEMA_VERSION: u32 = 158;
+pub const SCHEMA_VERSION: u32 = 159;
 const STARTUP_BLOB_CLEANUP_LIMIT: usize = 100;
 // Compiled operation/source SQL only; never a row, transaction or grant cache.
 // One connection.offer runs ~190 statements; a cache smaller than one command's
@@ -861,6 +864,8 @@ impl Store {
             .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/158_protected_ice.sql"))
             .map_err(|_| Error::storage())?;
+        tx.execute_batch(include_str!("../migrations/159_assistant_device_ready.sql"))
+            .map_err(|_| Error::storage())?;
         if database.is_memory() {
             records::retention::write_policy(&tx, &Default::default(), true)?;
         }
@@ -985,6 +990,7 @@ impl Store {
         let runtime_epoch = runtime_ownership.epoch(path)?;
         let authority_writer_boundary = authority_writer_boundary::State::new(&media_authorization);
         journal_append::register(&connection)?;
+        peer_authority::register_assistant_ready(&connection)?;
         transitions::handoff_model::register(&connection)?;
         let acquire_schema_owner = || match runtime_ownership.permit(path)? {
             Some(owner) => Ok(owner),

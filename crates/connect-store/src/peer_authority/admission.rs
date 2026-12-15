@@ -105,6 +105,18 @@ impl Store {
         {
             return self.runtime_session_peer(request, wait, None);
         }
+        if replacement.is_none()
+            && matches!(
+                &request.command,
+                PeerCommand::Conversation(PeerConversationCommand {
+                    operation: connect_protocol::Operation::Close { .. },
+                    candidate_cid: None
+                })
+            )
+            && self.require_runtime_owner()?.session_media.get().is_some()
+        {
+            return self.runtime_session_peer(request, wait, None);
+        }
         let replacement_resource = replacement.is_none()
             && matches!(&request.command, PeerCommand::NativeConnectionOffer(intent)
             if matches!(intent.offer["replacement_preparation"]["profile"].as_str(),

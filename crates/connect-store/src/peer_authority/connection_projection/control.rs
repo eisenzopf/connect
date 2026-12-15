@@ -36,10 +36,12 @@ impl ControlAudience<'_> {
         digest: [u8; 32],
         command: RuntimeConnectionCommand,
         origin: &Arc<crate::NativeMediaOrigin>,
+        generation: &crate::runtime_membership::Generation,
     ) -> Arc<OfferAudience> {
         Arc::new(OfferAudience {
             command,
             control_origin: Arc::downgrade(origin),
+            control_generation: Some(generation.clone()),
             installation: Arc::downgrade(installation),
             owner: self.owner.to_owned(),
             operation: operation.to_owned(),

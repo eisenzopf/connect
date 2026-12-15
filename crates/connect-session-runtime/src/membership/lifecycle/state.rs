@@ -26,6 +26,7 @@ impl SessionMembership {
                 role: grant.role,
                 state,
                 invitation,
+                appearance: None,
                 connections: BTreeSet::new(),
                 registered: true,
             },
@@ -260,10 +261,9 @@ impl SessionMembership {
         if g.epoch <= self.closed_epoch(&g.participant) {
             return Err(Refusal::StaleEpoch);
         }
-        if self
-            .state_of(&g.participant)
-            .is_some_and(PresenceState::live)
-        {
+        if self.presence.get(&g.participant).is_some_and(|p| {
+            p.state.live() && !(p.can_reinvite(g.epoch) && p.identity == g.identity)
+        }) {
             return Err(Refusal::WrongState);
         }
         Ok(())

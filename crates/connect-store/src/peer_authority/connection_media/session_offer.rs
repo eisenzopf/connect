@@ -13,6 +13,7 @@ use audience::Audience;
 mod catalog;
 mod control;
 mod control_origin;
+mod credential;
 mod flow;
 mod selection;
 mod selector;
@@ -30,6 +31,8 @@ const RETIRED: u8 = 2;
 
 pub(super) struct Active {
     pub(super) record: String,
+    // Frozen by publication, never reconstructed from an operation lookup.
+    ready_sequence: std::sync::OnceLock<i64>,
     actor: Actor,
     signed: Option<Box<signed::Live>>,
     view: PeerConnectionProjection,
@@ -39,8 +42,10 @@ pub(super) struct Active {
     presence: Arc<crate::runtime_membership::Presence>,
     scopes: Arc<[AuthorityScope]>,
     until: i64,
-    phase: AtomicU8,
-    phase_changed: event_listener::Event,
+    phase: Arc<AtomicU8>,
+    phase_changed: Arc<event_listener::Event>,
+    credential_epoch: u64,
+    credential_phase: AtomicU8,
     admission: crate::runtime_membership::Generation,
     stream_revision: std::sync::atomic::AtomicU64,
     catalog: arc_swap::ArcSwapOption<catalog::Current>,
@@ -51,6 +56,17 @@ pub(super) struct Active {
 }
 
 impl Active {
+    pub(super) fn ready_sequence(&self) -> Result<i64> {
+        self.ready_sequence
+            .get()
+            .copied()
+            .filter(|_| {
+                self.phase.load(Ordering::Acquire) == READY
+                    && self.current()
+                    && self.presence.active()
+            })
+            .ok_or_else(Error::forbidden)
+    }
     pub(super) fn actor(&self) -> &Actor {
         &self.actor
     }
@@ -63,7 +79,24 @@ impl Active {
         (&self.scopes, self.credentials.deadline())
     }
     pub(super) fn current(&self) -> bool {
-        self.credentials.current()
+        self.valid(&self.credentials)
+    }
+    // A pending negotiation is always fenced by its whole admission. Only a
+    // published, directly signed listener has a separate physical lifetime.
+    fn custody_credential(&self, phase: u8) -> &RuntimeCredentialWitness {
+        if phase == READY && self.credential_phase.load(Ordering::Acquire) == READY {
+            if let Some(credential) = self.signed.as_ref().and_then(|s| s.physical.as_ref()) {
+                return credential;
+            }
+        }
+        &self.credentials
+    }
+    fn physical_current(&self) -> bool {
+        self.valid(self.custody_credential(self.phase.load(Ordering::Acquire)))
+    }
+    fn valid(&self, credential: &RuntimeCredentialWitness) -> bool {
+        self.credential_phase.load(Ordering::Acquire) != RETIRED
+            && credential.current()
             && self.generation.current()
             && !self.endpoint.withdrawn()
             && match self.phase.load(Ordering::Acquire) {
@@ -77,6 +110,23 @@ impl Active {
         if !self.current() {
             return Err(Error::forbidden());
         }
+        self.project_view()
+    }
+
+    pub(super) fn signal_facts(
+        self: &Arc<Self>,
+    ) -> Result<(PeerConnectionProjection, Vec<AuthorityScope>, i64)> {
+        if self.phase.load(Ordering::Acquire) != READY || !self.physical_current() {
+            return Err(Error::forbidden());
+        }
+        Ok((
+            self.project_view()?,
+            self.scopes.to_vec(),
+            self.credentials.deadline(),
+        ))
+    }
+
+    fn project_view(self: &Arc<Self>) -> Result<PeerConnectionProjection> {
         let mut view = self.view.clone();
         let role = self.presence.project(&mut view)?;
         view.session_lifetime = SessionLifetime(Some(Arc::downgrade(self)), Some(role));
@@ -191,10 +241,13 @@ impl SessionOfferLease {
                 source.connection_id.as_deref() != Some(self.origin.connection_id())
             })
             || record.outcome.is_none()
-            || !self.confirmation.consume(record)
         {
             return Err(Error::forbidden());
         }
+        let ready_sequence = self
+            .confirmation
+            .consume_with_ready(record)
+            .map_err(|_| Error::forbidden())?;
         let stream_revision = record
             .outcome
             .as_deref()
@@ -206,6 +259,12 @@ impl SessionOfferLease {
         owner.session_offers.publish(&self.origin, || {
             if !self.current() {
                 return Err(Error::forbidden());
+            }
+            if let Some(seq) = ready_sequence {
+                self.active
+                    .ready_sequence
+                    .set(seq)
+                    .map_err(|_| Error::forbidden())?;
             }
             self.active
                 .stream_revision
@@ -281,8 +340,9 @@ impl Store {
         let scopes = proof._scopes.read_scopes();
         let active = Arc::new(Active {
             record: signal.record_id(),
+            ready_sequence: Default::default(),
             actor: issuer.actor.clone(),
-            signed: signed::Live::capture(issuer, proof)?,
+            signed: signed::Live::capture(issuer, proof, &plan.credentials)?,
             view: view.clone(),
             endpoint: plan.endpoint.clone(),
             credentials: plan.credentials.clone(),
@@ -290,8 +350,10 @@ impl Store {
             presence: plan.presence.clone(),
             scopes: scopes.into(),
             until: signal.expires_at() / 1000,
-            phase: AtomicU8::new(PENDING),
-            phase_changed: event_listener::Event::new(),
+            phase: Arc::new(AtomicU8::new(PENDING)),
+            phase_changed: Arc::new(event_listener::Event::new()),
+            credential_epoch: 0,
+            credential_phase: AtomicU8::new(READY),
             admission: plan.generation.clone(),
             stream_revision: Default::default(),
             catalog: Default::default(),
@@ -345,15 +407,22 @@ impl Store {
 mod read;
 pub use read::SessionLifetime;
 impl NativeMediaOrigin {
+    /// Liveness for teardown and named-signal reauthorization only. Never
+    /// use this as a media, stream control, or publication grant.
+    pub fn session_offer_custody(&self) -> Option<bool> {
+        self.session_active()
+            .map(|a| self.credential_matches() && a.physical_current())
+    }
     pub fn session_offer_live(&self) -> Option<bool> {
-        self.session_active().map(|a| a.current())
+        self.session_active()
+            .map(|a| self.credential_matches() && a.current())
     }
     pub(super) fn session_lifetime(&self) -> SessionLifetime {
         SessionLifetime(self.session_active().map(Arc::downgrade), None)
     }
     pub(super) fn session_offer_current(&self) -> bool {
         match &self.attempt {
-            NativeMediaAdmission::Session(active) => active.current(),
+            NativeMediaAdmission::Session(active) => self.credential_matches() && active.current(),
             NativeMediaAdmission::Runtime(runtime) => runtime.activated.current(),
             _ => true,
         }

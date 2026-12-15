@@ -57,8 +57,18 @@ impl Index {
         actor: &Actor,
         scope: ConnectionScope<'_>,
     ) -> Result<Generation> {
+        self.connection_control(actor, scope, false)
+    }
+
+    pub(crate) fn connection_control(
+        &self,
+        actor: &Actor,
+        scope: ConnectionScope<'_>,
+        ending: bool,
+    ) -> Result<Generation> {
         let permits = |session: &Session| {
-            session.view.session.conversation_id == scope.conversation
+            session.view.is_open()
+                && session.view.session.conversation_id == scope.conversation
                 && session.tenant == scope.tenant
                 && scope.epochs.is_none_or(|epochs| {
                     scope.subjects.len() == epochs.len()
@@ -91,7 +101,19 @@ impl Index {
                     .iter()
                     .all(|id| session.identities.contains(id) && actor.permits_recipient(id))
         };
-        if scope.epochs.is_some() {
+        if ending {
+            self.inspect(scope.session, |session| {
+                if !permits(session) {
+                    return Err(Error::forbidden());
+                }
+                let grant = session.connection_ends.get_or_init(Generation::default);
+                grant
+                    .current()
+                    .then(|| grant.clone())
+                    .ok_or_else(Error::forbidden)
+            })?
+            .ok_or_else(Error::forbidden)
+        } else if scope.epochs.is_some() {
             self.control_access(scope.session, permits)
         } else {
             self.resolve(scope.session, permits)?

@@ -60,6 +60,16 @@ before retiring the original control owner; publication does not settle the jour
 The original deadline is unchanged. Once published, the renderer remains owned by
 its exact live connection and stops when that physical authority retires.
 
+The Node.js participant client sends one bounded wait to its Rust helper for
+each quiet event or invitation read. These reads can wait up to 120,000 ms.
+Participant operation `wait` and `waitUntilReady` accept 1 to 60,000 ms,
+the same deadline range as native Rust requests. Longer operation waits
+fail local validation before dispatch. Operation waits and reader waits
+share the helper with ordered commands. A cancelled waiter leaves the durable
+operation intact. The reader acknowledges only deliveries it has returned,
+and Rust checks current access before exposing a retained delivery again.
+Close readers explicitly to release their subscriptions.
+
 Source and API documentation: https://github.com/eisenzopf/connect
 
 MIT licensed; see LICENSE.

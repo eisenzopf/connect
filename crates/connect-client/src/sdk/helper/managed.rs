@@ -1,4 +1,4 @@
-//! Owned helper readers. A bounded poll never acknowledges a pending delivery.
+//! Owned reader waits keep pending deliveries charged until an exact acknowledgement.
 use super::*;
 #[path = "managed/events.rs"]
 mod events;
@@ -49,10 +49,24 @@ struct Incoming {
     delivery: Delivery,
     stream: Option<InvitationStream>,
 }
+type IncomingWait = std::sync::Mutex<Option<(OperationId, CancellationToken)>>;
+
+// A cancelled bridge future drops its registration before a later owner can
+// reuse the invitation stream. No retained subscription loses a queued hint.
+struct Registered<'a>(&'a IncomingWait);
+impl Drop for Registered<'_> {
+    fn drop(&mut self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+}
+
 pub struct ManagedClient {
     client: Client,
     incoming: tokio::sync::Mutex<Incoming>,
-    events: tokio::sync::Mutex<BTreeMap<OperationId, events::Reader>>,
+    // The invitation lease is exclusive. Keep a close signal outside the
+    // state lock so a quiet source never delays its own shutdown.
+    incoming_wait: IncomingWait,
+    events: tokio::sync::Mutex<BTreeMap<OperationId, Arc<events::Slot>>>,
     media: tokio::sync::Mutex<Option<media::Channel>>,
 }
 impl ManagedClient {
@@ -60,13 +74,26 @@ impl ManagedClient {
         Self {
             client,
             incoming: Default::default(),
+            incoming_wait: Default::default(),
             events: Default::default(),
             media: Default::default(),
         }
     }
     pub async fn execute(&self, request: Request) -> Result<Value> {
-        let options = RequestOptions::new(Duration::from_millis(request.timeout_ms))?;
-        let until = tokio::time::Instant::now() + options.timeout;
+        // Node allows a two-minute reader wait. A native request, including
+        // initialization and reauthorization, still has its one-minute cap.
+        let budget = Duration::from_millis(request.timeout_ms);
+        let native = if matches!(
+            &request.action,
+            Action::EventsWait { .. } | Action::IncomingWait { .. }
+        ) && request.timeout_ms <= 120_000
+        {
+            budget.min(Duration::from_secs(60))
+        } else {
+            budget
+        };
+        let options = RequestOptions::new(native)?;
+        let until = tokio::time::Instant::now() + budget;
         match request.action {
             Action::CapabilitiesRefresh => {
                 let mut value = super::execute(
@@ -107,7 +134,7 @@ impl ManagedClient {
                 }
                 Ok(json!({"profile":media::PROFILE,"closed":true}))
             }
-            Action::EventsPoll {
+            Action::EventsWait {
                 reader_id,
                 conversation_id,
                 after,
@@ -127,107 +154,149 @@ impl ManagedClient {
                     }
                     readers.insert(
                         reader_id.clone(),
-                        events::Reader::new(&self.client, conversation_id.clone(), after.clone())?,
+                        Arc::new(events::Slot::new(
+                            &self.client,
+                            conversation_id.clone(),
+                            after.clone(),
+                        )?),
                     );
                 }
-                readers
-                    .get_mut(&reader_id)
-                    .unwrap()
-                    .poll(
-                        &reader_id,
-                        &conversation_id,
-                        after.as_ref(),
-                        acknowledged,
-                        ready,
-                        until,
-                    )
-                    .await
+                let slot = readers[&reader_id].clone();
+                drop(readers);
+                let mut reader = slot
+                    .reader
+                    .try_lock()
+                    .map_err(|_| failure(ErrorKind::Conflict))?;
+                let wait = reader.wait(
+                    &reader_id,
+                    &conversation_id,
+                    after.as_ref(),
+                    acknowledged,
+                    ready,
+                    until,
+                );
+                tokio::select! { biased;
+                    _ = slot.stop.cancelled() => Err(failure(ErrorKind::Cancelled)),
+                    result = tokio::time::timeout_at(until, wait) =>
+                        result.map_err(|_| failure(ErrorKind::Deadline))?,
+                }
             }
             Action::EventsClose {
                 reader_id,
                 conversation_id,
             } => {
-                let mut readers = tokio::time::timeout_at(until, self.events.lock())
+                let readers = tokio::time::timeout_at(until, self.events.lock())
                     .await
                     .map_err(|_| failure(ErrorKind::Deadline))?;
                 if readers
                     .get(&reader_id)
-                    .is_some_and(|reader| reader.conversation_id() != &conversation_id)
+                    .is_some_and(|reader| reader.cid != conversation_id)
                 {
                     return Err(failure(ErrorKind::Validation));
                 }
-                if let Some(reader) = readers.remove(&reader_id) {
-                    reader.close(until).await?;
+                let slot = readers.get(&reader_id).cloned();
+                drop(readers);
+                if let Some(slot) = slot {
+                    slot.close(until).await?;
+                    let mut readers = self.events.lock().await;
+                    if readers
+                        .get(&reader_id)
+                        .is_some_and(|s| Arc::ptr_eq(s, &slot))
+                    {
+                        readers.remove(&reader_id);
+                    }
                 }
                 Ok(json!({"reader_id":reader_id,"conversation_id":conversation_id,"closed":true}))
             }
-            Action::IncomingPoll {
+            Action::IncomingWait {
                 reader_id,
                 acknowledged,
             } => {
                 // Local runtime closure/expiry still fences retained metadata.
                 self.client.capabilities().refresh(options.clone()).await?;
                 self.client.shared.invitations.check()?;
-                let mut state = tokio::time::timeout_at(until, self.incoming.lock())
-                    .await
-                    .map_err(|_| failure(ErrorKind::Deadline))?;
+                let stop = CancellationToken::new();
+                {
+                    let mut active = self
+                        .incoming_wait
+                        .lock()
+                        .map_err(|_| failure(ErrorKind::Protocol))?;
+                    if active.is_some() {
+                        return Err(failure(ErrorKind::Conflict));
+                    }
+                    *active = Some((reader_id.clone(), stop.clone()));
+                }
+                let _registered = Registered(&self.incoming_wait);
+                let mut state = self
+                    .incoming
+                    .try_lock()
+                    .map_err(|_| failure(ErrorKind::Conflict))?;
                 state.delivery.claim(&reader_id, acknowledged.as_ref())?;
                 if state.delivery.pending.is_none() {
                     if state.stream.is_none() {
                         state.stream =
                             Some(self.client.incoming_invitations(RequestOptions::new(
-                                Duration::from_secs(30),
+                                Duration::from_secs(60),
                             )?));
                     }
-                    let received = tokio::time::timeout_at(
-                        until.min(tokio::time::Instant::now() + Duration::from_millis(25)),
-                        state.stream.as_mut().unwrap().next(),
-                    )
-                    .await;
-                    match received {
-                        Err(_) => {}
-                        Ok(Err(error)) => return Err(error),
-                        Ok(Ok(None)) => return Err(failure(ErrorKind::Cancelled)),
-                        Ok(Ok(Some(hint))) => {
-                            let medium = match hint.medium {
-                                SessionMedium::Voice => "voice",
-                                SessionMedium::Video => "video",
-                                SessionMedium::VoiceVideo => "voice+video",
-                                SessionMedium::ScreenShare => "screen-share",
-                                SessionMedium::TextChat => "text-chat",
-                                SessionMedium::Mixed => "mixed",
-                            };
-                            let value = json!({
-                                "conversation_id":hint.session.conversation_id(),"session_id":hint.session.id(),
-                                "from_participant":hint.from_participant,"to_participant":hint.to_participant,
-                                "operation_id":hint.operation_id,"source":{"kind":hint.source.kind,"correlation_id":hint.source.correlation_id},
-                                "medium":medium,"intent":hint.intent,"capabilities":hint.capabilities_offer
-                            });
-                            if serde_json::to_vec(&value)
-                                .map_err(|_| failure(ErrorKind::Protocol))?
-                                .len()
-                                > 63 * 1024
-                            {
-                                return Err(failure(ErrorKind::Protocol));
-                            }
-                            let id = format!("invitation-{}", uuid::Uuid::new_v4())
-                                .parse()
-                                .unwrap();
-                            state.delivery.pending = Some((id, value));
-                        }
+                    let received = tokio::select! { biased;
+                        _ = stop.cancelled() => Err(failure(ErrorKind::Cancelled)),
+                        outcome = state.stream.as_mut().unwrap().next_until(until) => outcome,
+                    };
+                    let hint = received?.ok_or_else(|| failure(ErrorKind::Cancelled))?;
+                    let medium = match hint.medium {
+                        SessionMedium::Voice => "voice",
+                        SessionMedium::Video => "video",
+                        SessionMedium::VoiceVideo => "voice+video",
+                        SessionMedium::ScreenShare => "screen-share",
+                        SessionMedium::TextChat => "text-chat",
+                        SessionMedium::Mixed => "mixed",
+                    };
+                    let value = json!({
+                        "conversation_id":hint.session.conversation_id(),"session_id":hint.session.id(),
+                        "from_participant":hint.from_participant,"to_participant":hint.to_participant,
+                        "operation_id":hint.operation_id,"source":{"kind":hint.source.kind,"correlation_id":hint.source.correlation_id},
+                        "medium":medium,"intent":hint.intent,"capabilities":hint.capabilities_offer
+                    });
+                    if serde_json::to_vec(&value)
+                        .map_err(|_| failure(ErrorKind::Protocol))?
+                        .len()
+                        > 63 * 1024
+                    {
+                        return Err(failure(ErrorKind::Protocol));
                     }
+                    let id = format!("invitation-{}", uuid::Uuid::new_v4())
+                        .parse()
+                        .unwrap();
+                    state.delivery.pending = Some((id, value));
                 }
-                Ok(match &state.delivery.pending {
-                    Some((id, value)) => {
-                        json!({"reader_id":reader_id,"delivery_id":id,"invitation":value})
-                    }
-                    None => json!({"reader_id":reader_id,"delivery_id":null,"invitation":null}),
-                })
+                self.client.shared.invitations.check()?;
+                self.client.capabilities().refresh(options).await?;
+                if stop.is_cancelled() {
+                    return Err(failure(ErrorKind::Cancelled));
+                }
+                let (id, value) = state
+                    .delivery
+                    .pending
+                    .as_ref()
+                    .ok_or_else(|| failure(ErrorKind::Protocol))?;
+                Ok(json!({"reader_id":reader_id,"delivery_id":id,"invitation":value}))
             }
             Action::IncomingClose {
                 reader_id,
                 acknowledged,
             } => {
+                if let Some((id, stop)) = self
+                    .incoming_wait
+                    .lock()
+                    .map_err(|_| failure(ErrorKind::Protocol))?
+                    .as_ref()
+                {
+                    if id != &reader_id {
+                        return Err(failure(ErrorKind::Conflict));
+                    }
+                    stop.cancel();
+                }
                 let mut state = tokio::time::timeout_at(until, self.incoming.lock())
                     .await
                     .map_err(|_| failure(ErrorKind::Deadline))?;

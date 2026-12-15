@@ -43,7 +43,7 @@ async fn not_exported(
     let result = retry(|| {
         let s = service.store.clone();
         let u = update.clone();
-        blocking(move || s.record_native_assistant_update_rejected(&u.not_exported()))
+        move || s.record_native_assistant_update_rejected(&u.not_exported())
     })
     .await;
     match result {
@@ -67,10 +67,10 @@ async fn apply(
         let c = context.clone();
         let p = applied.clone();
         let operation = operation_id.to_owned();
-        blocking(move || {
+        move || {
             let read = s.try_assistant_memory_read(&c, &p)?;
             s.prepare_assistant_update(&operation, &c, &p, read)
-        })
+        }
     })
     .await;
     let update = match prepared {
@@ -80,7 +80,7 @@ async fn apply(
     let state = retry(|| {
         let s = service.store.clone();
         let u = update.clone();
-        blocking(move || s.native_assistant_update_status(&u))
+        move || s.native_assistant_update_status(&u)
     })
     .await;
     let state = match state {
@@ -103,7 +103,7 @@ async fn apply(
         let s = service.clone();
         let u = update.clone();
         let p = applied.clone();
-        blocking(move || s.try_assistant_update_read(&u, &p))
+        move || s.try_assistant_update_read(&u, &p)
     })
     .await;
     let selected = match selected {
@@ -127,7 +127,7 @@ async fn apply(
         let p = applied.clone();
         let expected = content.clone();
         let stop = stop.clone();
-        blocking(move || {
+        move || {
             if stop.is_cancelled() || chrono::Utc::now().timestamp() >= original_cutoff {
                 return Err(Error::forbidden());
             }
@@ -137,7 +137,7 @@ async fn apply(
                 return Err(Error::forbidden());
             }
             s.begin_assistant_update(&u, selected)
-        })
+        }
     })
     .await;
     let export = match admitted {
@@ -156,7 +156,7 @@ async fn apply(
     let selected = retry(|| {
         let s = service.clone();
         let e = export.clone();
-        blocking(move || s.try_assistant_begun_update_read(&e))
+        move || s.try_assistant_begun_update_read(&e)
     })
     .await;
     let selected = match selected {
@@ -168,7 +168,7 @@ async fn apply(
             let recorded = retry(|| {
                 let s = service.store.clone();
                 let r = rejected.clone();
-                blocking(move || s.record_native_assistant_update_rejected(&r))
+                move || s.record_native_assistant_update_rejected(&r)
             })
             .await;
             return (Err(recorded.err().unwrap_or(error)), true);
@@ -191,7 +191,7 @@ async fn apply(
             let recorded = retry(|| {
                 let s = service.store.clone();
                 let p = ack.clone();
-                blocking(move || s.record_native_assistant_update_delivered(&p))
+                move || s.record_native_assistant_update_delivered(&p)
             })
             .await;
             match recorded {
@@ -205,7 +205,7 @@ async fn apply(
                 retry(|| {
                     let s = service.store.clone();
                     let p = rejected.clone();
-                    blocking(move || s.record_native_assistant_update_rejected(&p))
+                    move || s.record_native_assistant_update_rejected(&p)
                 })
                 .await
             } else if *ended {
@@ -213,7 +213,7 @@ async fn apply(
                 retry(|| {
                     let s = service.store.clone();
                     let p = export.clone();
-                    blocking(move || s.native_assistant_update_incomplete(&p))
+                    move || s.native_assistant_update_incomplete(&p)
                 })
                 .await
             } else {
@@ -221,7 +221,7 @@ async fn apply(
                 retry(|| {
                     let s = service.store.clone();
                     let p = export.clone();
-                    blocking(move || s.native_assistant_update_uncertain(&p))
+                    move || s.native_assistant_update_uncertain(&p)
                 })
                 .await
             };

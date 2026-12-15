@@ -53,9 +53,11 @@ async fn settled(
     }
 }
 fn count(db: &rusqlite::Connection) -> u64 {
-    db.query_row("SELECT count(*) FROM received_dtmf_sources", [], |r| {
-        r.get(0)
-    })
+    db.query_row(
+        signal_evidence!("SELECT count(*) FROM received_signals"),
+        [],
+        |r| r.get(0),
+    )
     .unwrap()
 }
 fn frame_scope(frame: &Envelope, native_id: &str) {

@@ -29,6 +29,7 @@ use super::{
 use crate::ids::{ConnectionId, OriginalId, ParticipantId, SessionId};
 use crate::session::{Edge, Effect, MoveError, Permit, Session};
 pub use cancellation::{CancelInvitation, CancelledInvitations, InvitationSource, SessionMember};
+use connect_orchestration::typed::presence::AppearanceChange;
 pub use reconnect::GraceTimer;
 pub use replies::{InvitationReply, PendingInvitation};
 use std::collections::{BTreeSet, HashMap};
@@ -82,10 +83,22 @@ pub struct Presence {
     pub state: PresenceState,
     /// Connections this participant attached through [`SessionMembership::attach`].
     pub connections: BTreeSet<ConnectionId>,
+    /// The last committed public appearance of this acceptance. A physical
+    /// loss alone neither withdraws the grant nor permits a new invitation.
+    appearance: Option<AppearanceChange>,
     /// The invitation that created this pending appearance, shared across its targets.
     invitation: Option<Arc<InvitationSource>>,
     /// The conversation still counts this Session as a dependent of `epoch`.
     registered: bool,
+}
+
+impl Presence {
+    fn can_reinvite(&self, epoch: u64) -> bool {
+        self.state == PresenceState::Accepted
+            && self.epoch == epoch
+            && self.appearance == Some(AppearanceChange::Left)
+            && self.connections.is_empty()
+    }
 }
 
 /// What a participant may do in the Session now.

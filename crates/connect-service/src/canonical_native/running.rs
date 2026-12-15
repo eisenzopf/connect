@@ -50,11 +50,12 @@ fn query(operation: &str) -> PeerOperationClaim {
 }
 
 fn response(
+    writer: &Arc<durable::Durable>,
     key: &OperationKey,
     id: String,
     row: durable::OperationRecord,
 ) -> Result<OperationRecord> {
-    Observation::stored(key, id, row)?.respond(&query(&key.operation))
+    Observation::stored(key, id, row, writer)?.respond(&query(&key.operation))
 }
 
 /// A cancelled offer is no longer an exchange. Its status remains
@@ -69,7 +70,7 @@ fn retry(runtime: &Runtime, key: &OperationKey, row: durable::OperationRecord) -
             }
             live.respond(&query(&key.operation))?
         }
-        None => response(key, id, row)?,
+        None => response(&runtime.durable, key, id, row)?,
     };
     if record.cancel_requested || record.state == OperationState::Cancelled {
         return Err(Error::forbidden());
@@ -109,15 +110,25 @@ impl Running {
         let mut receipt = admission
             .clone()
             .acceptance(&runtime.durable, store.clone());
-        let open = match receipt.wait().await.map_err(rejected)?.value {
+        let reservation = match receipt.wait().await {
+            Err(error) => {
+                if matches!(error, durable::Error::Gone | durable::Error::Conflict(_)) {
+                    prepared.check_session_admission(store, proof)?;
+                }
+                return Err(rejected(error));
+            }
+            Ok(done) => done.value,
+        };
+        let open = match reservation {
             Reservation::Replay(row) => {
                 if !admission.matches_record(&row) {
                     return Err(Error::forbidden());
                 }
                 // accept_with_source matched the original command, signed
                 // digest, issuer, audience and membership. Never dispatch.
+                let answer = retry(runtime, &key, row);
                 prepared.check_session_admission(store, proof)?;
-                return retry(runtime, &key, row).map(Start::Replay);
+                return answer.map(Start::Replay);
             }
             Reservation::New(open) => open,
         };
@@ -218,6 +229,7 @@ impl Running {
         self.done.store(true, Ordering::Release);
         self.lease.publish_ready(&done)?;
         let record = response(
+            &runtime.durable,
             &self.key,
             self.lease.origin().offer_record_id().to_owned(),
             done.clone(),

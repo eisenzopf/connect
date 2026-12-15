@@ -122,10 +122,13 @@ For regeneration after reviewing the existing [master links and source reference
 
 ```sh
 python3 -m pip install -r scripts/validation-requirements.txt
+python3 -B scripts/check-runtime-writer-inventory.py --write --self-test
 python3 -B scripts/index-validation-functions.py --write
 python3 -B scripts/check-top-down-validation.py --write --allocate
 python3 -B scripts/check-runtime-edit-plan.py --diff --write --self-test
 python3 -B scripts/check-top-down-validation.py --self-test
 ```
+
+The function index checks the writer inventory before indexing. Use the same Python environment for both scripts and review changed writer ownership in the [writer inventory](connect-writer-inventory.html).
 
 The syntax index covers the reviewed references, including the shared SDK and server routes. It records enclosing definitions and calls at the cited lines. It does not infer runtime dispatch from matching names. Implementation steps, document pointers and shared scope remain separate from executable behavior. The strict check follows the ledger and rejects unqualified work.

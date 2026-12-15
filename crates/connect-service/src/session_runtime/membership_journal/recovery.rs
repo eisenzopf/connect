@@ -317,11 +317,15 @@ impl Writer {
                                 // Voluntary departure and rejection release the
                                 // grant too. A later withdrawal cannot reference
                                 // a slot that no longer holds that dependency.
-                                for release in settled.releases {
-                                    closed_epochs.insert(
-                                        release.participant.as_str().to_owned(),
-                                        release.epoch,
-                                    );
+                                // Reissuing a disconnected appearance trades
+                                // grants within one still-open epoch.
+                                if !matches!(data.request.action, Action::Invite { .. }) {
+                                    for release in settled.releases {
+                                        closed_epochs.insert(
+                                            release.participant.as_str().to_owned(),
+                                            release.epoch,
+                                        );
+                                    }
                                 }
                                 after = entry.seq;
                             }

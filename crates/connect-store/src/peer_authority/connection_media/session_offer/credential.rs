@@ -1,0 +1,169 @@
+//! Rebinding changes the signer of one physical connection. The offer,
+//! membership, selected streams and the lease owning retirement survive.
+//! Old observations keep their original credential and become invalid.
+use super::*;
+use crate::peer_authority::connection_projection::DirectSignature;
+use crate::runtime_membership::ConnectionScope;
+
+impl Active {
+    pub(in crate::peer_authority::connection_media) fn refresh_revision(&self) -> Result<u64> {
+        if !self.current()
+            || self.phase.load(Ordering::Acquire) != READY
+            || self.credential_phase.load(Ordering::Acquire) != READY
+            || !self.presence.active()
+        {
+            return Err(Error::forbidden());
+        }
+        let slot = self.control.lock().map_err(|_| Error::storage())?;
+        if slot.held.is_some() {
+            return Err(Error::new(
+                "authority-busy",
+                "An earlier control still owns this connection",
+            ));
+        }
+        self.revision()
+    }
+}
+
+impl NativeMediaOrigin {
+    pub(in crate::peer_authority::connection_media) fn same_session_lease(
+        &self,
+        other: &Self,
+    ) -> bool {
+        matches!((&self.attempt,&other.attempt),
+            (NativeMediaAdmission::Session(a),NativeMediaAdmission::Session(b)) if Arc::ptr_eq(&a.phase,&b.phase))
+    }
+
+    pub(in crate::peer_authority::connection_media) fn credential_matches(&self) -> bool {
+        match &self.attempt {
+            NativeMediaAdmission::Session(a) => {
+                self.credential_epoch == a.credential_epoch
+                    && self.binding.credentials.last() == Some(&a.actor.credential_id)
+                    && match a.credential_phase.load(Ordering::Acquire) {
+                        READY => true,
+                        PENDING => self.rtp_credential_projection.is_some(),
+                        _ => false,
+                    }
+            }
+            _ => self.credential_epoch == 0,
+        }
+    }
+
+    pub(in crate::peer_authority::connection_media) fn stage_session_credential(
+        &mut self,
+        owner: &Arc<InstallationOwnership>,
+        meta: &CredentialMetadata,
+        key: &PeerSigningKey,
+    ) -> Result<u64> {
+        let NativeMediaAdmission::Session(old) = &self.attempt else {
+            return Err(Error::forbidden());
+        };
+        let revision = old.refresh_revision()?;
+        let audience = old.control_audience()?;
+        meta.actor.require("connection.offer")?;
+        if !audience.matches_principal(meta)
+            || old.credential_epoch + 1 != self.credential_epoch
+            || old.endpoint.tenant != meta.tenant_id
+            || self.public_key != key.public_key
+        {
+            return Err(Error::forbidden());
+        }
+        owner.memberships.connection(
+            &meta.actor,
+            ConnectionScope {
+                tenant: &meta.tenant_id,
+                conversation: self.conversation_id(),
+                session: self.session_id(),
+                participant: self.participant_id(),
+                epoch: self.membership_epoch(),
+                subjects: audience.recipients,
+                epochs: Some(audience.epochs),
+            },
+        )?;
+        let mut sources = credential_witness::Sources::default();
+        sources.signed(meta, &self.binding);
+        let credentials = sources
+            .pin(owner, self.expires_at)?
+            .ok_or_else(Error::forbidden)?;
+        let signed = if meta.enrollment.is_none() && meta.user_authorization.is_none() {
+            let signature = DirectSignature {
+                installation: meta.installation_id.clone(),
+                issued: meta.issued_at,
+                algorithm: key.algorithm,
+                not_before: key.not_before,
+                expires: key.expires_at,
+            };
+            Some(signed::Live::pin(
+                signature,
+                &meta.actor,
+                owner,
+                self.expires_at,
+                &credentials,
+            )?)
+        } else {
+            None
+        };
+        let control = old.control.lock().map_err(|_| Error::storage())?;
+        if control.held.is_some() || old.revision()? != revision {
+            return Err(Error::forbidden());
+        }
+        let next = Arc::new(Active {
+            record: old.record.clone(),
+            ready_sequence: old.ready_sequence.clone(),
+            actor: meta.actor.clone(),
+            signed,
+            view: old.view.clone(),
+            endpoint: old.endpoint.clone(),
+            credentials,
+            generation: old.generation.clone(),
+            presence: old.presence.clone(),
+            scopes: old.scopes.clone(),
+            until: old.until,
+            phase: old.phase.clone(),
+            phase_changed: old.phase_changed.clone(),
+            credential_epoch: self.credential_epoch,
+            credential_phase: AtomicU8::new(PENDING),
+            admission: old.admission.clone(),
+            stream_revision: revision.into(),
+            catalog: arc_swap::ArcSwapOption::new(old.catalog.load_full()),
+            control: std::sync::Mutex::new(control.clone()),
+            audience: old.audience.clone(),
+            topology_floor: old.topology_floor.clone(),
+            first_flow: old.first_flow.clone(),
+        });
+        drop(control);
+        self.attempt = NativeMediaAdmission::Session(next);
+        Ok(revision)
+    }
+
+    pub(in crate::peer_authority::connection_media) fn bind_session_credential<'a>(
+        &'a self,
+        next: &'a Self,
+        revision: u64,
+    ) -> Result<impl FnOnce() + 'a> {
+        let (NativeMediaAdmission::Session(old), NativeMediaAdmission::Session(new)) =
+            (&self.attempt, &next.attempt)
+        else {
+            return Err(Error::forbidden());
+        };
+        if !self.same_session_lease(next)
+            || !new.current()
+            || old.refresh_revision()? != revision
+            || new.revision()? != revision
+            || new.credential_epoch != old.credential_epoch + 1
+            || new.credential_phase.load(Ordering::Acquire) != PENDING
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(move || {
+            old.credential_phase.store(RETIRED, Ordering::Release);
+            new.credential_phase.store(READY, Ordering::Release);
+        })
+    }
+
+    pub(in crate::peer_authority::connection_media) fn credential_changed(&self) {
+        if let NativeMediaAdmission::Session(active) = &self.attempt {
+            active.phase_changed.notify(usize::MAX);
+        }
+    }
+}

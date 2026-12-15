@@ -6,6 +6,7 @@ use sha2::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod rtp;
+mod session;
 pub(super) use rtp::RtpCredentialProjection;
 
 pub struct NativeCredentialRefreshTarget {
@@ -35,6 +36,7 @@ pub struct NativeCredentialRefreshPlan {
     owner: Weak<InstallationOwnership>,
     runtime: String,
     binding: PeerAuthorityRequest,
+    session: Option<Arc<session::Token>>,
     targets: Vec<NativeCredentialRefreshTarget>,
     expires_at: i64,
 }
@@ -60,6 +62,7 @@ pub struct NativeCredentialRefreshAttempt {
     owner: Weak<InstallationOwnership>,
     runtime: String,
     refresh: String,
+    session: Option<session::Attempt>,
     rows: Vec<Reserved>,
     // Reuse only the actual original writer. A deferred historical recorder
     // reacquires this same immutable footprint without borrowing expired permission.
@@ -86,6 +89,9 @@ pub(super) fn require_epoch(
     c: &Connection,
     origin: &NativeMediaOrigin,
 ) -> Result<()> {
+    if matches!(&origin.attempt, NativeMediaAdmission::Session(_)) {
+        return current_owner(store, origin).map(|_| ());
+    }
     if let Some(projection) = &origin.rtp_credential_projection {
         return projection.require_current(store, c, origin);
     }
@@ -163,6 +169,13 @@ fn derive(
     {
         return Err(Error::forbidden());
     }
+    let session = matches!(&origins[0].attempt, NativeMediaAdmission::Session(_));
+    if origins
+        .iter()
+        .any(|o| matches!(&o.attempt, NativeMediaAdmission::Session(_)) != session)
+    {
+        return Err(Error::forbidden());
+    }
     let (meta, key, mut scopes, mut expires) = checked(store, c, binding)?;
     let mut seen = BTreeSet::new();
     let mut views = Vec::new();
@@ -178,6 +191,32 @@ fn derive(
             return Err(Error::forbidden());
         }
         let (view, extra, until) = facts_for(store, c, origin, ReadPurpose::Signal)?;
+        if session {
+            let active = origin.session_active().ok_or_else(Error::forbidden)?;
+            active.refresh_revision()?;
+            let owner = current_owner(store, origin)?;
+            if view.connection.state != "ready"
+                || view.session.actor.identity_id != meta.actor.identity_id
+                || !owner
+                    .session_offers
+                    .lookup(origin.session_id(), origin.connection_id())?
+                    .is_some_and(|o| Arc::ptr_eq(&o, origin))
+            {
+                return Err(Error::forbidden());
+            }
+            scopes.extend(extra);
+            scopes.push(AuthorityScope::connection(
+                origin.connection_id(),
+                AuthorityMode::Read,
+            )?);
+            scopes.push(AuthorityScope::record(
+                origin.offer_record_id(),
+                AuthorityMode::Read,
+            )?);
+            expires = expires.min(until);
+            views.push(view);
+            continue;
+        }
         let active: bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_connection_lifetimes life JOIN native_admission_sources n ON n.operation_record_id=life.operation_record_id WHERE life.operation_record_id=?1 AND life.runtime_epoch=?2 AND life.generation=?3 AND life.retired=0 AND n.state='completed' AND n.effect_started=1)",params![origin.offer_record_id(),store.runtime_epoch(),origin.generation()],|r|r.get(0)).map_err(|_|Error::storage())?;
         if !active
             || !matches!(view.connection.state.as_str(), "ready" | "active")
@@ -308,6 +347,8 @@ impl Store {
         let next_expiry = metadata.actor.expires_at.min(key.expires_at);
         let mut next_binding = binding.clone();
         next_binding.credentials = vec![binding.credentials[1].clone()];
+        let session = matches!(&originals[0].attempt, NativeMediaAdmission::Session(_))
+            .then(|| Arc::new(session::Token::default()));
         let mut targets = Vec::new();
         for (origin, view) in originals.into_iter().zip(views) {
             let mut next = origin.as_ref().clone();
@@ -315,7 +356,11 @@ impl Store {
             next.binding = next_binding.clone();
             next.expires_at = next_expiry;
             next.metadata = snapshot::new_metadata();
-            let revision:u64=crate::authority_facts::one(&c, "SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1 AND generation=?2", params![origin.connection_id(),origin.generation()], |r|r.get(0))?;
+            let revision = if session.is_some() {
+                next.stage_session_credential(&owner, &metadata, &key)?
+            } else {
+                crate::authority_facts::one(&c, "SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1 AND generation=?2", params![origin.connection_id(),origin.generation()], |r|r.get(0))?
+            };
             targets.push(NativeCredentialRefreshTarget {
                 original: origin,
                 next: Arc::new(next),
@@ -325,6 +370,7 @@ impl Store {
         }
         wait.check()?;
         let plan = NativeCredentialRefreshPlan {
+            session,
             owner: Arc::downgrade(&owner),
             runtime: self.runtime_epoch().into(),
             binding: binding.clone(),
@@ -373,6 +419,9 @@ impl Store {
             || !matches!(proof.request.command, PeerCommand::Binding)
         {
             return Err(Error::forbidden());
+        }
+        if let Some(session) = &plan.session {
+            return plan.reserve_session(self, proof, refresh, session);
         }
         let origins = plan
             .targets
@@ -441,6 +490,7 @@ impl Store {
         }
         tx.commit().map_err(|_| Error::storage())?;
         Ok(NativeCredentialRefreshAttempt {
+            session: None,
             owner: plan.owner.clone(),
             runtime: plan.runtime.clone(),
             refresh: refresh.into(),
@@ -487,6 +537,16 @@ impl Store {
             || !matches!(proof.request.command, PeerCommand::Binding)
         {
             return Err(Error::forbidden());
+        }
+        if let Some(session) = &attempt.session {
+            if !attempt
+                .writer
+                .upgrade()
+                .is_some_and(|w| Arc::ptr_eq(&w, &proof._scopes))
+            {
+                return Err(Error::forbidden());
+            }
+            return session.begin(plan);
         }
         let origins = plan
             .targets
@@ -555,7 +615,7 @@ impl Store {
         receipt: &NativeCredentialRefreshApplied,
         committed: impl FnOnce(),
     ) -> Result<()> {
-        self.record_credential_refresh_applied(receipt, false, committed)
+        self.record_credential_refresh_applied(receipt, None, committed)
     }
 
     /// A definite Busy result never changes the original observed row.
@@ -563,22 +623,41 @@ impl Store {
         &self,
         receipt: &NativeCredentialRefreshApplied,
     ) -> Result<()> {
-        self.record_credential_refresh_applied(receipt, true, || {})
+        self.try_record_native_credential_refresh_applied_waiting(
+            receipt,
+            &mut crate::NativeRecoveryWait::default(),
+        )
+    }
+
+    /// A busy connection can only be retried after that connection is
+    /// released. A failed SQL write has no such release witness.
+    pub fn try_record_native_credential_refresh_applied_waiting(
+        &self,
+        receipt: &NativeCredentialRefreshApplied,
+        wake: &mut crate::NativeRecoveryWait,
+    ) -> Result<()> {
+        self.record_credential_refresh_applied(receipt, Some(wake), || {})
     }
 
     fn record_credential_refresh_applied(
         &self,
         receipt: &NativeCredentialRefreshApplied,
-        immediate: bool,
+        wake: Option<&mut crate::NativeRecoveryWait>,
         committed: impl FnOnce(),
     ) -> Result<()> {
         let a = &receipt.0;
-        owner(self, &a.owner, &a.runtime)?;
+        let current = owner(self, &a.owner, &a.runtime)?;
+        if let Some(session) = &a.session {
+            let _writer = a.writer.upgrade().ok_or_else(Error::forbidden)?;
+            session.publish(&current)?;
+            committed();
+            return Ok(());
+        }
         let _writer = recording_writer(self, a)?;
-        let mut c = if immediate {
-            self.try_connection()?
-        } else {
-            self.connection()?
+        let immediate = wake.is_some();
+        let mut c = match wake {
+            Some(wake) => wake.signal_sql(self)?,
+            None => self.connection()?,
         };
         c.bind_available_mutation_authority(self, &_writer)?;
         let write_error = |error| {
@@ -619,6 +698,9 @@ impl Store {
         uncertain: bool,
     ) -> Result<()> {
         owner(self, &a.owner, &a.runtime)?;
+        if let Some(session) = &a.session {
+            return session.stop(uncertain);
+        }
         let _writer = recording_writer(self, a)?;
         let mut c = self.connection()?;
         c.bind_available_mutation_authority(self, &_writer)?;

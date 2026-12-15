@@ -69,6 +69,18 @@ impl Context<'_> {
         }
         self.scope.set(Some(scope));
         match (command, self.status) {
+            (PeerCommand::Conversation(command), None) if command.candidate_cid.is_none() => {
+                let connect_protocol::Operation::Close {
+                    conversation_id, ..
+                } = &command.operation
+                else {
+                    return Err(Error::forbidden());
+                };
+                if conversation_id != &self.directory.conversation {
+                    return Err(Error::forbidden());
+                }
+                self.directory.authorize_close(meta, &command.operation)
+            }
             (PeerCommand::SessionControl(request), None) => self
                 .directory
                 .command(meta, self.resolved.unwrap_or(request)),
@@ -101,6 +113,21 @@ impl Context<'_> {
                         return meta.actor.require("session.update");
                     }
                 }
+                if record.command_type != "session.codec-reconcile"
+                    && record.state.terminal()
+                    && !matches!(claim.action, OperationAction::Get { .. })
+                {
+                    let (target, scope) = RuntimeSessionAdmission::decision_target(
+                        claim,
+                        &self.directory.conversation,
+                        record.session_id.as_deref().ok_or_else(Error::forbidden)?,
+                    )?;
+                    if target != record.operation_id {
+                        return Err(Error::forbidden());
+                    }
+                    meta.actor.require(scope)?;
+                    return meta.actor.require(&record.command_type);
+                }
                 if !matches!(&claim.action,OperationAction::Get{operation_id} if operation_id==&record.operation_id)
                 {
                     return Err(Error::forbidden());
@@ -127,7 +154,7 @@ impl Store {
     /// Called only after the trusted dispatcher looked up the issuer's
     /// receipt in the Session runtime. A codec cancellation can only name
     /// that same aggregate. This never grants a general operation writer.
-    pub fn admit_runtime_session_get(
+    pub fn admit_runtime_session_status(
         &self,
         request: &PeerAuthorityRequest,
         identity: &str,
@@ -144,6 +171,16 @@ impl Store {
         status: Option<(&str, &OperationRecord)>,
     ) -> Result<PeerAuthorityGuard> {
         let (conversation, session) = match (&request.command, status) {
+            (
+                PeerCommand::Conversation(PeerConversationCommand {
+                    operation:
+                        connect_protocol::Operation::Close {
+                            conversation_id, ..
+                        },
+                    candidate_cid: None,
+                }),
+                None,
+            ) => (conversation_id.as_str(), None),
             (PeerCommand::SessionControl(held), None) => {
                 (held.conversation_id.as_str(), Some(held.session_id.clone()))
             }
@@ -167,7 +204,13 @@ impl Store {
             PeerCommand::SessionControl(held) => Some(held),
             _ => None,
         };
-        let (directory, guard, gateway) = self.session_inputs(conversation, command, wait)?;
+        let closing = matches!(&request.command, PeerCommand::Conversation(_));
+        let (directory, guard, gateway) = if closing {
+            let (directory, guard) = self.hold_close_directory(conversation, wait)?;
+            (directory, guard, None)
+        } else {
+            self.session_inputs(conversation, command, wait)?
+        };
         let context = Context {
             scope: Default::default(),
             directory: &directory,
@@ -181,12 +224,13 @@ impl Store {
         drop(db);
         wait.check()?;
         let scope = context.scope.take().ok_or_else(Error::forbidden)?;
-        let (guard, enrollment) = if command.is_some_and(|r| {
-            matches!(
-                r.action,
-                connect_protocol::session_control::Action::End { .. }
-            )
-        }) {
+        let (guard, enrollment) = if closing
+            || command.is_some_and(|r| {
+                matches!(
+                    r.action,
+                    connect_protocol::session_control::Action::End { .. }
+                )
+            }) {
             (self.try_acquire_authority(&[])?, Some(guard))
         } else {
             (guard, None)
@@ -200,10 +244,12 @@ impl Store {
             command,
             Some(scope),
         )?;
-        let native_member = Some((
-            admission.member.participant_id.clone(),
-            admission.member.membership_epoch,
-        ));
+        let native_member = (!closing).then(|| {
+            (
+                admission.member.participant_id.clone(),
+                admission.member.membership_epoch,
+            )
+        });
         let expires_at = expires_at.min(admission.expires_at);
         let proof = PeerAuthorityGuard {
             session_admission: Some(Box::new(Signed {
@@ -266,5 +312,38 @@ impl Store {
         let mut admission = signed.admission.clone();
         admission.expires_at = admission.expires_at.min(proof.expires_at());
         Ok(admission)
+    }
+}
+
+impl Store {
+    /// Move the signed writer out of the shared grant exactly once.
+    /// Retained envelopes keep only the original negative liveness pins.
+    pub(crate) fn take_close_enrollment(
+        &self,
+        proof: &PeerAuthorityGuard,
+        credential: &str,
+        operation: &connect_protocol::Operation,
+    ) -> Result<(RuntimeSessionAdmission, Arc<AuthorityGuardSet>)> {
+        self.require_peer_origin(proof, credential)?;
+        let signed = proof
+            .session_admission
+            .as_ref()
+            .ok_or_else(Error::forbidden)?;
+        if !matches!(&proof.request.command,PeerCommand::Conversation(command) if
+              &command.operation==operation && command.candidate_cid.is_none())
+            || signed.session.is_some()
+            || signed.admission.actor.credential_id != credential
+        {
+            return Err(Error::forbidden());
+        }
+        let mut admission = signed.admission.clone();
+        admission.expires_at = admission.expires_at.min(proof.expires_at());
+        let guard = signed
+            .enrollment
+            .lock()
+            .map_err(|_| Error::storage())?
+            .take()
+            .ok_or_else(Error::forbidden)?;
+        Ok((admission, guard))
     }
 }

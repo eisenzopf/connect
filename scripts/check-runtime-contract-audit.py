@@ -253,19 +253,19 @@ def generate():
     add(table(['Recipients','Writes','Controls','Reads','Triggers','Bodies','Worker callbacks','Worker µs',
                'Fixture VM steps','Fixture µs median (range)'],rows))
     add(para(refs(['crates/connect-durable/tests/session_journal.rs:65','crates/connect-durable/tests/session_journal_design.rs:92',
-                   'crates/connect-durable/src/session_journal.rs:415','crates/connect-durable/src/session_journal.rs:431',
+                   'crates/connect-durable/src/session_journal.rs:522','crates/connect-durable/src/session_journal.rs:538',
                    'crates/connect-durable/src/meter.rs:36'])))
-    add(para('<b>Complete commands cost more.</b> A successful native finish can update the operation and external effect, '
+    add(para('<b>Complete commands cost more.</b> A native offer can update the operation and external effect, '
         'persist an outcome and append an event batch. Consultation and handoff combine a bounded movement append with other writes. '
-        'The remaining Store journal also has a per-row validation trigger. End-to-end VM, elapsed and trigger-body counts remain unmeasured. '+
-        refs(['crates/connect-durable/src/operations.rs:531','crates/connect-durable/src/external_effects.rs:212',
+        'The remaining Store journal also has a per-row validation trigger. The validation plan separates server observations from the isolated native movement writer. '+
+        refs(['crates/connect-durable/src/operations.rs:582','crates/connect-durable/src/external_effects.rs:218',
               'crates/connect-store/src/transitions/native_handoffs.rs:664','crates/connect-store/migrations/148_connection_event_revision.sql:6'])))
     add(para('<b>Authority timing needs a race test.</b> One current-authority callback is evaluated after the provisional INSERTs. '
         'The membership shard lock and additional jobs in the same writer group can intervene before COMMIT. '
         'Route suspension and immediate withdrawal already protect important paths. Block the shard and revoke between the check and commit, then verify no stale publication. '+
         refs(['crates/connect-service/src/session_runtime/membership_journal/receipt.rs:179',
-              'crates/connect-session-runtime/src/directory/membership.rs:134','crates/connect-durable/src/worker_receipt.rs:29',
-              'crates/connect-durable/src/worker_commit.rs:133','crates/connect-durable/src/worker_commit.rs:272',
+              'crates/connect-session-runtime/src/directory/membership.rs:134','crates/connect-durable/src/worker_receipt.rs:83',
+              'crates/connect-durable/src/worker_commit.rs:136','crates/connect-durable/src/worker_commit.rs:285',
               'crates/connect-store/src/authority_writer_boundary/route_changes.rs:163'])))
     add('</section>')
     hits=scan(chart['events'])
@@ -333,6 +333,8 @@ def generate():
     add('</section>')
     artifacts={r['path']:r for r in old['artifacts']}
     files=subprocess.check_output(['git','ls-files','contracts'],cwd=ROOT,text=True).splitlines()
+    witness='contracts/sdk-api/rust/participant_surface.rs'
+    artifacts[witness]={'sha256':None, 'target_owner':'Added for ALIGN-045, shared and native Rust SDK consumers'}
     exact(files, list(artifacts), 'review added or removed contracts')
     changed = {name for name in files if artifacts[name]['sha256']!=digest(name)}
     add(section('inventory','08   Contract currency',
@@ -350,7 +352,7 @@ def generate():
     rows=[]
     for name in sorted(files,key=lambda p:(p not in changed,p)):
         prior=artifacts[name]
-        rows.append(('',[ref(name,name.removeprefix('contracts/')), 'Changed' if name in changed else 'Same digest',
+        rows.append(('',[ref(name,name.removeprefix('contracts/')), 'New' if name==witness else 'Changed' if name in changed else 'Same digest',
                     escape(prior['target_owner']),links(sorted(chart_refs[name])) or 'No direct row citation',
                     '<code title="'+digest(name)+'">'+digest(name)[:12]+'</code>']))
     add(table(['Artifact','vs. baseline','Prior scope','Direct v3 links','SHA-256'],rows))
@@ -443,4 +445,4 @@ if __name__ == '__main__':
     if args.write:
         target.write_text(output)
     require(target.read_text()==output,'Audit is stale. Review findings and run with --write.')
-    print('21 actions, 28 SDK methods, 27 transactions, 249 chart rows, 70 envelopes, 29 HTTP pairs and 168 artifacts. Source integrity only.')
+    print('21 actions, 28 SDK methods, 27 transactions, 249 chart rows, 70 envelopes, 29 HTTP pairs and 169 artifacts. Source integrity only.')

@@ -6,6 +6,23 @@ use crate::session_runtime::replace::observation::{
 };
 use connect_protocol::{Error, Result};
 
+impl DurableBinding {
+    fn retired_device(&self, key: &OperationKey) -> Result<Option<RuntimeObservation>> {
+        self.durable
+            .expired_device(owner_key(key), key.operation.as_bytes())
+            .map_err(|_| Error::storage())?
+            .map(|w| {
+                crate::session_runtime::offer_journal::Observation::retired(
+                    key,
+                    self.record_id(w.op),
+                    &w,
+                )
+                .map(RuntimeObservation::Offer)
+            })
+            .transpose()
+    }
+}
+
 impl Lookup for DurableBinding {
     fn expired(&self, key: &OperationKey) -> Result<Option<ReplacementObservation>> {
         self.durable
@@ -21,12 +38,18 @@ impl Lookup for DurableBinding {
     }
 
     fn lookup(&self, key: &OperationKey) -> Result<Option<RuntimeObservation>> {
+        if let Some(retired) = self.retired_device(key)? {
+            return Ok(Some(retired));
+        }
         if let Some(live) = self.offers.observe(key)? {
             return Ok(Some(RuntimeObservation::Offer(live)));
         }
         let Some(row) = self.read_operation(key).map_err(|_| Error::storage())? else {
             // The ordered read may have crossed an explicit maintenance
             // commit since classification first checked the expiry index.
+            if let Some(retired) = self.retired_device(key)? {
+                return Ok(Some(retired));
+            }
             return Ok(self.expired(key)?.map(RuntimeObservation::Replacement));
         };
         if row.owner != owner_key(key) || row.operation_id != key.operation.as_bytes() {
@@ -47,9 +70,9 @@ impl Lookup for DurableBinding {
             | durable::Command::CapabilityAdvertise
             | durable::Command::StreamSubscribe
             | durable::Command::StreamUnsubscribe
-            | durable::Command::StreamReconcile => RuntimeObservation::Offer(
-                self.offers.after_read(key, id, row, self.durable.ids())?,
-            ),
+            | durable::Command::StreamReconcile => {
+                RuntimeObservation::Offer(self.offers.after_read(key, id, row, &self.durable)?)
+            }
             _ => return Err(Error::forbidden()),
         }))
     }

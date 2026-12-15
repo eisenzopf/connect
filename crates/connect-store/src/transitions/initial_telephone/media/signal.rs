@@ -254,7 +254,7 @@ impl Store {
             &native,
             view.private_consultation.as_deref(),
         )?;
-        let actor = self.native_media_route_actor(c, &native)?;
+        let actor = self.native_signal_actor(c, &native)?;
         actor.require(match direction {
             InitialTelephoneSignalDirection::FromTelephone => "dtmf.receive",
             InitialTelephoneSignalDirection::ToTelephone => "dtmf.send",

@@ -115,6 +115,9 @@ impl Active {
             }
         }
         drop(current);
+        if !publish {
+            super::observation::require_retained(&self.scope, &self.open.writer)?;
+        }
         if publish && cancel {
             self.stop.cancel();
         }
@@ -255,10 +258,10 @@ impl Operations {
         key: &OperationKey,
         id: String,
         row: super::durable::OperationRecord,
-        ids: &super::durable::IdCodec,
+        writer: &Arc<super::durable::Durable>,
     ) -> Result<Observation> {
         let Some(live) = self.observe(key)? else {
-            return Observation::projected(key, id, row, None, Some(ids));
+            return Observation::stored(key, id, row, writer);
         };
         let Status::Live(active) = &live.status else {
             return Err(Error::forbidden());

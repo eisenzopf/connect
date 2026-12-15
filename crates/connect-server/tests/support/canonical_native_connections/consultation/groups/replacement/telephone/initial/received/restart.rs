@@ -5,9 +5,11 @@ use rvoip_uctp::v2::{payloads::OperationState, Scope as WireScope};
 fn assert_signal_rows(db: &rusqlite::Connection, expected: u64) {
     let counts: (u64, u64, u64) = db
         .query_row(
-            "SELECT (SELECT count(*) FROM operations WHERE command_type='dtmf.send'),
-                    (SELECT count(*) FROM received_dtmf_sources),
-                    (SELECT count(*) FROM received_dtmf_recipients)",
+            signal_evidence!(
+                "SELECT (SELECT count(*) FROM signals),
+                    (SELECT count(*) FROM received_signals),
+                    (SELECT count(*) FROM received_targets)"
+            ),
             [],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
@@ -51,7 +53,7 @@ pub(in super::super) async fn exercise(
     // Registration and actual duplex traffic have now completed. Neither
     // may turn the earlier passive tone into an outbound operation.
     assert_signal_rows(&db, 0);
-    db.execute_batch("CREATE TRIGGER stop_received_restart_fact BEFORE UPDATE OF disposition ON received_dtmf_recipients BEGIN SELECT RAISE(ABORT,'controlled received restart cutoff'); END;").unwrap();
+    db.execute_batch("CREATE TRIGGER stop_received_restart_fact BEFORE INSERT ON durable_journal_facts WHEN NEW.subject_kind=15 AND NEW.kind IN (3,5,6,7) BEGIN SELECT RAISE(ABORT,'controlled received restart cutoff'); END;").unwrap();
     let key = f
         .server
         .store
@@ -70,18 +72,38 @@ pub(in super::super) async fn exercise(
         session_id: Some("native-session".into()),
         ..Default::default()
     };
-    send_info(&peer).await;
-    let frame = tokio::time::timeout(Duration::from_secs(5), async {
-        for _ in 0..128 {
-            let frame = native[0].client.receive().await.unwrap();
-            if frame.kind() == "dtmf.received" {
-                return frame;
+    let (request, _) = send_info(&peer).await;
+    let (status, delivered) = tokio::join!(
+        peer.info_response(&request),
+        tokio::time::timeout(Duration::from_secs(5), async {
+            for _ in 0..128 {
+                let frame = native[0].client.receive().await.unwrap();
+                if frame.kind() == "dtmf.received" {
+                    return frame;
+                }
             }
-        }
-        panic!("received restart output missing")
-    })
-    .await
-    .unwrap();
+            panic!("received restart output missing")
+        })
+    );
+    assert_eq!(status, format!("{:?}", StatusCode::Ok));
+    let frame = delivered.unwrap_or_else(|_| {
+        let (admissions, attempts): (u64, u64) = db
+            .query_row(
+                signal_evidence!(
+                    "SELECT (SELECT count(*) FROM received_signals),
+                            (SELECT count(*) FROM received_targets WHERE attempted=1)"
+                ),
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        panic!("{algorithm} acknowledged SIP INFO but no native frame arrived, admissions={admissions} attempts={attempts}");
+    });
+    assert_eq!(
+        frame.scope(WireScope::Connection),
+        Some(native[0].id.as_str())
+    );
+    assert_eq!(frame.original()["payload"]["source"], "sip-info");
     assert_eq!(frame.original()["payload"]["digits"], "5");
     assert_eq!(frame.original()["payload"]["duration_ms"], 237);
     let operation = frame.scope(WireScope::Operation).unwrap().to_owned();
@@ -89,7 +111,7 @@ pub(in super::super) async fn exercise(
     assert_eq!(before.state, OperationState::Preparing);
     let expiry: i64 = db
         .query_row(
-            "SELECT expires_at FROM operations WHERE operation_id=?1",
+            signal_evidence!("SELECT expires_at FROM signals WHERE operation_id=?1"),
             [&operation],
             |r| r.get(0),
         )
@@ -100,7 +122,17 @@ pub(in super::super) async fn exercise(
     f.server.shutdown().await.unwrap();
     assert!(peer.methods.lock().unwrap().contains(&Method::Bye));
     assert_signal_rows(&db, 1);
-    assert_eq!(db.query_row("SELECT count(*) FROM received_dtmf_recipients WHERE disposition IS NULL AND attempted=1",[],|r|r.get::<_,u64>(0)).unwrap(),1);
+    assert_eq!(
+        db.query_row(
+            signal_evidence!(
+                "SELECT count(*) FROM received_targets WHERE disposition IS NULL AND attempted=1"
+            ),
+            [],
+            |r| r.get::<_, u64>(0)
+        )
+        .unwrap(),
+        1
+    );
     // No original callback can settle after this barrier. The successor must
     // recover only the attempted-frame reservation, never replay physical IO.
     db.execute_batch("DROP TRIGGER stop_received_restart_fact")
@@ -130,7 +162,7 @@ pub(in super::super) async fn exercise(
     );
     assert_eq!(
         db.query_row(
-            "SELECT expires_at FROM operations WHERE operation_id=?1",
+            signal_evidence!("SELECT expires_at FROM signals WHERE operation_id=?1"),
             [&operation],
             |r| r.get::<_, i64>(0)
         )
@@ -169,18 +201,21 @@ pub(in super::super) async fn exercise(
     );
     drop(next);
     drop(observer);
+    // Restart projects the missing local outcome as unknown. It cannot
+    // manufacture a physical outcome or a second attempt in the journal.
+    assert_eq!(summary["recipients"][0]["disposition"], "outcome_unknown");
     assert_signal_rows(&db, 1);
     assert_eq!(
         db.query_row(
-            "SELECT count(*) FROM received_dtmf_sources WHERE closed=1",
+            signal_evidence!("SELECT count(*) FROM received_signals WHERE closed=0"),
             [],
             |r| r.get::<_, u64>(0)
         )
         .unwrap(),
         1
     );
-    assert_eq!(db.query_row("SELECT count(*) FROM received_dtmf_recipients WHERE attempted=1 AND disposition='outcome_unknown' AND provenance='runtime_recovery'",[],|r|r.get::<_,u64>(0)).unwrap(),1);
-    assert_eq!(db.query_row("SELECT attempt FROM operation_effects e JOIN operations o ON o.record_id=e.operation_record_id WHERE o.operation_id=?1",[&operation],|r|r.get::<_,u32>(0)).unwrap(),1);
+    assert_eq!(db.query_row(signal_evidence!("SELECT count(*) FROM received_targets WHERE attempted=1 AND disposition IS NULL AND frame_id IS NOT NULL"),[],|r|r.get::<_,u64>(0)).unwrap(),1);
+    assert_eq!(db.query_row(signal_evidence!("SELECT count(*) FROM originals o JOIN evidence a ON a.original_seq=o.seq AND a.kind=4 WHERE o.operation_id=?1"),[&operation],|r|r.get::<_,u32>(0)).unwrap(),1);
     assert_eq!(peer.unique(), 1);
     f.server.shutdown().await.unwrap();
     if let Some(path) = std::env::var_os("CONNECT_RECEIVED_DTMF_RESTART_OBSERVATIONS") {

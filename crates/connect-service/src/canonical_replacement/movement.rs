@@ -152,10 +152,7 @@ impl Runtime {
     {
         reconcile_selected_metadata(
             &self.stop,
-            || {
-                adoption.retains_published_media_cut()
-                    && self.native_connection_live(admitted)
-            },
+            || adoption.retains_published_media_cut() && self.native_connection_live(admitted),
             &mut call,
         )
         .await
@@ -182,6 +179,7 @@ impl Runtime {
                 let capture = Arc::new(attempt.not_submitted());
                 *started.commit.lock().map_err(|_| Error::storage())? =
                     Some(Capture::NotSubmitted(capture.clone()));
+                root.observation_changed();
                 self.stop_unsubmitted_replacement(root, started, capture)
                     .await;
                 return Err(error);
@@ -199,6 +197,7 @@ impl Runtime {
                 } else {
                     Capture::Unknown(capture.clone())
                 });
+                root.observation_changed();
                 retry_metadata(&self.stop, || {
                     let store = self.media.store.clone();
                     let capture = capture.clone();
@@ -225,6 +224,7 @@ impl Runtime {
                 let capture = Arc::new(attempt.uncertain());
                 *started.commit.lock().map_err(|_| Error::storage())? =
                     Some(Capture::Unknown(capture.clone()));
+                root.observation_changed();
                 retry_metadata(&self.stop, || {
                     let store = self.media.store.clone();
                     let capture = capture.clone();
@@ -345,6 +345,7 @@ impl Runtime {
         let capture = Arc::new(KnownCapture::new(committed));
         *started.commit.lock().map_err(|_| Error::storage())? =
             Some(Capture::Known(capture.clone()));
+        root.observation_changed();
         // Exact Known custody supersedes the outer raw published observation.
         // All final aliases already ended before terminal cleanup was submitted.
         observed.recorded();

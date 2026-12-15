@@ -54,7 +54,8 @@ async fn o1_operation_id_is_1_to_128_bytes_and_longer_is_refused() {
         .expect("row");
     assert_eq!(record.operation_id.len(), 128);
     assert_eq!(record.op, handle.op());
-    assert_eq!(count(&path, "durable_operations"), 1);
+    assert_eq!(count(&path, "durable_operations"), 0);
+    assert_eq!(count(&path, "durable_journal_facts"), 1);
 }
 
 #[tokio::test]
@@ -103,16 +104,14 @@ async fn o2_terminal_reserve_is_required_for_native_and_null_otherwise() {
         "message.send writes no budget term"
     );
     durable.close();
-    let c = rusqlite::Connection::open(&path).expect("open");
-    let nulls: i64 = c
-        .query_row(
-            "SELECT COUNT(*) FROM durable_operations WHERE terminal_reserve IS NULL",
-            [],
-            |r| r.get(0),
-        )
-        .expect("count");
-    assert_eq!(nulls, 1);
-    assert_eq!(count(&path, "durable_operations"), 1);
+    assert_eq!(count(&path, "durable_operations"), 0);
+    assert_eq!(count(&path, "durable_journal_facts"), 1);
+    let durable = open(&path);
+    let restored = stored(&durable, fx, b"op-3")
+        .await
+        .expect("restored message");
+    assert_eq!(restored, record);
+    assert_eq!(restored.terminal_reserve, None);
 }
 
 /// The capacity table follows what each command's path writes in
@@ -273,10 +272,16 @@ async fn o6_replay_of_a_finished_operation_returns_its_outcome_without_writing()
     };
     assert_eq!(record.state, OperationState::Succeeded);
     assert_eq!(record.outcome.as_deref(), Some(&b"created:c-9"[..]));
-    // One INSERT that did nothing, one read on the unique key.
-    assert_eq!(done.cost.data_statements(), 2);
-    assert_eq!(count(&path, "durable_operations"), 1);
-    assert_eq!(count(&path, "durable_operation_outcomes"), 1);
+    // Replay comes entirely from the committed owner. Admission and
+    // completion have separate immutable facts and no public audience.
+    assert_eq!(done.cost.data_statements(), 0);
+    assert_eq!(count(&path, "durable_operations"), 0);
+    assert_eq!(count(&path, "durable_operation_outcomes"), 0);
+    assert_eq!(count(&path, "durable_journal_facts"), 2);
+    assert_eq!(count(&path, "durable_journal_deliveries"), 0);
+    durable.close();
+    let recovered = open(&path);
+    assert_eq!(stored(&recovered, fx, b"op-1").await.unwrap(), record);
 }
 
 #[tokio::test]
@@ -929,19 +934,31 @@ async fn e2_begin_effect_writes_submitting_and_marks_the_operation_committing() 
         .write(move |tx| tx.begin_effect(&mut handle, effect()))
         .await
         .expect("begin");
-    assert_eq!(done.cost.data_statements(), 2);
+    assert_eq!(done.cost.data_statements(), 1);
+    assert_eq!(count(&path, "durable_external_effects"), 0);
+    assert_eq!(count(&path, "durable_journal_facts"), 2);
     let record = stored(&durable, fx, b"op-1").await.expect("row");
     assert_eq!(record.state, OperationState::Committing);
     // Committed as Submitting before the write returned.
     let other = rusqlite::Connection::open(&path).expect("independent connection");
-    let state: i64 = other
+    let attempts: i64 = other
         .query_row(
-            "SELECT state FROM durable_external_effects WHERE effect_k=?1",
-            [done.value.get()],
+            "SELECT count(*) FROM durable_journal_facts a
+         JOIN durable_journal_facts o ON a.original_seq=o.seq
+         WHERE a.subject_kind=16 AND o.subject_kind=16 AND o.subject_k=a.subject_k
+           AND o.kind=2 AND o.subject_k=?1 AND a.kind=4",
+            [record.op.get()],
             |r| r.get(0),
         )
-        .expect("committed row");
-    assert_eq!(state, EffectState::Submitting.code());
+        .unwrap();
+    assert_eq!(attempts, 1);
+    let effect = done.value;
+    let restored = durable.read(move |r| r.effect(effect)).await.unwrap();
+    assert_eq!(restored.cost.data_statements(), 0);
+    let receipt = restored.value.unwrap();
+    assert_eq!(receipt.op, record.op);
+    assert_eq!(receipt.effect, effect);
+    assert_eq!(receipt.state, EffectState::Submitting);
 }
 
 /// The idempotency key is derived from the installation ID and effect_k:
@@ -1774,12 +1791,17 @@ async fn w1_a_failing_job_does_not_fail_the_others_in_its_group() {
         }
     }
     assert_eq!(committed, 6);
-    assert_eq!(count(&path, "durable_operations"), 6);
+    assert_eq!(count(&path, "durable_operations"), 0);
+    assert_eq!(count(&path, "durable_journal_facts"), 6);
     assert_eq!(durable.counters().live_operations, 6);
     // Keys stayed dense across the rolled-back savepoints.
     let c = rusqlite::Connection::open(&path).expect("open");
     let max: i64 = c
-        .query_row("SELECT max(op_k) FROM durable_operations", [], |r| r.get(0))
+        .query_row(
+            "SELECT max(subject_k) FROM durable_journal_facts WHERE subject_kind=16 AND kind=2",
+            [],
+            |r| r.get(0),
+        )
         .expect("max");
     assert_eq!(max, 6);
 }
@@ -2358,7 +2380,8 @@ async fn a_later_effect_cannot_bypass_the_committing_revision() {
         .write(move |tx| tx.begin_effect(&mut handle, effect()))
         .await;
     assert!(matches!(stale, Err(Error::Conflict(_))), "{stale:?}");
-    assert_eq!(count(&path, "durable_external_effects"), 1);
+    assert_eq!(count(&path, "durable_external_effects"), 0);
+    assert_eq!(count(&path, "durable_journal_facts"), 4);
     assert_eq!(
         stored(&durable, fx, b"op-1")
             .await
@@ -2383,6 +2406,7 @@ async fn a_rolled_back_begin_does_not_advance_the_kept_handle() {
         })
         .await;
     assert!(matches!(aborted, Err(Error::Storage)));
+    assert_eq!(count(&path, "durable_journal_facts"), 1);
     assert_eq!(count(&path, "durable_external_effects"), 0);
     assert_eq!(
         stored(&durable, fx, b"op-1")
@@ -2397,5 +2421,71 @@ async fn a_rolled_back_begin_does_not_advance_the_kept_handle() {
         .expect("retry original begin")
         .value;
     assert_eq!(next.revision(), 2);
-    assert_eq!(count(&path, "durable_external_effects"), 1);
+    assert_eq!(count(&path, "durable_external_effects"), 0);
+    assert_eq!(count(&path, "durable_journal_facts"), 2);
+}
+
+#[tokio::test]
+async fn unresolved_private_effect_blocks_reissue_and_retirement() {
+    let path = db("private-uncertain");
+    let durable = open(&path);
+    let fx = fixture(&durable).await;
+    let first = accept(&durable, fx, "uncertain").await;
+    let (attempt, key) = durable
+        .write(move |tx| tx.begin_effect_kept(&first, effect()))
+        .await
+        .unwrap()
+        .value;
+    durable
+        .write(move |tx| tx.lose_effect_outcome(key))
+        .await
+        .unwrap();
+    let before = count(&path, "durable_journal_facts");
+    assert!(durable
+        .write(move |tx| tx.begin_effect_kept(&attempt, effect()))
+        .await
+        .is_err());
+    assert_eq!(count(&path, "durable_journal_facts"), before);
+    durable.close_period().await.unwrap();
+    durable.close();
+    let durable = open(&path);
+    assert_eq!(
+        durable
+            .purge_operations(i64::MAX, 32)
+            .await
+            .unwrap()
+            .removed,
+        0
+    );
+    assert_eq!(
+        durable
+            .read(move |r| r.effect(key))
+            .await
+            .unwrap()
+            .value
+            .unwrap()
+            .state,
+        EffectState::Unknown
+    );
+    assert_eq!(count(&path, "durable_journal_facts"), before);
+}
+
+#[tokio::test]
+async fn private_receipt_refuses_a_principal_bound_to_another_tenant() {
+    let path = db("private-owner");
+    let durable = open(&path);
+    let fx = fixture(&durable).await;
+    let other = provisioned(&durable, "tenant-2", "principal-2").await;
+    let crossed = PrincipalKey::new(other.tenant(), fx.owner.get());
+    let rejected = durable
+        .write(move |tx| {
+            let mut request = intent(fx, b"crossed");
+            request.owner = crossed;
+            tx.accept(request)
+        })
+        .await;
+    assert!(rejected.is_err());
+    assert_eq!(count(&path, "durable_journal_facts"), 0);
+    let _ = accept(&durable, fx, "crossed").await;
+    assert_eq!(count(&path, "durable_journal_facts"), 1);
 }

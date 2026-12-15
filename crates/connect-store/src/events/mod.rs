@@ -1,7 +1,9 @@
 //! Fresh authorized views over the journal, with bounded ephemeral snapshot pages.
 pub(crate) mod admission;
 mod connection_revision;
+mod device_inbox;
 mod journal;
+mod movement_inbox;
 mod order;
 use order::{Through, Window};
 mod publications;
@@ -197,14 +199,20 @@ impl Store {
         // owner through this same bounded snapshot and recheck before return.
         let owner = self.runtime_ownership.permit(&self.path)?;
         let owned = if peer.is_none() {
-            Some(self.stable_authority(wait, || {
+            // Discover once, then release the reader before waiting for
+            // authority. The actual capture below derives and checks every
+            // returned source again under the acquired interval.
+            let scopes = {
                 let c = self.snapshot_reader.take(Some(wait))?;
                 let _facts = crate::authority_facts::Interval::begin(&c, owner.as_ref());
                 crate::authority_facts::steady(&c, |tx| {
                     let actor = actor_from_connection(tx, credential)?;
                     admission::snapshot_scopes(tx, &actor, cid, &query, self)
-                })
-            })?)
+                })?
+            };
+            #[cfg(test)]
+            snapshot_test_probe::discovered();
+            Some(self.acquire_authority(&scopes, wait)?)
         } else {
             None
         };
@@ -243,8 +251,7 @@ impl Store {
                 }
                 (result, None, scopes)
             } else {
-                let captured = snapshots::capture(tx, &actor, cid)?;
-                let scopes = admission::snapshot_projection_scopes(tx, &actor, cid, &captured.1)?;
+                let (captured, scopes) = snapshots::read_sources(tx, &actor, cid)?;
                 if !self.authority_covers(held, &scopes) {
                     return Err(admission::changed());
                 }
@@ -278,10 +285,7 @@ impl Store {
                     .upgrade()
                     .is_some_and(|media| media.snapshot_ready(cid))
             }) {
-                return Err(Error::new(
-                    "unavailable",
-                    "Session publication is in progress",
-                ));
+                return Err(admission::changed());
             }
         }
         if let Some(sources) = sources {
@@ -307,11 +311,16 @@ impl Store {
     ) -> Result<EventPage> {
         let wait = crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT);
         wait.check()?;
-        let held = self.stable_authority(&wait, || {
+        // As for standalone snapshots, check the captured, authorized
+        // prefix under the guard instead of preparing a third projection.
+        let scopes = {
             let c = self.connection()?;
             let actor = actor_from_connection(&c, credential)?;
-            admission::event_scopes(&c, &actor, cid, &query, self)
-        })?;
+            admission::event_scopes(&c, &actor, cid, &query, self)?
+        };
+        #[cfg(test)]
+        snapshot_test_probe::discovered();
+        let held = self.acquire_authority(&scopes, &wait)?;
         // A changed source refuses this page. Only the caller can resume
         // from the same cursor after a change or a new explicit request.
         self.events_held(credential, cid, query, &held, None)
@@ -384,8 +393,7 @@ impl Store {
         )?;
         let (result, pending, scopes) = if after.is_none() || needs_resync {
             actor.require("conversation.get")?;
-            let captured = snapshots::capture(&tx, &actor, cid)?;
-            let scopes = admission::snapshot_projection_scopes(&tx, &actor, cid, &captured.1)?;
+            let (captured, scopes) = snapshots::read_sources(&tx, &actor, cid)?;
             if !self.authority_covers(held, &scopes) {
                 return Err(admission::changed());
             }
@@ -471,10 +479,7 @@ impl Store {
                         .is_some_and(|media| media.snapshot_ready(cid))
                 })
             {
-                return Err(Error::new(
-                    "unavailable",
-                    "Session publication is in progress",
-                ));
+                return Err(admission::changed());
             }
         }
         if let Some(sources) = sources {

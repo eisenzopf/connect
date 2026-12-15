@@ -64,7 +64,23 @@ pub fn fixture_before_invitations(db: &rusqlite::Connection) {
 }
 
 /// Restore the two historical tables using their original definitions.
+pub fn fixture_before_receipt_indexes(db: &rusqlite::Connection) {
+    let original = include_str!("../../migrations/013_session_journal.sql");
+    for index in ["journal_subject", "journal_conversation", "journal_phases"] {
+        db.execute_batch(&format!("DROP INDEX {index}")).unwrap();
+        let start = original.find(&format!("CREATE INDEX {index} ")).unwrap();
+        let (sql, _) = original[start..].split_once(';').unwrap();
+        db.execute_batch(sql).unwrap();
+    }
+    assert_eq!(
+        db.execute("DELETE FROM durable_schema WHERE version=16", [])
+            .unwrap(),
+        1
+    );
+}
+
 pub fn fixture_before_ledger_retirement(db: &rusqlite::Connection) {
+    fixture_before_receipt_indexes(db);
     let original = include_str!("../../migrations/001_durable.sql");
     for name in ["durable_operation_purges", "durable_tenant_purges"] {
         let start = original.find(&format!("CREATE TABLE {name} (")).unwrap();

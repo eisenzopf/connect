@@ -19,6 +19,8 @@ use sha2::{Digest, Sha256};
 use std::sync::{Arc, Mutex};
 
 mod movement;
+mod registration;
+pub(super) use registration::native_pair;
 
 pub(super) struct Setup {
     pub f: Arc<Fixture>,
@@ -52,7 +54,9 @@ impl Store {
 
 enum RoomKind {
     Signal { telephone: bool },
+    NativePair,
     Movement,
+    Device,
 }
 
 struct Room {
@@ -66,6 +70,8 @@ struct Room {
 fn open_room(kind: RoomKind, transport: EndpointTransport) -> Room {
     let telephone = matches!(kind, RoomKind::Signal { telephone: true });
     let movement = matches!(kind, RoomKind::Movement);
+    let device = matches!(kind, RoomKind::Device);
+    let pair = matches!(kind, RoomKind::NativePair);
     let mut f = Fixture::provisioned(
         vec!["audio".into(), "video".into()],
         [
@@ -84,6 +90,9 @@ fn open_room(kind: RoomKind, transport: EndpointTransport) -> Room {
         "operation.cancel".into(),
         "dtmf.send".into(),
     ]);
+    if device {
+        scope = Scope::collaboration(vec!["*".into()]);
+    }
     if telephone {
         scope.operations.push("dtmf.receive".into());
     }
@@ -97,8 +106,24 @@ fn open_room(kind: RoomKind, transport: EndpointTransport) -> Room {
         .unwrap()
         .id;
     let phone = telephone.then(|| provision_phone(&mut f));
+    if pair {
+        let recipient = f.store.revalidate(&f.keys[1]).unwrap().identity_id;
+        let mut scope = Scope::collaboration(vec!["*".into()]);
+        scope.operations.push("dtmf.receive".into());
+        f.keys[1] = f
+            .store
+            .issue(&recipient, scope, crate::now() + 600)
+            .unwrap()
+            .id;
+        // Enroll before the directory pins both signed principals.
+        let _ = f.native_request_for(1, 600, "signal-recipient");
+    }
     let mut request = f.native_request(600);
-    let participants = if movement { 2 } else { f.pids.len() };
+    let participants = if movement || device || pair {
+        2
+    } else {
+        f.pids.len()
+    };
     let mut invite = Request {
         operation_id: "invite".into(),
         conversation_id: f.cid.clone(),
@@ -116,6 +141,7 @@ fn open_room(kind: RoomKind, transport: EndpointTransport) -> Room {
     let f = Arc::new(f);
     let fixture = Arc::downgrade(&f);
     let owner = Arc::new(Mutex::new(Owner::new(&invite)));
+    owner.lock().unwrap().device = device;
     observe(&f.store, &owner);
     let commands = owner.clone();
     f.store
@@ -183,6 +209,19 @@ fn open_room(kind: RoomKind, transport: EndpointTransport) -> Room {
         request,
         invite,
         phone,
+    }
+}
+
+impl Fixture {
+    // Keep the real Session roster and installed observer for cursor checks.
+    // The fixture issues no physical offer or control.
+    pub(in crate::connection_control::tests) fn device_journal_room() -> Arc<Self> {
+        let room = open_room(RoomKind::Device, EndpointTransport::Quic);
+        room.f
+            .store
+            .bind_session_writer(room.f.signal_writer.as_ref().unwrap())
+            .unwrap();
+        room.f
     }
 }
 
@@ -304,6 +343,10 @@ fn provision_phone(f: &mut Fixture) -> String {
 }
 
 struct Owner {
+    device: bool,
+    // The installation registry keeps weak references. Retain the published
+    // directory with the roster, never the admission's permission guards.
+    _directory: Option<crate::RuntimeSessionDirectory>,
     routes: Session,
     roster: SessionMembership,
     invitation: Option<Arc<RuntimeInvitation>>,
@@ -315,6 +358,8 @@ struct Owner {
 impl Owner {
     fn new(invite: &Request) -> Self {
         Self {
+            device: false,
+            _directory: None,
             routes: Session::new(8),
             roster: SessionMembership::new(
                 ConversationId::new(&invite.conversation_id).unwrap(),
@@ -423,6 +468,7 @@ impl Owner {
         let roster = self.projection(proof, now)?;
         let view = roster.session.clone();
         store.publish_runtime_roster(roster)?;
+        self._directory = Some(proof.directory());
         let result = Outcome::SessionControl(ControlOutcome {
             action: request.action.name().into(),
             operation_id: request.operation_id.clone(),
@@ -627,8 +673,9 @@ impl crate::RuntimeSessionMedia for Mutex<Owner> {
     fn joined(&self, _: &str, _: &str, _: u64) -> bool {
         false
     }
-    fn snapshot_ready(&self, _: &str) -> bool {
-        false
+    fn snapshot_ready(&self, cid: &str) -> bool {
+        let owner = self.lock().unwrap();
+        owner.device && owner.roster.conversation().as_str() == cid
     }
     fn journal(
         &self,

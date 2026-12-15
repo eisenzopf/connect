@@ -9,6 +9,9 @@ use std::collections::BTreeMap;
 
 #[path = "close_journal/driver.rs"]
 mod driver;
+#[path = "close_journal/installed.rs"]
+mod installed;
+pub(super) use installed::Record;
 #[path = "close_journal/ordered.rs"]
 mod ordered;
 pub(super) use driver::Command;
@@ -55,7 +58,12 @@ pub(super) struct Checkpoint<'a> {
 }
 
 fn encode(value: &impl Serialize) -> Result<Vec<u8>, Refusal> {
-    serde_jcs::to_vec(value).map_err(|_| Refusal::InvalidRequest)
+    // The private address, generation and sequence fields are full-width
+    // integers. JCS rounds them through f64, which can bind two distinct
+    // children to the same witness. Keep stable field order and exact IDs.
+    let mut data = serde_json::to_value(value).map_err(|_| Refusal::InvalidRequest)?;
+    data.sort_all_objects();
+    serde_json::to_vec(&data).map_err(|_| Refusal::InvalidRequest)
 }
 
 impl Checkpoint<'_> {
@@ -288,31 +296,9 @@ impl Reservation {
     // The phase and mutation name are bound separately from the request
     // digest. The inbox rows are regenerated from the same sealed roster.
     fn canonical(&self, first: &Fact) -> Result<Vec<u8>, Refusal> {
-        let (id, digest, immediate) = match &first.phase {
-            Phase::Immediate {
-                mutation_id,
-                digest,
-            } => (mutation_id, digest, true),
-            Phase::Admission {
-                mutation_id,
-                digest,
-            } => (mutation_id, digest, false),
-            _ => return Err(Refusal::WrongState),
-        };
-        encode(&(
-            "original",
-            first.tenant_k,
-            first.conversation_k,
-            first.subject_kind,
-            first.subject_k,
-            first.revision,
-            first.actor_k,
-            first.occurred_ms,
-            id,
-            digest,
-            immediate,
-            self,
-        ))
+        first
+            .close_witness_input(serde_json::to_value(self).map_err(|_| Refusal::InvalidRequest)?)
+            .map_err(|_| Refusal::WrongScope)
     }
 
     fn verified(journal: &Durable, first: &Fact) -> Result<Self, Refusal> {
@@ -389,15 +375,21 @@ impl Reservation {
                 .ok_or(Refusal::WrongScope)?,
         );
         fact.occurred_ms = occurred_ms;
-        let evidence = encode(&("terminal", &self.witness, first.seq, joined, occurred_ms))?;
-        let tag = journal
-            .ids()
-            .close_witness(&journal.installation_id(), &evidence);
-        fact.body = encode(&serde_json::json!({
-            "closed":true, "options":self.options, "joined":joined,
-            "witness": hex::encode(tag),
-        }))?;
         fact.deliveries = self.deliveries();
+        let mut body = serde_json::json!({
+            "closed":true, "options":self.options, "joined":joined,
+            "reservation": self.witness, "witness": "",
+        });
+        let evidence = fact
+            .close_witness_input(body.clone())
+            .map_err(|_| Refusal::InvalidRequest)?;
+        body["witness"] = hex::encode(
+            journal
+                .ids()
+                .close_witness(&journal.installation_id(), &evidence),
+        )
+        .into();
+        fact.body = encode(&body)?;
         Ok(fact)
     }
 

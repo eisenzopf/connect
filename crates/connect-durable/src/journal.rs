@@ -469,7 +469,7 @@ impl Tx<'_> {
             correlation
         };
         #[cfg(feature = "test-support")]
-        let _journal_scope = crate::statement_probe::JournalScope::enter();
+        let _journal_scope = crate::statement_probe::JournalScope::on(self.sql);
         let period = self.tally.period;
         let seq = self.keys.seq + 1;
         let fanout = i64::try_from(event.recipients.len()).map_err(|_| Error::Storage)?;

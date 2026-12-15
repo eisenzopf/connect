@@ -122,6 +122,26 @@ impl Snapshot {
         })
     }
 
+    // A departure closes one public appearance. Its subject may already
+    // have left the Session when the worker seals the fact. Keep that exact
+    // Conversation member in the audience of their own departure only.
+    // observe() has excluded revoked, removed and stale directory entries.
+    fn departure_members(&self, pid: &str, epoch: u64) -> Vec<Member> {
+        self.members
+            .iter()
+            .filter(|member| {
+                if member.participant == pid {
+                    member.epoch == epoch
+                } else {
+                    self.accepted
+                        .get(&member.participant)
+                        .is_some_and(|a| a.epoch == member.epoch)
+                }
+            })
+            .cloned()
+            .collect()
+    }
+
     fn expired(&self, view: &SessionSnapshot, live: &Live, now: i64) -> Vec<Published> {
         let mut losses = Vec::new();
         for (pid, epoch) in &live.joined {
@@ -131,12 +151,7 @@ impl Snapshot {
                 .filter(|(recorded, _)| recorded == epoch)
                 .map_or(Departure::Disconnected, |(_, cause)| *cause);
             losses.push(Published {
-                members: self
-                    .members
-                    .iter()
-                    .filter(|m| self.accepted.contains_key(&m.participant))
-                    .cloned()
-                    .collect(),
+                members: self.departure_members(pid, *epoch),
                 terminal: false,
                 loss_deadline_ms: None,
                 retention: None,
@@ -161,7 +176,12 @@ impl Snapshot {
         let mut out = Vec::new();
         let mut push = |data| {
             out.push(Published {
-                members: members.clone(),
+                members: match &data {
+                    JournalData::SessionParticipantLeft(v) => {
+                        self.departure_members(&v.participant_id, v.membership_epoch)
+                    }
+                    _ => members.clone(),
+                },
                 terminal: false,
                 loss_deadline_ms: None,
                 retention: None,
@@ -716,6 +736,48 @@ fn example_appearance() -> (Snapshot, SessionSnapshot) {
         ended_reason: None,
     };
     (snapshot, view)
+}
+
+#[cfg(test)]
+#[test]
+fn only_the_original_active_conversation_epoch_receives_its_own_departure() {
+    let (mut snapshot, view) = example_appearance();
+    snapshot.previous.insert("pid1".into(), 7);
+    snapshot
+        .departures
+        .insert("pid1".into(), (7, Departure::Leave));
+    snapshot.accepted.clear();
+    let mut other = snapshot.members[0].clone();
+    other.participant = "pid2".into();
+    other.identity = "id2".into();
+    other.principal = 2;
+    snapshot.members.push(other);
+    let mut live = Live::default();
+    live.joined = snapshot.previous.clone();
+    live.departures = snapshot.departures.clone();
+    let check = |snapshot: &Snapshot, expected: &[i64]| {
+        for rows in [
+            snapshot.changes(&view, 5000).unwrap(),
+            snapshot.expired(&view, &live, 5000),
+        ] {
+            assert_eq!(rows.len(), 1);
+            let fact = rows[0].seal([1, 2, 3], 1, 5000).unwrap();
+            let recipients = fact
+                .deliveries
+                .iter()
+                .map(|d| {
+                    assert_eq!(d.membership_epoch, Some(7));
+                    d.recipient_k
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(recipients, expected);
+        }
+    };
+    check(&snapshot, &[1]);
+    snapshot.members[0].epoch += 1;
+    check(&snapshot, &[]);
+    snapshot.members.remove(0);
+    check(&snapshot, &[]);
 }
 
 #[cfg(test)]

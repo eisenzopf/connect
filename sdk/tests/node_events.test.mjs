@@ -67,3 +67,27 @@ for(const departure of [{reason:'other'},{reason:['disconnected']},{membership_e
  test('managed departure rejects '+JSON.stringify(departure),()=>fixture({departure},async client=>{
   await assert.rejects(events(client).next(),error('protocol'));
  }));
+
+test('one quiet event wait leaves control FIFO available and close releases the lease',async()=>{
+ await fixture({mode:'events-empty'},async(client,dir)=>{
+  const stream=events(client), waiting=stream.next();
+  const cancelled=assert.rejects(waiting,error('cancelled'));
+  await sent(dir);
+  const rooms=await Promise.all(['first','second'].map(id=>client.conversations.byId(id).refresh(opts)));
+  assert.deepEqual(rooms.map(v=>v.id),['first','second']);
+  await stream.close();await cancelled;
+  const actions=(await calls(dir)).map(v=>v.request.action);
+  assert.deepEqual(actions.map(a=>a.type),['events_poll','conversation_refresh','conversation_refresh','events_close']);
+  assert.deepEqual(actions.slice(1,3).map(a=>a.conversation_id),['first','second']);
+ });
+});
+test('a control and an event in one reversed reply chunk retain their own exchange IDs',async()=>{
+ await fixture({mode:'readers-coalesced'},async(client,dir)=>{
+  const stream=events(client),waiting=fact(stream);
+  await sent(dir);
+  await client.capabilities.refresh(opts);
+  assert.equal((await waiting).eventId,'event-1');
+  assert.equal((await calls(dir)).length,2);
+  await stream.close();
+ });
+});

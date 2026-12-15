@@ -98,7 +98,7 @@ pub(crate) struct Plan {
     pub(in crate::peer_authority) generation: crate::runtime_membership::Generation,
     pub(in crate::peer_authority) public_key: Vec<u8>,
     pub(super) memberships: Arc<[(String, u64)]>,
-    reconnect_deadline: Option<i64>,
+    pub(super) reconnect_deadline: Option<i64>,
 }
 
 impl PreparedOffer {

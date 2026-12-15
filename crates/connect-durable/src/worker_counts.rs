@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 /// The counters, as last published after a commit.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counters {
-    /// Rows in `durable_operations` (R5b receipts).
+    /// Live operation originals, including journal-owned receipts.
     pub live_operations: i64,
     /// Rows in `durable_journal_events`.
     pub journal_events: i64,
@@ -20,7 +20,7 @@ pub struct Counters {
 /// The expiry count and the period catalog's bounds, mirrored in memory.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Tally {
-    /// Number of private operation expiry facts in the journal.
+    /// Number of answers retired, including grouped retirement facts.
     pub purged_total: i64,
     /// `delivery_total` of the newest event.
     pub last_delivery_total: i64,
@@ -46,6 +46,11 @@ impl Tally {
 
 /// In-memory state that must be undone when a job rolls back.
 pub(crate) enum Undo {
+    Move(Box<crate::movement_ledger::Prior>),
+    JournalExpiry(crate::OpKey, Option<Vec<u8>>),
+    JournalPin((i64, crate::OpKey)),
+    RoomClosed((i64, i64)),
+    Principal(i64),
     Original(crate::originals::Name),
     Expired(
         crate::originals::Name,
@@ -63,6 +68,7 @@ pub(crate) enum Undo {
 
 /// Live operation ownership and per-tenant operation and delivery counts.
 pub(crate) struct Live {
+    pub(crate) moves: crate::movement_ledger::Ledger,
     pub(crate) originals: crate::originals::Originals,
     pub tenants: HashMap<i64, TenantCounts>,
     /// The current period's per-tenant accepts and deliveries, written as
@@ -87,6 +93,17 @@ impl Live {
     pub(super) fn undo(&mut self, undo: Vec<Undo>) {
         for entry in undo.into_iter().rev() {
             match entry {
+                Undo::JournalExpiry(op, old) => self.moves.undo_expiry(op, old),
+                Undo::JournalPin(key) => {
+                    self.moves.retention.pinned.remove(&key);
+                }
+                Undo::RoomClosed(key) => {
+                    self.moves.retention.closed.remove(&key);
+                }
+                Undo::Move(prior) => self.moves.undo(*prior),
+                Undo::Principal(key) => {
+                    self.originals.principals.remove(&key);
+                }
                 Undo::Original(name) => self.originals.release(name),
                 Undo::Expired(name, _) => self.originals.undo_expiry(name),
                 Undo::Tenant {

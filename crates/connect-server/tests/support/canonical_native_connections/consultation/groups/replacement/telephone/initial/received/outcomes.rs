@@ -25,7 +25,7 @@ pub(in super::super) async fn exercise(
     algorithm: &str,
 ) {
     let db = rusqlite::Connection::open(&f.config.database).unwrap();
-    db.execute_batch("CREATE TRIGGER stop_received_dtmf_fact BEFORE UPDATE OF disposition ON received_dtmf_recipients BEGIN SELECT RAISE(ABORT,'controlled received outcome failure'); END;").unwrap();
+    db.execute_batch("CREATE TRIGGER stop_received_dtmf_fact BEFORE INSERT ON durable_journal_facts WHEN NEW.subject_kind=15 AND NEW.kind IN (3,5,6,7) BEGIN SELECT RAISE(ABORT,'controlled received outcome failure'); END;").unwrap();
     let fresh = f
         .server
         .store
@@ -62,7 +62,7 @@ pub(in super::super) async fn exercise(
     let before = http.operation_get(&operation, scope.clone()).await.unwrap();
     assert_eq!(before.state, OperationState::Preparing);
     assert!(before.result.is_none());
-    let reserved:(bool,String,Option<String>,i64)=db.query_row("SELECT r.attempted,r.frame_id,r.disposition,o.expires_at FROM received_dtmf_recipients r JOIN operations o ON o.record_id=r.operation_record_id WHERE o.operation_id=?1",[&operation],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
+    let reserved:(bool,String,Option<String>,i64)=db.query_row(signal_evidence!("SELECT r.attempted,r.frame_id,r.disposition,o.expires_at FROM received_targets r JOIN signals o ON o.record_id=r.operation_record_id WHERE o.operation_id=?1"),[&operation],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
     assert!(reserved.0);
     assert_eq!(reserved.1, frame.id());
     assert!(reserved.2.is_none());
@@ -110,6 +110,8 @@ pub(in super::super) async fn exercise(
     );
     db.execute_batch("DROP TRIGGER stop_received_dtmf_fact")
         .unwrap();
+    assert_eq!(f.server.store.signal_writer_restored().unwrap(), 1);
+    assert_eq!(f.server.store.signal_writer_restored().unwrap(), 0);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
     let completed = loop {
         let r = http.operation_get(&operation, scope.clone()).await.unwrap();
@@ -147,14 +149,17 @@ pub(in super::super) async fn exercise(
     );
     drop(next);
     assert_eq!(
-        db.query_row("SELECT count(*) FROM received_dtmf_sources", [], |r| r
-            .get::<_, u64>(0))
-            .unwrap(),
+        db.query_row(
+            signal_evidence!("SELECT count(*) FROM received_signals"),
+            [],
+            |r| r.get::<_, u64>(0)
+        )
+        .unwrap(),
         1
     );
-    assert_eq!(db.query_row("SELECT count(*) FROM received_dtmf_recipients WHERE attempted=1 AND disposition='local_submitted'",[],|r|r.get::<_,u64>(0)).unwrap(),1);
-    let after:(i64,u32,String)=db.query_row("SELECT o.expires_at,e.attempt,e.state FROM operations o JOIN operation_effects e ON e.operation_record_id=o.record_id WHERE o.operation_id=?1",[&operation],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
-    assert_eq!(after, (reserved.3, 1, "confirmed".into()));
+    assert_eq!(db.query_row(signal_evidence!("SELECT count(*) FROM received_targets WHERE attempted=1 AND disposition='local_submitted'"),[],|r|r.get::<_,u64>(0)).unwrap(),1);
+    let after:(i64,u32,String)=db.query_row(signal_evidence!("SELECT o.expires_at,count(a.seq),o.state FROM signals o JOIN evidence a ON a.original_seq=o.seq AND a.kind=4 WHERE o.operation_id=?1 GROUP BY o.seq"),[&operation],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+    assert_eq!(after, (reserved.3, 1, "completed".into()));
     assert_eq!(peer.unique(), 1);
     if let Some(path) = std::env::var_os("CONNECT_RECEIVED_DTMF_OUTCOME_OBSERVATIONS") {
         use std::io::Write;

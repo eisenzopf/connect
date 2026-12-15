@@ -69,6 +69,11 @@ pub(super) async fn activate(db: &durable::Durable, open: &Open) -> Registered {
     assert!(open.begun().is_err());
     assert!(active.committing().is_err());
     let receipt = open.begin().wait().await.unwrap();
+    assert_eq!(
+        receipt.cost.data_statements(),
+        1,
+        "private attempt has no delivery"
+    );
     eprintln!(
         "offer begin data statements={}",
         receipt.cost.data_statements()

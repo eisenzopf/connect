@@ -647,10 +647,20 @@ impl EventStream {
     /// journal under current authority. Interrupted catch-up retains the same
     /// charged fact and previous cursor; it never replays a mutation.
     pub async fn next(&mut self) -> Result<Option<JournalEvent>> {
-        self.next_observation(true).await
+        self.next_observation(true, tokio::time::Instant::now() + self.options.timeout)
+            .await
     }
-    pub(in crate::sdk) async fn helper_peek(&mut self) -> Result<Option<JournalEvent>> {
-        self.next_observation(false).await
+    pub(in crate::sdk) async fn helper_open(&mut self) -> Result<()> {
+        // Keep initialization owned across caller cancellation. Managed readers
+        // only expose the baseline and never need to clone the full snapshot.
+        self.open(tokio::time::Instant::now() + self.options.timeout)
+            .await
+    }
+    pub(in crate::sdk) async fn helper_peek(
+        &mut self,
+        until: tokio::time::Instant,
+    ) -> Result<Option<JournalEvent>> {
+        self.next_observation(false, until).await
     }
     pub(in crate::sdk) fn helper_inbox(&self) -> Arc<Inbox> {
         self.inbox.clone()
@@ -658,9 +668,12 @@ impl EventStream {
     pub(in crate::sdk) fn helper_acknowledge(&self, id: &str, cursor: &Cursor) -> Result<()> {
         self.inbox.acknowledge(id, cursor)
     }
-    async fn next_observation(&mut self, advance: bool) -> Result<Option<JournalEvent>> {
+    async fn next_observation(
+        &mut self,
+        advance: bool,
+        until: tokio::time::Instant,
+    ) -> Result<Option<JournalEvent>> {
         self.options.validate()?;
-        let until = tokio::time::Instant::now() + self.options.timeout;
         if self.client.is_none() {
             return Ok(None);
         }
@@ -689,7 +702,11 @@ impl EventStream {
             self.client
                 .as_ref()
                 .expect("opened event owner")
-                .catch_up_native_event(event, &self.options, until)
+                .catch_up_native_event(
+                    event,
+                    &self.options,
+                    until.min(tokio::time::Instant::now() + self.options.timeout),
+                )
                 .await?;
             if advance {
                 self.inbox.delivered(event)?;

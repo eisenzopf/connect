@@ -85,6 +85,7 @@ impl NativeMove {
                     session.phase(&self.original),
                     Some(connect_session_runtime::MovePhase::Preparing)
                 ) || !self.controller.current()
+                    || !self.membership.current()
                     || self.endpoint.withdrawn()
                 {
                     return Err(Error::forbidden());

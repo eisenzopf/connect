@@ -215,3 +215,63 @@ fn a_lost_native_finish_preserves_exactly_one_installation_receipt() {
     assert!(finish(&completed).unwrap().1.is_none());
     assert_eq!(f.entries().len(), 1);
 }
+
+#[test]
+fn a_lost_native_setup_finish_reply_keeps_the_pending_attempt_unknown() {
+    use durable::movement_ledger::{Setup, Step};
+    for requested in [
+        Finish::Cancelled,
+        Finish::Failed {
+            problem: FinishProblem::Refused,
+        },
+    ] {
+        let f = fixture();
+        let accepted = accept(&f.sink, "setup-lost-ack");
+        let record = accepted.record_id.clone();
+        let revision = accepted.accepted_revision;
+        let setup = Setup {
+            step: Step::Prepare,
+            target: "conn-target".into(),
+            generation: 2,
+            endpoint: "endpoint".into(),
+            device: "new-device".into(),
+            binding: None,
+            request: [3; 32],
+        };
+        // A committed attempt whose observation never arrived. The ticket
+        // is deliberately dropped and cannot prove either physical outcome.
+        drop(
+            f._runtime
+                .block_on(
+                    f.durable
+                        .write(move |tx| tx.begin_setup(&record, revision, setup)),
+                )
+                .unwrap()
+                .value,
+        );
+        let finish = |outcome: &Finish| {
+            f.sink
+                .finish_published(&accepted, outcome, &[note(&owner())])
+        };
+        LOSE.with(|lose| lose.set(true));
+        assert!(matches!(finish(&requested), Err(DurableError::Unknown)));
+        let original = stored(&f, "setup-lost-ack");
+        assert_eq!(original.state, durable::OperationState::Unknown);
+        assert_eq!(original.revision, revision + 1);
+        assert_eq!(f.entries().len(), 1);
+        assert!(matches!(
+            finish(&Finish::Completed {
+                result_json: "{}".into()
+            }),
+            Err(DurableError::NotOpen)
+        ));
+        let (reply, publication) = finish(&requested).unwrap();
+        assert_eq!(reply.accepted, accepted);
+        assert_eq!(reply.outcome, Some(Finish::Unknown));
+        assert!(publication.is_none());
+        assert_eq!(finish(&requested).unwrap().0, reply);
+        assert_eq!(stored(&f, "setup-lost-ack"), original);
+        assert_eq!(f.entries().len(), 1);
+        assert!(!f.sink.lock().contains_key(&accepted.key));
+    }
+}

@@ -32,6 +32,8 @@ pub(super) struct Attempt {
     pub(super) written_revision: std::sync::atomic::AtomicU64,
     #[cfg(test)]
     pub(super) lose_begin: AtomicBool,
+    #[cfg(test)]
+    pub(super) lose_retirement: AtomicBool,
     #[cfg(feature = "test-support")]
     pub(super) catalog_probe: super::catalog_probe::Slot,
     #[cfg(any(test, feature = "test-support"))]
@@ -112,6 +114,7 @@ impl Open {
                         provider_ref: None,
                     },
                 )?;
+                open.request.guard_issuance(tx, &handle)?;
                 open.attempt
                     .issued
                     .set(Issued { handle, effect })

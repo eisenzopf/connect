@@ -230,11 +230,14 @@ impl Policy {
             _ => Error::forbidden(),
         })?;
         for source in selected.into_inner() {
-            if matches!(preflight.sources.get(&source), Some(StreamSource::Native(entry, _))
-                if entry.has_ordinary_established_rtp() && preflight.connection.has_ordinary_established_rtp())
-            {
-                // The exact adapter-ready target/source Ports are staged under
-                // the resource/selector commit's fresh held command.
+            let stages_source = match preflight.sources.get(&source) {
+                Some(StreamSource::Native(entry, _)) => entry.has_ordinary_established_rtp(),
+                Some(StreamSource::Initial(leg, _)) => leg.uses_installed_rtp(),
+                _ => false,
+            };
+            if stages_source && preflight.connection.has_ordinary_established_rtp() {
+                // stage_command_rtp binds the selected pair under the fresh
+                // held command. Enrolling the incumbent would use old Ports.
                 continue;
             }
             self.enroll_selected_route(core, &sid, id, Some(&source))

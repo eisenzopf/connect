@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate linked developer validation pages. Stable numbers are allocated only by --allocate."""
 import argparse
-from runtime_validation_receipts import validate_receipts
+from runtime_validation_receipts import regression_key, validate_receipts
 import csv
 import hashlib
 import html
@@ -614,6 +614,8 @@ def build(numbers):
     # A renamed function leaves a navigable historical number. A broken
     # anchor or an unreviewed deletion still fails Numbers.verify().
     for file, former, current in (
+        ('crates/connect-client/src/sdk/helper/managed/events.rs', 'Reader::new', 'Slot::new'),
+        ('crates/connect-client/src/sdk/helper/managed/events.rs', 'Reader::poll', 'Reader::wait'),
         ('crates/connect-session-runtime/src/membership/lifecycle/staging.rs', 'Owner::precommit', 'Owner::reserve_commit'),
         ('crates/connect-client/src/sdk/operation.rs', 'conversation_only', 'conversation_scope'),
     ):
@@ -623,6 +625,9 @@ def build(numbers):
         edge(prior,target,'Replacement','Former name')
     # A source move keeps its published number and links to the new definition.
     for previous, current, note in (
+        ('crates/connect-store/src/transitions/received_dtmf.rs#require_source_replay',
+         'crates/connect-store/src/session_signal.rs#Receipt::telephone_replay',
+         'The signal ledger now checks the original telephone observation and recipient set.'),
         ('crates/connect-service/src/canonical_session_codecs/runtime.rs#Runtime::issue_codec_jobs',
          'crates/connect-service/src/canonical_session_codecs/aggregate/coordinator.rs#Runtime::issue_codec_jobs',
          'Moved to the codec aggregate coordinator.'),
@@ -634,6 +639,10 @@ def build(numbers):
         former = add('code','RS',previous,previous.split('#')[1],'Former function name',
                      graph.items[active]['source'],note, 'Historical')
         edge(former,active,'Replacement','Former name')
+    witness = docs['contracts/sdk-api/rust/participant_surface.rs']
+    edge(witness, 'ALIGN-045', 'Checks binding', 'Compile witness')
+    for method in ('conversation.snapshot', 'session.reject', 'session.cancel'):
+        edge(witness, names['SDK/'+method], 'Shared method', 'Compile witness')
     # A change cross-reference is not a CO-R binding or a behavior result.
     # Keep these edges separate from the route and test ownership graphs.
     report = 'docs/developer/connect-runtime-change-review.json'
@@ -650,7 +659,7 @@ def build(numbers):
         for target in group.get('profile', []):
             edge(code, target, 'Reviewed profile', 'Change reviews')
         for path, case in group['checks']:
-            key = 'Regression/' + path + '#' + case
+            key = regression_key(path, case)
             if key not in names:
                 # Isolated Rust tests may repeat the name in a child-process filter.
                 symbol = f'fn {case}(' if path.endswith('.rs') else case
@@ -743,7 +752,7 @@ def check_index(index):
                 require(any('/browser' in x for x in actual) and any('/node_' in x for x in actual),
                         'Require browser and Node sources '+key)
     for kind,n in [('VoIP 3 noun',6),('Action',21),('SDK method',28),('YAML v3',230),('Historical rule',19),
-                   ('Transaction',27),('Journal path',65),('Contract file',168),('Gate acceptance',93),
+                   ('Transaction',27),('Journal path',65),('Contract file',169),('Gate acceptance',93),
                    ('Wire',70),('HTTP route',29),('Requirement',63)]:
         require(counts[kind]==n, f'Review {kind} inventory {counts[kind]}')
     return counts

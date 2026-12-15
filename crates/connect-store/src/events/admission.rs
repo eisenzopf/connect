@@ -153,7 +153,7 @@ fn operation(
     scopes.extend(sources.iter().map(AuthorityScope::read_scope));
     Ok(())
 }
-fn snapshot_items(
+pub(super) fn snapshot_items(
     c: &Connection,
     actor: &Actor,
     cid: &str,
@@ -194,12 +194,7 @@ pub(crate) fn snapshot_scopes(
     }
     authorize(c, actor, cid, "conversation.get")?;
     limit(store, query.limit)?;
-    let mut scopes = base(c, actor, cid)?;
-    // This traversal enforces the source-byte limit before each visit.
-    snapshots::visit_sources(c, actor, cid, |item| {
-        snapshot_items(c, actor, cid, std::slice::from_ref(&item), &mut scopes)
-    })?;
-    AuthorityScope::merged(&scopes)
+    snapshots::visit_sources(c, actor, cid, |_| Ok(()))
 }
 /// Plan the exact trusted projection already captured in this SQL transaction.
 /// This retains no authorization or facts for a later invocation.

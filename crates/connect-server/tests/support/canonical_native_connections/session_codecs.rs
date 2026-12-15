@@ -36,35 +36,6 @@ impl Changes {
     }
 }
 
-async fn current_session(client: &mut CanonicalClient, cid: &str) -> (Value, Vec<Value>) {
-    let mut next = None;
-    let mut appearances = Vec::new();
-    let mut session = None;
-    loop {
-        let page = client
-            .conversation_snapshot(
-                cid,
-                serde_json::from_value(json!({"limit":100,"page":next})).unwrap(),
-            )
-            .await
-            .unwrap();
-        for item in page.items {
-            let data = &item["data"];
-            if item["kind"] == "session" && data["id"] == "native-session" {
-                assert!(session.replace(data.clone()).is_none());
-            }
-            if item["kind"] == "session_participant" && data["session_id"] == "native-session" {
-                appearances.push(data.clone());
-            }
-        }
-        if !page.has_more {
-            break;
-        }
-        next = Some(page.next_page.expect("snapshot continuation"));
-    }
-    (session.expect("current Session"), appearances)
-}
-
 async fn get_original(f: &Fixture, credential: &str, cid: &str, id: &str) {
     let mut config = canonical_http_config(f);
     config.credential = credential.into();
@@ -534,7 +505,17 @@ async fn scenario(algorithm: &str, mode: &str) {
         .unwrap();
     assert_eq!(
         serde_json::to_value(&settled.state).unwrap(),
-        json!("completed")
+        json!("completed"),
+        "{algorithm}/{mode} dispatched {} original offers, child terminal hints {:?}",
+        probe.dispatches(),
+        offers
+            .iter()
+            .map(|offer| changes
+                .0
+                .borrow()
+                .get(offer["operation_id"].as_str()?)
+                .cloned())
+            .collect::<Vec<_>>(),
     );
     assert_eq!(
         settled.record_id.as_ref().map(|v| v.as_str()),

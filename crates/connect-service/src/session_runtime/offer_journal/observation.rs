@@ -7,6 +7,7 @@ use connect_protocol::{
     Error, Result,
 };
 use connect_store::{PeerOperationClaim, RuntimeOffer};
+use std::sync::Weak;
 
 pub(crate) struct Observation {
     pub(crate) scope: RuntimeOffer,
@@ -14,34 +15,85 @@ pub(crate) struct Observation {
 }
 
 pub(super) enum Status {
+    Retired,
     Live(Arc<super::live::Active>),
-    Stored(Box<OperationRecord>),
+    Stored(Box<OperationRecord>, Weak<durable::Durable>),
+}
+
+/// The caller may have waited for authority after classifying the original.
+/// A committed purge vetoes even a retained response. An uncertain commit
+/// or a lost installation cannot turn the old observation into authority.
+pub(super) fn require_retained(
+    scope: &RuntimeOffer,
+    writer: &Weak<durable::Durable>,
+) -> Result<()> {
+    let writer = writer.upgrade().ok_or_else(Error::storage)?;
+    let (tenant, principal) = scope.durable_keys;
+    let owner = durable::PrincipalKey::new(durable::TenantKey::new(tenant), principal);
+    if let Some(original) = writer
+        .expired_device(owner, scope.operation.as_bytes())
+        .map_err(|_| Error::storage())?
+    {
+        if writer.ids().encode(original.op) != scope.record {
+            return Err(Error::forbidden());
+        }
+        return Err(Error::new("gone", "The original operation result expired"));
+    }
+    Ok(())
 }
 
 pub(in crate::session_runtime) fn failure(code: durable::FailureCode) -> &'static str {
-    use durable::FailureCode as C;
-    match code {
-        C::Interrupted => "interrupted",
-        C::Expired => "expired",
-        C::Forbidden => "forbidden",
-        C::Refused => "refused",
-        C::Conflict => "conflict",
-        C::Invalid => "invalid-request",
-        C::Unavailable => "unavailable",
-        C::ProviderFailed => "provider-failed",
-        C::Timeout => "timeout",
-        C::SelectionNotFound => "not-found",
-        C::SelectionIncompatible => "incompatible-capabilities",
-    }
+    durable::device_ledger::failure(code)
 }
 
 impl Observation {
+    pub(crate) fn retired(
+        key: &OperationKey,
+        record: String,
+        witness: &durable::device_ledger::Expired,
+    ) -> Result<Self> {
+        let original = &witness.source;
+        let actor =
+            super::control::issuer(original, witness.command).ok_or_else(Error::forbidden)?;
+        if actor.initiator_identity != key.owner
+            || witness.accepted_revision == 0
+            || record.is_empty()
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(Self {
+            scope: RuntimeOffer {
+                observed_generation: None,
+                command: super::control::kind(witness.command, witness.digest)
+                    .map_err(|_| Error::forbidden())?,
+                tenant: key.tenant.clone(),
+                owner: key.owner.clone(),
+                durable_keys: (key.keys.tenant, key.keys.principal),
+                record,
+                operation: key.operation.clone(),
+                conversation: original.conversation_id.clone(),
+                session: original.session_id.clone(),
+                source: original.connection_id.clone().ok_or_else(Error::storage)?,
+                participant: actor.actor_participant_id.clone(),
+                epoch: actor.actor_epoch,
+                accepted_revision: witness.accepted_revision,
+                audience: None,
+            },
+            status: Status::Retired,
+        })
+    }
+
+    pub(crate) fn is_retired(&self) -> bool {
+        matches!(self.status, Status::Retired)
+    }
+
     pub(crate) fn stored(
         key: &OperationKey,
         record_id: String,
         record: durable::OperationRecord,
+        writer: &Arc<durable::Durable>,
     ) -> Result<Self> {
-        Self::projected(key, record_id, record, None, None)
+        Self::projected(key, record_id, record, None, writer)
     }
 
     pub(super) fn projected(
@@ -49,7 +101,7 @@ impl Observation {
         record_id: String,
         record: durable::OperationRecord,
         generation: Option<u64>,
-        ids: Option<&durable::IdCodec>,
+        writer: &Arc<durable::Durable>,
     ) -> Result<Self> {
         use durable::Status as S;
         use OperationState as P;
@@ -70,7 +122,7 @@ impl Observation {
         // Never derive the parent from the current selector, which may have changed.
         let subscription_record_id = match (record.command, original.subscription()) {
             (durable::Command::StreamReconcile, Some(parent)) if parent.get() < record.op.get() => {
-                Some(ids.ok_or_else(Error::storage)?.encode(parent))
+                Some(writer.ids().encode(parent))
             }
             (durable::Command::StreamReconcile, _) | (_, Some(_)) => return Err(Error::storage()),
             _ => None,
@@ -146,7 +198,7 @@ impl Observation {
         };
         Ok(Self {
             scope,
-            status: Status::Stored(Box::new(projection)),
+            status: Status::Stored(Box::new(projection), Arc::downgrade(writer)),
         })
     }
 
@@ -156,8 +208,12 @@ impl Observation {
             return Err(Error::forbidden());
         }
         match &self.status {
+            Status::Retired => Err(Error::new("gone", "The original operation result expired")),
             Status::Live(original) => original.respond(claim, false),
-            Status::Stored(record) => Ok((**record).clone()),
+            Status::Stored(record, writer) => {
+                require_retained(&self.scope, writer)?;
+                Ok((**record).clone())
+            }
         }
     }
 
@@ -170,6 +226,9 @@ impl Observation {
             return Err(Error::forbidden());
         }
         let (record, signal) = match &self.status {
+            Status::Retired => {
+                return Err(Error::new("gone", "The original operation result expired"))
+            }
             Status::Live(active) => {
                 let record = active.respond(claim, false)?;
                 let original = active.clone();
@@ -188,7 +247,10 @@ impl Observation {
                     ),
                 )
             }
-            Status::Stored(record) => ((**record).clone(), Signal::settled()),
+            Status::Stored(record, writer) => {
+                require_retained(&self.scope, writer)?;
+                ((**record).clone(), Signal::settled())
+            }
         };
         let control = self.scope.command != connect_store::RuntimeConnectionCommand::Offer;
         if !record.state.terminal()

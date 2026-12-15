@@ -32,6 +32,10 @@ pub(super) fn offer_scope(cid: &str, connection: &str, operation: &str) -> Comma
 /// may interleave on the reliable stream at any time (lifecycle notices and
 /// journal reconciliation hints). Bounded by an absolute deadline.
 pub(super) async fn next_control(client: &mut CanonicalClient) -> Envelope {
+    next_control_or_update(client, None).await
+}
+
+async fn next_control_or_update(client: &mut CanonicalClient, watched: Option<&str>) -> Envelope {
     let until = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
         let frame = tokio::time::timeout_at(until, client.receive())
@@ -52,7 +56,13 @@ pub(super) async fn next_control(client: &mut CanonicalClient) -> Envelope {
                 | "conversation.event"
         ) || (frame.kind() == "operation.updated"
             && frame.scope(rvoip_uctp::v2::Scope::Reply).is_none());
-        if !hint {
+        if !hint
+            || (frame.kind() == "operation.updated"
+                && watched.is_some_and(|op| {
+                    frame.original()["operation_id"] == op
+                        && frame.original()["payload"]["operation_id"] == op
+                }))
+        {
             return frame;
         }
     }
@@ -219,6 +229,8 @@ pub(super) async fn operation_record(
         .map(|record| serde_json::to_value(record).unwrap())
 }
 
+// The Session and assistant fixtures also use this host-only entry point.
+// Other participants supply their own signing key as well as the HTTP token.
 pub(super) async fn wait_operation(
     f: &Fixture,
     credential: &str,
@@ -226,17 +238,43 @@ pub(super) async fn wait_operation(
     operation: &str,
     expected: OperationState,
 ) {
-    let end = tokio::time::Instant::now() + Duration::from_secs(8);
+    let mut actor = f.client.clone();
+    actor.credential = credential.into();
+    wait_signed_operation(f, &actor, cid, operation, expected).await;
+}
+
+async fn read_connections(
+    f: &Fixture,
+    credential: &str,
+    cid: &str,
+) -> connect_client::Result<BTreeMap<String, String>> {
+    let mut client = http(f, credential).await;
+    let mut result = BTreeMap::new();
+    let mut query = rvoip_uctp::v2::payloads::ConversationGet {
+        page: None,
+        limit: None,
+    };
+    let mut seen = std::collections::HashSet::new();
     loop {
-        let state = operation_state(f, credential, cid, operation).await;
-        if state == Some(expected) {
-            return;
+        let page = client.conversation_snapshot(cid, query.clone()).await?;
+        for item in page
+            .items
+            .iter()
+            .filter(|item| item["kind"] == "connection")
+        {
+            let id = item["data"]["connection_id"].as_str().unwrap();
+            let state = item["data"]["state"].as_str().unwrap();
+            assert!(
+                result.insert(id.to_owned(), state.to_owned()).is_none(),
+                "repeated connection {id} in one snapshot"
+            );
         }
-        assert!(
-            tokio::time::Instant::now() < end,
-            "{operation}: expected {expected:?}, last {state:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        if !page.has_more {
+            return Ok(result);
+        }
+        let next = page.next_page.expect("missing continuation");
+        assert!(seen.insert(next.clone()), "repeated snapshot continuation");
+        query.page = Some(next);
     }
 }
 
@@ -246,47 +284,170 @@ pub(super) async fn connections(
     credential: &str,
     cid: &str,
 ) -> BTreeMap<String, String> {
-    let mut client = http(f, credential).await;
-    let page = serde_json::to_value(
-        client
-            .conversation_snapshot(cid, serde_json::from_value(json!({})).unwrap())
-            .await
-            .unwrap(),
-    )
-    .unwrap();
-    page["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|item| item["kind"] == "connection")
-        .map(|item| {
-            (
-                item["data"]["connection_id"].as_str().unwrap().to_owned(),
-                item["data"]["state"].as_str().unwrap().to_owned(),
-            )
-        })
-        .collect()
+    read_connections(f, credential, cid).await.unwrap()
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Expected<'a> {
+    Operation(&'a str, Option<OperationState>),
+    Connection(&'a str, &'a str),
+}
+
+enum Observation {
+    Operation(OperationState),
+    Connection,
+}
+
+fn unavailable(error: &connect_client::ClientError) -> bool {
+    matches!(error, connect_client::ClientError::Application(e) if e.code == "storage-unavailable")
+}
+
+impl Expected<'_> {
+    fn addressed(self, wire: &Value) -> bool {
+        let kind = wire["payload"]["kind"].as_str();
+        match self {
+            Self::Operation(id, _) => {
+                wire["operation_id"] == id && kind == Some("operation_updated")
+            }
+            Self::Connection(id, state) => {
+                wire["connid"] == id
+                    && kind.and_then(|k| k.strip_prefix("connection_")) == Some(state)
+            }
+        }
+    }
+
+    async fn observed(self, f: &Fixture, credential: &str, cid: &str) -> Option<Observation> {
+        let current = match self {
+            Self::Operation(id, expected) => http(f, credential)
+                .await
+                .operation_get(
+                    id,
+                    CommandScope {
+                        conversation_id: Some(cid.into()),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .map(|value| {
+                    let found = match expected {
+                        Some(target) => value.state == target,
+                        None => matches!(
+                            value.state,
+                            OperationState::Cancelled
+                                | OperationState::Failed
+                                | OperationState::Completed
+                                | OperationState::Interrupted
+                                | OperationState::Unknown
+                        ),
+                    };
+                    found.then_some(Observation::Operation(value.state))
+                }),
+            Self::Connection(id, state) => read_connections(f, credential, cid).await.map(|all| {
+                (all.get(id).map(String::as_str) == Some(state)).then_some(Observation::Connection)
+            }),
+        };
+        match current {
+            Ok(found) => found,
+            Err(error) if unavailable(&error) => None,
+            Err(error) => panic!("could not observe {self:?} in {cid}: {error:?}"),
+        }
+    }
+
+    // Join the live journal on an independent signed stream, then reread to
+    // close the race between the initial read and enrollment. A hint never
+    // satisfies an assertion. Only an authoritative read by this actor can.
+    async fn wait(self, f: &Fixture, actor: &CanonicalClientConfig, cid: &str) -> Observation {
+        let until = tokio::time::Instant::now() + Duration::from_secs(8);
+        let credential = &actor.credential;
+        let observe = async {
+            if let Some(result) = self.observed(f, credential, cid).await {
+                return result;
+            }
+            let mut config = actor.clone();
+            config.timeout_ms = 30_000;
+            let mut peer = CanonicalClient::open(config).await.unwrap();
+            let query =
+                serde_json::from_value(json!({"live":true,"lease_seconds":30,"limit":10})).unwrap();
+            let source = match peer.subscribe_conversation(cid, query).await {
+                Ok(batch) => {
+                    assert_eq!(batch.ack().unwrap().details.as_ref().unwrap()["live"], true);
+                    Some(batch.request_id)
+                }
+                Err(error) if unavailable(&error) => None,
+                Err(error) => panic!("could not subscribe for {self:?}: {error:?}"),
+            };
+            loop {
+                if let Some(result) = self.observed(f, credential, cid).await {
+                    return result;
+                }
+                let Some(request) = source.as_deref() else {
+                    return std::future::pending().await;
+                };
+                loop {
+                    let frame = peer.receive().await.expect("signed journal observation");
+                    let wire = frame.original();
+                    if frame.kind() == "conversation.event"
+                        && wire["cid"] == cid
+                        && wire["in_reply_to"] == request
+                        && self.addressed(wire)
+                    {
+                        break;
+                    }
+                }
+            }
+        };
+        // A missing notification or temporary enrollment refusal permits one
+        // final HTTP read at the absolute deadline. The signed stream drops
+        // on timeout, so a partially received frame is never reused.
+        match tokio::time::timeout_at(until, observe).await {
+            Ok(value) => value,
+            Err(_) => self
+                .observed(f, credential, cid)
+                .await
+                .unwrap_or_else(|| panic!("missed {self:?} in {cid}")),
+        }
+    }
+}
+
+pub(super) async fn wait_signed_operation(
+    f: &Fixture,
+    actor: &CanonicalClientConfig,
+    cid: &str,
+    operation: &str,
+    expected: OperationState,
+) {
+    Expected::Operation(operation, Some(expected))
+        .wait(f, actor, cid)
+        .await;
+}
+
+/// A cancellation decision can leave an uncertain target. Read the outcome
+/// of the original offer separately before submitting a late confirmation.
+pub(super) async fn cancellation_outcome(
+    f: &Fixture,
+    actor: &CanonicalClientConfig,
+    cid: &str,
+    operation: &str,
+) -> Option<OperationState> {
+    let Observation::Operation(outcome) = Expected::Operation(operation, None)
+        .wait(f, actor, cid)
+        .await
+    else {
+        unreachable!("an offer outcome requires an operation receipt")
+    };
+    Some(outcome)
 }
 
 pub(super) async fn wait_connection(
     f: &Fixture,
-    credential: &str,
+    actor: &CanonicalClientConfig,
     cid: &str,
     connection: &str,
     state: &str,
 ) {
-    let end = tokio::time::Instant::now() + Duration::from_secs(8);
-    loop {
-        let all = connections(f, credential, cid).await;
-        if all.get(connection).map(String::as_str) == Some(state) {
-            return;
-        }
-        assert!(
-            tokio::time::Instant::now() < end,
-            "{connection}: expected {state}, snapshot {all:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    Expected::Connection(connection, state)
+        .wait(f, actor, cid)
+        .await;
 }
 
 /// Run a connection-scoped command to its terminal receipt, answering any
@@ -300,7 +461,7 @@ pub(super) async fn run_control(
     kind: &str,
     input: Value,
 ) -> Value {
-    run_control_after(
+    control_exchange(
         client,
         cid,
         connection,
@@ -308,7 +469,7 @@ pub(super) async fn run_control(
         revision,
         kind,
         input,
-        async || tokio::time::sleep(Duration::from_millis(20)).await,
+        async || false,
     )
     .await
 }
@@ -325,6 +486,32 @@ pub(super) async fn run_control_after(
     input: Value,
     mut before_status: impl std::ops::AsyncFnMut(),
 ) -> Value {
+    control_exchange(
+        client,
+        cid,
+        connection,
+        operation,
+        revision,
+        kind,
+        input,
+        async || {
+            before_status().await;
+            true
+        },
+    )
+    .await
+}
+
+async fn control_exchange(
+    client: &mut CanonicalClient,
+    cid: &str,
+    connection: &str,
+    operation: &str,
+    revision: Option<u64>,
+    kind: &str,
+    input: Value,
+    mut external_wake: impl std::ops::AsyncFnMut() -> bool,
+) -> Value {
     let until = tokio::time::Instant::now() + Duration::from_secs(10);
     let scope = CommandScope {
         conversation_id: Some(cid.into()),
@@ -335,12 +522,17 @@ pub(super) async fn run_control_after(
     };
     let mut reply_to = client.send_value(kind, input, scope.clone()).await.unwrap();
     let mut last = None::<Value>;
+    // The first signed operation.get arms the server reader before observing
+    // status. Remember an exact update even if it races the correlated ACK.
+    let mut armed = false;
+    let mut notified = false;
+    let mut waiting = false;
     loop {
         assert!(
             tokio::time::Instant::now() < until,
             "{kind} {operation} deadline"
         );
-        let frame = tokio::time::timeout_at(until, next_control(client))
+        let frame = tokio::time::timeout_at(until, next_control_or_update(client, Some(operation)))
             .await
             .expect("control deadline");
         match frame.kind() {
@@ -349,6 +541,9 @@ pub(super) async fn run_control_after(
                     .answer_connection_offer(&frame, callback_answer(&frame), &scope)
                     .await
                     .unwrap();
+            }
+            "operation.updated" if frame.scope(rvoip_uctp::v2::Scope::Reply).is_none() => {
+                notified = true;
             }
             "operation.updated" => {
                 assert_eq!(frame.original()["in_reply_to"], reply_to);
@@ -369,24 +564,32 @@ pub(super) async fn run_control_after(
                 {
                     return done;
                 }
-                before_status().await;
-                reply_to = client
-                    .send_value(
-                        "operation.get",
-                        json!({"operation_id":operation}),
-                        CommandScope {
-                            operation_id: None,
-                            expected_revision: None,
-                            ..scope.clone()
-                        },
-                    )
-                    .await
-                    .unwrap();
+                waiting = true;
+                if external_wake().await || !armed {
+                    notified = true;
+                }
             }
             _ => panic!(
                 "unexpected reply to {kind} {operation} (awaiting {reply_to}): {:?}",
                 frame.original()
             ),
+        }
+        if waiting && notified {
+            waiting = false;
+            notified = false;
+            armed = true;
+            reply_to = client
+                .send_value(
+                    "operation.get",
+                    json!({"operation_id":operation}),
+                    CommandScope {
+                        operation_id: None,
+                        expected_revision: None,
+                        ..scope.clone()
+                    },
+                )
+                .await
+                .unwrap();
         }
     }
 }
@@ -635,9 +838,9 @@ pub(super) async fn establish_call(r: &mut Room) -> Call {
         OperationState::Completed,
     )
     .await;
-    wait_operation(
+    wait_signed_operation(
         &r.f,
-        &r.guest_config.credential,
+        &r.guest_config,
         &r.cid,
         "guest-offer",
         OperationState::Completed,

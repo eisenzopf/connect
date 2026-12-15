@@ -12,6 +12,9 @@ impl Store {
         credential: &str,
         claim: crate::PeerOperationClaim,
     ) -> Result<OperationRecord> {
+        if let Some(record) = self.signal_get(credential, &claim, None, None)? {
+            return Ok(record);
+        }
         let authority = self.operation_claim_authority(credential, &claim)?;
         let result = self.execute_operation_action_inner(
             credential,
@@ -75,8 +78,24 @@ impl Store {
         claim: &crate::PeerOperationClaim,
         peer: Option<&crate::PeerAuthorityGuard>,
     ) -> Result<(crate::PublicVideoOperationSnapshot, bool)> {
-        if !matches!(claim.action, OperationAction::Get { .. }) {
+        let OperationAction::Get { operation_id } = &claim.action else {
             return Err(invalid());
+        };
+        id(operation_id)?;
+        // Signal status uses its own installed receipt and authority. Resolve
+        // it before classifying operations that can have a video projection.
+        if let Some(operation) =
+            self.signal_get(credential, claim, peer.map(Self::peer_scopes), peer)?
+        {
+            return Ok((
+                crate::PublicVideoOperationSnapshot {
+                    operation,
+                    intent: None,
+                    phase: None,
+                    bridge: None,
+                },
+                false,
+            ));
         }
         let owned = if peer.is_none() {
             Some(self.operation_claim_authority(credential, claim)?)
@@ -105,7 +124,7 @@ impl Store {
         credential: &str,
         action: OperationAction,
     ) -> Result<OperationRecord> {
-        self.execute_operation_action_inner(credential, action, None, None, None)
+        self.execute_unscoped_action(credential, action, None, None)
     }
     /// Protected composition retains an already owned sufficient write proof.
     /// Current principal, target, replay and decision checks still run in the transaction.
@@ -115,7 +134,7 @@ impl Store {
         action: OperationAction,
         authority: &std::sync::Arc<crate::AuthorityGuardSet>,
     ) -> Result<OperationRecord> {
-        self.execute_operation_action_inner(credential, action, Some(authority), None, None)
+        self.execute_unscoped_action(credential, action, Some(authority), None)
     }
     /// Signed canonical composition reuses its exact admitted write/read set.
     pub fn execute_operation_action_with_peer(
@@ -124,13 +143,32 @@ impl Store {
         action: OperationAction,
         peer: &crate::PeerAuthorityGuard,
     ) -> Result<OperationRecord> {
-        self.execute_operation_action_inner(
+        self.execute_unscoped_action(
             credential,
             action,
             Some(Self::peer_scopes(peer)),
             Some(peer),
-            None,
         )
+    }
+    // The claim and projection entry points already resolved their signal
+    // scope. Only callers without a claim need to construct one here.
+    fn execute_unscoped_action(
+        &self,
+        credential: &str,
+        action: OperationAction,
+        held: Option<&std::sync::Arc<crate::AuthorityGuardSet>>,
+        peer: Option<&crate::PeerAuthorityGuard>,
+    ) -> Result<OperationRecord> {
+        let claim = crate::PeerOperationClaim {
+            action,
+            conversation_id: None,
+            session_id: None,
+            connection_id: None,
+        };
+        if let Some(record) = self.signal_get(credential, &claim, held, peer)? {
+            return Ok(record);
+        }
+        self.execute_operation_action_inner(credential, claim.action, held, peer, None)
     }
     /// A status with nothing to recover. It takes no writer and no transaction.
     fn read_only_operation(

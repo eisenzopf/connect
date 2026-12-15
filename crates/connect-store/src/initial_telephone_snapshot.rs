@@ -60,6 +60,11 @@ impl InitialTelephoneMediaSnapshotEpoch {
     }
 }
 impl InitialTelephoneMediaSnapshot {
+    #[cfg(test)]
+    pub(crate) fn changes(&self) -> event_listener::EventListener {
+        self.handle.changes()
+    }
+
     pub fn admit(&self) -> Result<InitialTelephoneMediaSnapshotLease> {
         Ok(InitialTelephoneMediaSnapshotLease {
             lease: self.handle.observe()?,

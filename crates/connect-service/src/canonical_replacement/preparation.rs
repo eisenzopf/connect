@@ -157,6 +157,7 @@ impl Drop for NativeReplayCustody {
                     origin: root.origin.clone(),
                     plan: root.plan.clone(),
                     recorded: AtomicBool::new(root.recorded.load(Ordering::Acquire)),
+                    wake: Default::default(),
                     failed_allocation: root.failed_allocation.clone(),
                     owner_shadow: Default::default(),
                     original_cleanup_facts: root.original_cleanup_facts.clone(),

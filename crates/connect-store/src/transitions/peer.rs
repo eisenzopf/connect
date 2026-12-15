@@ -77,6 +77,9 @@ pub(crate) fn peer_operation_scopes(
     actor: &Actor,
     claim: &PeerOperationClaim,
 ) -> Result<Vec<AuthorityScope>> {
+    if let Some(source) = store.signal_claim(c, actor, claim)? {
+        return Ok(source.scopes);
+    }
     rows::authority_operation_scopes(c, actor, claim, true, Some(store))
 }
 pub(crate) fn operation_source_scopes(

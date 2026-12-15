@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
 use crate::Scope;
-use connect_protocol::{Limits, Outcome};
+use connect_protocol::{Limits, Operation, Outcome};
 use serde_json::json;
 mod incoming_custody;
 mod incoming_resolution;

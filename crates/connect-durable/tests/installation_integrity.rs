@@ -8,6 +8,9 @@ use rusqlite::Connection;
 fn the_backup_reader_and_writer_refuse_incomplete_or_foreign_schema_before_changes() {
     for (case, mutation) in [
         ("orphan", "DROP TABLE durable_schema"),
+        ("missing-index-version", "DELETE FROM durable_schema WHERE version=16"),
+        ("wrong-subject", "DROP INDEX journal_subject; CREATE INDEX journal_subject ON durable_journal_facts(tenant_k,subject_kind,subject_k)"),
+        ("wrong-phase", "DROP INDEX journal_phases; CREATE INDEX journal_phases ON durable_journal_facts(original_seq,seq)"),
         ("missing-table", "DROP TABLE durable_operation_outcomes"),
         (
             "unrenamed-reservation",
@@ -90,16 +93,25 @@ fn the_backup_reader_and_writer_refuse_incomplete_or_foreign_schema_before_chang
     }
 }
 
+// These installations predate private receipts. Build the v5 operation shape.
+fn old_operation(db: &Connection, fx: Fixture, id: &[u8]) {
+    assert_eq!(db.execute(
+        "INSERT INTO durable_operations(op_k,tenant_k,owner_k,operation_id,command,digest,session_k,state,revision,owner_epoch,terminal_reserve,accepted_at)
+         VALUES(1,?1,?2,?3,2,?4,?5,1,1,1,2,1)",
+        rusqlite::params![fx.tenant.get(),fx.owner.get(),id,&DIGEST[..],fx.session.get()]
+    ).unwrap(),1);
+}
+
 #[tokio::test]
 async fn invitation_installation_preserves_preexisting_sessions_operations_and_fingerprint() {
     let path = db("pre-invitees");
     let durable = open(&path);
     let fx = fixture(&durable).await;
-    let _ = accept(&durable, fx, "original").await;
     durable.close();
     let expected = installation_fingerprint(&path).unwrap().unwrap();
     let database = Connection::open(&path).unwrap();
     fixture_before_invitations(&database);
+    old_operation(&database, fx, b"original");
     database
         .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
         .unwrap();
@@ -126,14 +138,18 @@ async fn a_v5_installation_with_replacements_is_refused_before_migration() {
     for replaced in [false, true] {
         let path = db("pre-authority");
         let durable = open(&path);
-        if replaced {
-            let fx = fixture(&durable).await;
-            let _ = accept(&durable, fx, "unscoped").await;
-        }
+        let fx = if replaced {
+            Some(fixture(&durable).await)
+        } else {
+            None
+        };
         durable.close();
         let database = Connection::open(&path).expect("open fixture");
         // Reproduce the exact table and open index before migration 6.
         fixture_before_invitations(&database);
+        if let Some(fx) = fx {
+            old_operation(&database, fx, b"unscoped");
+        }
         database.execute_batch(
             "DELETE FROM durable_schema WHERE version>=6;
              DROP INDEX durable_offer_name;
@@ -167,7 +183,7 @@ async fn a_v5_installation_with_replacements_is_refused_before_migration() {
                     .query_row("SELECT max(version) FROM durable_schema", [], |row| row
                         .get::<_, i64>(0))
                     .expect("version"),
-                15
+                16
             );
         }
     }
@@ -175,18 +191,20 @@ async fn a_v5_installation_with_replacements_is_refused_before_migration() {
 
 #[tokio::test]
 async fn v13_and_v14_retire_empty_ledgers_without_losing_operation_ownership() {
-    for version in [13, 14] {
+    for version in [13, 14, 15] {
         let path = db("retire-ledgers");
         let durable = open(&path);
         let fx = fixture(&durable).await;
-        let first = accept(&durable, fx, "keep").await.op();
         durable.close();
         let expected = installation_fingerprint(&path).unwrap().unwrap();
         let raw = Connection::open(&path).unwrap();
+        old_operation(&raw, fx, b"keep");
         if version == 13 {
             fixture_before_installation_order(&raw);
-        } else {
+        } else if version == 14 {
             fixture_before_ledger_retirement(&raw);
+        } else {
+            fixture_before_receipt_indexes(&raw);
         }
         raw.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
             .unwrap();
@@ -196,7 +214,7 @@ async fn v13_and_v14_retire_empty_ledgers_without_losing_operation_ownership() {
             let reopened = open(&path);
             assert!(matches!(
                 reopened.write(move |tx| tx.accept(intent(fx, b"keep"))).await.unwrap().value,
-                connect_durable::Accept::Replay(record) if record.op == first
+                connect_durable::Accept::Replay(record) if record.op.get() == 1
             ));
             reopened.close();
             assert_eq!(installation_fingerprint(&path).unwrap(), Some(expected));

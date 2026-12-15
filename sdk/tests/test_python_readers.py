@@ -62,13 +62,14 @@ class TypedPythonReaders(PythonSdkFixture):
             with self.assertRaises(StopAsyncIteration):await anext(reader)
         self.assertIsNone(client._helper._process);self.assertEqual(self.calls(),[])
 
-    async def test_event_local_timeout_preserves_unacknowledged_source_and_repolls(self):
+    async def test_event_local_timeout_preserves_unacknowledged_source_and_revalidates(self):
         client=self.client({'eventsDelayMs':80});stream=self.events(client)
+        await client.capabilities.refresh(OPTIONS)
         await self.assert_error('deadline',stream.next(RequestOptions(20)))
         first=await stream.next(OPTIONS)
         self.assertEqual(first.event_id,'event-1')
-        polls=[v['request']['action'] for v in self.calls()]
-        self.assertGreaterEqual(len(polls),2);self.assertTrue(all(v['acknowledged'] is None for v in polls))
+        waits=[v['request']['action'] for v in self.calls()[1:]]
+        self.assertEqual(len(waits),2);self.assertTrue(all(v['acknowledged'] is None for v in waits))
         await stream.close()
 
     async def test_event_task_cancellation_is_typed_and_does_not_cancel_original_poll(self):
@@ -171,10 +172,11 @@ class TypedPythonReaders(PythonSdkFixture):
     async def test_incoming_timeout_retains_hint_and_current_health_is_rechecked(self):
         for mode,kind in [('',None),('incoming-revoked-after-first','authentication')]:
             client=self.client({'mode':mode,'incomingDelayMs':70});stream=client.incoming_invitations(OPTIONS)
+            await client.capabilities.refresh(OPTIONS)
             await self.assert_error('deadline',stream.next(RequestOptions(20)))
             if kind:await self.assert_error(kind,stream.next())
             else:self.assertEqual((await stream.next()).operation_id,'original-invite')
-            self.assertEqual([v['request']['action']['acknowledged'] for v in self.calls()],[None,None])
+            self.assertEqual([v['request']['action']['acknowledged'] for v in self.calls()[1:]],[None,None])
             await stream.close()
 
     async def test_incoming_task_cancel_close_retains_unconsumed_hint_for_new_reader(self):
@@ -201,12 +203,13 @@ class TypedPythonReaders(PythonSdkFixture):
             await self.assert_error('protocol',anext(stream));self.assertTrue(client._helper._closed)
             await client.close(OPTIONS)
 
-    async def test_incoming_pending_polls_deliver_once_and_ack_on_following_poll(self):
-        client=self.client({'incomingPendingPolls':2});stream=client.incoming_invitations(OPTIONS)
+    async def test_incoming_wait_delivers_once_and_acknowledges_on_following_wait(self):
+        client=self.client({'incomingDelayMs':50});stream=client.incoming_invitations(OPTIONS)
         self.assertEqual((await stream.next()).operation_id,'original-invite')
-        self.assertEqual(len(self.calls()),3)
+        self.assertEqual(len(self.calls()),1)
         await self.assert_error('deadline',stream.next(RequestOptions(40)))
-        self.assertTrue(all(v['request']['action']['acknowledged']=='delivery-original' for v in self.calls()[3:]))
+        self.assertEqual(len(self.calls()),2)
+        self.assertEqual(self.calls()[1]['request']['action']['acknowledged'],'delivery-original')
         await stream.close()
 
     async def test_client_close_joins_original_reader_tasks_and_unblocks_waiters(self):
@@ -218,3 +221,59 @@ class TypedPythonReaders(PythonSdkFixture):
             await self.assert_error('cancelled',waiter)
             self.assertEqual(client._helper._tasks,set())
             self.assertIsNotNone(client._helper._process.returncode)
+
+    async def test_quiet_reader_preserves_fifo_and_releases_on_close(self):
+        client = self.client({'mode': 'events-empty'})
+        stream = self.events(client)
+        waiting = asyncio.create_task(stream.next())
+        await self.sent()
+        first, second = await asyncio.gather(
+            client.conversations.by_id('first').refresh(OPTIONS),
+            client.conversations.by_id('second').refresh(OPTIONS),
+        )
+        self.assertEqual((first.id, second.id), ('first', 'second'))
+        self.assertFalse(waiting.done())
+        await stream.close()
+        await self.assert_error('cancelled', waiting)
+        calls = [v['request']['action'] for v in self.calls()]
+        self.assertEqual([v['type'] for v in calls],
+                         ['events_poll', 'conversation_refresh', 'conversation_refresh', 'events_close'])
+        self.assertEqual([v['conversation_id'] for v in calls[1:3]], ['first', 'second'])
+
+    async def test_coalesced_out_of_order_reader_and_control_use_exchange_ids(self):
+        client = self.client({'mode': 'readers-coalesced'})
+        stream = self.events(client)
+        waiting = asyncio.create_task(stream.next())
+        await self.sent()
+        await client.capabilities.refresh(OPTIONS)
+        self.assertEqual((await waiting).event_id, 'event-1')
+        self.assertEqual(len(self.calls()), 2)
+        await stream.close()
+
+    async def test_cross_thread_cancellation_wakes_idle_reader_without_an_ack(self):
+        client = self.client({'mode': 'incoming-empty'})
+        stream = client.incoming_invitations(OPTIONS)
+        signal = Cancellation()
+        waiting = asyncio.create_task(stream.next(RequestOptions(60000, signal)))
+        await self.sent()
+        await asyncio.to_thread(signal.cancel)
+        await self.assert_error('cancelled', asyncio.wait_for(waiting, 1))
+        await stream.close()
+        actions = [v['request']['action'] for v in self.calls()]
+        self.assertEqual([v['type'] for v in actions], ['incoming_poll', 'incoming_close'])
+        self.assertTrue(all(v['acknowledged'] is None for v in actions))
+
+    def test_generic_session_matches_the_current_event_snapshot(self):
+        from connect_sdk.protocol import valid_data
+        from connect_sdk.event_validation import session_snapshot
+
+        current = dict(id='sess', conversation_id='room', state='active', media=['audio'],
+                       intent=None, capabilities_offer=None, codec_preferences=[], is_main=True,
+                       revision=2, topology_revision=3, created_at=1, updated_at=2, ended_reason=None)
+        legacy = dict(id='sess', conversation_id='room', initiator_id='a', participant_id='b',
+                      state='active', media=['audio'], created_at=1, updated_at=2, ended_reason=None)
+        for shape, expected in ((current, True), (dict(current, capabilities_offer={}), True),
+                                (legacy, False), (dict(current, capabilities_offer=[]), False),
+                                (dict(current, participant_id='legacy'), False)):
+            self.assertEqual(session_snapshot(shape), expected)
+            self.assertEqual(valid_data('session', shape), expected)

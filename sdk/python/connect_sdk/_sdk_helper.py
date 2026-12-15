@@ -21,6 +21,14 @@ from .sdk_types import (CERTAINTIES, ERROR_KINDS, CanonicalProblem, OperationKey
 
 T = TypeVar("T")
 
+# The profile 4 reader action tags are fixed. Each wait yields a single
+# observation, failure or deadline. Controls remain strictly FIFO.
+_WAITS = frozenset(("events_poll", "incoming_poll"))
+_READERS = _WAITS | {"events_close", "incoming_close"}
+# Local expiry abandons the result. Allow the helper to return its own
+# deadline frame before declaring the entire child unresponsive.
+_REPLY_GRACE = 5.0
+
 
 def _pairs(values):
     result = {}
@@ -88,12 +96,15 @@ def _encode(value, limit, large=False):
     return value, raw
 
 
-def _parse(raw, large=False, *, maximum_bytes=2 * 1024 * 1024):
+def _load(raw, maximum_bytes):
     if len(raw) > maximum_bytes:
         raise ValueError()
-    value = json.loads(raw.decode("utf-8", errors="strict"), object_pairs_hook=_pairs,
-                       parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
-    return _normal(value, maximum_depth=40 if large else 32,
+    return json.loads(raw.decode("utf-8", errors="strict"), object_pairs_hook=_pairs,
+                      parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
+
+
+def _parse(raw, large=False, *, maximum_bytes=2 * 1024 * 1024):
+    return _normal(_load(raw, maximum_bytes), maximum_depth=40 if large else 32,
                    maximum_nodes=1_100_000 if large else 100_000,
                    maximum_bytes=None)
 
@@ -113,6 +124,7 @@ class _Job(Generic[T]):
     mutation: bool
     future: asyncio.Future[T]
     sent: bool = False
+    operation_wait: bool = False
     timer: asyncio.TimerHandle | None = None
     watcher: asyncio.Task | None = None
 
@@ -134,6 +146,7 @@ class _SdkHelper:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._queue: deque[_Job[Any]] = deque()
         self._active = None
+        self._readers: dict[str, _Job[Any]] = {}
         self._worker = None
         self._spawn = None
         self._process = None
@@ -176,21 +189,25 @@ class _SdkHelper:
         if job.future.done():
             return
         if job.sent:
-            self._fence(kind)
+            if job.operation_wait:
+                # A dropped observer cannot cancel its durable operation or
+                # interrupt another command. Correlate and discard the reply.
+                self._release(job)
+                job.future.set_exception(self._error(job, kind))
+                job.timer = self._loop.call_at(job.deadline + _REPLY_GRACE, self._fence, "deadline")
+            else:
+                self._fence(kind)
         else:
             if job is self._active:
                 self._active = None
-            else:
+            elif self._readers.pop(job.id, None) is None:
                 self._queue.remove(job)
             self._release(job)
             job.future.set_exception(self._error(job, kind))
 
     async def _watch(self, job):
-        while not job.future.done():
-            if cancelled(job.options.signal):
-                self._cancel(job, "cancelled")
-                return
-            await asyncio.sleep(.01)
+        await job.options.signal.wait_cancelled()
+        self._cancel(job, "cancelled")
 
     async def _wait_future(self, future):
         # asyncio.wait leaves the original future owned on caller cancellation,
@@ -220,18 +237,29 @@ class _SdkHelper:
         deadline = started + options.timeout_ms / 1000
         if loop.time() >= deadline:
             raise fail("deadline")
-        if len(self._queue) + int(self._active is not None) >= 16:
+        participant_read = not (self._http or self._administrative or mutation)
+        operation_wait = (participant_read and captured["type"] == "operation"
+                          and type(captured.get("action")) is dict
+                          and captured["action"].get("type") in ("wait", "wait_until_ready"))
+        reader = operation_wait or participant_read and captured["type"] in _READERS
+        if (len(self._queue) + int(self._active is not None) + len(self._readers) >= 16
+                or (operation_wait or captured["type"] in _WAITS) and len(self._readers) >= 15):
             raise fail("application")
         future = loop.create_future()
         future.add_done_callback(lambda done: done.exception() if not done.cancelled() else None)
         job = _Job("sdk_" + uuid.uuid4().hex, captured, options, deadline,
-                   decode, key, mutation, future)
-        job.timer = loop.call_at(job.deadline, self._cancel, job, "deadline")
-        self._queue.append(job)
+                   decode, key, mutation, future, operation_wait=operation_wait)
+        grace = _REPLY_GRACE if reader and captured["type"] in _WAITS else 0
+        job.timer = loop.call_at(job.deadline + grace, self._cancel, job, "deadline")
         if options.signal is not None:
             job.watcher = self._task(self._watch(job))
-        if self._worker is None or self._worker.done():
-            self._worker = self._task(self._run())
+        if reader:
+            self._readers[job.id] = job
+            self._task(self._dispatch(job))
+        else:
+            self._queue.append(job)
+            if self._worker is None or self._worker.done():
+                self._worker = self._task(self._run())
         try:
             return await self._wait_future(future)
         except asyncio.CancelledError:
@@ -263,32 +291,42 @@ class _SdkHelper:
                 if job.future.done():
                     continue
                 self._active = job
-                if self._spawn is None:
-                    self._spawn = self._task(self._start())
-                await asyncio.shield(self._spawn)
-                if self._closed or job.future.done():
-                    continue
-                remaining = int((job.deadline - self._loop.time()) * 1000)
-                if remaining < 1 or cancelled(job.options.signal):
-                    self._cancel(job, "cancelled" if cancelled(job.options.signal) else "deadline")
-                    continue
-                try:
-                    raw_action = job.action["type"] == "raw_request"
-                    _, line = _encode({"profile":self._profile,"id":job.id,"request":{"timeout_ms":remaining,"action":job.action}},
-                                      2 * 1024 * 1024 if raw_action else 128 * 1024 if self._administrative or self._http else 65_536,
-                                      raw_action or self._administrative or self._http)
-                    job.sent = True
-                    self._process.stdin.write(line + b"\n")
-                    await self._process.stdin.drain()
-                    await self._wait_future(job.future)
-                except SdkError:
-                    pass
-                except (OSError, ConnectionError):
-                    self._fence("transport-uncertain")
-                except (ValueError, TypeError, UnicodeError, RecursionError):
-                    self._fence("protocol")
+                await self._dispatch(job)
+                if not job.future.done():
+                    try:
+                        await self._wait_future(job.future)
+                    except SdkError:
+                        pass
         finally:
             self._worker = None
+
+    async def _dispatch(self, job):
+        if self._closed or job.future.done():
+            return
+        if self._spawn is None:
+            self._spawn = self._task(self._start())
+        await asyncio.shield(self._spawn)
+        if self._closed or job.future.done():
+            return
+        remaining = int((job.deadline - self._loop.time()) * 1000)
+        if remaining < 1 or cancelled(job.options.signal):
+            self._cancel(job, "cancelled" if cancelled(job.options.signal) else "deadline")
+            return
+        try:
+            raw_action = job.action["type"] == "raw_request"
+            _, line = _encode({"profile": self._profile, "id": job.id,
+                              "request": {"timeout_ms": remaining, "action": job.action}},
+                              2 * 1024 * 1024 if raw_action else 128 * 1024 if self._administrative or self._http else 65_536,
+                              raw_action or self._administrative or self._http)
+            # A whole frame is written before yielding. Only the response
+            # waiter is concurrent with other reader and control exchanges.
+            job.sent = True
+            self._process.stdin.write(line + b"\n")
+            await self._process.stdin.drain()
+        except (OSError, ConnectionError):
+            self._fence("transport-uncertain")
+        except (ValueError, TypeError, UnicodeError, RecursionError):
+            self._fence("protocol")
 
     def _response(self, value, job):
         if not _object(value, ("profile","id","phase","result")) or value["profile"] != self._profile or value["id"] != job.id or type(value["phase"]) is not str or value["phase"] not in ("startup","request"):
@@ -299,6 +337,8 @@ class _SdkHelper:
         if "Ok" in result:
             if value["phase"] != "request":
                 raise ValueError()
+            if job.operation_wait and job.future.done():
+                return None, None
             return job.decode(result["Ok"]), None
         error = result["Err"]
         if not _object(error, ("kind","certainty","operation","problem","observation")) or type(error["kind"]) is not str or error["kind"] not in ERROR_KINDS or type(error["certainty"]) is not str or error["certainty"] not in CERTAINTIES:
@@ -316,44 +356,71 @@ class _SdkHelper:
                               CanonicalProblem(**problem) if problem is not None else None, error["observation"])
 
     async def _read(self):
-        pending = bytearray()
+        maximum = 2 * 1024 * 1024 + (1024 if self._http else 0)
         try:
+            pending = bytearray()
             while chunk := await self._process.stdout.read(65_536):
-                job = self._active
-                maximum = 2 * 1024 * 1024 + (1024 if self._http else 0)
-                if job is None or len(pending) + len(chunk) > maximum + 1:
-                    self._fence("protocol")
-                    return
-                if self._loop.time() >= job.deadline:
-                    self._fence("deadline")
-                    return
                 pending.extend(chunk)
-                if b"\n" not in pending:
+                if b"\n" not in chunk:
+                    if len(pending) > maximum or not self._readers and self._active is None:
+                        raise ValueError()
                     continue
-                raw, extra = pending.split(b"\n",1)
-                if extra:
+                lines = pending.split(b"\n")
+                pending = lines.pop()
+                sent = sum(job.sent for job in self._readers.values()) + int(self._active is not None and self._active.sent)
+                if len(pending) > maximum or len(lines) + bool(pending) > sent:
                     raise ValueError()
-                pending.clear()
-                value = _parse(raw, job.action["type"] in ("raw_request","events_poll") or self._administrative or self._http, maximum_bytes=maximum)
-                result, error = self._response(value, job)
-                if self._loop.time() >= job.deadline:
-                    self._fence("deadline")
-                    return
-                self._active = None
-                self._release(job)
-                if error is not None:
-                    job.future.set_exception(error)
-                    if error.kind in ("protocol","transport-uncertain","cleanup-incomplete") and not (error.kind == "protocol" and job.action["type"] == "events_poll" and value["phase"] == "request"):
-                        self._fence(error.kind)
+                for raw in lines:
+                    if self._closed:
                         return
-                else:
-                    job.future.set_result(result)
+                    self._receive(raw, maximum)
+            if pending:
+                raise ValueError()
         except (OSError, ConnectionError):
             self._fence("transport-uncertain")
         except Exception:
             self._fence("protocol")
         finally:
             self._fence("transport-uncertain")
+
+    def _receive(self, raw, maximum):
+        # Identify the exchange before applying its own strict limits.
+        # Never route a late or duplicate frame to a new request.
+        value = _load(raw, maximum)
+        identifier = value.get("id") if type(value) is dict else None
+        job = self._readers.get(identifier, self._active)
+        if job is None or not job.sent or job.id != identifier:
+            raise ValueError()
+        large = self._administrative or self._http or job.action["type"] in ("raw_request", "events_poll")
+        value = _normal(value, maximum_depth=40 if large else 32,
+                        maximum_nodes=1_100_000 if large else 100_000, maximum_bytes=None)
+        wait = job.operation_wait or job.id in self._readers and job.action["type"] in _WAITS
+        if job.operation_wait and self._loop.time() >= job.deadline:
+            self._cancel(job, "deadline")
+        if not wait and self._loop.time() >= job.deadline:
+            self._fence("deadline")
+            return
+        result, error = self._response(value, job)
+        if not wait and self._loop.time() >= job.deadline:
+            self._fence("deadline")
+            return
+        if job is self._active:
+            self._active = None
+        else:
+            del self._readers[job.id]
+        self._release(job)
+        if job.future.done():
+            return
+        if job.operation_wait and self._loop.time() >= job.deadline:
+            job.future.set_exception(self._error(job, "deadline"))
+            return
+        if error is not None:
+            job.future.set_exception(error)
+            if error.kind in ("protocol","transport-uncertain","cleanup-incomplete") and not (error.kind == "protocol" and job.action["type"] == "events_poll" and value["phase"] == "request"):
+                self._fence(error.kind)
+                return
+        else:
+            job.future.set_result(result)
 
     async def _stderr(self):
         while await self._process.stderr.read(65_536):
@@ -368,7 +435,8 @@ class _SdkHelper:
 
     def _fence(self, kind):
         self._closed = True
-        jobs = ([self._active] if self._active is not None else []) + list(self._queue)
+        jobs = ([self._active] if self._active is not None else []) + list(self._queue) + list(self._readers.values())
+        self._readers.clear()
         self._active = None
         self._queue.clear()
         for job in jobs:
@@ -406,15 +474,27 @@ class _SdkHelper:
         if self._loop is None:
             return
         deadline = self._loop.time() + options.timeout_ms / 1000
+        wake = asyncio.create_task(options.signal.wait_cancelled()) if options.signal else None
         try:
-            while pending := {task for task in self._tasks if not task.done()}:
+            while self._tasks:
+                # A task can finish before its scheduled discard callback runs.
+                # Complete ownership transfer synchronously at this boundary.
+                self._tasks.difference_update({task for task in self._tasks if task.done()})
+                if not self._tasks:
+                    break
+                pending = self._tasks.copy()
                 remaining = deadline - self._loop.time()
                 if remaining <= 0 or cancelled(options.signal):
                     self._terminate(True)
                     raise SdkError("cleanup-incomplete","read-only")
-                await asyncio.wait(pending, timeout=min(remaining,.01) if options.signal is not None else remaining)
+                if wake:
+                    pending.add(wake)
+                await asyncio.wait(pending, timeout=remaining, return_when=asyncio.FIRST_COMPLETED)
         except asyncio.CancelledError:
             self._terminate(True)
             raise SdkCancelledError(SdkError("cleanup-incomplete", "read-only")) from None
+        finally:
+            if wake:
+                wake.cancel()
         if self._force_killed:
             raise SdkError("cleanup-incomplete","read-only")

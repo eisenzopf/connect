@@ -229,3 +229,57 @@ async fn losing_the_admitted_caller_before_the_end_fence_keeps_the_session_usabl
     assert_eq!(view().state, "ended");
     service.drain_canonical_runtime().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn end_commit_and_replay_do_not_disclose_after_the_caller_expires() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let tmp = tempfile::tempdir().unwrap();
+    let world = TestStore::create(&tmp.path().join("expiry-after-commit.sqlite"));
+    let service = Service::new(world.store.clone());
+    service.install_canonical_runtime().unwrap();
+    let runtime = service.canonical_runtime.get().unwrap();
+    let invite = invitation(&world);
+    service
+        .canonical_session_held(world.key.clone(), invite.clone(), None, None, None)
+        .await
+        .unwrap();
+    let end = Request {
+        operation_id: "ends-before-expiry".into(),
+        expected_revision: Some(0),
+        action: Action::End {
+            reason_code: 200,
+            reason: "complete".into(),
+        },
+        ..invite
+    };
+    for checks_before_release in [2, 1] {
+        // A new end checks its pin at the physical fence and COMMIT. A replay
+        // checks it on the original receipt. Both lose it before reply.
+        let calls = AtomicUsize::new(0);
+        let answer = service
+            .runtime_session_command(world.key.clone(), end.clone(), None, None, move || {
+                calls.fetch_add(1, Ordering::SeqCst) < checks_before_release
+            })
+            .await;
+        assert!(matches!(answer,Err(e) if e.code=="forbidden"));
+        assert!(runtime
+            .session_operation(&world.owner, &end.operation_id)
+            .is_some());
+        assert_eq!(
+            runtime
+                .durable
+                .read(|r| r.session_recovery(0, 8))
+                .await
+                .unwrap()
+                .value
+                .len(),
+            2
+        );
+    }
+    let (record, _) = service
+        .runtime_session_command(world.key.clone(), end.clone(), None, None, || true)
+        .await
+        .unwrap();
+    assert_eq!(record.operation_id, end.operation_id);
+    service.drain_canonical_runtime().await.unwrap();
+}

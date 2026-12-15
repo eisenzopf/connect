@@ -49,8 +49,8 @@ struct Row {
     epoch: u64,
 }
 /// Trusted evidence from the exact visible row. Only the public event
-/// crosses the API boundary. An independent Session delivery has neither
-/// a Store source row nor a legacy operation to resolve.
+/// crosses the API boundary. A runtime delivery can carry an operation
+/// without a legacy Store operation row to resolve.
 pub(super) struct Projection {
     pub event: JournalEvent,
     pub owner: Option<String>,
@@ -98,16 +98,7 @@ pub(super) fn page(
             return Ok((events, through, true));
         }
         let (sequence, mut projection) = if session {
-            sessions.next().map(|(rank, event)| {
-                (
-                    rank,
-                    Projection {
-                        event,
-                        owner: None,
-                        runtime_operation: false,
-                    },
-                )
-            })
+            sessions.next()
         } else {
             legacy.next()
         }
@@ -201,6 +192,25 @@ fn ordinary(
     }
     Ok(events)
 }
+
+/// Project the state at the recorded revision. Reading a newer operation
+/// by ID here would change an older event after a retry or recovery.
+pub(super) fn runtime_payload(data: &serde_json::Value) -> Result<(String, JournalData)> {
+    let text = |key: &str| data[key].as_str().map(str::to_owned);
+    let (Some(operation_id), Some(record_id)) = (text("operation_id"), text("record_id")) else {
+        return Err(Error::storage());
+    };
+    let state = serde_json::from_value(data["state"].clone()).map_err(|_| Error::storage())?;
+    Ok((
+        operation_id.clone(),
+        JournalData::Operation {
+            operation_id,
+            record_id,
+            state,
+        },
+    ))
+}
+
 fn project(
     c: &Connection,
     actor: &Actor,
@@ -411,10 +421,10 @@ fn project(
                 if row.epoch != epoch {
                     return Ok(None);
                 }
-                let visible = if data["command_type"]
-                    .as_str()
-                    .is_some_and(crate::runtime_journal::offer::scoped_command)
-                {
+                // Signed device operations require an addressed Session
+                // fact and its exact original. An ordinary row cannot borrow
+                // that authorization by copying an operation ID.
+                let visible = if data["command_type"] == "session.end" {
                     crate::runtime_journal::offer::visible(
                         c,
                         actor,
@@ -429,20 +439,10 @@ fn project(
                 if !visible {
                     return Ok(None);
                 }
-                let text = |key: &str| data[key].as_str().map(str::to_owned);
-                let (Some(operation), Some(record_id)) = (text("operation_id"), text("record_id"))
-                else {
-                    return Err(Error::storage());
-                };
-                let state =
-                    serde_json::from_value(data["state"].clone()).map_err(|_| Error::storage())?;
-                operation_id = Some(operation.clone());
-                session_id = text("session_id");
-                JournalData::Operation {
-                    operation_id: operation,
-                    record_id,
-                    state,
-                }
+                let (operation, payload) = runtime_payload(&data)?;
+                operation_id = Some(operation);
+                session_id = data["session_id"].as_str().map(str::to_owned);
+                payload
             }
             Some(id) => {
                 let record = match crate::transitions::snapshot_record(c, actor, id) {

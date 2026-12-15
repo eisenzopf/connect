@@ -21,6 +21,7 @@ mod public_video;
 pub(crate) use public_video::{receipt_track_digest, wait_for_post_cut_picture_turn};
 mod readiness;
 mod start;
+mod watch;
 mod webrtc;
 use crate::{
     authentication::StoreValidator,
@@ -57,6 +58,7 @@ pub(crate) struct PreparedReplacement {
     origin: NativeReplacementOrigin,
     pub(crate) plan: serde_json::Value,
     recorded: AtomicBool,
+    wake: watch::Signals,
     pub(crate) deadline: tokio::time::Instant,
     pub(crate) telephone:
         std::sync::Mutex<Option<Arc<crate::telephone_replacement::allocation::Allocated>>>,
@@ -484,8 +486,7 @@ impl Runtime {
                     return Err(error);
                 }
             };
-        let deadline = tokio::time::Instant::now()
-            + Duration::from_secs((expires - chrono::Utc::now().timestamp()).max(0) as u64);
+        let deadline = watch::deadline(expires);
         let invocation = ReplacementPreparationInvocation {
             policy: self.media.clone(),
             read: Arc::new(read),
@@ -552,6 +553,7 @@ impl Runtime {
             origin,
             plan,
             recorded: AtomicBool::new(false),
+            wake: Default::default(),
             deadline,
             telephone: std::sync::Mutex::new(None),
             allocated: std::sync::Mutex::new(None),
@@ -681,7 +683,11 @@ impl Runtime {
     async fn watch_replacement(self: &Arc<Self>, record: String, saved: Arc<PreparedReplacement>) {
         let diagnostic_started = tokio::time::Instant::now();
         let mut commits = self.media.commits();
+        let mut recovery = watch::Cleanup::default();
+        let mut route_lost = false;
+        let cancellation = saved.handle.cancellation();
         loop {
+            commits.arm();
             // A failed original allocation owns one immutable historical receipt.
             // Reobserve it even when its first settlement lost a SQL/cancel race;
             // this never allocates/configures another physical candidate.
@@ -730,8 +736,7 @@ impl Runtime {
                     Err(error) => {
                         tracing::debug!(target:"connect_service::canonical_replacement",record=%record,code=%error.code,
                             "Refused cut original WebRTC retirement remains owned");
-                        if !self.stop.is_cancelled() {
-                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        if recovery.retry(&self.stop, &saved.wake, &mut commits).await {
                             continue;
                         }
                         self.retirement_failed.store(true, Ordering::Release);
@@ -795,9 +800,34 @@ impl Runtime {
                     }
                 }
             }
+            // A historical settlement can announce its own commit. Only
+            // subsequent commits invalidate the following current reads.
+            commits.arm();
+            let intent = saved.handle.intent();
+            let source = watch::observe(self, &intent.source);
+            let retained = watch::observe(self, &intent.retained);
+            let candidate = &intent.replacement;
+            let native = self.native_release(candidate);
+            let lifetime = allocated
+                .as_ref()
+                .and_then(|a| a.physical.upgrade())
+                .map(|physical| physical.lifetime.clone());
+            let generation = saved.handle.prepared_binding().generation();
+            // A dormant SIP reservation is not yet an admitted dialog.
+            let sip = telephone
+                .as_ref()
+                .filter(|leg| leg.context.route_attached(candidate, generation));
+            let deadline = telephone
+                .as_ref()
+                .and_then(|leg| leg.target.principal.expires_at)
+                .map(|at| saved.deadline.min(watch::deadline(at.timestamp())))
+                .unwrap_or(saved.deadline);
             let mut diagnostic_stage = "target-current";
             let mut diagnostic_code = None;
-            let target_lost = if let Some(telephone) = &telephone {
+            let target_lost = if route_lost {
+                diagnostic_stage = "target-route-retired";
+                true
+            } else if let Some(telephone) = &telephone {
                 let absent = self
                     .telephone_route(&telephone.route.policy.route_reference)
                     .map_or(true, |(adapter, _)| {
@@ -879,7 +909,15 @@ impl Runtime {
             };
             let valid = if target_lost {
                 false
-            } else if saved.handle.cancellation().is_cancelled() {
+            } else if !commits.registered() {
+                // This compatibility worker still depends on Store authority
+                // notices. Do not park an unobservable private candidate.
+                diagnostic_stage = "store-watch-unavailable";
+                false
+            } else if tokio::time::Instant::now() >= deadline {
+                diagnostic_stage = "preparation-expired";
+                false
+            } else if cancellation.is_cancelled() {
                 diagnostic_stage = "root-cancelled";
                 false
             } else if self.stop.is_cancelled() {
@@ -950,12 +988,13 @@ impl Runtime {
                             "Original pre-public cleanup did not complete");
                         tracing::debug!(target:"connect_service::canonical_replacement",record=%record,code=%error.code,
                             "Original public candidate cleanup/OLD restoration remains owned");
-                        if self.stop.is_cancelled() || error.code == "cleanup-incomplete" {
-                            self.retirement_failed.store(true, Ordering::Release);
-                            return; // registry retains the unresolved ORIGINAL Root
+                        if error.code != "cleanup-incomplete"
+                            && recovery.retry(&self.stop, &saved.wake, &mut commits).await
+                        {
+                            continue;
                         }
-                        tokio::time::sleep(Duration::from_millis(20)).await;
-                        continue;
+                        self.retirement_failed.store(true, Ordering::Release);
+                        return; // registry retains the unresolved ORIGINAL Root
                     }
                 }
                 if newly_cancelled || original_public_cleanup {
@@ -963,12 +1002,11 @@ impl Runtime {
                     let allocated = saved.allocated.lock().ok().and_then(|a| a.clone());
                     if let Some(allocated) = allocated {
                         let _ = self.record_allocated_replacement(&allocated).await;
-                        let until = tokio::time::Instant::now() + Duration::from_secs(5);
-                        while self.native_connection_live(&saved.handle.intent().replacement)
-                            && !self.stop.is_cancelled()
-                            && tokio::time::Instant::now() < until
-                        {
-                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        if !self.released_candidate(&saved).await {
+                            // An unresolved route is not a stopped candidate.
+                            // Preserve the exact receipt and its registry owner.
+                            self.retirement_failed.store(true, Ordering::Release);
+                            return;
                         }
                         let started = allocated.started.lock().ok().and_then(|s| s.clone());
                         let uncertain = allocated.failed_start.lock().ok().and_then(|s| s.clone());
@@ -1084,24 +1122,20 @@ impl Runtime {
                 return;
             }
             let _ = self.record_replacement(&saved).await;
-            let lifetime = saved
-                .allocated
-                .lock()
-                .ok()
-                .and_then(|a| a.clone())
-                .and_then(|a| a.physical.upgrade())
-                .map(|physical| physical.lifetime.clone());
-            let cancellation = saved.handle.cancellation();
             // No reader, role fence or Core control lease survives this scope.
-            tokio::select! {biased;
-                _=self.stop.cancelled()=>{},
-                _=cancellation.cancelled()=>{},
-                _=async { match &lifetime {
-                    Some(lifetime) => lifetime.cancelled().await,
-                    None => std::future::pending().await,
-                }}=>{},
-                _=commits.next(false)=>{},
-            }
+            let changed = async {
+                tokio::select! { biased;
+                    _ = watch::optional(native) => route_lost = true,
+                    _ = watch::optional(sip.map(|leg| leg.context.route_retired(candidate, generation))) => route_lost = true,
+                    _ = watch::optional(lifetime.map(|token| token.cancelled_owned())) => {},
+                    _ = source => {},
+                    _ = retained => {},
+                }
+            };
+            saved
+                .wake
+                .wait(&self.stop, &cancellation, deadline, &mut commits, changed)
+                .await;
         }
     }
 }

@@ -53,7 +53,7 @@ if(config.signalDrainMs!==undefined||config.ignoreTermination){setInterval(()=>{
 if(config.mode==='hang-close')setInterval(()=>{},1000);
 const key=reference=>({operationId:reference.operation_id,command:reference.command,scope:{conversationId:reference.scope.conversation_id??null,sessionId:reference.scope.session_id??null,connectionId:reference.scope.connection_id??null}});
 const reference=(id,command,scope={},continuation)=>({schema:'connect-operation-reference/1',operation_id:id,command,scope,...(continuation?{continuation}:{})});
-let count=0;const eventReaders=new Map();let eventPolls=0;const intents=new Map();let incomingReader=null,incomingPending=true,incomingPolls=0;
+let count=0;const eventReaders=new Map(),readerWaits=new Map();let coalesced;let eventPolls=0;const intents=new Map();let incomingReader=null,incomingPending=true,incomingPolls=0;
 const conn=(a,rev=null)=>({id:a.connection_id??a.reference.scope.connection_id,conversationId:a.conversation_id??a.reference.scope.conversation_id,sessionId:a.session_id??a.reference.scope.session_id,receiptStreamRevision:rev});
 const binding=()=>({parameters:{id:'audio',medium:'audio',direction:'sendrecv',codec:{name:'pcmu'},streamLocalId:1},streamGeneration:1,connectionGeneration:1});
 createInterface({input:process.stdin}).on('line',line=>{
@@ -115,7 +115,7 @@ createInterface({input:process.stdin}).on('line',line=>{
    if(config.mode==='incoming-participants')hint.from_participant=hint.to_participant;
    if(config.mode==='incoming-intent')hint.intent='private\ncontrol';
    if(config.mode==='incoming-extra')hint.native_owner=true;
-   const pending=!incomingPending||config.mode==='incoming-empty'||incomingPolls<=(config.incomingPendingPolls??0);
+   const pending=!incomingPending||config.mode==='incoming-empty';
    result={Ok:{reader_id:config.mode==='incoming-reader'?'foreign':a.reader_id,delivery_id:pending?null:'delivery-original',invitation:pending?null:hint}};
    if(config.mode==='incoming-null')result.Ok.delivery_id=null;
   }
@@ -320,6 +320,35 @@ createInterface({input:process.stdin}).on('line',line=>{
  if(config.mode==='duplicate')raw='{"id":"duplicate",'+raw.slice(1);
  if(config.mode==='extra')raw+='\n'+raw;
  const send=()=>process.stdout.write(raw+'\n');
+ if(config.mode==='operation-held'){
+  if(a.type==='operation'&&['wait','wait_until_ready'].includes(a.action.type)){
+   coalesced=raw;return;
+  }
+  if(a.type==='operation'&&a.action.type==='status'&&coalesced){
+   process.stdout.write(coalesced+'\n'+raw+'\n');return;
+  }
+ }
+ if(config.mode==='readers-coalesced'&&n<=2){
+  if(!coalesced){coalesced=raw;return;}
+  process.stdout.write(raw+'\n'+coalesced+'\n');return;
+ }
  const delay=a.type==='events_poll'?(eventPolls===1?(config.eventsDelayMs??config.delayMs):(config.eventsLaterDelayMs??config.eventsDelayMs??config.delayMs)):a.type==='incoming_poll'?(incomingPolls===1?(config.incomingDelayMs??config.delayMs):(config.incomingLaterDelayMs??config.incomingDelayMs??config.delayMs)):config.delayMs;
+ if(a.type==='events_close'||a.type==='incoming_close')readerWaits.get(a.reader_id)?.('cancelled');
+ if(a.type==='events_poll'||a.type==='incoming_poll'){
+  const quiet=result.Ok&&(a.type==='events_poll'?!a.ready&&result.Ok.event===null:result.Ok.invitation===null);
+  if(quiet||delay){
+   const budget=r.timeout_ms;
+   let timer;
+   const finish=kind=>{
+    clearTimeout(timer);
+    readerWaits.delete(a.reader_id);
+    if(kind)raw=JSON.stringify({...response,result:{Err:{kind,certainty:'read-only',operation:null,problem:null,observation:null}}});
+    send();
+   };
+   readerWaits.set(a.reader_id,finish);
+   timer=quiet||delay>=budget?setTimeout(()=>finish('deadline'),budget):setTimeout(()=>finish(),delay);
+   return;
+  }
+ }
  if(delay)setTimeout(send,delay);else send();
 });

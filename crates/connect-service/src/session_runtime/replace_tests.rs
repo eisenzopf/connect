@@ -28,6 +28,9 @@ fn audio(direction: Direction) -> TrackKey {
 struct Sink {
     memory: MemorySink,
     finishing: tokio::sync::Notify,
+    finish_failed: tokio::sync::Notify,
+    reservation_failed: tokio::sync::Notify,
+    progress: Arc<connect_durable::WriteProgress>,
     notices: Mutex<
         Option<
             tokio::sync::mpsc::Sender<(AcceptedRef, connect_protocol::transitions::OperationState)>,
@@ -59,6 +62,11 @@ impl Sink {
         *self.hold_finish.lock().unwrap() = false;
         self.released.notify_all();
     }
+    async fn refusal(&self, event: &tokio::sync::Notify) {
+        tokio::time::timeout(Duration::from_secs(3), event.notified())
+            .await
+            .expect("writer did not reach the injected refusal");
+    }
     fn writes(&self) -> Writes {
         self.memory.writes()
     }
@@ -78,6 +86,9 @@ impl observation::Lookup for Sink {
     }
 }
 impl DurableSink for Sink {
+    fn progress(&self) -> Option<Arc<connect_durable::WriteProgress>> {
+        Some(self.progress.clone())
+    }
     fn announce_replacement(
         &self,
         original: &AcceptedRef,
@@ -99,7 +110,11 @@ impl DurableSink for Sink {
         if self.hold_accept.load(Ordering::Acquire) {
             self.wait_released();
         }
-        self.pending.write(&self.memory, record, reservation)
+        let reply = self.pending.write(&self.memory, record, reservation);
+        if matches!(reply, Err(DurableError::Unknown)) {
+            self.reservation_failed.notify_one();
+        }
+        reply
     }
     fn begin_external(
         &self,
@@ -130,6 +145,7 @@ impl DurableSink for Sink {
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1))
             .is_ok()
         {
+            self.finish_failed.notify_one();
             return Err(DurableError::Unknown);
         }
         self.memory.finish(a, outcome, journal)

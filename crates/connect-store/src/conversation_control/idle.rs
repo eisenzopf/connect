@@ -24,6 +24,9 @@ const CHECK: &str = "SELECT
     FROM conversations v WHERE v.id=?1 AND v.closed=0 AND v.policy='ephemeral' AND v.idle_close_secs IS NOT NULL";
 
 fn schedule(c: &Connection, cid: &str) -> Result<Option<IdleDecision>> {
+    if crate::session_media::fenced(c, cid)? {
+        return Ok(Some(IdleDecision::Inactive));
+    }
     let mut last = None;
     let mut live = false;
     for sid in crate::runtime_membership::conversation_sessions(c, cid)? {
@@ -48,6 +51,28 @@ fn schedule(c: &Connection, cid: &str) -> Result<Option<IdleDecision>> {
     })
 }
 
+/// A refused writer keeps its scope names and the exact blocked name.
+/// No grant, SQLite transaction or roster lock crosses the wait.
+pub struct IdleAdmission {
+    id: String,
+    scopes: Vec<AuthorityScope>,
+    waiting: Option<AuthorityScope>,
+    manager: std::sync::Weak<crate::authority_fences::Manager>,
+}
+
+impl IdleAdmission {
+    /// Blocking background lane only. A changed scope can resume immediately.
+    pub fn wait_for_release(&mut self) -> Result<()> {
+        if let Some(scope) = self.waiting.take() {
+            self.manager
+                .upgrade()
+                .ok_or_else(Error::forbidden)?
+                .wait_idle_writer(scope)?;
+        }
+        Ok(())
+    }
+}
+
 impl Store {
     /// Startup and overflow only. The immutable primary key avoids offsets.
     pub fn idle_deadlines_after(&self, after: i64) -> Result<Vec<(i64, String, i64)>> {
@@ -69,17 +94,53 @@ impl Store {
 
     /// Trusted timer input. Any delay or obstruction is returned to the owner.
     pub fn check_idle_conversation(&self, cid: &str) -> Result<IdleDecision> {
+        self.check_idle_conversation_waiting(cid, &mut None)
+    }
+
+    /// Remember contention at the failed scope and release every partial
+    /// grant. A fresh precommit read still checks all scopes and blockers.
+    pub fn check_idle_conversation_waiting(
+        &self,
+        cid: &str,
+        pending: &mut Option<IdleAdmission>,
+    ) -> Result<IdleDecision> {
         self.require_runtime_owner()?;
-        if let Some(decision) = schedule(&*self.connection()?, cid)? {
-            return Ok(decision);
+        let mut admission = if let Some(held) = pending.take() {
+            if held.id != cid {
+                return Err(Error::forbidden());
+            }
+            held
+        } else {
+            let c = self.connection()?;
+            if let Some(decision) = schedule(&c, cid)? {
+                return Ok(decision);
+            }
+            let scopes =
+                crate::authority_admission::conversation_scopes(&c, cid, AuthorityMode::Write)?;
+            IdleAdmission {
+                id: cid.to_owned(),
+                scopes,
+                waiting: None,
+                manager: std::sync::Arc::downgrade(&self.authority),
+            }
+        };
+        if !admission
+            .manager
+            .ptr_eq(&std::sync::Arc::downgrade(&self.authority))
+        {
+            return Err(Error::forbidden());
         }
-        let guard = self.runtime_conversation_authority(|c| {
-            Ok(if schedule(c, cid)?.is_none() {
-                vec![cid.to_owned()]
-            } else {
-                vec![]
-            })
-        })?;
+        let guard = match self
+            .authority
+            .try_idle_writer(&admission.scopes, &mut admission.waiting)
+        {
+            Ok(guard) => guard,
+            Err(_) if admission.waiting.is_some() => {
+                *pending = Some(admission);
+                return Ok(IdleDecision::Blocked);
+            }
+            Err(error) => return Err(error),
+        };
         let mut c = self.connection_with_authority(&guard)?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -91,7 +152,11 @@ impl Store {
         let scopes =
             crate::authority_admission::conversation_scopes(&tx, cid, AuthorityMode::Write)?;
         if !self.authority_covers(&guard, &scopes) {
-            return Ok(IdleDecision::Later(crate::now().saturating_add(1)));
+            // The committed scope changed between admission and the
+            // transaction. The new scope itself is the wake.
+            admission.scopes = scopes;
+            *pending = Some(admission);
+            return Ok(IdleDecision::Blocked);
         }
         crate::sessions::ensure_conversation_closable(&tx, cid)?;
         let mut recipients=tx.prepare("SELECT identity_id FROM participants WHERE conversation_id=?1 AND active=1 ORDER BY identity_id").map_err(|_|Error::storage())?;

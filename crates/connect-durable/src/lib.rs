@@ -112,6 +112,8 @@ mod originals;
 mod replacement_expiry;
 pub use replacement_expiry::ExpiredReplacement;
 mod movement;
+pub mod movement_ledger;
+pub use movement_ledger::device as device_ledger;
 mod session_invitation_turn;
 pub mod session_invitations;
 mod session_invitees;
@@ -164,7 +166,9 @@ pub use operations::{
     Status,
 };
 pub use schema::{installation_fingerprint, PERIOD_TABLES, TABLES};
-pub use worker::{Config, Cost, Counters, Done, Durable, LiveSizes, Pending, Reads, Tx};
+pub use worker::{
+    Config, Cost, Counters, Done, Durable, LiveSizes, Pending, Reads, Tx, WriteProgress,
+};
 
 /// Why a durable call did not complete. Messages carry no row contents.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]

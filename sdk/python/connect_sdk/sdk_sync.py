@@ -110,18 +110,26 @@ class SynchronousSdk(Generic[C]):
         pending = retained | (asyncio.all_tasks(loop) - {asyncio.current_task()})
         for task in pending - managed - {asyncgens}:
             task.cancel()
-        while pending:
-            remaining = expires - loop.time()
-            if remaining <= 0 or cancelled(options.signal):
-                raise SdkError("cleanup-incomplete", "read-only")
-            done, pending = await asyncio.wait(pending, timeout=min(remaining, .01))
-            for task in done:
-                if not task.cancelled():
-                    task.exception()
-            pending |= asyncio.all_tasks(loop) - {asyncio.current_task()}
-            managed = self._managed()
-            for task in pending - managed - {asyncgens}:
-                task.cancel()
+        wake = asyncio.create_task(options.signal.wait_cancelled()) if options.signal else None
+        try:
+            while pending:
+                remaining = expires - loop.time()
+                if remaining <= 0 or cancelled(options.signal):
+                    raise SdkError("cleanup-incomplete", "read-only")
+                waits = pending | {wake} if wake is not None else pending
+                done, _ = await asyncio.wait(waits, timeout=remaining,
+                                             return_when=asyncio.FIRST_COMPLETED)
+                for task in done:
+                    if not task.cancelled():
+                        task.exception()
+                pending = asyncio.all_tasks(loop) - {asyncio.current_task(), wake}
+                managed = self._managed()
+                for task in pending - managed - {asyncgens}:
+                    task.cancel()
+        finally:
+            if wake:
+                wake.cancel()
+                await asyncio.gather(wake, return_exceptions=True)
         if any(helper._process is not None and not helper._joined for helper in self._helpers()):
             raise SdkError("cleanup-incomplete", "read-only")
         if failure is not None:

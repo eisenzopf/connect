@@ -1,4 +1,5 @@
 //! Runtime operation visibility through the real Session audience and event page.
+mod receipt;
 use super::Fixture;
 use crate::{
     runtime_journal::{offer, MARKER},
@@ -9,12 +10,9 @@ use serde_json::{json, Value};
 
 #[test]
 fn linked_offer_uses_original_actor_incarnation_and_complete_recipient_grant() {
-    let f = Fixture::new();
+    let f = Fixture::device_journal_room();
     let actor = f.store.revalidate(&f.keys[0]).unwrap();
     let peer = f.store.revalidate(&f.keys[1]).unwrap();
-    f.store
-        .record_identity_durable_keys(&actor.identity_id, 3, 5)
-        .unwrap();
     let member = crate::audience::member(
         &f.store.connection().unwrap(),
         &actor.identity_id,
@@ -36,34 +34,12 @@ fn linked_offer_uses_original_actor_incarnation_and_complete_recipient_grant() {
         )
         .unwrap()
         .cursor;
-    let mut body = json!({
-        "record_id":"record-7","operation_id":"signed-7","session_id":"session",
-        "connection_id":"connection-7","command_type":"connection.offer",
-        "accepted_revision":1,"state":"accepted", "offer_subjects":names
-    });
-    let event = |revision, data: &Value| {
-        RuntimeJournalEntry::operation(
-            format!("rt-record-7-{revision}-0"),
-            actor.identity_id.clone(),
-            f.cid.clone(),
-            if revision == 1 {
-                "operation_accepted"
-            } else {
-                "operation_updated"
-            }
-            .into(),
-            data.to_string(),
-            revision,
-            Some((member.participant_id.clone(), member.membership_epoch)),
-        )
-    };
-    let accepted = event(1, &body);
-    body.as_object_mut().unwrap().remove("offer_subjects");
-    body["state"] = json!("completed");
-    let done = event(2, &body);
+    let ordinary = f.count("journal");
+    let mut body = receipt::append(&f, &member, names);
     assert_eq!(
-        f.store.append_runtime_journal(&[accepted, done]).unwrap(),
-        2
+        f.count("journal"),
+        ordinary,
+        "device events are never mirrored"
     );
     let delivered = f
         .store
@@ -83,10 +59,15 @@ fn linked_offer_uses_original_actor_incarnation_and_complete_recipient_grant() {
         .filter(|e| e.operation_id.as_deref() == Some("signed-7"))
         .collect();
     assert_eq!(events.len(), 2, "{delivered:?}");
-    assert_eq!(events[1].revision, 2);
+    assert_eq!(events[0].revision, 1);
+    assert_eq!(events[1].revision, 3); // The private Attempt is revision 2.
     let public = serde_json::to_string(&events).unwrap();
     assert!(!public.contains("offer_subjects") && !public.contains(&peer.identity_id));
-    verify_dispatch(&f, member.membership_epoch);
+    verify_dispatch(
+        &f,
+        member.membership_epoch,
+        body["record_id"].as_str().unwrap(),
+    );
     let c = f.store.connection().unwrap();
     body[MARKER] = json!(true);
     let epoch = member.membership_epoch;
@@ -188,19 +169,19 @@ fn guest_offer_uses_the_signed_guests_own_preparation_keys_and_frozen_session_re
     assert_eq!(lease.acceptance().unwrap().0, expected);
 }
 
-fn verify_dispatch(f: &Fixture, epoch: u64) {
+fn verify_dispatch(f: &Fixture, epoch: u64, record: &str) {
     use connect_protocol::transitions::OperationAction;
     let metadata = f.store.credential_metadata(&f.keys[0]).unwrap();
     let actor = &metadata.actor;
-    let mut signed = f.native_request(600);
+    let mut signed = f.enrolled_request(0, "native");
     let mut offer = crate::RuntimeOffer {
         observed_generation: None,
         command: crate::RuntimeConnectionCommand::Offer,
         tenant: metadata.tenant_id.clone(),
         owner: actor.identity_id.clone(),
-        durable_keys: (3, 5),
+        durable_keys: metadata.durable_keys.unwrap(),
         operation: "signed-7".into(),
-        record: "record-7".into(),
+        record: record.into(),
         conversation: f.cid.clone(),
         session: "session".into(),
         source: "connection-7".into(),
@@ -227,14 +208,14 @@ fn verify_dispatch(f: &Fixture, epoch: u64) {
     };
     let granted = http(&f.keys[0], &request, &offer).unwrap();
     assert!(granted.current());
-    assert_eq!(granted.offer_record(), Some("record-7"));
+    assert_eq!(granted.offer_record(), Some(record));
     drop(granted);
     signed.command = crate::PeerCommand::Operation(request.clone());
     let held = f
         .store
         .admit_runtime_offer_peer(&signed, &wait(), &offer)
         .unwrap();
-    assert_eq!(held.offer_record(), Some("record-7"));
+    assert_eq!(held.offer_record(), Some(record));
     assert_eq!(held.replacement_record(), None);
     assert!(f
         .store
@@ -254,9 +235,9 @@ fn verify_dispatch(f: &Fixture, epoch: u64) {
         .admit_runtime_offer_peer(&signed, &wait(), &offer)
         .is_err());
     offer.accepted_revision -= 1;
-    offer.durable_keys = (3, 6);
+    offer.durable_keys.1 += 1;
     refused(&request, &offer);
-    offer.durable_keys = (3, 5);
+    offer.durable_keys.1 -= 1;
     request.session_id = Some("foreign".into());
     refused(&request, &offer);
     request.session_id = None;

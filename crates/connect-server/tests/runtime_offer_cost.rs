@@ -198,6 +198,7 @@ async fn signed_offer_counts_durable_and_store_work_through_retirement() {
     let mut elapsed = 0;
     let _ = probe.take();
     let _ = probe.take_appends();
+    probe.take_samples();
     pilot.reset_after_calibration();
     let start = pilot.start_instant();
     let mut measure = |name: &'static str| {
@@ -254,6 +255,20 @@ async fn signed_offer_counts_durable_and_store_work_through_retirement() {
     hints.observe(&r.f, Target::Connection("retired")).await;
     measure("retired");
     let appends = probe.take_appends();
+    let samples = probe.take_samples();
+    println!("journal append details {samples:?}");
+    assert_eq!(
+        samples.len() as u64,
+        appends.observed + appends.without_writes
+    );
+    assert!(samples.iter().all(|s| s.sql.writes <= 2
+        && s.changed_rows.is_some()
+        && s.sql.triggers == 0
+        && s.sql.bodies == 0));
+    assert_eq!(
+        samples.iter().map(|s| s.sql.writes).sum::<u64>(),
+        appends.writes
+    );
     let report = pilot.report();
     // Elapsed time excludes formatting. SQLite progress includes trigger
     // instructions and can include preparation work. Phase totals cover all

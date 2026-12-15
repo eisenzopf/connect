@@ -229,7 +229,15 @@ pub(crate) fn apply(
     request: &MembershipRequest,
     store: &Store,
 ) -> Result<MembershipOutcome> {
-    if revision(c, &request.conversation_id)? != request.expected_revision {
+    let base = provisioned_revision(c, &request.conversation_id)?;
+    let closure = crate::session_media::conversation_close(c, &request.conversation_id)?;
+    let expected = match &closure {
+        Some(crate::RuntimeConversationClose::Closed { revision: at, .. }) => {
+            crate::session_media::closed_revision(base, *at)?
+        }
+        _ => base,
+    };
+    if expected != request.expected_revision {
         return Err(conflict());
     }
     let closed: bool = crate::authority_facts::one(
@@ -238,7 +246,7 @@ pub(crate) fn apply(
         rusqlite::params![&request.conversation_id],
         |r| r.get(0),
     )?;
-    if closed
+    if (closed || closure.is_some())
         && !matches!(
             request.change,
             MembershipAction::Leave {}
@@ -261,11 +269,7 @@ pub(crate) fn apply(
     let mut result = mutations::apply(c, actor, request, store, share.as_ref())?;
     c.execute(
         "UPDATE conversations SET revision=?2 WHERE id=?1 AND revision=?3",
-        params![
-            request.conversation_id,
-            request.expected_revision + 1,
-            request.expected_revision
-        ],
+        params![request.conversation_id, base + 1, base],
     )
     .map_err(|_| Error::storage())?;
     let current = revision(c, &request.conversation_id)?;

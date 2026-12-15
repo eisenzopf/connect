@@ -563,20 +563,12 @@ async fn managed_retained_journal_fact_rechecks_current_credential_before_reexpo
         let room = create_room(&client, &f.peer.identity_id, "retained-authority-room").await;
         let recipient = owner(&room, &f.peer.identity_id).await;
         let managed = sdk::helper::ManagedClient::new(client.clone());
-        let poll = |ready| {
+        let wait = |ready| {
             serde_json::from_value(json!({"timeout_ms":4000,"action":{
             "type":"events_poll","reader_id":"retained-authority-reader","conversation_id":room.id(),
             "after":null,"acknowledged":null,"ready":ready}})).unwrap()
         };
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if managed.execute(poll(true)).await.unwrap()["ready"] == true {
-                    break;
-                }
-            }
-        })
-        .await
-        .unwrap();
+        assert_eq!(managed.execute(wait(true)).await.unwrap()["ready"], true);
         send(
             &room,
             NonEmpty {
@@ -589,16 +581,7 @@ async fn managed_retained_journal_fact_rechecks_current_credential_before_reexpo
         .wait(options())
         .await
         .unwrap();
-        let retained = tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                let value = managed.execute(poll(false)).await.unwrap();
-                if !value["event"].is_null() {
-                    break value;
-                }
-            }
-        })
-        .await
-        .unwrap();
+        let retained = managed.execute(wait(false)).await.unwrap();
         assert!(!retained["event"].is_null());
         let principal = f.server.store.authenticate(&f.client.credential).unwrap();
         let admin = f.server.store.authenticate(&f.admin).unwrap();
@@ -609,7 +592,7 @@ async fn managed_retained_journal_fact_rechecks_current_credential_before_reexpo
             .unwrap();
         // No local acknowledgement, source renewal, sleep or fresh owner: the
         // exact retained fact must not leave this original helper again.
-        let refused = managed.execute(poll(false)).await.unwrap_err();
+        let refused = managed.execute(wait(false)).await.unwrap_err();
         assert!(
             matches!(
                 refused.kind,

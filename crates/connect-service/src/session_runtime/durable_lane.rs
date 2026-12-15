@@ -2,52 +2,54 @@
 //! the same original without stopping another Session's writes. Park that
 //! exact job and its settlement together, never a second admission.
 use super::*;
+use connect_durable::WriteProgress;
 use std::collections::{BTreeMap, HashMap};
-use tokio::time::{Duration, Instant};
 
 type Name = (SlotRef, OriginalId);
 
 struct Job {
     item: StoreWork,
-    attempts: u32,
     settlement: Option<StoreWork>,
+    early_decision: bool,
 }
 
 impl Job {
     fn first(item: StoreWork) -> Self {
         Self {
             item,
-            attempts: 0,
             settlement: None,
+            early_decision: false,
         }
     }
 }
 
 #[derive(Default)]
 struct Waiting {
-    due: BTreeMap<Instant, Vec<Name>>,
-    pending: HashMap<Name, Job>,
+    // A single progress subscription covers the whole lane. Queue order is
+    // also sample order because the lane executes one reservation at a time.
+    next_id: u64,
+    order: BTreeMap<u64, (Name, u64)>,
+    pending: HashMap<Name, (u64, Job)>,
     // At most one terminal decision per reserved Live that has not
     // delivered its intent yet. No timer or background scan.
     early: HashMap<Name, StoreWork>,
 }
 
 impl Waiting {
-    fn park(&mut self, mut job: Job) {
+    fn park(&mut self, job: Job, observed: u64) {
         let StoreWork::Effect(slot, Effect::RecordIntent { original, .. }, _) = &job.item else {
             unreachable!("only a reservation is parked")
         };
         let name = (*slot, original.clone());
-        // Retry the same write quickly, then back off while storage is
-        // unavailable. No timer when the owner has no uncertain originals.
-        let shift = job.attempts.saturating_sub(DURABLE_UNKNOWN_RETRIES).min(8);
-        let delay = (DURABLE_RETRY_DELAY * (1 << shift)).min(Duration::from_secs(5));
-        job.attempts = job.attempts.saturating_add(1);
-        self.due
-            .entry(Instant::now() + delay)
-            .or_default()
-            .push(name.clone());
-        self.pending.insert(name, job);
+        self.next_id += 1;
+        self.order.insert(self.next_id, (name.clone(), observed));
+        self.pending.insert(name, (self.next_id, job));
+    }
+
+    fn take(&mut self, name: &Name) -> Option<Job> {
+        let (id, job) = self.pending.remove(name)?;
+        self.order.remove(&id);
+        Some(job)
     }
 
     async fn next(
@@ -55,24 +57,23 @@ impl Waiting {
         rx: &mut UnboundedReceiver<StoreWork>,
         depths: &Depths,
         stop: &CancellationToken,
+        progress: Option<&WriteProgress>,
     ) -> Option<Job> {
         loop {
             if stop.is_cancelled() {
                 return None;
             }
-            let deadline = self.due.first_key_value().map(|(at, _)| *at);
-            let item = if let Some(at) = deadline {
-                // Rotate priority between ready retries and fresh work.
-                // An unavailable backlog must not starve another Session.
+            let before = self.order.first_key_value().map(|(_, (_, n))| *n);
+            let item = if let Some((writer, observed)) = progress.zip(before) {
+                // Wait for a commit newer than the oldest attempt. This
+                // includes a lost reply, even when it raced registration.
+                // A rollback cannot wake itself. Rotate with fresh work.
                 tokio::select! {
                     _ = stop.cancelled() => return None,
-                    _ = tokio::time::sleep_until(at) => {
-                        let mut first = self.due.first_entry()?;
-                        let name = first.get_mut().pop()?;
-                        if first.get().is_empty() {
-                            first.remove();
-                        }
-                        return self.pending.remove(&name);
+                    _ = writer.after(observed) => {
+                        let (_, (name, _)) = self.order.first_key_value()?;
+                        let name = name.clone();
+                        return self.take(&name);
                     }
                     item = rx.recv() => item?,
                 }
@@ -83,8 +84,25 @@ impl Waiting {
                     item = rx.recv() => item?,
                 }
             };
+            if let StoreWork::Wake(slot, original) = item {
+                let name = (slot, original);
+                depths
+                    .waking
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&name);
+                if let Some(job) = self.take(&name) {
+                    return Some(job);
+                }
+                continue;
+            }
             depths.store.fetch_sub(1, Ordering::Relaxed);
-            let StoreWork::Effect(slot, effect, _) = &item;
+            if matches!(item, StoreWork::Resume(..)) {
+                return Some(Job::first(item));
+            }
+            let StoreWork::Effect(slot, effect, _) = &item else {
+                unreachable!()
+            };
             match effect {
                 Effect::RecordIntent { original, .. } => {
                     let name = (*slot, original.clone());
@@ -94,17 +112,21 @@ impl Waiting {
                     let settlement = self.early.remove(&name);
                     return Some(Job {
                         item,
-                        attempts: 0,
+                        early_decision: settlement.is_some(),
                         settlement,
                     });
                 }
                 Effect::Settle { original, .. } => {
-                    if let Some(earlier) = self.pending.get_mut(&(*slot, original.clone())) {
-                        // Cancellation/expiry while waiting on the original.
-                        // Keep its settlement ticket live and ordered after
-                        // the accept, even if the Session slot closes.
-                        earlier.settlement.get_or_insert(item);
-                        continue;
+                    let name = (*slot, original.clone());
+                    if let Some((_, earlier)) = self.pending.get_mut(&name) {
+                        // Cancellation or expiry is a one-shot reason to
+                        // resolve an uncertain intent, even while idle. Keep
+                        // the original ticket through another lost reply.
+                        if earlier.settlement.is_some() {
+                            continue;
+                        }
+                        earlier.settlement = Some(item);
+                        return self.take(&name);
                     }
                 }
                 _ => {}
@@ -121,13 +143,17 @@ pub(super) async fn store_worker(
     depths: Arc<Depths>,
     stop: CancellationToken,
 ) {
+    let progress = carriers.progress();
     let mut waiting = Waiting::default();
-    let mut settlement = None;
+    let mut follow_up: Option<Job> = None;
     loop {
-        let job = match settlement.take() {
-            Some(item) => Job::first(item),
+        let job = match follow_up.take() {
+            Some(item) => item,
             None => {
-                let Some(job) = waiting.next(&mut rx, &depths, &stop).await else {
+                let Some(job) = waiting
+                    .next(&mut rx, &depths, &stop, progress.as_deref())
+                    .await
+                else {
                     return;
                 };
                 job
@@ -136,33 +162,37 @@ pub(super) async fn store_worker(
         if stop.is_cancelled() {
             return;
         }
-        let StoreWork::Effect(slot, mut effect, mut ticket) = job.item;
-        let reservation = matches!(effect, Effect::RecordIntent { .. });
-        let mut attempt = 0;
-        let outcome = loop {
+        if let StoreWork::Resume(original, accepted) = job.item {
             let carrier = carriers.clone();
-            let written = tokio::task::spawn_blocking(move || {
-                let outcome = carrier.durable(slot, &effect, &mut ticket);
-                (effect, outcome, ticket)
+            let stopped = stop.clone();
+            if tokio::task::spawn_blocking(move || {
+                if !stopped.is_cancelled() {
+                    carrier.resume_finish(original, *accepted);
+                }
             })
-            .await;
-            let Ok((written, outcome, returned)) = written else {
-                return;
-            };
-            effect = written;
-            ticket = returned;
-            if outcome != DurableOutcome::Unknown
-                || reservation
-                || attempt >= DURABLE_UNKNOWN_RETRIES
+            .await
+            .is_err()
             {
-                break outcome;
+                return;
             }
-            attempt += 1;
-            tokio::select! { biased;
-                _ = stop.cancelled() => return,
-                _ = tokio::time::sleep(DURABLE_RETRY_DELAY) => {}
-            }
+            continue;
+        }
+        let StoreWork::Effect(slot, effect, mut ticket) = job.item else {
+            unreachable!("a wake never creates a job")
         };
+        let reservation = matches!(effect, Effect::RecordIntent { .. });
+        let observed = progress.as_ref().map_or(0, |p| p.generation());
+        let carrier = carriers.clone();
+        let written = tokio::task::spawn_blocking(move || {
+            let outcome = carrier.durable(slot, &effect, &mut ticket);
+            (effect, outcome, ticket)
+        })
+        .await;
+        let Ok((effect, outcome, ticket)) = written else {
+            return;
+        };
+        // Finish owns its own exact pending ticket and readiness signal.
+        // Only a missing admission reply is parked on this lane.
         if outcome == DurableOutcome::AwaitingIntent {
             if let Effect::Settle { original, .. } = &effect {
                 waiting
@@ -173,11 +203,18 @@ pub(super) async fn store_worker(
             continue;
         }
         if reservation && outcome == DurableOutcome::Unknown {
-            waiting.park(Job {
+            let unresolved = Job {
                 item: StoreWork::Effect(slot, effect, ticket),
-                attempts: job.attempts,
                 settlement: job.settlement,
-            });
+                early_decision: false,
+            };
+            if job.early_decision {
+                // The withdrawal already arrived before the reservation.
+                // Consume it once, just like Settle arriving after parking.
+                follow_up = Some(unresolved);
+            } else {
+                waiting.park(unresolved, observed);
+            }
             continue;
         }
         let Some(owner) = owner.upgrade() else { return };
@@ -185,7 +222,7 @@ pub(super) async fn store_worker(
         // A refused reservation created no obligation to settle. Dropping
         // the ticket here cannot forward a stale cancel to a later owner.
         if outcome == DurableOutcome::Committed {
-            settlement = job.settlement;
+            follow_up = job.settlement.map(Job::first);
         }
     }
 }

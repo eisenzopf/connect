@@ -16,6 +16,11 @@ fn setup() -> (
         true,
         &["dtmf.send", "dtmf.receive"],
     );
+    let next = bind_successor(&f, &mut request);
+    (f, request, origin, next)
+}
+
+fn bind_successor(f: &Fixture, request: &mut PeerAuthorityRequest) -> String {
     let actor = f.store.revalidate(&f.keys[0]).unwrap();
     let next = f
         .store
@@ -60,7 +65,7 @@ fn setup() -> (
         .unwrap();
     request.credentials = vec![f.keys[0].clone(), next.id.clone()];
     request.command = PeerCommand::Binding;
-    (f, request, origin, next.id)
+    next.id
 }
 fn admission(
     f: &Fixture,
@@ -77,6 +82,81 @@ fn admission(
             &AuthorityWait::new(Duration::from_secs(2)),
         )
         .unwrap()
+}
+
+#[test]
+fn session_refresh_stages_the_selected_pair_without_sql_or_early_public_access() {
+    let (f, mut request, leases) = signal_fixture::native_pair();
+    let store = &f.store;
+    let _watcher = store.start_media_authorization_watcher().unwrap();
+    let original = leases[0].origin();
+    let source = leases[1].origin();
+    let next = bind_successor(&f, &mut request);
+    let format = crate::EstablishedRtpFormat::new("audio", "opus").unwrap();
+    let footprint = crate::EstablishedRtpFootprint {
+        target: [format.clone()].into_iter().collect(),
+        source: Some([format].into_iter().collect()),
+    };
+    let previous = store
+        .try_install_native_selected_rtp(original, Some(source), &footprint, |_| Ok(()))
+        .unwrap();
+    let (proof, plan) = admission(&f, &request, original);
+    let renewed = plan.targets()[0].next().clone();
+    // Hold the command connection throughout staging, Begin and publication.
+    // The two original Session grants and the writer are sufficient.
+    let sql = store.connection().unwrap();
+    let before = sql.total_changes();
+    let attempt = store
+        .prepare_native_credential_refresh(&plan, &proof, "session-pair-refresh")
+        .unwrap();
+    let stage = |target: &Arc<crate::NativeMediaOrigin>| {
+        store.stage_native_credential_selected_rtp(
+            &plan,
+            &attempt,
+            &proof,
+            target,
+            Some(source),
+            &footprint,
+            |facts| {
+                assert_eq!(
+                    facts.target().connection.connection_id,
+                    original.connection_id()
+                );
+                assert_eq!(
+                    facts.source().unwrap().connection.connection_id,
+                    source.connection_id()
+                );
+                Ok(())
+            },
+        )
+    };
+    assert!(
+        stage(original).is_err(),
+        "an unchanged pair cannot borrow a rotation"
+    );
+    let staged = stage(&renewed).unwrap().unwrap();
+    assert!(previous.packet_epoch().current());
+    assert!(store.try_native_media_read(&renewed, Some(source)).is_err());
+    store
+        .try_begin_native_credential_refresh(&attempt, &plan, &proof)
+        .unwrap();
+    assert!(stage(&renewed).is_err(), "Begin consumes staging rights");
+    let receipt = attempt
+        .applied(BTreeMap::from([(original.offer_record_id().into(), 2)]))
+        .unwrap();
+    store
+        .try_record_native_credential_refresh_applied(&receipt)
+        .unwrap();
+    assert_eq!(before, sql.total_changes());
+    drop(sql);
+    drop(proof);
+    assert!(!previous.packet_epoch().current());
+    assert!(staged.packet_epoch().current());
+    assert!(store.try_native_media_read(original, Some(source)).is_err());
+    assert!(store.try_native_media_read(&renewed, Some(source)).is_ok());
+    let admin = store.revalidate(&f.admin).unwrap();
+    store.revoke(&admin, &next).unwrap();
+    assert!(!staged.packet_epoch().current());
 }
 
 #[test]

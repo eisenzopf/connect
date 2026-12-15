@@ -66,12 +66,12 @@ fn provider_endpoint(f: &Fixture, admin: &str, id: &str, operation: &str) -> Str
         .unwrap();
     endpoint_id
 }
-fn identity(f: &Fixture, admin: &str, name: &str) -> String {
+async fn identity(f: &Fixture, admin: &str, name: &str) -> String {
     let ProvisioningOutcome::Identity { identity_id, .. } = f
         .server
-        .store
+        .service
         .execute_provisioning(
-            admin,
+            admin.to_owned(),
             ProvisioningCommand::Identity {
                 operation_id: format!("{name}-identity"),
                 alias: name.into(),
@@ -79,6 +79,7 @@ fn identity(f: &Fixture, admin: &str, name: &str) -> String {
                 display_name: None,
             },
         )
+        .await
         .unwrap()
     else {
         panic!()
@@ -96,7 +97,7 @@ async fn setup() -> (
 ) {
     let f = Fixture::with_native_end_scope("EdDSA", 12).await;
     let admin = f.server.store.authenticate(&f.admin).unwrap().credential_id;
-    let id = identity(&f, &admin, "startup-ai");
+    let id = identity(&f, &admin, "startup-ai").await;
     let mut peer = party_with_capabilities(&f, &id, 401, true, vec!["audio".into()]);
     let endpoint = provider_endpoint(&f, &admin, &id, "startup");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -282,7 +283,7 @@ async fn configured_host_ambiguous_native_endpoints_refuse_discovery_and_provide
 async fn missing_selected_secret_cannot_use_another_reference_or_open_a_second_installation() {
     let f = Fixture::with_native_end_scope("EdDSA", 12).await;
     let admin = f.server.store.authenticate(&f.admin).unwrap().credential_id;
-    let id = identity(&f, &admin, "secret-failure-ai");
+    let id = identity(&f, &admin, "secret-failure-ai").await;
     let peer = party_with_capabilities(&f, &id, 402, true, vec!["audio".into()]);
     let endpoint = provider_endpoint(&f, &admin, &id, "secret-failure");
     let environment = Environment::new();
@@ -338,7 +339,7 @@ async fn case(refusal: u8) {
     let participant = add(&mut running, &id, "startup-member").await;
     let f = &running.f;
     let admin = f.server.store.authenticate(&f.admin).unwrap().credential_id;
-    let other = identity(f, &admin, "unhosted-ai");
+    let other = identity(f, &admin, "unhosted-ai").await;
     let _other_endpoint = provider_endpoint(f, &admin, &other, "unhosted");
     let other_participant = add(&mut running, &other, "unhosted-member").await;
     let f = &running.f;
@@ -461,17 +462,7 @@ async fn case(refusal: u8) {
         )
         .await
         .unwrap();
-    let owner = f
-        .server
-        .store
-        .authenticate(&f.client.credential)
-        .unwrap()
-        .credential_id;
-    let session = f
-        .server
-        .store
-        .session_view(&owner, cid, "native-session")
-        .unwrap();
+    let session = super::assistant_invitation_source(&mut running.clients[1], cid).await;
     running.clients[1]
         .session_command(Request {
             operation_id: "startup-invite".into(),
@@ -488,11 +479,8 @@ async fn case(refusal: u8) {
         })
         .await
         .unwrap();
-    let revision = f
-        .server
-        .store
-        .session_view(&owner, cid, "native-session")
-        .unwrap()
+    let revision = super::assistant_invitation_source(&mut running.clients[1], cid)
+        .await
         .topology_revision;
     let accept = Request {
         operation_id: "startup-accept".into(),

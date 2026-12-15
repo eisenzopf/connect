@@ -30,10 +30,74 @@ pub(super) struct Restarted {
     pub(super) guest_config: CanonicalClientConfig,
 }
 
+pub(super) async fn resume_people(
+    r: &Restarted,
+    assistant: &Assistant,
+    observer: &mut CanonicalClient,
+    host: &mut CanonicalClient,
+    guest: &mut CanonicalClient,
+    host_handle: u16,
+    guest_handle: u16,
+) {
+    wait_signed_operation(
+        &r.f,
+        &r.guest_config,
+        &r.cid,
+        "guest-offer-2",
+        OperationState::Completed,
+    )
+    .await;
+    subscribe(
+        host,
+        &r.cid,
+        "host-conn-2",
+        "host-hears-guest-2",
+        "guest-voice-2",
+    )
+    .await;
+    subscribe(
+        guest,
+        &r.cid,
+        "guest-conn-2",
+        "guest-hears-host-2",
+        "host-voice-2",
+    )
+    .await;
+    let audio = async {
+        let mut frames = tokio::time::interval(Duration::from_millis(20));
+        frames.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        for seq in 60_000u32.. {
+            frames.tick().await;
+            send_audio_frame(host, host_handle, seq);
+            send_audio_frame(guest, guest_handle, seq);
+        }
+    };
+    let departure = async {
+        loop {
+            let frame = observer.receive().await.unwrap();
+            let wire = frame.original();
+            if frame.kind() == "session.participant.left"
+                && wire["payload"]["participant_id"] == assistant.participant
+            {
+                assert_eq!(wire["cid"], r.cid);
+                assert_eq!(wire["sid"], SESSION);
+                assert_eq!(wire["payload"]["reason"], "disconnected");
+                return;
+            }
+        }
+    };
+    tokio::select! {
+        result = tokio::time::timeout(Duration::from_secs(10), departure) => {
+            result.expect("the previous assistant appearance did not close after people resumed");
+        },
+        _ = audio => panic!("media ended before assistant departure"),
+    }
+}
+
 async fn exit_with_live_job(root: PathBuf) -> ! {
     let mut r = room(guest_scope(), vec![]).await;
     assert!(r.f.config.database.starts_with(&root));
-    establish_call(&mut r).await;
+    let call = establish_call(&mut r).await;
     let mut a = add_assistant(&mut r, assistant_scope()).await;
     let port: u16 = std::env::var(PORT).unwrap().parse().unwrap();
     a.provider.base = format!("http://127.0.0.1:{port}");
@@ -58,7 +122,18 @@ async fn exit_with_live_job(root: PathBuf) -> ! {
     // after the exact appearance was committed, so recovery must produce
     // its Left fact before another invitation can target the participant.
     let via = &receipt.destination.as_ref().unwrap().connection_id;
-    tokio::time::timeout(Duration::from_secs(10), async {
+    // The assistant negotiated sendrecv. Its own frames alone cannot prove
+    // that both directions flowed. Feed the mix from the guest while the
+    // host waits for the exact signed appearance, keeping its read intact.
+    let guest_audio = async {
+        let mut frames = tokio::time::interval(Duration::from_millis(20));
+        frames.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        for seq in 0u32.. {
+            frames.tick().await;
+            send_audio_frame(&r.guest, call.guest_handle, seq);
+        }
+    };
+    let appearance = async {
         loop {
             let frame = r.host.receive().await.unwrap();
             let wire = frame.original();
@@ -74,9 +149,13 @@ async fn exit_with_live_job(root: PathBuf) -> ! {
                 return;
             }
         }
-    })
-    .await
-    .expect("provider delivered context but its physical appearance did not commit");
+    };
+    tokio::select! {
+        result = tokio::time::timeout(Duration::from_secs(10), appearance) => {
+            result.expect("provider delivered context but its physical appearance did not commit");
+        },
+        _ = guest_audio => panic!("guest media ended before assistant appearance"),
+    }
     let captured = Captured {
         config: r.f.config.clone(),
         client: r.f.client.clone(),

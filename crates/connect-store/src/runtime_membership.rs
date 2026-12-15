@@ -73,12 +73,44 @@ struct Session {
     identities: HashSet<String>,
     generation: Generation,
     controls: OnceLock<Generation>,
+    connection_ends: OnceLock<Generation>,
     enrollment: OnceLock<Generation>,
 }
 
 impl Session {
+    /// The original may be read after the Conversation has joined. This
+    /// never permits a new move, a target offer or use of an old binding.
+    fn replacement_history(&self) -> bool {
+        let session = &self.view.session;
+        if !matches!(
+            session.state.as_str(),
+            "ended" | "cancelled" | "rejected" | "failed"
+        ) {
+            return self.view.is_open();
+        }
+        // A published terminal roster can predate the final close receipt.
+        // A pending join or a lost owner cannot establish that receipt.
+        self.view.authority.as_ref().is_none_or(|weak| {
+            weak.upgrade().is_some_and(|host| {
+                match host.conversation_close(&session.conversation_id) {
+                    Ok(None) => true,
+                    Ok(Some(crate::RuntimeConversationClose::Closed {
+                        sequence, event, ..
+                    })) => sequence > 0 && event.conversation_id == session.conversation_id,
+                    _ => false,
+                }
+            })
+        })
+    }
+
     fn permits(&self, actor: &Actor, original: &RuntimeReplacement) -> bool {
         actor.identity_id == original.owner
+            && original.owner != original.retained_owner
+            && original.source != original.retained
+            && original
+                .candidate
+                .as_ref()
+                .is_none_or(|id| id != &original.source && id != &original.retained)
             && self.view.session.conversation_id == original.conversation
             && self.tenant == original.tenant
             && self.view.initiator_identity == original.initiator
@@ -94,7 +126,11 @@ impl Session {
                     member.active
                         && member.identity == original.owner
                         && member.epoch == original.epoch
-                        && (original.target.is_none() || member.present_role.is_some())
+                        && if original.target.is_some() {
+                            member.present_role.is_some() && self.movement_active()
+                        } else {
+                            self.replacement_history()
+                        }
                 })
     }
 }
@@ -126,8 +162,7 @@ pub(crate) struct Ticket {
 pub(crate) type Suspended = HashMap<String, Arc<Ticket>>;
 
 impl Index {
-    /// None means no active projection. Historical SQL must positively prove
-    /// a terminal Session before authorizing any such original.
+    /// None means no installed projection. Absence never proves closure.
     pub(crate) fn permit(
         &self,
         actor: &Actor,
@@ -151,7 +186,8 @@ impl Index {
         count: usize,
     ) -> Result<Generation> {
         self.inspect(sid, |session| {
-            if session.view.session.conversation_id != conversation
+            if !session.view.is_open()
+                || session.view.session.conversation_id != conversation
                 || !session
                     .original
                     .get(participant)

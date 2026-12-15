@@ -31,6 +31,7 @@ fn other_owner(world: &TestStore) -> TestStore {
     let conversation_k = store.conversation_key(&conversation.id).unwrap().unwrap();
     TestStore {
         session_view: Default::default(),
+        offer_directory: Default::default(),
         store,
         owner,
         key,
@@ -53,7 +54,10 @@ fn two_callers_reusing_a_public_id_keep_distinct_runtime_reholds_and_journal_ent
         runtime.handle().clone(),
     );
     let mut deliveries = Vec::new();
-    for world in [&first, &second] {
+    // Capture each original scope before either command appends a fact.
+    let scopes = [&first, &second]
+        .map(|world| (world, world.cursor(), world.replacement_authority("source")));
+    for (world, cursor, authority) in scopes {
         let keys = runtime
             .block_on(provision(&world.store, &durable, &world.owner))
             .unwrap();
@@ -62,8 +66,6 @@ fn two_callers_reusing_a_public_id_keep_distinct_runtime_reholds_and_journal_ent
             .identity_durable_keys(&world.owner)
             .unwrap()
             .tenant_id;
-        let cursor = world.cursor();
-        let authority = world.replacement_authority("source");
         let record = AcceptRecord {
             key: OperationKey {
                 tenant,
@@ -86,6 +88,12 @@ fn two_callers_reusing_a_public_id_keep_distinct_runtime_reholds_and_journal_ent
             panic!("distinct admission")
         };
         let original = replacement_id(keys.tenant, keys.principal, "same-public").unwrap();
+        sink.confirm_native_setup_for_test(
+            runtime.handle(),
+            &handle,
+            authority.candidate_connection_id.as_deref().unwrap(),
+            &record.digest,
+        );
         sink.begin_external(
             &handle,
             &ExternalAttempt {
@@ -110,6 +118,7 @@ fn two_callers_reusing_a_public_id_keep_distinct_runtime_reholds_and_journal_ent
     Arc::try_unwrap(durable).ok().unwrap().close();
 
     let durable = open(&path, 2);
+    first.install_history(&durable, &runtime);
     let recovered = runtime
         .block_on(recover_unfinished(&durable, first.store.clone(), now_ms()))
         .unwrap();
@@ -154,7 +163,7 @@ fn recovery_rejects_a_key_whose_conversation_differs_from_the_accepted_source() 
     let first_cursor = first.cursor();
     let second_cursor = second.cursor();
     let durable = open(&path, 1);
-    crate::session_runtime::durable_open::test_provision_as(&durable, &runtime, &first.owner);
+    first.provision_owner(&durable, &runtime);
     let sink = DurableBinding::new(
         durable.clone(),
         first.store.clone(),
@@ -172,6 +181,7 @@ fn recovery_rejects_a_key_whose_conversation_differs_from_the_accepted_source() 
     drop(sink);
     Arc::try_unwrap(durable).ok().unwrap().close();
     let durable = open(&path, 2);
+    first.install_history(&durable, &runtime);
     let result = runtime.block_on(recover_unfinished(&durable, first.store.clone(), now_ms()));
     assert_eq!(
         result.unwrap_err(),

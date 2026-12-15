@@ -87,14 +87,9 @@ fn one_lost_accept_ack_is_confirmed_without_a_second_insert_or_another_executor(
     let accepted = f.sink.reserve(&original, &ticket).unwrap();
     assert_eq!(accepted, Accept::New(row.accepted.clone()));
     let confirmed = f.sink.spent();
-    assert_eq!(
-        confirmed.data_statements() - before_confirmation.data_statements(),
-        1
-    );
-    assert_eq!(
-        confirmed.control_statements,
-        before_confirmation.control_statements
-    );
+    // The writer already published the committed movement to its Rust
+    // ledger. Confirmation may neither re-insert nor query SQLite.
+    assert_eq!(confirmed, before_confirmation);
     assert_eq!(
         f.sink.reserve(&original, &ticket),
         Ok(Accept::Replay(row.clone()))
@@ -123,26 +118,31 @@ fn restart_owns_a_lost_ack_without_reusing_the_previous_process_handle() {
         .is_none());
     let first = f.sink.stored(&original.key).unwrap().unwrap();
     drop(f.sink);
+    drop(f.journal);
+    f.world.release_view();
     Arc::try_unwrap(f.durable).ok().unwrap().close();
 
     let db = Arc::new(
         durable::Durable::open(&f.dir.path().join("state.sqlite"), test_config(2)).unwrap(),
     );
+    let world = f.world.reopen();
+    world.install_history(&db, &f._runtime);
+    let journal = Arc::new(TestJournal::new(world.store.clone()));
     let recovered = f
         ._runtime
         .block_on(recover_unfinished(
             &db,
-            f.journal.clone(),
+            journal.clone(),
             chrono::Utc::now().timestamp_millis() as u64,
         ))
         .unwrap();
     assert_eq!(recovered.closed.len(), 1);
-    let sink = DurableBinding::new(db, f.journal, f._runtime.handle().clone());
+    let sink = DurableBinding::new(db, journal, f._runtime.handle().clone());
     assert_eq!(sink.reserve(&original, &stale), Err(DurableError::NotOpen));
     let interrupted = sink.stored(&original.key).unwrap().unwrap();
     assert_eq!(interrupted.accepted, first.accepted);
     assert_eq!(interrupted.outcome, Some(Finish::Interrupted));
-    assert_eq!(f.world.operation_events(&f.start).len(), 1);
+    assert_eq!(world.operation_events(&f.start).len(), 1);
     let Accept::New(retried) = sink.accept(&original).unwrap() else {
         panic!("current re-admission")
     };
@@ -155,7 +155,7 @@ fn restart_owns_a_lost_ack_without_reusing_the_previous_process_handle() {
     );
     sink.finish(&retried, &Finish::Cancelled, &[note(&owner())])
         .unwrap();
-    assert_eq!(f.world.operation_events(&f.start).len(), 2);
+    assert_eq!(world.operation_events(&f.start).len(), 2);
 }
 
 #[test]

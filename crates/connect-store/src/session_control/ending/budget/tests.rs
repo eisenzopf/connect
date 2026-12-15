@@ -15,6 +15,7 @@ struct Fixture {
     writer: Connection,
     limits: Limits,
     row: RuntimeJournalEntry,
+    member: connect_protocol::membership::MemberView,
     _dir: tempfile::TempDir,
 }
 
@@ -40,12 +41,21 @@ impl Fixture {
         else {
             panic!("expected Conversation");
         };
+        let member = store
+            .membership_snapshot(&key.id, &conversation.id)
+            .unwrap()
+            .participants
+            .into_iter()
+            .find(|m| m.identity_id == owner)
+            .unwrap();
+        // Ordinary entries compete with addressed device receipts. A real
+        // connection offer needs the sealed admission used by Device below.
         let row = RuntimeJournalEntry::operation(
             "offer-accept".into(),
             owner,
             conversation.id,
             "operation_updated".into(),
-            serde_json::json!({"operation_id":"offer","record_id":"9","state":"accepted","command_type":"connection.offer"}).to_string(),
+            serde_json::json!({"operation_id":"offer","record_id":"9","state":"accepted","command_type":"session.end"}).to_string(),
             1,
             None,
         );
@@ -65,6 +75,7 @@ impl Fixture {
             store,
             writer,
             limits,
+            member,
             row,
             _dir: dir,
         }
@@ -363,4 +374,223 @@ fn retirement_during_writer_setup_cannot_publish_the_first_period_or_activate() 
         })
         .unwrap();
     assert_eq!(periods, 0);
+}
+
+/// Exercise the installed Store projector and the real durable worker. The
+/// one-person offer needs one acceptance, two finish rows and one retirement.
+#[derive(Clone)]
+struct Device {
+    issuer: durable::PrincipalKey,
+    member: connect_protocol::membership::MemberView,
+    room: i64,
+}
+
+impl Device {
+    async fn new(f: &Fixture, db: &durable::Durable) -> Self {
+        let member = f.member.clone();
+        let identity = member.identity_id.clone();
+        let tenant = f.store.identity_durable_keys(&identity).unwrap().tenant_id;
+        let issuer = db
+            .write(move |tx| {
+                let t = match tx.reads().tenant_by_id(&tenant)? {
+                    Some(t) => t,
+                    None => tx.provision_tenant(&tenant)?,
+                };
+                match tx.reads().principal_by_id(t, &identity)? {
+                    Some(p) => Ok(p),
+                    None => tx.provision_principal(t, &identity),
+                }
+            })
+            .await
+            .unwrap()
+            .value;
+        let room = f
+            .store
+            .conversation_key(&member.conversation_id)
+            .unwrap()
+            .unwrap();
+        Self {
+            issuer,
+            member,
+            room,
+        }
+    }
+
+    fn event(&self, op: OpKey, state: &str, revision: u64) -> RuntimeJournalEntry {
+        let m = &self.member;
+        let record = durable::IdCodec::new(&[3; 32]).unwrap().encode(op);
+        let mut body = serde_json::json!({
+            "operation_id":"installed-offer","record_id":record,"state":state,
+            "session_id":"installed-session","connection_id":"installed-connection",
+            "command_type":"connection.offer","accepted_revision":1,"code":null
+        });
+        let kind = if state == "accepted" {
+            body["offer_subjects"] = serde_json::json!([m.identity_id]);
+            "operation_accepted"
+        } else {
+            "operation_updated"
+        };
+        RuntimeJournalEntry::operation(
+            format!("rt-{record}-{revision}-0"),
+            m.identity_id.clone(),
+            m.conversation_id.clone(),
+            kind.into(),
+            body.to_string(),
+            revision,
+            Some((m.participant_id.clone(), m.membership_epoch)),
+        )
+    }
+
+    fn admit(&self, tx: &mut durable::Tx<'_>, allow: bool) -> durable::Result<durable::Accepted> {
+        use durable::device_ledger::{Recipient, Scope};
+        let m = &self.member;
+        let subjects = [m.identity_id.clone()];
+        let request = [8; 32];
+        let digest = durable::offer_audience_digest(&request, &subjects);
+        let source = durable::OperationSource {
+            conversation_id: m.conversation_id.clone(),
+            session_id: "installed-session".into(),
+            connection_id: Some("installed-connection".into()),
+            expected_revision: Some(1),
+            authority: Some(durable::OperationAuthority::Offer(
+                durable::OfferAuthority {
+                    actor_participant_id: m.participant_id.clone(),
+                    actor_epoch: m.membership_epoch,
+                    initiator_identity: m.identity_id.clone(),
+                },
+            )),
+        };
+        let recipients = [Recipient {
+            identity: m.identity_id.clone(),
+            principal: self.issuer,
+            participant: m.participant_id.clone(),
+            epoch: m.membership_epoch,
+        }];
+        let intent = durable::AcceptIntent {
+            owner: self.issuer,
+            operation_id: b"installed-offer",
+            command: durable::Command::ConnectionOffer,
+            digest: &digest,
+            session: None,
+            terminal_reserve: Some(2),
+            expires_at: Some(2_100_000_000_000),
+            journal: Some(self.room),
+        };
+        let durable::Accept::New(h) = tx.accept_device_with_source(
+            intent,
+            &source,
+            Scope {
+                target: Some(("fixture-endpoint", "fixture-device")),
+                request_digest: &request,
+                subjects: &subjects,
+                recipients: Some(&recipients),
+            },
+        )?
+        else {
+            panic!("expected fresh device acceptance")
+        };
+        tx.append_transition_journal(&[self.event(h.op(), "accepted", 1)])?;
+        tx.guard_accept_commit(&h, move || allow)?;
+        Ok(h)
+    }
+}
+
+fn assert_addressed(f: &Fixture, addressed: u64, charged: u64) {
+    let actual:u64=f.writer.query_row(
+        "SELECT count(*) FROM durable_journal_deliveries d JOIN durable_journal_facts f ON f.seq=d.seq
+            WHERE f.subject_kind IN (12,13)",[],|r|r.get(0)).unwrap();
+    assert_eq!(actual, addressed);
+    {
+        let t = f.limits.book.totals();
+        assert_eq!((t.addressed, t.charged, t.covered), (addressed, charged, 0));
+    }
+    assert_eq!(
+        pending(&f.store.connection().unwrap()),
+        (addressed + charged, 0)
+    );
+}
+
+#[tokio::test]
+async fn addressed_capacity_rolls_back_a_lost_guard_and_rebuilds_exactly_once_per_writer() {
+    let f = Fixture::new(4);
+    let open = || durable::Durable::open(f.store.path(), config(&f.store));
+    let db = open().unwrap();
+    let device = Device::new(&f, &db).await;
+    let refused = device.clone();
+    assert!(matches!(
+        db.write(move |tx| refused.admit(tx, false)).await,
+        Err(Error::Forbidden(_))
+    ));
+    assert_addressed(&f, 0, 0);
+    assert!(!db.device_name_taken("installed-connection").unwrap());
+    db.write(move |tx| device.admit(tx, true)).await.unwrap();
+    assert_addressed(&f, 1, 3);
+    assert!(matches!(open(), Err(Error::Busy)));
+    assert_addressed(&f, 1, 3);
+    db.close();
+    // Rebuild from journal bytes, with no previous in-process totals.
+    *f.limits.book.totals() = Default::default();
+    for _ in 0..2 {
+        let db = open().unwrap();
+        assert_addressed(&f, 1, 3);
+        assert_eq!(
+            f.store
+                .append_runtime_journal(&[f.row.clone()])
+                .unwrap_err()
+                .code,
+            "capacity-exceeded"
+        );
+        db.close();
+    }
+}
+
+#[tokio::test]
+async fn only_a_registered_unknown_retains_addressed_retirement_across_restart() {
+    for registered in [false, true] {
+        let f = Fixture::new(4);
+        let open = || durable::Durable::open(f.store.path(), config(&f.store)).unwrap();
+        let db = open();
+        let device = Device::new(&f, &db).await;
+        let offer = device.clone();
+        let h = db
+            .write(move |tx| offer.admit(tx, true))
+            .await
+            .unwrap()
+            .value;
+        let op = h.op();
+        let (_, attempt) = db
+            .write(move |tx| {
+                tx.begin_effect_kept(
+                    &h,
+                    durable::EffectIntent {
+                        provider: durable::Provider::DeviceSignal,
+                        provider_ref: None,
+                    },
+                )
+            })
+            .await
+            .unwrap()
+            .value;
+        db.write(move |tx| {
+            let row = tx.close_operation(
+                op,
+                durable::OperationState::Committing,
+                2,
+                durable::Close::Unknown,
+            )?;
+            if registered {
+                tx.record_device_registration(&row, 1)?;
+            }
+            tx.append_transition_journal(&[device.event(op, "unknown", 3)])?;
+            tx.lose_effect_outcome(attempt)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert_addressed(&f, 2, u64::from(registered));
+        db.close();
+        let db = open();
+        assert_addressed(&f, 2, u64::from(registered));
+        db.close();
+    }
 }

@@ -123,24 +123,18 @@ impl Policy {
             if !self.leg.matches_member(read.phone_member()) {
                 return Err(DtmfWriteError::Refused);
             }
-            let reserved = {
-                let mut flight = self
-                    .flight
-                    .state
-                    .lock()
-                    .map_err(|_| DtmfWriteError::Refused)?;
-                if flight.0 || !read.current() {
-                    return Err(DtmfWriteError::Refused);
-                }
-                let result = runtime
-                    .media
-                    .store
-                    .try_start_native_dtmf_gateway_write_waiting(&read, &self.attempt, &mut wake);
-                if result.is_ok() {
-                    flight.1 += 1;
-                }
-                result
-            };
+            if !read.current() {
+                return Err(DtmfWriteError::Refused);
+            }
+            let reservation = read.clone();
+            let store = runtime.media.store.clone();
+            let frame_id = self.attempt.clone();
+            let reserved = self
+                .flight
+                .reserve(&mut wake, move |wake| {
+                    store.try_start_native_dtmf_gateway_write_waiting(&reservation, &frame_id, wake)
+                })
+                .await?;
             match reserved {
                 Ok(()) => (),
                 Err(e) if e.code == "authority-busy" => {
@@ -267,12 +261,11 @@ pub(super) async fn deliver(
         Err(_) if policy.touched.load(Ordering::Acquire) => SubmissionDisposition::OutcomeUnknown,
         Err(_) => SubmissionDisposition::NotStarted,
     };
-    wait::record(&runtime.stop, expires_at, |wake| {
+    super::settle(move |wake| {
         runtime
             .media
             .store
             .try_record_native_dtmf_gateway_outcome_waiting(&policy.target, disposition, wake)
     })
     .await
-    .is_ok()
 }

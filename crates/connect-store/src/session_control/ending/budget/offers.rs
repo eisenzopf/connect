@@ -155,14 +155,13 @@ impl Totals {
             durable::Command::ConnectionReplace => {
                 self.replacement(row).map_or(0, |hold| hold.deliveries)
             }
-            durable::Command::ConnectionOffer => match self.offers.get(&row.op) {
+            _ => match self.offers.get(&row.op) {
                 Some(Offer::Pending {
                     accepted_revision,
                     reserve,
                 }) if *accepted_revision == row.accepted_revision => *reserve,
                 _ => 0,
             },
-            _ => 0,
         }
     }
 }

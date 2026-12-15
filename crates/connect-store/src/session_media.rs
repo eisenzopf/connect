@@ -23,7 +23,56 @@ pub struct RuntimeSessionStatus {
     pub deadline: Option<i64>,
 }
 
+/// Admission fences cover both states. Only a committed receipt can be
+/// projected into history or returned to a caller as closure.
+#[derive(Clone, Debug)]
+pub enum RuntimeConversationClose {
+    Closing,
+    Closed {
+        sequence: i64,
+        revision: u64,
+        event: connect_protocol::events::ConversationClosed,
+    },
+}
+
+/// Explicit closure adds one revision without changing provisioning.
+/// Later withdrawals still advance the public revision monotonically.
+pub(crate) fn closed_revision(base: u64, at: u64) -> Result<u64> {
+    base.checked_add(1)
+        .filter(|v| *v >= at)
+        .ok_or_else(Error::storage)
+}
+
+pub(crate) fn conversation_close(
+    c: &rusqlite::Connection,
+    cid: &str,
+) -> Result<Option<RuntimeConversationClose>> {
+    crate::authority_facts::used_process_state();
+    let Some(owner) = crate::authority_facts::active_owner(c) else {
+        return Ok(None);
+    };
+    let Some(media) = owner.session_media.get() else {
+        return Ok(None);
+    };
+    media
+        .upgrade()
+        .ok_or_else(Error::storage)?
+        .conversation_close(cid)
+}
+
+pub(crate) fn fenced(c: &rusqlite::Connection, cid: &str) -> Result<bool> {
+    Ok(conversation_close(c, cid)?.is_some())
+}
+
 pub trait RuntimeSessionMedia: Send + Sync {
+    /// A retained controller may only issue under a nonblocking open check.
+    fn conversation_can_issue(&self, cid: &str) -> bool {
+        matches!(self.conversation_close(cid), Ok(None))
+    }
+    fn conversation_close(&self, _cid: &str) -> Result<Option<RuntimeConversationClose>> {
+        Ok(None)
+    }
+
     /// A snapshot must never seal an already committed Session entry into
     /// its cursor while the owner has yet to publish that entry.
     fn snapshot_ready(&self, conversation: &str) -> bool;

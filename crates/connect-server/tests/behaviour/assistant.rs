@@ -511,6 +511,9 @@ async fn assistant_rejoins_after_restart() {
 
     // Rejoin: people come back with new connections.
     let host = host_assistant(&r.f, &a);
+    // Keep the assistant's own signed observer open through both offers.
+    // Their control collectors consume unrelated lifecycle frames.
+    let mut ai = CanonicalClient::open(a.config.clone()).await.unwrap();
     let mut hc = CanonicalClient::open(r.f.client.clone()).await.unwrap();
     let mut gc = CanonicalClient::open(r.guest_config.clone()).await.unwrap();
     let h = offer_connection(
@@ -521,7 +524,7 @@ async fn assistant_rejoins_after_restart() {
         "host-voice-2",
     )
     .await;
-    offer_connection(
+    let g = offer_connection(
         &mut gc,
         &r.cid,
         "guest-conn-2",
@@ -537,8 +540,10 @@ async fn assistant_rejoins_after_restart() {
         OperationState::Completed,
     )
     .await;
+    // Signaling completion alone cannot clear reconnect grace. Observe
+    // the exact prior departure while both people send real voice frames.
+    recovery::resume_people(&r, &a, &mut ai, &mut hc, &mut gc, h.handle(), g.handle()).await;
     // Bring the assistant back the way a fresh join works: invite, accept.
-    let mut ai = CanonicalClient::open(a.config.clone()).await.unwrap();
     hc.session_command(invite_request(
         &r.cid,
         "assistant-invite-2",

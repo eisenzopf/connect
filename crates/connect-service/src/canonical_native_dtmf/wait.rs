@@ -120,7 +120,13 @@ mod tests {
                     "DTMF polling fallback {forbidden}"
                 );
             }
-            assert!(source.contains("wait::record("));
+            // Receipt settlement outlives cancellation of the media lease.
+            // Native, received and SIP writers all use the same per-target
+            // release path. Only batch admission uses wait::record.
+            assert!(source.contains("settle(move |wake|"));
+            assert!(
+                source.contains("_outcome_waiting(") || source.contains("_disposition_waiting(")
+            );
             assert!(source.contains("wait::released("));
         }
     }

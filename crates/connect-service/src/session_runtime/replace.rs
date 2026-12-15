@@ -224,8 +224,10 @@ struct Live {
     /// is kept and the same finish is retried under the same operation ID
     /// until the writer recovers (ruling 3); a restart closes it instead.
     owed: Option<Finish>,
-    /// The retry task for `owed` is running.
-    retrying: bool,
+    /// Each attempt installs its one-shot hint before entering the writer.
+    finish_hint: Option<tokio::sync::oneshot::Sender<()>>,
+    /// A native settlement can outlive the durable lane's current turn.
+    settlement_ticket: Option<super::terminal::Ticket>,
     /// Owner revision of this replace: advanced by every media effect the
     /// owner takes, so a snapshot planned at an older revision is stale.
     revision: u64,
@@ -330,11 +332,6 @@ impl Held {
         }
     }
 }
-
-/// First wait before retrying a finish that did not commit, doubled each
-/// time up to [`FINISH_RETRY_MAX`].
-const FINISH_RETRY_FIRST: std::time::Duration = std::time::Duration::from_millis(50);
-const FINISH_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The capacity scope of a tenant: its durable key, so start-up recovery
 /// holds again under the same scope from the stored operation row alone.

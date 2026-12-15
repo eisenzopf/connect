@@ -52,22 +52,51 @@ fn record(s: &codecs::Running, operation: &str) -> connect_protocol::transitions
         )
         .unwrap()
 }
+fn arm_signal(
+    f: &Fixture,
+    cid: &str,
+    operation: &str,
+) -> (
+    std::sync::Arc<dyn connect_store::StoreChangeSignal>,
+    tokio::sync::broadcast::Receiver<String>,
+) {
+    let (sender, wake) = tokio::sync::broadcast::channel(8);
+    let signal: std::sync::Arc<dyn connect_store::StoreChangeSignal> =
+        std::sync::Arc::new(NativeOperationSignal {
+            conversation: cid.into(),
+            operation: operation.into(),
+            sender,
+        });
+    f.server.store.register_store_changes(&signal).unwrap();
+    (signal, wake)
+}
+async fn settled(
+    s: &codecs::Running,
+    operation: &str,
+) -> connect_protocol::transitions::OperationRecord {
+    let (_signal, mut wake) = arm_signal(&s.f, &s.cid, operation);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut current = record(s, operation);
+    let id = current.record_id.clone();
+    while current.state == connect_protocol::transitions::OperationState::Preparing {
+        tokio::time::timeout_at(deadline, native_operation_changed(&mut wake, &id))
+            .await
+            .expect("committed signal status wake");
+        current = record(s, operation);
+        assert_eq!(current.record_id, id);
+    }
+    current
+}
 async fn complete(
     s: &codecs::Running,
     operation: &str,
 ) -> connect_protocol::transitions::OperationRecord {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        let r = record(s, operation);
-        if r.state == connect_protocol::transitions::OperationState::Completed {
-            return r;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "signal not completed: {r:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    let r = settled(s, operation).await;
+    assert_eq!(
+        r.state,
+        connect_protocol::transitions::OperationState::Completed
+    );
+    r
 }
 #[cfg(feature = "test-support")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -98,7 +127,7 @@ async fn production_native_dtmf_metadata_contention_waits_without_io_readers_and
             );
         }
         let db = rusqlite::Connection::open(&s.f.config.database).unwrap();
-        assert_eq!(db.query_row("SELECT count(*) FROM native_dtmf_recipients r JOIN operations o ON o.record_id=r.operation_record_id WHERE o.operation_id='signal-metadata-busy' AND (r.attempted=1 OR r.frame_id IS NOT NULL)", [], |r| r.get::<_, i64>(0)).unwrap(),0);
+        assert_eq!(db.query_row(signal_evidence!("SELECT count(*) FROM sent_native r JOIN signals o ON o.record_id=r.operation_record_id WHERE o.operation_id='signal-metadata-busy' AND (r.attempted=1 OR r.frame_id IS NOT NULL)"), [], |r| r.get::<_, i64>(0)).unwrap(),0);
         let scopes = [&s.f.client.identity_id, &s.f.peer.identity_id]
             .into_iter()
             .map(|id| AuthorityScope::identity(id, AuthorityMode::Write).unwrap())
@@ -186,17 +215,20 @@ async fn production_native_dtmf_signed_sdk_delivery_and_replay_preserve_original
             let db = rusqlite::Connection::open(&s.f.config.database).unwrap();
             let (intent, digest): (String, String) = db
                 .query_row(
-                    "SELECT intent_json,digest FROM operations WHERE record_id=?1",
+                    signal_evidence!("SELECT source,witness FROM originals WHERE record_id=?1 AND sent IS NOT NULL"),
                     [&original.record_id],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .unwrap();
-            assert_eq!(intent, r#"{"witness":"dtmf-signed-v1"}"#);
+            let source: serde_json::Value = serde_json::from_str(&intent).unwrap();
+            assert!(source["observation"]["Signed"].is_object());
+            assert!(source.get("payload").is_none());
+            assert!(!intent.contains("12aB#"));
             assert_eq!(digest.len(), 64);
             assert!(!serde_json::to_string(&original).unwrap().contains("12aB#"));
             let leaked: bool = db
                 .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM journal WHERE instr(data_json,?1)>0)",
+                    "SELECT EXISTS(SELECT 1 FROM durable_journal_facts WHERE instr(body,CAST(?1 AS BLOB))>0)",
                     ["12aB#"],
                     |row| row.get(0),
                 )
@@ -222,9 +254,11 @@ async fn production_native_dtmf_signed_sdk_delivery_and_replay_preserve_original
         }
         let count: i64 = rusqlite::Connection::open(&s.f.config.database)
             .unwrap()
-            .query_row("SELECT count(*) FROM native_dtmf_recipients", [], |r| {
-                r.get(0)
-            })
+            .query_row(
+                signal_evidence!("SELECT count(*) FROM sent_native"),
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(count, 1);
         drop(s.clients);
@@ -249,34 +283,26 @@ async fn production_native_dtmf_requires_named_receive_permission_without_borrow
         reply.state,
         OperationState::Preparing | OperationState::Failed
     ));
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    let refused = loop {
-        let current = record(&s, "signal-no-receive");
-        assert_eq!(
-            Some(current.record_id.as_str()),
-            reply.record_id.as_ref().map(|id| id.as_str())
-        );
-        assert_eq!(current.operation_id, "signal-no-receive");
-        if current.state == connect_protocol::transitions::OperationState::Failed {
-            break current;
-        }
-        assert_eq!(
-            current.state,
-            connect_protocol::transitions::OperationState::Preparing
-        );
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "original signal refusal not recorded: {current:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    };
+    let refused = settled(&s, "signal-no-receive").await;
+    assert_eq!(
+        Some(refused.record_id.as_str()),
+        reply.record_id.as_ref().map(|id| id.as_str())
+    );
+    assert_eq!(refused.operation_id, "signal-no-receive");
+    assert_eq!(
+        refused.state,
+        connect_protocol::transitions::OperationState::Failed
+    );
     assert_eq!(refused.problem.as_ref().unwrap()["code"], "not-recipient");
     assert!(refused.result.is_none());
     let db = rusqlite::Connection::open(&s.f.config.database).unwrap();
     assert_eq!(
-        db.query_row("SELECT count(*) FROM native_dtmf_sources", [], |r| r
-            .get::<_, i64>(0))
-            .unwrap(),
+        db.query_row(
+            signal_evidence!("SELECT count(*) FROM sent_signals"),
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
         0
     );
     drop(db);
@@ -287,7 +313,13 @@ async fn production_native_dtmf_requires_named_receive_permission_without_borrow
 async fn production_native_dtmf_writer_fact_storage_failure_recovers_without_another_delivery() {
     let mut s = fixture("ES256", true).await;
     let db = rusqlite::Connection::open(&s.f.config.database).unwrap();
-    db.execute_batch("CREATE TRIGGER fail_signal_fact BEFORE UPDATE OF disposition ON native_dtmf_recipients BEGIN SELECT RAISE(ABORT,'controlled signal fact failure'); END;").unwrap();
+    db.execute_batch("CREATE TRIGGER fail_signal_fact BEFORE INSERT ON durable_journal_facts WHEN NEW.subject_kind=15 AND NEW.kind IN (3,5,6,7) BEGIN SELECT RAISE(ABORT,'controlled signal fact failure'); END;").unwrap();
+    let held = std::sync::Arc::new(tokio::sync::Notify::new());
+    let observed = held.clone();
+    s.f.server
+        .store
+        .on_signal_outcome_held_for_test(move || observed.notify_one())
+        .unwrap();
     s.clients[1]
         .send_native_dtmf(
             capabilities::scope(&s.cid, "signal-storage", 2),
@@ -298,14 +330,25 @@ async fn production_native_dtmf_writer_fact_storage_failure_recovers_without_ano
         .await
         .unwrap();
     let frame = received(&mut s.clients[0], "signal-storage").await;
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    assert_eq!(
-        record(&s, "signal-storage").state,
-        connect_protocol::transitions::OperationState::Preparing
-    );
+    tokio::time::timeout(Duration::from_secs(5), held.notified())
+        .await
+        .expect("original local submission retained after rollback");
+    let status_scope = CommandScope {
+        conversation_id: Some(s.cid.clone()),
+        session_id: Some("native-session".into()),
+        connection_id: Some("codec-target".into()),
+        ..Default::default()
+    };
+    // This signed read arms the exact physical owner for future changes.
+    let pending = s.clients[1]
+        .operation_get("signal-storage", status_scope.clone())
+        .await
+        .unwrap();
+    assert_eq!(pending.state, OperationState::Preparing);
+    assert!(pending.result.is_none());
     assert_eq!(
         db.query_row(
-            "SELECT count(*) FROM native_dtmf_recipients WHERE disposition IS NOT NULL",
+            signal_evidence!("SELECT count(*) FROM sent_native WHERE disposition IS NOT NULL"),
             [],
             |r| r.get::<_, i64>(0)
         )
@@ -313,11 +356,72 @@ async fn production_native_dtmf_writer_fact_storage_failure_recovers_without_ano
         0
     );
     db.execute_batch("DROP TRIGGER fail_signal_fact").unwrap();
-    let result = complete(&s, "signal-storage").await;
+    // Independent writer progress must release the original receipt.
+    // The owner is listening, so no status polling or manual drain can help.
+    let mut back = capabilities::scope(&s.cid, "signal-storage-progress", 2);
+    back.connection_id = Some("codec-source".into());
+    s.clients[0]
+        .send_native_dtmf(back, "3", 100, "rfc4733")
+        .await
+        .unwrap();
+    let hint = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut progress = false;
+        let mut hint = None;
+        for _ in 0..128 {
+            let event = s.clients[1].receive().await.unwrap();
+            match event.kind() {
+                "operation.updated" if event.original()["operation_id"] == "signal-storage" => {
+                    assert!(event.original().get("in_reply_to").is_none());
+                    assert!(hint.replace(event.original()["payload"].clone()).is_none());
+                }
+                "dtmf.received" => {
+                    assert!(!progress);
+                    assert_eq!(
+                        event.scope(rvoip_uctp::v2::Scope::Operation),
+                        Some("signal-storage-progress")
+                    );
+                    progress = true;
+                }
+                _ => (),
+            }
+            if progress {
+                if let Some(payload) = hint.take() {
+                    return payload;
+                }
+            }
+        }
+        panic!("missing restored signal notice or independent delivery")
+    })
+    .await
+    .expect("signed owner woke after restoration");
+    let signed = s.clients[1]
+        .operation_get("signal-storage", status_scope.clone())
+        .await
+        .unwrap();
+    assert_eq!(signed.state, OperationState::Completed);
+    assert_eq!(signed.record_id, pending.record_id);
+    assert!(signed.revision > pending.revision);
+    assert_eq!(
+        hint,
+        json!({"operation_id":"signal-storage","state":"completed","revision":signed.revision})
+    );
+    let mut http = CanonicalHttpClient::open(canonical_http_config(&s.f))
+        .await
+        .unwrap();
+    let result = http
+        .operation_get("signal-storage", status_scope)
+        .await
+        .unwrap();
+    assert_eq!(result.state, OperationState::Completed);
+    assert_eq!(result.record_id, signed.record_id);
+    assert_eq!(result.revision, signed.revision);
+    assert_eq!(result.result, signed.result);
     assert_eq!(
         result.result.unwrap()["recipients"][0]["frame_id"],
         frame.id()
     );
+    assert_eq!(s.f.server.store.signal_writer_restored().unwrap(), 0);
+    barrier_without_signal(&mut s.clients[0]).await;
     drop(db);
     drop(s.clients);
     s.f.server.shutdown().await.unwrap();
@@ -382,7 +486,7 @@ async fn production_native_dtmf_http_cannot_borrow_native_source_custody() {
     let db = rusqlite::Connection::open(&s.f.config.database).unwrap();
     assert_eq!(
         db.query_row(
-            "SELECT count(*) FROM operations WHERE operation_id='signal-http-refused'",
+            "SELECT count(*) FROM durable_journal_facts WHERE mutation_id='signal-http-refused'",
             [],
             |r| r.get::<_, i64>(0)
         )
@@ -413,9 +517,12 @@ fn stream_revision(f: &Fixture, connection: &str) -> u64 {
 }
 async fn http_settled(
     http: &mut CanonicalHttpClient,
+    f: &Fixture,
     cid: &str,
     operation: &str,
 ) -> rvoip_uctp::v2::payloads::OperationUpdated {
+    let (_signal, mut wake) = arm_signal(f, cid, operation);
+    let mut original = None;
     let end = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
         let r = http
@@ -428,6 +535,10 @@ async fn http_settled(
             )
             .await
             .unwrap();
+        assert_eq!(r.operation_id.as_str(), operation);
+        let record = r.record_id.as_ref().expect("signal receipt");
+        let id = original.get_or_insert_with(|| record.as_str().to_owned());
+        assert_eq!(id.as_str(), record.as_str());
         if matches!(
             r.state,
             OperationState::Completed
@@ -441,11 +552,9 @@ async fn http_settled(
         {
             return r;
         }
-        assert!(
-            tokio::time::Instant::now() < end,
-            "signal remains in progress: {r:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(5)).await;
+        tokio::time::timeout_at(end, native_operation_changed(&mut wake, id))
+            .await
+            .expect("committed signal status wake");
     }
 }
 fn public_offer(label: &str) -> Value {
@@ -491,13 +600,51 @@ async fn production_native_dtmf_http_status_projects_actual_local_frame_summary(
         let mut http = CanonicalHttpClient::open(canonical_http_config(&s.f))
             .await
             .unwrap();
-        let result = http_settled(&mut http, &s.cid, "signal-http-summary").await;
+        let result = http_settled(&mut http, &s.f, &s.cid, "signal-http-summary").await;
         assert_eq!(result.state, OperationState::Completed);
         assert_eq!(result.result, record(&s, "signal-http-summary").result);
         assert_eq!(
             result.result.as_ref().unwrap()["recipients"][0]["frame_id"],
             frame.id()
         );
+        let wrong = CommandScope {
+            conversation_id: Some(s.cid.clone()),
+            session_id: Some("native-session".into()),
+            connection_id: Some("codec-source".into()),
+            ..Default::default()
+        };
+        assert!(http
+            .operation_get("signal-http-summary", wrong.clone())
+            .await
+            .is_err());
+        assert!(s.clients[1]
+            .operation_get("signal-http-summary", wrong)
+            .await
+            .is_err());
+        // The same identity's operation.get grant alone cannot recover a
+        // named signal without its original command permission.
+        let mut narrow = canonical_http_config(&s.f);
+        narrow.credential =
+            s.f.server
+                .store
+                .issue(
+                    &s.f.client.identity_id,
+                    Scope::collaboration(vec!["*".into()]),
+                    chrono::Utc::now().timestamp() + 600,
+                )
+                .unwrap()
+                .token;
+        let mut narrow = CanonicalHttpClient::open(narrow).await.unwrap();
+        assert!(narrow
+            .operation_get(
+                "signal-http-summary",
+                CommandScope {
+                    conversation_id: Some(s.cid.clone()),
+                    ..Default::default()
+                }
+            )
+            .await
+            .is_err());
         samples.push(json!({"algorithm":algorithm,"http_operation":result,"actual_received":frame.original()}));
         drop(s.clients);
         s.f.server.shutdown().await.unwrap();
@@ -527,7 +674,7 @@ async fn production_owned_audio_dtmf_uses_its_exact_source_and_preserves_queued_
         received(&mut s.clients[0], "signal-owned-out").await;
         received(&mut s.clients[1], "signal-owned-out").await;
         let mut http = CanonicalHttpClient::open(http_config).await.unwrap();
-        let original = http_settled(&mut http, &s.cid, "signal-owned-out").await;
+        let original = http_settled(&mut http, &s.f, &s.cid, "signal-owned-out").await;
         assert_eq!(original.state, OperationState::Completed);
         assert_eq!(
             original.result.as_ref().unwrap()["connection_id"],
@@ -627,6 +774,7 @@ async fn credit_fault(mode: CreditFault) {
         let mut injected = false;
         for index in 0..1 {
             let operation = format!("signal-credit-{index}");
+            let (_signal, mut status) = arm_signal(&s.f, &s.cid, &operation);
             let scope =
                 capabilities::scope(&s.cid, &operation, stream_revision(&s.f, "codec-target"));
             s.clients[1]
@@ -651,7 +799,7 @@ async fn credit_fault(mode: CreditFault) {
                 false
             } else {
                 loop {
-                    let pending:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM native_dtmf_recipients r JOIN operations o ON o.record_id=r.operation_record_id JOIN native_admission_sources n ON n.operation_record_id=r.target_record_id WHERE o.operation_id=?1 AND n.connection_id='capability-slow' AND r.attempted=1 AND r.disposition IS NULL)",[&operation],|r|r.get(0)).unwrap();
+                    let pending:bool=db.query_row(signal_evidence!("SELECT EXISTS(SELECT 1 FROM sent_native r JOIN signals o ON o.record_id=r.operation_record_id WHERE o.operation_id=?1 AND json_extract(r.target_json,'$.connection_id')='capability-slow' AND r.attempted=1 AND r.disposition IS NULL)"),[&operation],|r|r.get(0)).unwrap();
                     let held=pending&&scopes.iter().all(|scope|matches!(s.f.server.store.try_acquire_authority(std::slice::from_ref(scope)),Err(e) if e.code=="authority-busy"));
                     if held {
                         let at = stable_since.get_or_insert_with(tokio::time::Instant::now);
@@ -663,7 +811,7 @@ async fn credit_fault(mode: CreditFault) {
                     }
                     let state: String = db
                         .query_row(
-                            "SELECT state FROM operations WHERE operation_id=?1",
+                            signal_evidence!("SELECT state FROM signals WHERE operation_id=?1"),
                             [&operation],
                             |r| r.get(0),
                         )
@@ -749,7 +897,13 @@ async fn credit_fault(mode: CreditFault) {
                 }
                 injected = true;
             }
-            let result = http_settled(&mut http, &s.cid, &operation).await;
+            let result = http_settled(&mut http, &s.f, &s.cid, &operation).await;
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                native_operation_changed(&mut status, result.record_id.as_ref().unwrap().as_str()),
+            )
+            .await
+            .expect("actual credit fault disposition notified its owner");
             let summary = if result.state == OperationState::Completed {
                 result.result.as_ref().unwrap()
             } else {
@@ -795,7 +949,7 @@ async fn credit_fault(mode: CreditFault) {
         );
         let (operation, scope, original) =
             uncertain.expect("signed signal must exceed the fixed256-byte receive credit");
-        let count:i64=db.query_row("SELECT count(*) FROM native_dtmf_recipients r JOIN operations o ON o.record_id=r.operation_record_id WHERE o.operation_id=?1",[&operation],|r|r.get(0)).unwrap();
+        let count:i64=db.query_row(signal_evidence!("SELECT count(*) FROM sent_native r JOIN signals o ON o.record_id=r.operation_record_id WHERE o.operation_id=?1"),[&operation],|r|r.get(0)).unwrap();
         if !matches!(mode, CreditFault::SourceRevoke) {
             let replay = s.clients[1]
                 .send_native_dtmf(scope, "1234567890ABCD*#1234567890abcd*#", 100, "info")
@@ -816,7 +970,7 @@ async fn credit_fault(mode: CreditFault) {
                 )
                 .await
                 .unwrap();
-            let next = http_settled(&mut http, &s.cid, "signal-after-stopped-unknown").await;
+            let next = http_settled(&mut http, &s.f, &s.cid, "signal-after-stopped-unknown").await;
             assert_eq!(
                 next.state,
                 OperationState::Completed,
@@ -837,7 +991,7 @@ async fn credit_fault(mode: CreditFault) {
                 .await
                 .is_err());
         }
-        let after:i64=db.query_row("SELECT count(*) FROM native_dtmf_recipients r JOIN operations o ON o.record_id=r.operation_record_id WHERE o.operation_id=?1",[&operation],|r|r.get(0)).unwrap();
+        let after:i64=db.query_row(signal_evidence!("SELECT count(*) FROM sent_native r JOIN signals o ON o.record_id=r.operation_record_id WHERE o.operation_id=?1"),[&operation],|r|r.get(0)).unwrap();
         assert_eq!(after, count);
         drop(db);
         drop(peer);
@@ -852,7 +1006,7 @@ async fn production_native_dtmf_restart_keeps_unrecorded_actual_submission_unkno
     for algorithm in ["EdDSA", "ES256"] {
         let mut s = fixture(algorithm, true).await;
         let db = rusqlite::Connection::open(&s.f.config.database).unwrap();
-        db.execute_batch("CREATE TRIGGER stop_signal_fact BEFORE UPDATE OF disposition ON native_dtmf_recipients BEGIN SELECT RAISE(ABORT,'controlled restart cutoff'); END;").unwrap();
+        db.execute_batch("CREATE TRIGGER stop_signal_fact BEFORE INSERT ON durable_journal_facts WHEN NEW.subject_kind=15 AND NEW.kind IN (3,5,6,7) BEGIN SELECT RAISE(ABORT,'controlled restart cutoff'); END;").unwrap();
         let original_scope = capabilities::scope(&s.cid, "signal-restart", 2);
         s.clients[1]
             .send_native_dtmf(original_scope.clone(), "7#", 100, "info")
@@ -882,7 +1036,7 @@ async fn production_native_dtmf_restart_keeps_unrecorded_actual_submission_unkno
         let mut http = CanonicalHttpClient::open(canonical_http_config(&f))
             .await
             .unwrap();
-        let recovered = http_settled(&mut http, &cid, "signal-restart").await;
+        let recovered = http_settled(&mut http, &f, &cid, "signal-restart").await;
         assert_eq!(recovered.state, OperationState::Unknown);
         assert_eq!(
             recovered.record_id.as_ref().map(|v| v.as_str()),
@@ -943,12 +1097,12 @@ async fn production_native_dtmf_restart_keeps_unrecorded_actual_submission_unkno
         }
         assert!(found);
         assert_eq!(
-            http_settled(&mut http, &cid, "signal-after-restart")
+            http_settled(&mut http, &f, &cid, "signal-after-restart")
                 .await
                 .state,
             OperationState::Completed
         );
-        let still = http_settled(&mut http, &cid, "signal-restart").await;
+        let still = http_settled(&mut http, &f, &cid, "signal-restart").await;
         assert_eq!(still.state, OperationState::Unknown);
         assert_eq!(still.problem, recovered.problem);
         source.shutdown().await.unwrap();
@@ -1001,7 +1155,7 @@ pub(super) async fn private(
     let mut http = CanonicalHttpClient::open(canonical_http_config(f))
         .await
         .unwrap();
-    let outcome = http_settled(&mut http, cid, "signal-private-primary").await;
+    let outcome = http_settled(&mut http, f, cid, "signal-private-primary").await;
     assert_eq!(outcome.state, OperationState::Completed);
     let summary = outcome.result.unwrap();
     assert_eq!(summary["recipients"].as_array().unwrap().len(), 1);
@@ -1059,7 +1213,7 @@ pub(super) async fn returned(
     let mut http = CanonicalHttpClient::open(canonical_http_config(f))
         .await
         .unwrap();
-    let result = http_settled(&mut http, cid, "signal-returned-primary").await;
+    let result = http_settled(&mut http, f, cid, "signal-returned-primary").await;
     assert_eq!(result.state, OperationState::Completed);
     let summary = result.result.unwrap();
     assert_eq!(summary["recipients"].as_array().unwrap().len(), 1);
@@ -1424,9 +1578,9 @@ async fn production_native_dtmf_metadata_deadline_and_cancel_refuse_before_io_an
                 .ack()
                 .unwrap();
                 drop(metadata);
-                http_settled(&mut http, &s.cid, "signal-metadata-stop").await
+                http_settled(&mut http, &s.f, &s.cid, "signal-metadata-stop").await
             } else {
-                let result = http_settled(&mut http, &s.cid, "signal-metadata-stop").await;
+                let result = http_settled(&mut http, &s.f, &s.cid, "signal-metadata-stop").await;
                 drop(metadata);
                 result
             };

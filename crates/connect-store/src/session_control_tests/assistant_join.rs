@@ -124,3 +124,125 @@ fn assistant_join_is_never_reconstructed_from_a_historical_accept() {
         "conflict"
     );
 }
+
+#[tokio::test]
+async fn a_removed_unclaimed_acceptance_cannot_start_even_with_a_retained_handle() {
+    let f = Fixture::new();
+    f.store.load_runtime_memberships().unwrap();
+    // The installed Session owner publishes committed rosters. The retired
+    // Store-only Session command path cannot create an appearance.
+    let c = f.store.connection().unwrap();
+    let (conversation_k, tenant): (i64, String) = c
+        .query_row(
+            "SELECT conversation_k,tenant_id FROM conversations WHERE id=?1",
+            [&f.cid],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    let host = crate::audience::member(&c, &f.ids[0], &f.cid, true).unwrap();
+    let assistant = crate::audience::member(&c, &f.ids[1], &f.cid, true).unwrap();
+    drop(c);
+    let mut invitation = f.invite();
+    if let Action::Invite { participants, .. } = &mut invitation.action {
+        *participants = vec![assistant.participant_id.clone()];
+    }
+    let source = Arc::new(crate::RuntimeInvitation {
+        request: invitation,
+        gateway_digest: None,
+        issuer: host.identity_id.clone(),
+        participant: host.participant_id.clone(),
+        epoch: host.membership_epoch,
+        record_id: "original-invitation".into(),
+        resources: vec![assistant.identity_id.clone()],
+        targets: vec![(assistant.participant_id.clone(), assistant.membership_epoch)],
+    });
+    let actor = f.store.revalidate(&f.keys[1]).unwrap();
+    let request = accept(&f, "accepted-before-loss", 0);
+    for present in [false, true] {
+        f.store
+            .publish_runtime_roster(crate::RuntimeRoster {
+                closed: false,
+                codec_policy: None,
+                record_retention: None,
+                terminal_reason_code: None,
+                record_connections: Vec::new(),
+                counterpart_identity: assistant.identity_id.clone(),
+                session: SessionView {
+                    id: request.session_id.clone(),
+                    conversation_id: f.cid.clone(),
+                    state: if present { "accepted" } else { "invited" }.into(),
+                    media: vec!["audio".into()],
+                    intent: Some("conference".into()),
+                    capabilities_offer: Some(json!({"audio":["opus"]})),
+                    codec_preferences: Vec::new(),
+                    is_main: true,
+                    revision: u64::from(present) + 1,
+                    topology_revision: u64::from(present),
+                    created_at: crate::now(),
+                    updated_at: crate::now(),
+                    ended_reason: None,
+                },
+                reconnect_deadline: None,
+                initiator_identity: host.identity_id.clone(),
+                conversation_k,
+                conversation_revision: 0,
+                tenant: tenant.clone(),
+                members: vec![
+                    crate::RuntimeRosterMember {
+                        invitation: None,
+                        member: host.clone(),
+                        state: "present".into(),
+                        role: "participant".into(),
+                        accepted: None,
+                    },
+                    crate::RuntimeRosterMember {
+                        invitation: Some(source.clone()),
+                        member: assistant.clone(),
+                        state: if present { "present" } else { "invited" }.into(),
+                        role: "participant".into(),
+                        accepted: present.then(|| json!({"audio":["opus"]})),
+                    },
+                ],
+            })
+            .unwrap();
+        assert_eq!(
+            f.store.assistant_join(&actor, &request).unwrap().is_some(),
+            present
+        );
+    }
+    let join = f.store.assistant_join(&actor, &request).unwrap().unwrap();
+    let revision = f
+        .store
+        .membership_snapshot(&f.keys[0], &f.cid)
+        .unwrap()
+        .revision;
+    let removal = MembershipRequest {
+        operation_id: "remove-before-claim".into(),
+        conversation_id: f.cid.clone(),
+        expected_revision: revision,
+        change: MembershipAction::Remove {
+            participant_id: f.pids[1].clone(),
+            reason: None,
+        },
+    };
+    let mut wrong = removal.clone();
+    wrong.operation_id = "refused-removal".into();
+    wrong.expected_revision += 1;
+    assert!(f.store.execute_membership(&f.keys[0], wrong).is_err());
+    assert!(join.current());
+    f.store
+        .execute_membership(&f.keys[0], removal.clone())
+        .unwrap();
+    f.store.execute_membership(&f.keys[0], removal).unwrap();
+    assert!(!join.current());
+    assert!(!join.claim());
+    assert!(f.store.assistant_join(&actor, &request).unwrap().is_none());
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), join.departed())
+            .await
+            .unwrap()
+            .unwrap_err()
+            .code,
+        "forbidden"
+    );
+}

@@ -116,11 +116,9 @@ use std::sync::Arc;
 impl Service {
     /// Complete recovery before the server exposes its listeners.
     pub async fn activate_session_journal(&self) -> Result<()> {
-        self.canonical_runtime
-            .get()
-            .ok_or_else(Error::storage)?
-            .activate_memberships()
-            .await
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::storage)?;
+        runtime.activate_memberships().await?;
+        crate::session_signal::listen(runtime)
     }
 
     /// One admission and receipt path for signed peers, HTTP, local commands
@@ -131,7 +129,7 @@ impl Service {
         request: Request,
         authority: Option<StoreInvocationAuthority>,
         pending: Option<PendingInvitation>,
-        current: impl Fn() -> bool + Send + 'static,
+        current: impl Fn() -> bool + Send + Sync + 'static,
     ) -> Result<(OperationRecord, connect_store::PeerSessionProjection)> {
         let runtime = self.canonical_runtime.get().ok_or_else(Error::storage)?;
         let result = runtime
@@ -265,11 +263,10 @@ impl Service {
                 store.runtime_session_get_member(&credential, &query, cid, sid, peer)
             } else if aggregate {
                 store.runtime_codec_cancel_member(&credential, &query, cid, sid, peer)
-            } else if peer.is_some() {
-                // Signed policy commands themselves are already settled.
-                Err(Error::forbidden())
+            } else if record.state.terminal() {
+                store.admit_settled_session_decision(&credential, &query, cid, sid, peer)
             } else {
-                store.admit_settled_session_decision(&credential, &query, cid, sid)
+                Err(Error::forbidden())
             }
         })
         .await
@@ -787,7 +784,7 @@ impl crate::canonical_runtime::Runtime {
         mut request: Request,
         authority: Option<StoreInvocationAuthority>,
         pending: Option<PendingInvitation>,
-        current: impl Fn() -> bool + Send + 'static,
+        current: impl Fn() -> bool + Send + Sync + 'static,
     ) -> Result<(OperationRecord, connect_store::PeerSessionProjection)> {
         request.normalize()?;
         let runtime = self;
@@ -870,6 +867,8 @@ impl crate::canonical_runtime::Runtime {
             None
         };
         let ending = matches!(request.action, Action::End { .. });
+        let current = Arc::new(current);
+        let disclosure = ending.then(|| current.clone());
         let deadline = writer
             .clock
             .checked_add(std::time::Duration::from_millis(admission.deadline))
@@ -914,6 +913,14 @@ impl crate::canonical_runtime::Runtime {
             .views
             .result(&directory, session_k, &actor, &operation)
             .map_err(host::refused)?;
+        // Publishing a receipt never extends the caller's right to see it.
+        // Reuse only the original in-memory revocation and expiry pins.
+        if runtime.stop.is_cancelled()
+            || !proof.current()
+            || disclosure.is_some_and(|valid| !valid())
+        {
+            return Err(Error::forbidden());
+        }
         Ok(result)
     }
 }

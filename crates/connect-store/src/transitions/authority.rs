@@ -382,43 +382,56 @@ pub(super) fn freeze(c: &Connection, record: &str, sources: &Sources) -> Result<
     }
     Ok(())
 }
-pub(super) fn read(c: &Connection, actor: &Actor, row: &rows::Saved) -> Result<()> {
+pub(super) fn require_owner(c: &Connection, actor: &Actor, row: &rows::Saved) -> Result<()> {
     if actor.identity_id != row.owner || tenant(c, actor)? != row.tenant {
         return Err(Error::forbidden());
     }
+    Ok(())
+}
+pub(super) fn read(c: &Connection, actor: &Actor, row: &rows::Saved) -> Result<()> {
+    rows::read_chain(c, actor, row)
+}
+
+/// Authorize exactly one typed source. A decision must additionally authorize
+/// its named target. Only the bounded row walker follows that edge.
+pub(super) fn read_step(
+    c: &Connection,
+    actor: &Actor,
+    row: &rows::Saved,
+) -> Result<Option<String>> {
+    require_owner(c, actor, row)?;
     if row.initial_telephone {
-        return super::initial_telephone::read(c, actor, row);
+        return super::initial_telephone::read(c, actor, row).map(|()| None);
     }
     if row.received_dtmf {
-        return super::received_dtmf::read(c, actor, row);
+        return super::received_dtmf::read(c, actor, row).map(|()| None);
     }
     if row.native_stream {
-        return super::native_streams::read(c, actor, row);
+        return super::native_streams::read(c, actor, row).map(|()| None);
     }
     if row.native {
-        return super::native_offers::read(c, actor, row);
+        return super::native_offers::read(c, actor, row).map(|()| None);
     }
     if row.control {
         let receipt = crate::operations::receipts::by_record(c, &row.record.record_id)?;
-        return crate::operations::receipts::check_receipt_authority(c, actor, &receipt, None);
+        return crate::operations::receipts::check_receipt_authority(c, actor, &receipt, None)
+            .map(|()| None);
     }
     if !row.ledger {
-        let target: Option<String> = c
+        let target: Option<(String, String)> = c
             .query_row(
-                "SELECT target_record_id FROM operation_decisions WHERE operation_record_id=?1",
+                "SELECT target_record_id,action FROM operation_decisions WHERE operation_record_id=?1",
                 [&row.record.record_id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
             .map_err(|_| Error::storage())?;
-        if let Some(id) = target {
+        if let Some((id, action)) = target {
+            if row.record.command_type != format!("operation.{action}") {
+                return Err(Error::forbidden());
+            }
             actor.require(&row.record.command_type)?;
-            let target = rows::for_authority(c, &id)?;
-            return if row.record.command_type == "operation.cleanup" {
-                target.require_cleanup(c, actor)
-            } else {
-                target.require_read(c, actor)
-            };
+            return Ok(Some(id));
         }
         if row.record.command_type.starts_with("conversation.") {
             return Err(Error::forbidden());
@@ -427,7 +440,7 @@ pub(super) fn read(c: &Connection, actor: &Actor, row: &rows::Saved) -> Result<(
         if !row.tombstoned {
             local_result(c, actor, row)?;
         }
-        return Ok(());
+        return Ok(None);
     }
     actor.require(&row.record.command_type)?;
     let cid = row
@@ -460,7 +473,7 @@ pub(super) fn read(c: &Connection, actor: &Actor, row: &rows::Saved) -> Result<(
             return Err(Error::forbidden());
         }
     }
-    Ok(())
+    Ok(None)
 }
 pub(super) fn execution(
     c: &Connection,
@@ -524,6 +537,17 @@ pub(super) fn execution_at_revision(
     }
     Ok(())
 }
+pub(super) fn control_result(
+    c: &Connection,
+    actor: &Actor,
+    receipt: &crate::operations::receipts::Saved,
+) -> Result<Option<serde_json::Value>> {
+    crate::operations::receipts::check_receipt_authority(c, actor, receipt, None)?;
+    crate::operations::receipts::view_result(c, actor, receipt)?
+        .ok()
+        .map(|v| serde_json::to_value(v).map_err(|_| Error::storage()))
+        .transpose()
+}
 pub(super) fn local_result(
     c: &Connection,
     actor: &Actor,
@@ -543,11 +567,7 @@ pub(super) fn local_result(
     }
     if row.control {
         let receipt = crate::operations::receipts::by_record(c, &row.record.record_id)?;
-        crate::operations::receipts::check_receipt_authority(c, actor, &receipt, None)?;
-        return crate::operations::receipts::view_result(c, actor, &receipt)?
-            .ok()
-            .map(|v| serde_json::to_value(v).map_err(|_| Error::storage()))
-            .transpose();
+        return control_result(c, actor, &receipt);
     }
     let decision: bool = c
         .query_row(

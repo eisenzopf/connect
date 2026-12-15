@@ -162,7 +162,16 @@ pub(crate) fn view_result(c: &Connection, actor: &Actor, saved: &Saved) -> Resul
     }
 }
 pub(crate) fn projection_scopes(c: &Connection, record: &str) -> Result<Vec<AuthorityScope>> {
-    let saved = by_record(c, record)?;
+    saved_projection_scopes(c, &by_record(c, record)?, None)
+}
+
+/// A snapshot has already included every active identity in its own
+/// Conversation. Any other Conversation still needs its full reader set.
+pub(crate) fn saved_projection_scopes(
+    c: &Connection,
+    saved: &Saved,
+    covered: Option<&str>,
+) -> Result<Vec<AuthorityScope>> {
     let mut result = vec![];
     for id in &saved.resources {
         result.push(AuthorityScope::identity(id, AuthorityMode::Read)?);
@@ -170,11 +179,13 @@ pub(crate) fn projection_scopes(c: &Connection, record: &str) -> Result<Vec<Auth
     // Conversation receipts project current appearances, including members added
     // after acceptance. Retain those current Identity readers through delivery.
     if let Ok(Outcome::Conversation(value)) = &saved.result {
-        result.extend(crate::authority_admission::conversation_scopes(
-            c,
-            &value.id,
-            AuthorityMode::Read,
-        )?);
+        if covered != Some(value.id.as_str()) {
+            result.extend(crate::authority_admission::conversation_scopes(
+                c,
+                &value.id,
+                AuthorityMode::Read,
+            )?);
+        }
     }
     if let Operation::Membership { request } = &saved.operation {
         // The frozen resource identities include source owners and target epochs;

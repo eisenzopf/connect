@@ -45,7 +45,9 @@ class OperationReference(OperationKey, Generic[T]):
     """Produced/restored by the SDK's command-kind validator, not an unchecked cast."""
 
 class Cancellation(Protocol):
+    """Wake every waiter on cancellation, including one registered after cancel()."""
     def cancel(self) -> None: ...
+    async def wait_cancelled(self) -> None: ...
     @property
     def is_cancelled(self) -> bool: ...
 

@@ -294,9 +294,14 @@ impl Runtime {
             .ok_or_else(Error::forbidden)?;
         let wire = intent(a.envelope())?;
         if let Some(prior) = grant.session_control_replay(credential, &wire)? {
-            return Ok(Start::Reply(reply(
-                prior.respond(&query(&wire.operation_id))?,
-            )));
+            let answer = prior.respond(&query(&wire.operation_id));
+            if !grant.proof.current()
+                || a.invocation_cancellation().is_cancelled()
+                || self.stop.is_cancelled()
+            {
+                return Err(Error::forbidden());
+            }
+            return Ok(Start::Reply(reply(answer?)));
         }
         let proof = proof(a)?;
         let store = &self.media.store;
@@ -367,23 +372,33 @@ impl Runtime {
         };
         let request = Admission::control(&prepared)?;
         let mut capacity = service.reserve_control(request.original()?, tenant)?;
-        let open = match request
+        let reservation = match request
             .clone()
             .acceptance(&self.durable, store.clone())
             .wait()
             .await
-            .map_err(rejected)?
-            .value
         {
+            Err(error) => {
+                if matches!(error, durable::Error::Gone | durable::Error::Conflict(_)) {
+                    initiator.check(self, &prepared)?;
+                }
+                return Err(rejected(error));
+            }
+            Ok(done) => done.value,
+        };
+        let open = match reservation {
             Reservation::Replay(row) => {
                 // An identical concurrent contender may have committed in
                 // the interval after this command's signed classification.
                 if !matches!(initiator, Initiator::Signed(..)) || !request.matches_record(&row) {
                     return Err(Error::forbidden());
                 }
-                initiator.check(self, &prepared)?;
-                let observation =
-                    Observation::stored(&key, self.durable.ids().encode(row.op), row)?;
+                let observation = Observation::stored(
+                    &key,
+                    self.durable.ids().encode(row.op),
+                    row,
+                    &self.durable,
+                )?;
                 if observation
                     .scope
                     .observed_generation
@@ -391,9 +406,9 @@ impl Runtime {
                 {
                     return Err(Error::forbidden());
                 }
-                return Ok(Start::Reply(reply(
-                    observation.respond(&query(&wire.operation_id))?,
-                )));
+                let answer = observation.respond(&query(&wire.operation_id));
+                initiator.check(self, &prepared)?;
+                return Ok(Start::Reply(reply(answer?)));
             }
             Reservation::New(open) => open,
         };

@@ -6,7 +6,7 @@ use connect_protocol::native_streams::ReconciliationHint;
 
 pub(in crate::peer_authority::connection_media) struct Selector {
     source: Weak<Active>,
-    membership: Generation,
+    pub(super) membership: Generation,
     record: Arc<str>,
     hint: Option<Arc<ReconciliationHint>>,
 }

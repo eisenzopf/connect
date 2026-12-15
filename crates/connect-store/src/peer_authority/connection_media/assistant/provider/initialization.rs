@@ -74,7 +74,7 @@ impl Store {
         if !context.initialization {
             return Err(Error::forbidden());
         }
-        let c = self.try_connection()?;
+        let c = self.assistant_connection()?;
         bound(&c, context)?;
         let (json,endpoint,audience,reference,expires):(String,String,String,String,i64)=c.query_row("SELECT d.selection_json,p.endpoint_json,p.audience_json,p.provider_ref,i.expires_at FROM native_assistant_providers p JOIN native_assistant_initializations i ON i.delivery_id=p.delivery_id JOIN context_deliveries d ON d.id=p.delivery_id WHERE p.delivery_id=?1 AND i.started=1 AND p.created_at IS NOT NULL AND p.export_started=1 AND p.delivered_at IS NULL AND p.rejected_at IS NULL AND p.uncertain=0 AND p.end_started=0 AND p.closed_at IS NULL AND d.state='pending'",[&context.delivery],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).map_err(|_|Error::forbidden())?;
         drop(c);
@@ -99,6 +99,7 @@ impl Store {
         }
         read.json = json;
         Ok(AssistantProviderRead {
+            interest: None,
             context: context.clone(),
             read,
             provider_ref: Some(reference),

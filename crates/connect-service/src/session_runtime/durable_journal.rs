@@ -63,6 +63,17 @@ pub(crate) fn closeout_entry(
         durable::Status::Unknown => ("unknown", None),
         durable::Status::Expired => ("failed", Some("expired")),
         durable::Status::Interrupted => ("failed", Some("interrupted")),
+        // A confirmed pre-cut withdrawal may outlive its terminal
+        // delivery. A generic refusal cannot stand in for that evidence.
+        durable::Status::Failed(durable::FailureCode::Refused)
+            if crate::session_runtime::replace_finish::problem(record)
+                == Some(connect_media::replace::FinishProblem::TargetLost) =>
+        {
+            (
+                "failed",
+                Some(connect_media::replace::FinishProblem::TargetLost.code()),
+            )
+        }
         _ => return Err(durable::Error::Invalid("invalid journal close-out")),
     };
     let (data_json, membership) = fact(record, record_id, state, code)?;

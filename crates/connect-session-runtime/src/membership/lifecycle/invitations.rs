@@ -91,7 +91,17 @@ impl SessionMembership {
         if let Some(revision) = self.replay_command(command)? {
             return Ok(Answer::Replay { revision });
         }
-        let fits = invited.len() <= self.limits.participants.saturating_sub(self.live);
+        // Replacing a disconnected grant consumes its existing capacity.
+        let additional = invited
+            .iter()
+            .filter(|g| {
+                !self
+                    .presence
+                    .get(&g.participant)
+                    .is_some_and(|p| p.can_reinvite(g.epoch))
+            })
+            .count();
+        let fits = additional <= self.limits.participants.saturating_sub(self.live);
         if self.reserve_invitation(self.is_manager(actor), expected, invited.len(), fits)?
             != Engagement::Negotiating
         {
@@ -101,6 +111,9 @@ impl SessionMembership {
         let mut identities = BTreeSet::new();
         for g in &invited {
             self.check_grant(g)?;
+            if g.identity == actor.identity || session.has_public_appearance(&g.participant) {
+                return Err(Refusal::WrongState);
+            }
             if self.presence.get(&g.participant).is_some_and(|prior| {
                 prior.epoch > g.epoch || (prior.epoch == g.epoch && prior.identity != g.identity)
             }) {
@@ -120,14 +133,24 @@ impl SessionMembership {
             .iter()
             .map(|g| (g.participant.clone(), g.epoch))
             .collect();
+        // The host acquires one grant per issue. Return the old dependency
+        // with the decision so rollback keeps precisely the original grant.
+        let releases = ids
+            .iter()
+            .filter_map(|(id, _)| self.release_of(id))
+            .collect();
         self.insert_invited(invited, original, &actor.identity, revision);
+        let effects = ids
+            .iter()
+            .flat_map(|(id, _)| self.publish(session, id))
+            .collect();
         Ok(self.commit(
             session,
             command,
             None,
             Fact::ParticipantsInvited { invited: ids },
-            Vec::new(),
-            Vec::new(),
+            effects,
+            releases,
         ))
     }
 
@@ -186,18 +209,22 @@ impl SessionMembership {
             }
             _ => return Err(Refusal::WrongState),
         };
-        let before = previous.map_or(1, |old| old.live);
-        if before.checked_add(invited.len()) != Some(self.live) {
-            return Err(Refusal::WrongState);
-        }
+        let mut expected_live = previous.map_or(1, |old| old.live);
         let mut seen = BTreeSet::new();
         for (id, epoch) in invited {
             let target = self.presence.get(id).ok_or(Refusal::UnknownParticipant)?;
             let source = target.invitation.as_deref().ok_or(Refusal::WrongState)?;
-            let appearance = match previous.and_then(|old| old.presence.get(id)) {
+            let prior = previous.and_then(|old| old.presence.get(id));
+            if prior.is_none_or(|p| !p.state.live()) {
+                expected_live = expected_live.checked_add(1).ok_or(Refusal::Capacity)?;
+            }
+            let appearance = match prior {
                 None => Appearance::Absent,
                 Some(prior) if prior.epoch < *epoch && !prior.state.live() => Appearance::Absent,
                 Some(prior) if prior.epoch != *epoch => return Err(Refusal::StaleEpoch),
+                Some(prior) if prior.can_reinvite(*epoch) && prior.identity == target.identity => {
+                    Appearance::Left
+                }
                 Some(prior) => match prior.state {
                     PresenceState::Invited => Appearance::Invited,
                     PresenceState::Accepted => Appearance::Accepted,
@@ -218,6 +245,9 @@ impl SessionMembership {
                 ..Default::default()
             };
             invitation::deliver(appearance, &inputs).map_err(|_| Refusal::WrongState)?;
+        }
+        if expected_live != self.live {
+            return Err(Refusal::WrongState);
         }
         Ok(())
     }

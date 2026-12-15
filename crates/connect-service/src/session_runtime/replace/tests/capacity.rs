@@ -133,12 +133,19 @@ async fn a_finish_that_fails_is_retried_with_the_same_handle_until_it_commits() 
     let plan = ready_and_cut(&r, "op-down").await;
     let key = submit("op-down", 0).key;
     let accepted = r.sink.memory.record(&key).unwrap().accepted;
+    let (send, mut notices) = tokio::sync::mpsc::channel(2);
+    *r.sink.notices.lock().unwrap() = Some(send);
     r.sink.failing_finishes.store(8, Ordering::Release);
     publish_observation(&r, &plan.attempt);
-    eventually("finish attempts fail", || {
-        r.sink.finish_calls.load(Ordering::Acquire) >= 4
-    })
-    .await;
+    for expected in 1..=8 {
+        r.sink.refusal(&r.sink.finish_failed).await;
+        assert_eq!(r.sink.finish_calls.load(Ordering::Acquire), expected);
+        if expected != 8 {
+            r.sink.progress.signal_commit_for_test();
+        }
+    }
+    assert!(notices.try_recv().is_err());
+    assert!(r.replacer.owner().settlement_pending(r.slot, &o("op-down")));
     assert_eq!(
         r.replacer.status(r.slot, &o("op-down")),
         ReplaceStatus::Committing,
@@ -148,14 +155,18 @@ async fn a_finish_that_fails_is_retried_with_the_same_handle_until_it_commits() 
         r.carriers.held(&tenant()) != Units::default(),
         "capacity still held"
     );
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-    while finished(&r, "op-down").is_none() {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "finish never retried"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    r.sink.progress.signal_commit_for_test();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(3), notices.recv())
+            .await
+            .unwrap(),
+        Some((
+            accepted.clone(),
+            connect_protocol::transitions::OperationState::Completed
+        ))
+    );
+    assert_eq!(r.sink.finish_calls.load(Ordering::Acquire), 9);
+    assert!(!r.replacer.owner().settlement_pending(r.slot, &o("op-down")));
     let done = finished(&r, "op-down").unwrap();
     assert_eq!(done.state, DurableState::Completed);
     assert_eq!(done.accepted, accepted, "same operation ID and record");
@@ -297,5 +308,44 @@ async fn excess_fanout_cannot_be_admitted_with_a_truncated_reservation() {
     );
     assert_eq!(r.sink.writes(), Writes::default());
     assert_eq!(r.carriers.held(&tenant()), Units::default());
+    r.stop.cancel();
+}
+
+#[tokio::test]
+async fn writer_progress_during_a_failed_finish_is_latched_once() {
+    let r = rig();
+    let request = submit("latched", 60_000);
+    r.replacer
+        .submit(r.slot, &grant(), request.clone())
+        .unwrap();
+    prepared(&r, "latched").await;
+    let plan = ready_and_cut(&r, "latched").await;
+    let accepted = r.sink.memory.record(&request.key).unwrap().accepted;
+    let (send, mut notices) = tokio::sync::mpsc::channel(2);
+    *r.sink.notices.lock().unwrap() = Some(send);
+    r.sink.failing_finishes.store(1, Ordering::Release);
+    r.sink.hold();
+    publish_observation(&r, &plan.attempt);
+    let started = tokio::time::timeout(Duration::from_secs(3), r.sink.finishing.notified()).await;
+    // These commits both precede the refusal. Only a listener sampled
+    // before the write can wake, and only one retry is necessary.
+    r.sink.progress.signal_commit_for_test();
+    r.sink.progress.signal_commit_for_test();
+    r.sink.release();
+    started.unwrap();
+    r.sink.refusal(&r.sink.finish_failed).await;
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(3), notices.recv())
+            .await
+            .unwrap(),
+        Some((
+            accepted,
+            connect_protocol::transitions::OperationState::Completed
+        ))
+    );
+    assert_eq!(r.sink.finish_calls.load(Ordering::Acquire), 2);
+    assert_eq!(r.sink.writes().externals, 1);
+    assert_eq!(r.sink.writes().finishes, 1);
+    assert_eq!(r.media.cuts.lock().unwrap().len(), 1);
     r.stop.cancel();
 }

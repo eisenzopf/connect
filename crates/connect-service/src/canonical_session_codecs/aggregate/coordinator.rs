@@ -190,6 +190,9 @@ impl Runtime {
             let mut outcomes = vec![Disposition::Unavailable; plans.len()];
             let mut waits = Vec::new();
             let mut local = Vec::new();
+            // Only peers in this live batch share a route activation turn.
+            // The historical receipt retains no coordination resources.
+            let activation = Arc::new(Mutex::new(()));
             for (i, plan) in plans.into_iter().enumerate() {
                 let target = &batch.plan.targets[i];
                 if !target.changed {
@@ -214,9 +217,10 @@ impl Runtime {
                 let (send, recv) = oneshot::channel();
                 let worker = runtime.clone();
                 let group = batch.clone();
+                let turns = activation.clone();
                 let scheduled = runtime.spawn_native_control(async move {
                     let _permit = extra;
-                    let result = dispatch(&worker, group, job, plan).await;
+                    let result = dispatch(&worker, group, job, plan, turns).await;
                     let _ = send.send(result);
                 });
                 if scheduled.is_ok() {
@@ -224,7 +228,8 @@ impl Runtime {
                 }
             }
             for (i, job, plan) in local {
-                outcomes[i] = dispatch(&runtime, batch.clone(), job, plan).await;
+                outcomes[i] =
+                    dispatch(&runtime, batch.clone(), job, plan, activation.clone()).await;
             }
             for (i, reply) in waits {
                 outcomes[i] = reply.await.unwrap_or(Disposition::Unknown);
@@ -250,6 +255,7 @@ async fn dispatch(
     batch: Arc<Batch>,
     job: RuntimeCodecTarget,
     plan: NativeSessionCodecPlan,
+    activation: Arc<Mutex<()>>,
 ) -> Disposition {
     if let Some(reason) = batch.interruption() {
         return reason;
@@ -257,7 +263,7 @@ async fn dispatch(
     if runtime.stop.is_cancelled() {
         return Disposition::Unavailable;
     }
-    super::super::runtime::apply(runtime, job, plan, batch)
+    super::super::runtime::apply(runtime, job, plan, batch, activation)
         .await
         .unwrap_or_else(admission_failure)
 }

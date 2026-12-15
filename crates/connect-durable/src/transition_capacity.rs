@@ -20,6 +20,29 @@ pub trait TransitionCapacity: Send + Sync {
         Ok(None)
     }
 
+    /// Reserve exclusive ownership of the in-memory installation counters.
+    /// An opening attempt cannot replace a running writer's pending holds.
+    /// This token does not extend the lifetime of the authority owner.
+    fn claim_writer(&self) -> Result<Option<Box<dyn Send>>> {
+        Ok(None)
+    }
+
+    /// Recover the exact addressed device and movement delivery count
+    /// from the validated journal fold before accepting commands.
+    fn restore_deliveries(
+        &self,
+        _rows: u64,
+        _holds: &mut dyn Iterator<Item = &OperationRecord>,
+    ) -> Result<()> {
+        Ok(())
+    }
+    /// Charge the addressed rows consumed by journal-only operations. The
+    /// transaction has already checked their holds or ordinary allowance.
+    fn record_deliveries(&self, _rows: u64) -> Result<()> {
+        Ok(())
+    }
+    fn rollback_deliveries(&self, _rows: u64) {}
+
     /// Session ends use the membership journal. A writer must not admit an
     /// alternate end path without its own explicit reservation authority.
     fn reserve_end(
@@ -90,6 +113,8 @@ pub(crate) struct Charges {
     retiring: Option<(OpKey, usize)>,
     finished: usize,
     covered: u64,
+    deliveries: u64,
+    unregistered: Vec<OpKey>,
 }
 
 impl Charges {
@@ -108,6 +133,11 @@ impl Charges {
         if let Some(budget) = &journal.capacity {
             if !finished.is_empty() || self.retiring.is_some() {
                 budget.committed(finished, self.covered, self.retiring.map(|r| r.0));
+                // An unregistered Unknown can never have a public release.
+                // Only an actual registration may keep lifetime capacity.
+                for op in self.unregistered.drain(..) {
+                    budget.release(op);
+                }
             }
         }
     }
@@ -116,6 +146,9 @@ impl Charges {
 impl Drop for Charges {
     fn drop(&mut self) {
         if let Some(budget) = self.budget.take() {
+            if self.deliveries != 0 {
+                budget.rollback_deliveries(self.deliveries);
+            }
             budget.rolled_back(self.covered, self.retiring.map(|r| r.0));
             for op in self.reserved.drain(..) {
                 budget.release(op);
@@ -151,6 +184,13 @@ impl Tx<'_> {
             }
             // A shared writer must be able to address a terminal delivery,
             // including an interrupted original after owner restart.
+            (command, Some(source), None)
+                if self.transition.is_some_and(|j| j.device)
+                    && source.control(command).is_some() =>
+            {
+                // A control has one owner response, no public lifetime.
+                budget.reserve_offer(self.sql, op, accepted_revision, 1, count)
+            }
             (Command::ConnectionReplace, _, _) => Err(Error::Invalid("unscoped replacement")),
             _ => return Ok(()),
         };
@@ -180,6 +220,28 @@ impl Tx<'_> {
         }
         self.charges.budget = Some(budget.clone());
         self.charges.retiring = Some((row.op, entries));
+        Ok(())
+    }
+
+    pub(crate) fn no_lifetime(&mut self, op: OpKey) {
+        self.charges.unregistered.push(op);
+    }
+
+    pub(crate) fn record_deliveries(&mut self, rows: u64) -> Result<()> {
+        let Some(budget) = self.transition.and_then(|j| j.capacity.as_ref()) else {
+            return Ok(());
+        };
+        if rows == 0 {
+            return Ok(());
+        }
+        let total = self
+            .charges
+            .deliveries
+            .checked_add(rows)
+            .ok_or(Error::Storage)?;
+        budget.record_deliveries(rows)?;
+        self.charges.budget = Some(budget.clone());
+        self.charges.deliveries = total;
         Ok(())
     }
 

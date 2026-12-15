@@ -2,7 +2,9 @@
 //! admissions. Listener installation and invalidation are race-safe, and
 //! the owner's original preparation deadline remains authoritative.
 use super::owner_move::NativeMove;
+use connect_session_runtime::{Effect, MovePhase, OriginalId, Session};
 use connect_store::RuntimeCredentialWitness;
+use std::future::Future;
 use std::sync::Arc;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
@@ -10,11 +12,42 @@ use tokio_util::sync::CancellationToken;
 #[derive(Default)]
 pub(super) struct Watch {
     allocation: Arc<Notify>,
+    // Only serializes the loss observation with this candidate's Start.
+    // No Session shard or credential reader is held by the waiting watcher.
+    start: tokio::sync::Mutex<()>,
+    refused: CancellationToken,
+    target: std::sync::Mutex<Option<Target>>,
     done: CancellationToken,
 }
 
 impl Watch {
-    pub(super) fn allocated(&self) {
+    pub(super) async fn start_observation(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.start.lock().await
+    }
+
+    pub(super) fn target_refused(&self) -> &CancellationToken {
+        &self.refused
+    }
+
+    async fn before_refusal(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.refused.cancel();
+        self.start.lock().await
+    }
+
+    /// Arm the exact adapter route before publishing allocation. A removal
+    /// during receipt recording is still observable by a late first poll.
+    pub(super) fn allocated(
+        &self,
+        grant: RuntimeCredentialWitness,
+        physical: CancellationToken,
+        removed: Option<impl Future<Output = ()> + Send + 'static>,
+    ) {
+        let target = Target {
+            grant,
+            physical,
+            removed: removed.map(|f| Box::pin(f) as Removal),
+        };
+        *self.target.lock().unwrap_or_else(|p| p.into_inner()) = Some(target);
         self.allocation.notify_one();
     }
 
@@ -43,8 +76,58 @@ pub(super) async fn withdrawn(grant: &RuntimeCredentialWitness) {
     }
 }
 
+type Removal = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
+struct Target {
+    grant: RuntimeCredentialWitness,
+    physical: CancellationToken,
+    removed: Option<Removal>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Loss {
+    Withdrawn,
+    Refused,
+}
+
+impl Loss {
+    fn effects(self, session: &mut Session, original: &OriginalId) -> Vec<Effect> {
+        // A cut that has left the owner needs its original outcome. Neither
+        // physical loss nor revocation can establish non-publication then.
+        if !matches!(session.phase(original), Some(MovePhase::Preparing)) {
+            return Vec::new();
+        }
+        match self {
+            Self::Withdrawn => session.revoke_preparation(original),
+            Self::Refused => session.prepare_refused(original),
+        }
+    }
+}
+
+async fn target_loss(
+    authority: impl Future<Output = ()>,
+    physical: CancellationToken,
+    removed: Option<Removal>,
+) -> Loss {
+    tokio::select! { biased;
+        _ = authority => Loss::Withdrawn,
+        _ = physical.cancelled() => Loss::Refused,
+        _ = async {
+            // WebRTC has no native route. Its original driver observes
+            // terminal closure in owner_webrtc::lifecycle::Custody.
+            match removed {
+                Some(removed) => removed.await,
+                None => std::future::pending().await,
+            }
+        } => Loss::Refused,
+    }
+}
+
 impl NativeMove {
     pub(crate) fn watch_authority(self: &Arc<Self>) {
+        let Some(prepared) = self.prepared.get() else {
+            return;
+        };
+        let candidate = prepared.cancellation();
         let weak = Arc::downgrade(self);
         let controller = self.controller.clone();
         let membership = self.membership.clone();
@@ -55,24 +138,36 @@ impl NativeMove {
         tokio::spawn(async move {
             let target = async {
                 allocated.notified().await;
-                let Some(grant) = weak
-                    .upgrade()
-                    .and_then(|root| root.allocated.get().map(|a| a.credentials.clone()))
-                else {
-                    return;
+                let Some(target) = weak.upgrade().and_then(|root| {
+                    root.watch
+                        .target
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .take()
+                }) else {
+                    return Loss::Refused;
                 };
-                withdrawn(&grant).await;
+                target_loss(withdrawn(&target.grant), target.physical, target.removed).await
             };
-            tokio::select! {
+            let loss = tokio::select! {
                 biased;
                 _ = done.cancelled() => return,
                 _ = cancel.cancelled() => return,
-                _ = withdrawn(&controller) => {}
-                _ = membership.invalidated() => {}
-                _ = endpoint.invalidated() => {}
-                _ = target => {}
-            }
+                _ = withdrawn(&controller) => Loss::Withdrawn,
+                _ = membership.invalidated() => Loss::Withdrawn,
+                _ = endpoint.invalidated() => Loss::Withdrawn,
+                _ = candidate.cancelled() => Loss::Refused,
+                loss = target => loss,
+            };
             let Some(root) = weak.upgrade() else { return };
+            // Notify Start immediately. If its ticket is already issued,
+            // let it record the exact outcome before the owner's refusal.
+            // Revocation remains immediate, even while the writer is blocked.
+            let _observe = if loss == Loss::Refused && root.native_setup() {
+                Some(root.watch.before_refusal().await)
+            } else {
+                None
+            };
             if done.is_cancelled() || cancel.is_cancelled() {
                 return;
             }
@@ -94,7 +189,10 @@ impl NativeMove {
             }
             let _ = replacer
                 .owner()
-                .turn(root.slot, |s| ((), s.revoke_preparation(&root.original)));
+                .turn(root.slot, |s| ((), loss.effects(s, &root.original)));
         });
     }
 }
+
+#[cfg(test)]
+mod tests;

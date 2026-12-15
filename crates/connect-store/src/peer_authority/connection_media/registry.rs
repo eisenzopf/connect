@@ -48,7 +48,11 @@ impl Registry {
         &self.lanes[self.hash.hash_one(sid) as usize % self.lanes.len()]
     }
 
-    pub(super) fn lookup(&self, sid: &str, id: &str) -> Result<Option<Arc<NativeMediaOrigin>>> {
+    pub(in crate::peer_authority) fn lookup(
+        &self,
+        sid: &str,
+        id: &str,
+    ) -> Result<Option<Arc<NativeMediaOrigin>>> {
         let lane = self.lane(sid).lock().map_err(|_| Error::storage())?;
         let Some(member) = lane.get(sid).and_then(|s| s.members.get(id)) else {
             return Ok(None);
@@ -105,7 +109,7 @@ impl Registry {
         let removed = session
             .members
             .get(name)
-            .is_some_and(|item| item.origin.ptr_eq(&Arc::downgrade(origin)));
+            .is_some_and(|item| item.lease.ptr_eq(&Arc::downgrade(origin)));
         if removed {
             old.invalidate(&std::mem::take(&mut session.generation));
             session.members.remove(name);
@@ -226,5 +230,57 @@ impl Store {
             return Err(Error::new("authority-busy", "Session roster changed"));
         }
         Ok(origins)
+    }
+}
+
+impl Registry {
+    /// Preserve the existing appearance. Credential rotation cannot
+    /// manufacture a join, a leave, or another connection generation.
+    pub(super) fn rotate_credentials(
+        &self,
+        pairs: &[(Arc<NativeMediaOrigin>, Arc<NativeMediaOrigin>, u64)],
+    ) -> Result<()> {
+        // Lock only affected shards, in a common order. Preflight every
+        // original before switching any of a physical peer's connections.
+        let index = |origin: &NativeMediaOrigin| {
+            self.hash.hash_one(origin.session_id()) as usize % self.lanes.len()
+        };
+        let keys: std::collections::BTreeSet<_> =
+            pairs.iter().map(|(old, _, _)| index(old)).collect();
+        let mut invalidated = Withdrawals::default();
+        let mut locked = std::collections::BTreeMap::new();
+        for i in keys {
+            locked.insert(i, self.lanes[i].lock().map_err(|_| Error::storage())?);
+        }
+        let mut bindings = Vec::with_capacity(pairs.len());
+        for (old, next, revision) in pairs {
+            if !locked[&index(old)]
+                .get(old.session_id())
+                .and_then(|s| s.members.get(old.connection_id()))
+                .is_some_and(|r| r.origin.ptr_eq(&Arc::downgrade(old)))
+            {
+                return Err(Error::forbidden());
+            }
+            bindings.push(old.bind_session_credential(next, *revision)?);
+        }
+        for ((old, next, _), publish) in pairs.iter().zip(bindings) {
+            let session = locked
+                .get_mut(&index(old))
+                .and_then(|lane| lane.get_mut(old.session_id()))
+                .expect("locked Session");
+            publish();
+            session
+                .members
+                .get_mut(old.connection_id())
+                .expect("locked connection")
+                .origin = Arc::downgrade(next);
+            invalidated.invalidate(&std::mem::take(&mut session.generation));
+        }
+        drop(locked);
+        drop(invalidated);
+        for (old, _, _) in pairs {
+            old.credential_changed();
+        }
+        Ok(())
     }
 }

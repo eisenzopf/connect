@@ -30,7 +30,12 @@ impl Source {
 /// One recovery pass can be blocked by a local read guard that will
 /// release without committing anything. A release is only a retry hint.
 #[derive(Default)]
-pub struct NativeRecoveryWait(Option<EventListener>);
+pub struct NativeRecoveryWait(Option<Release>);
+
+enum Release {
+    Local(EventListener),
+    Journal(connect_durable::worker::WriterActivity),
+}
 
 impl NativeRecoveryWait {
     #[track_caller]
@@ -50,7 +55,7 @@ impl NativeRecoveryWait {
         self.0 = result
             .as_ref()
             .is_err_and(|error| error.code == "authority-busy")
-            .then_some(released);
+            .then_some(Release::Local(released));
         result
     }
 
@@ -70,8 +75,18 @@ impl NativeRecoveryWait {
         }
         let released = listen();
         let result = acquire();
-        self.0 = busy(&result).then_some(released);
+        self.0 = busy(&result).then_some(Release::Local(released));
         result
+    }
+
+    /// The caller holds the exact attempt's last-release source until this
+    /// listener is installed. A concurrent final release cannot slip past it.
+    pub(crate) fn signal_held(&mut self, released: EventListener) {
+        self.0 = Some(Release::Local(released));
+    }
+
+    pub(crate) fn signal_journal(&mut self, activity: connect_durable::worker::WriterActivity) {
+        self.0 = Some(Release::Journal(activity));
     }
 
     pub(crate) fn signal_sql<'a>(
@@ -103,7 +118,10 @@ impl NativeRecoveryWait {
         let Some(listener) = self.0.as_mut() else {
             return std::future::pending().await;
         };
-        listener.await;
+        match listener {
+            Release::Local(event) => event.await,
+            Release::Journal(activity) => activity.released().await,
+        }
         self.0 = None;
     }
 }

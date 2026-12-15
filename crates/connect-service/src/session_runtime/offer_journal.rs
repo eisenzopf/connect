@@ -1,6 +1,6 @@
-//! Durable connection.offer results. One operation row and the existing
-//! owner event commit together. The acceptance is the only journal event
-//! carrying the frozen audience. A retry cannot add names to its scope.
+//! The installed device ledger owns connection.offer and signed controls.
+//! Acceptance freezes the audience. A settled result and any public lifetime
+//! observation share one append, with distinct ranks for the owner's events.
 use super::durable_binding::JournalWriter;
 use connect_durable as durable;
 use connect_store::RuntimeJournalEntry;
@@ -11,6 +11,7 @@ pub(crate) mod catalog_probe;
 mod control;
 pub(crate) use control::CodecSelection;
 mod delivery;
+mod device;
 mod finish;
 mod live;
 mod observation;
@@ -22,7 +23,7 @@ mod ready;
 mod signed;
 pub(crate) use pending::Pending;
 #[cfg(test)]
-mod tests;
+pub(in crate::session_runtime) mod tests;
 
 /// Only this module can attach an owner to an accepted handle.
 /// A replay never provides permission to dispatch or to finish.
@@ -154,6 +155,25 @@ pub(super) fn terminal(
 pub(super) use durable::offer_audience_digest as audience_digest;
 
 impl Admission {
+    // begin_effect_kept also returns an issuance from this exact job.
+    // Use the writer's one late guard for either new checkpoint. A replay
+    // creates no issuance and must use the caller's current read grant.
+    fn guard_issuance(
+        &self,
+        tx: &mut durable::Tx<'_>,
+        handle: &durable::Accepted,
+    ) -> durable::Result<()> {
+        let until = self.until;
+        let audience = self.audience.clone();
+        tx.guard_accept_commit(handle, move || {
+            chrono::Utc::now().timestamp_millis() < until
+                && match &audience {
+                    Some(audience) => audience.issuance_current(),
+                    None => cfg!(test),
+                }
+        })
+    }
+
     async fn reserve(
         self,
         writer: &Arc<durable::Durable>,
@@ -176,6 +196,7 @@ impl Admission {
             return Err(durable::Error::Invalid("ordinary offer principal"));
         }
         let digest = self.record_digest()?;
+        let recipients = self.journal_recipients()?;
         let reserve = self.ready.is_some().then_some(1 + names.len() as u16);
         let ids = writer.ids().clone();
         let issuing_writer = Arc::downgrade(writer);
@@ -187,7 +208,7 @@ impl Admission {
                 if self.until <= chrono::Utc::now().timestamp_millis() {
                     return Err(durable::Error::Forbidden("expired before offer acceptance"));
                 }
-                let answer = tx.accept_with_source(
+                let answer = tx.accept_device_with_source(
                     durable::AcceptIntent {
                         owner: self.owner,
                         operation_id: self.operation.as_bytes(),
@@ -198,7 +219,15 @@ impl Admission {
                         expires_at: Some(self.until),
                         journal: Some(self.conversation),
                     },
-                    Some(&self.source),
+                    &self.source,
+                    durable::device_ledger::Scope {
+                        target: recipients
+                            .as_ref()
+                            .and_then(|_| self.ready.as_ref().map(ready::Scope::target)),
+                        request_digest: &self.digest,
+                        subjects: &self.subjects,
+                        recipients: recipients.as_deref(),
+                    },
                 )?;
                 if let durable::Accept::New(handle) = &answer {
                     let id = ids.encode(handle.op());
@@ -229,6 +258,7 @@ impl Admission {
                         handle.revision(),
                     )?;
                     journal.append_in(tx, &[row])?;
+                    self.guard_issuance(tx, handle)?;
                 }
                 let reservation = match answer {
                     durable::Accept::New(handle) => Reservation::New(Open {

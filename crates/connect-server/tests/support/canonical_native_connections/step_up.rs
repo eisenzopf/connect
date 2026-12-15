@@ -199,10 +199,10 @@ async fn step_up_signal(signal_only: bool, forbid_rtp: bool) {
         assert_eq!(frame.original()["payload"]["digits"], "9#");
         assert_eq!(source.stream_revision(), 1);
         let db = rusqlite::Connection::open(&f.config.database).unwrap();
-        let original:(String,u64)=db.query_row("SELECT record_id,revision FROM operations WHERE operation_id='step-up-original-signal'",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+        let original:(String,u64)=db.query_row(signal_evidence!("SELECT record_id,revision FROM signals WHERE operation_id='step-up-original-signal'"),[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
         let epoch:(String,u64,u64,String,u64)=db.query_row("SELECT b.state,b.epoch,b.core_credential_revision,b.credential_id,b.stream_revision FROM native_media_credential_bindings b JOIN operations o ON o.record_id=b.parent_record_id WHERE o.connection_id='step-up-source'",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).unwrap();
         assert_eq!(epoch, ("applied".into(), 1, 2, issued.credential_id, 1));
-        let observed:(String,u64)=db.query_row("SELECT json_extract(observation_json,'$.envelope_id'),json_extract(observation_json,'$.credential_revision') FROM native_dtmf_sources WHERE operation_record_id=?1",[&original.0],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+        let observed:(String,u64)=db.query_row(signal_evidence!("SELECT json_extract(observation_json,'$.envelope_id'),json_extract(observation_json,'$.credential_revision') FROM sent_signals WHERE operation_record_id=?1"),[&original.0],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
         assert_eq!(
             observed,
             (completed.replies.request_id, 2),
@@ -215,7 +215,7 @@ async fn step_up_signal(signal_only: bool, forbid_rtp: bool) {
             .await
             .unwrap();
         let db = rusqlite::Connection::open(&f.config.database).unwrap();
-        let repeated:(String,u64)=db.query_row("SELECT record_id,revision FROM operations WHERE operation_id='step-up-original-signal'",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+        let repeated:(String,u64)=db.query_row(signal_evidence!("SELECT record_id,revision FROM signals WHERE operation_id='step-up-original-signal'"),[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
         assert_eq!(repeated.0, original.0);
         let effects: u64 = db
             .query_row(

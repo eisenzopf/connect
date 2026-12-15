@@ -140,13 +140,37 @@ impl Runtime {
             }
             let current = match live().and_then(|active| {
                 if active {
-                    self.media.connection_lifetime_current(&entry.origin, None)
+                    self.media.connection_custody_current(&entry.origin)
                 } else {
                     Ok(false)
                 }
             }) {
                 Ok(false) => return,
-                Err(error) if error.code == "forbidden" => return,
+                Err(error) if error.code == "forbidden" => {
+                    // The Store may publish the verified successor before
+                    // the service swaps entries. Never treat a credential
+                    // handoff on this same physical as a request to end it.
+                    if self.media.credential_install_pending(id, &entry) {
+                        drop(entry);
+                        tokio::select! {
+                            biased;
+                            _ = self.stop.cancelled() => return,
+                            _ = physical.lifetime.cancelled() => return,
+                            _ = &mut removed => return,
+                            _ = wait_for(cancel.map(CancellationToken::cancelled)) => return,
+                            _ = &mut replaced => reconciled = None,
+                        }
+                        continue;
+                    }
+                    if self.media.entry(id).is_ok_and(|installed| {
+                        Arc::ptr_eq(&installed.physical_retirement, retirement)
+                            && !Arc::ptr_eq(&installed, &entry)
+                    }) {
+                        reconciled = None;
+                        continue;
+                    }
+                    return;
+                }
                 Err(_) => false,
                 Ok(true) => true,
             };

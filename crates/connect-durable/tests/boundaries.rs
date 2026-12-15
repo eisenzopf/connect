@@ -89,12 +89,21 @@ fn one_writer_module_per_table() {
         ("durable_call_ends", "call_records.rs"),
     ];
     assert_eq!(owner.len(), TABLES.len());
-    for entry in std::fs::read_dir(&src).expect("src") {
-        let path = entry.expect("entry").path();
+    let mut files = vec![src.clone()];
+    while let Some(path) = files.pop() {
+        if path.is_dir() {
+            files.extend(
+                std::fs::read_dir(&path)
+                    .expect("src")
+                    .map(|entry| entry.expect("entry").path()),
+            );
+            continue;
+        }
         let file = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or_default()
+            .strip_prefix(&src)
+            .unwrap()
+            .to_str()
+            .unwrap()
             .to_owned();
         let text = std::fs::read_to_string(&path).expect("read");
         let code: String = text

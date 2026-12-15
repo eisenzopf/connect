@@ -134,6 +134,21 @@ pub(crate) fn view(c: &Connection, actor: &Actor, cid: &str) -> Result<Conversat
     let row=c.query_row("SELECT tenant_id,policy,idle_close_secs,metadata_json,opened_at,revision,closed,closed_at,reason_code,reason FROM conversations WHERE id=?1",[cid],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<u64>>(2)?,r.get::<_,Option<String>>(3)?,r.get::<_,i64>(4)?,r.get::<_,u64>(5)?,r.get::<_,bool>(6)?,r.get::<_,Option<i64>>(7)?,r.get::<_,Option<u64>>(8)?,r.get::<_,Option<String>>(9)?))).map_err(|_|Error::storage())?;
     let (tenant, policy, idle, metadata, opened, revision, closed, closed_at, reason_code, reason) =
         row;
+    let (revision, closed, closed_at, reason_code, reason) =
+        match crate::session_media::conversation_close(c, cid)? {
+            Some(crate::RuntimeConversationClose::Closed {
+                revision: at,
+                event,
+                ..
+            }) => (
+                crate::session_media::closed_revision(revision, at)?,
+                true,
+                Some(event.closed_at),
+                Some(event.reason_code),
+                Some(event.reason),
+            ),
+            _ => (revision, closed, closed_at, reason_code, reason),
+        };
     let mut statement=c.prepare("SELECT p.participant_id,p.identity_id,i.kind,p.role,i.display_name FROM participants p JOIN identities i ON i.id=p.identity_id AND i.tenant_id=p.tenant_id WHERE p.conversation_id=?1 AND p.active=1 AND i.revoked=0 ORDER BY p.participant_id LIMIT 129").map_err(|_|Error::storage())?;
     let mut participants = vec![];
     let mut count = 0;
@@ -239,6 +254,14 @@ pub(crate) fn close(
     store: &Store,
 ) -> Result<Conversation> {
     options.validate()?;
+    if crate::authority_facts::active_owner(c)
+        .is_some_and(|owner| owner.session_media.get().is_some())
+    {
+        return Err(Error::new(
+            "unavailable",
+            "Use the installed Conversation owner",
+        ));
+    }
     let existing = view(c, actor, cid)?;
     if options
         .expected_revision
@@ -393,7 +416,7 @@ pub(crate) fn list_plan(
         .since
         .map(|v| v.timestamp() + i64::from(v.timestamp_subsec_nanos() > 0));
     let until = query.filter.until.map(|v| v.timestamp());
-    let mut statement=c.prepare("SELECT v.rowid,v.id FROM conversations v JOIN participants own ON own.conversation_id=v.id AND own.identity_id=?1 AND own.active=1 WHERE v.tenant_id=?2 AND v.rowid>?3 AND v.rowid<=?4 AND (?5='all' OR (?5='closed')=v.closed) AND (?6 IS NULL OR v.opened_at>=?6) AND (?7 IS NULL OR v.opened_at<=?7) AND (?8 IS NULL OR EXISTS(SELECT 1 FROM participants p JOIN identities i ON i.id=p.identity_id WHERE p.conversation_id=v.id AND p.identity_id=?8 AND p.active=1 AND i.revoked=0)) AND (?9 IS NULL OR EXISTS(SELECT 1 FROM participants p WHERE p.conversation_id=v.id AND p.participant_id=?9 AND p.active=1)) ORDER BY v.rowid LIMIT ?10").map_err(|_|Error::storage())?;
+    let mut statement=c.prepare("SELECT v.rowid,v.id,v.closed FROM conversations v JOIN participants own ON own.conversation_id=v.id AND own.identity_id=?1 AND own.active=1 WHERE v.tenant_id=?2 AND v.rowid>?3 AND v.rowid<=?4 AND (?5='all' OR v.closed=0 OR ?5='closed') AND (?6 IS NULL OR v.opened_at>=?6) AND (?7 IS NULL OR v.opened_at<=?7) AND (?8 IS NULL OR EXISTS(SELECT 1 FROM participants p JOIN identities i ON i.id=p.identity_id WHERE p.conversation_id=v.id AND p.identity_id=?8 AND p.active=1 AND i.revoked=0)) AND (?9 IS NULL OR EXISTS(SELECT 1 FROM participants p WHERE p.conversation_id=v.id AND p.participant_id=?9 AND p.active=1)) ORDER BY v.rowid").map_err(|_|Error::storage())?;
     let state = match query.filter.state {
         ConversationState::Open => "open",
         ConversationState::Closed => "closed",
@@ -410,13 +433,16 @@ pub(crate) fn list_plan(
                 since,
                 until,
                 query.filter.identity_id,
-                query.filter.participant_id,
-                limit + 1
+                query.filter.participant_id
             ],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, bool>(2)?,
+                ))
+            },
         )
-        .map_err(|_| Error::storage())?
-        .collect::<std::result::Result<Vec<_>, _>>()
         .map_err(|_| Error::storage())?;
     let mut scopes = vec![AuthorityScope::identity(
         &actor.identity_id,
@@ -427,7 +453,19 @@ pub(crate) fn list_plan(
     let mut frames = 0;
     let mut position = last;
     let mut more = false;
-    for (seq, id) in rows {
+    for row in rows {
+        let (seq, id, legacy_closed) = row.map_err(|_| Error::storage())?;
+        if state != "all" {
+            let closed = legacy_closed
+                || matches!(
+                    crate::session_media::conversation_close(c, &id)?,
+                    Some(crate::RuntimeConversationClose::Closed { .. })
+                );
+            if (state == "closed") != closed {
+                position = seq;
+                continue;
+            }
+        }
         let value = view(c, actor, &id)?;
         let size = serde_json::to_vec(&value)
             .map_err(|_| Error::storage())?
@@ -577,7 +615,7 @@ impl Store {
 }
 
 mod idle;
-pub use idle::IdleDecision;
+pub use idle::{IdleAdmission, IdleDecision};
 #[cfg(test)]
 fn eligible(c: &Connection) -> Result<Option<String>> {
     c.query_row("SELECT v.id FROM conversations v WHERE v.closed=0 AND v.policy='ephemeral' AND v.idle_close_secs IS NOT NULL AND MAX(v.opened_at,COALESCE((SELECT MAX(accepted_at) FROM messages WHERE conversation_id=v.id),v.opened_at),COALESCE((SELECT MAX(updated_at) FROM sessions WHERE conversation_id=v.id),v.opened_at))<=?1-v.idle_close_secs AND NOT EXISTS(SELECT 1 FROM sessions WHERE conversation_id=v.id AND state NOT IN ('ended','rejected','cancelled','failed')) AND NOT EXISTS(SELECT 1 FROM voice_calls WHERE conversation_id=v.id AND state NOT IN ('ended','cancelled','failed','forbidden')) AND NOT EXISTS(SELECT 1 FROM sip_legs WHERE conversation_id=v.id AND state NOT IN ('ended','cancelled','failed','forbidden')) AND NOT EXISTS(SELECT 1 FROM operations WHERE conversation_id=v.id AND ledger_version=1 AND state NOT IN ('completed','cancelled','failed')) ORDER BY v.opened_at,v.id LIMIT 1",[crate::now()],|r|r.get(0)).optional().map_err(|_|Error::storage())

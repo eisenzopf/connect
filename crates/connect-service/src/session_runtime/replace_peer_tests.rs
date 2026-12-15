@@ -73,7 +73,7 @@ async fn missing_authority_on_known_replacement_is_not_a_legacy_fallback() {
     r.stop.cancel();
 }
 
-fn with_command(
+pub(super) fn with_command(
     operation: &str,
 ) -> (
     ReplaceSubmit,
@@ -344,5 +344,46 @@ async fn cancellation_guard_never_waits_or_signals_a_readmitted_replacement() {
     assert_eq!(replacer.status(r.slot, &original), ReplaceStatus::Preparing);
     assert!(!r.carriers.lock()[&original].cancel_requested);
     assert_eq!(r.sink.reads.load(Ordering::Relaxed), 0);
+    r.stop.cancel();
+}
+
+#[tokio::test]
+async fn command_replay_racing_the_finish_latches_a_single_recovery_hint() {
+    use connect_protocol::transitions::OperationState;
+    let r = rig();
+    let (request, command) = with_command("early-finish");
+    let key = request.key.clone();
+    r.replacer.submit(r.slot, &grant(), request).unwrap();
+    prepared(&r, "early-finish").await;
+    let plan = ready_and_cut(&r, "early-finish").await;
+    let observation = r.replacer.command_replay(&key, &command).unwrap().unwrap();
+    let accepted = r.sink.memory.record(&key).unwrap().accepted;
+    let (send, mut notices) = tokio::sync::mpsc::channel(2);
+    *r.sink.notices.lock().unwrap() = Some(send);
+    r.sink.failing_finishes.store(1, Ordering::Release);
+    r.sink.hold();
+    publish_observation(&r, &plan.attempt);
+    let started = tokio::time::timeout(Duration::from_secs(3), r.sink.finishing.notified()).await;
+    let replay = || {
+        r.replacer
+            .replay_record(&observation, &key, &command, &accepted.record_id)
+    };
+    let observed = [replay(), replay()];
+    r.sink.release();
+    started.unwrap();
+    for result in observed {
+        assert_eq!(result.unwrap().state, OperationState::Committing);
+    }
+    r.sink.refusal(&r.sink.finish_failed).await;
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(3), notices.recv())
+            .await
+            .unwrap(),
+        Some((accepted, OperationState::Completed))
+    );
+    assert_eq!(r.sink.finish_calls.load(Ordering::Acquire), 2);
+    assert_eq!(r.sink.writes().accepts, 1);
+    assert_eq!(r.sink.writes().finishes, 1);
+    assert_eq!(r.media.cuts.lock().unwrap().len(), 1);
     r.stop.cancel();
 }

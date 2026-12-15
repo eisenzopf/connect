@@ -521,14 +521,17 @@ async fn worker(
         }
         let store = runtime.media.store.clone();
         let observed = receipt.clone();
-        let recorded = tokio::task::spawn_blocking(move || {
-            store.try_record_native_credential_refresh_applied(&observed)
+        let (recorded, mut wake) = tokio::task::spawn_blocking(move || {
+            let mut wake = connect_store::NativeRecoveryWait::default();
+            let recorded =
+                store.try_record_native_credential_refresh_applied_waiting(&observed, &mut wake);
+            (recorded, wake)
         })
         .await
         .map_err(|_| DispatchError::StorageUnavailable)?;
         match recorded {
             Ok(()) => break,
-            Err(error) if error.code == "authority-busy" => {}
+            Err(error) if error.code == "authority-busy" && wake.blocked() => {}
             Err(error) => return Err(progress.refusal(error)),
         }
         #[cfg(feature = "test-support")]
@@ -551,7 +554,7 @@ async fn worker(
             _ = runtime.stop.cancelled() => return Err(DispatchError::Closed),
             _ = refresh_cancel.cancelled() => return Err(DispatchError::Closed),
             _ = tokio::time::sleep_until(cutoff) => return Err(DispatchError::Closed),
-            _ = tokio::time::sleep(Duration::from_millis(10)) => {}
+            _ = wake.released() => {}
         }
     }
     progress.phase = "install-observed-successors";

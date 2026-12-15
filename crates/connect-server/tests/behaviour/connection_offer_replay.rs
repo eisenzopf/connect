@@ -160,14 +160,7 @@ async fn pending_offer_replay_cannot_return_a_preparation_after_cancel() {
     assert_eq!(refused.original()["in_reply_to"], retry);
     assert!(refused.original()["payload"].get("record_id").is_none());
     confirm(&mut r.guest, &first).await;
-    wait_connection(
-        &r.f,
-        &r.guest_config.credential,
-        &r.cid,
-        CONNECTION,
-        "retired",
-    )
-    .await;
+    wait_connection(&r.f, &r.guest_config, &r.cid, CONNECTION, "retired").await;
     let decision = operation_record(&r.f, &r.guest_config.credential, &r.cid, OP)
         .await
         .unwrap();

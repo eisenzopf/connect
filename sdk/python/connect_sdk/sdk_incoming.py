@@ -14,7 +14,7 @@ class InvitationStream(_Reader[IncomingInvitation]):
         super().__init__(client._helper, options, "reader-")
         self._client = client
 
-    def _poll_action(self, ready: bool) -> dict:
+    def _wait_action(self, ready: bool) -> dict:
         return {"type":"incoming_poll", "reader_id":self._reader, "acknowledged":self._acknowledged}
 
     def _close_action(self) -> dict:
@@ -23,8 +23,6 @@ class InvitationStream(_Reader[IncomingInvitation]):
     def _decode(self, value: Any) -> _Reply[IncomingInvitation]:
         if not _object(value, ("reader_id", "delivery_id", "invitation")) or value["reader_id"] != self._reader:
             return _bad()
-        if value["delivery_id"] is None and value["invitation"] is None:
-            return _Reply()
         hint = value["invitation"]
         if (not identifier(value["delivery_id"])
                 or not _object(hint, ("conversation_id", "session_id", "from_participant", "to_participant", "operation_id", "source", "medium", "intent", "capabilities"))

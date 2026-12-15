@@ -10717,7 +10717,7 @@
     "alignment_status": "53 tracked findings. 19 corrected at source (ALIGN-001, ALIGN-003, ALIGN-005, ALIGN-006, ALIGN-007, ALIGN-009, ALIGN-010, ALIGN-014, ALIGN-031, ALIGN-032, ALIGN-038, ALIGN-039, ALIGN-040, ALIGN-042, ALIGN-043, ALIGN-044, ALIGN-047, ALIGN-048, ALIGN-053). 34 still require changes or verification, including 7 P1. No gate change.",
     "validation_plan": "connect-journal-validation-plan.md",
     "validation_requirements": "connect-action-expectations.json",
-    "validation_requirements_sha256": "8dc0f5bc81747225307b38c3bea4705ad24b865ab2544d53cc89c5d77fdd86b1",
+    "validation_requirements_sha256": "60088511abb55019b0a3e387fd13b2835b8020cc452027e0e118d844763c9f34",
     "checkpoint_view": "connect-contract-master.html#checkpoints",
     "checkpoint_source": "connect-journal-checkpoints.json",
     "checkpoint_export": "connect-journal-checkpoints.csv",

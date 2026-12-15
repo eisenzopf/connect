@@ -6,7 +6,7 @@ use std::sync::Arc;
 #[derive(Default)]
 pub struct IdleTimers {
     due: BTreeSet<(i64, Arc<str>)>,
-    by_id: HashMap<Arc<str>, (i64, bool)>,
+    by_id: HashMap<Arc<str>, (Option<i64>, bool)>,
     blocked: usize,
 }
 
@@ -19,11 +19,25 @@ impl IdleTimers {
     }
 
     pub fn arm(&mut self, id: Arc<str>, second: i64, blocked: bool) {
-        if let Some((at, prior)) = self.by_id.insert(id.clone(), (second, blocked)) {
-            self.due.remove(&(at, id.clone()));
+        self.schedule(id, Some(second), blocked);
+    }
+
+    /// Keep ownership of an overdue alarm without manufacturing a deadline.
+    /// An authority waiter has its own release event and ignores activity.
+    pub fn park(&mut self, id: Arc<str>, on_activity: bool) {
+        self.schedule(id, None, on_activity);
+    }
+
+    fn schedule(&mut self, id: Arc<str>, when: Option<i64>, blocked: bool) {
+        if let Some((at, prior)) = self.by_id.insert(id.clone(), (when, blocked)) {
+            if let Some(at) = at {
+                self.due.remove(&(at, id.clone()));
+            }
             self.blocked -= usize::from(prior);
         }
-        self.due.insert((second, id));
+        if let Some(second) = when {
+            self.due.insert((second, id));
+        }
         self.blocked += usize::from(blocked);
     }
 
@@ -81,4 +95,23 @@ mod tests {
         assert_eq!(timers.pop_due(100).as_deref(), Some("busy"));
         assert_eq!(timers.next_second(), Some(10_000));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn parked_idle_preserves_one_owner_without_a_retry_deadline() {
+    let mut timers = IdleTimers::default();
+    timers.park(Arc::from("child"), true);
+    timers.park(Arc::from("authority"), false);
+    timers.seed("child".into(), 7);
+    timers.seed("authority".into(), 8);
+    assert_eq!(timers.next_second(), None);
+    assert!(timers.pop_due(i64::MAX).is_none());
+    timers.activity("authority", 10);
+    assert_eq!(timers.next_second(), None);
+    timers.activity("child", 11);
+    assert_eq!(timers.pop_due(11).as_deref(), Some("child"));
+    timers.arm(Arc::from("authority"), 12, false);
+    assert_eq!(timers.pop_due(12).as_deref(), Some("authority"));
+    assert!(!timers.waiting_on_activity());
 }

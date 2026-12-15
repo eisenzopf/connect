@@ -54,6 +54,7 @@ pub struct PreparedOffer {
 pub struct OfferAudience {
     command: RuntimeConnectionCommand,
     control_origin: std::sync::Weak<crate::NativeMediaOrigin>,
+    control_generation: Option<crate::runtime_membership::Generation>,
     installation: std::sync::Weak<InstallationOwnership>,
     owner: String,
     operation: String,
@@ -120,6 +121,7 @@ impl PreparedOffer {
         Ok(Arc::new(OfferAudience {
             command: RuntimeConnectionCommand::Offer,
             control_origin: std::sync::Weak::new(),
+            control_generation: None,
             installation: self.installation.clone(),
             owner: self.view.session.actor.identity_id.clone(),
             operation: self.intent.operation_id.clone(),

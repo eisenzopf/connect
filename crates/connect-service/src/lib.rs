@@ -105,6 +105,7 @@ mod provisioning;
 mod signing_keys;
 pub use signing_keys::StoreKeyResolver;
 mod session_bindings;
+mod session_signal;
 pub use authentication::StoreValidator;
 pub use canonical::CanonicalHandler;
 pub use identity_access::{IdentityAccess, IdentityAccessView, TaskCreateDefaults};
@@ -1201,6 +1202,11 @@ impl Service {
         operation: Operation,
         expires: Option<i64>,
     ) -> Result<Outcome> {
+        if matches!(operation, Operation::Close { .. }) && self.canonical_runtime.get().is_some() {
+            return self
+                .runtime_close_conversation(credential_id, operation, None, expires)
+                .await;
+        }
         if let Operation::SessionControl { request } = &operation {
             if expires.is_some_and(|t| chrono::Utc::now().timestamp() >= t) {
                 return Err(Error::forbidden());

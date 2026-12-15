@@ -59,6 +59,13 @@ pub(crate) enum Admitted {
 /// enqueue and return; `durable` runs on the ordered Store worker's blocking
 /// thread and may wait for SQL.
 pub(crate) trait Carriers: Send + Sync + 'static {
+    // Only a replacement carrier can install an outstanding finish.
+    fn resume_finish(&self, _original: OriginalId, _accepted: durable_sink::AcceptedRef) {
+        unreachable!("a carrier without retained finishes cannot resume one")
+    }
+    fn progress(&self) -> Option<Arc<connect_durable::WriteProgress>> {
+        None
+    }
     fn media(&self, slot: SlotRef, effect: Effect);
     /// Apply one guarded cut plan. The adapter reports the physical result
     /// with [`SessionRuntime::complete_cut`].
@@ -82,6 +89,9 @@ pub(crate) struct LaneDepths {
 
 #[derive(Default)]
 struct Depths {
+    // Deduplicate admission hints while the writer is blocked. Neither a
+    // hint nor its removal establishes ownership of the original.
+    waking: std::sync::Mutex<std::collections::HashSet<(SlotRef, OriginalId)>>,
     media: AtomicU64,
     owner: AtomicU64,
     store: AtomicU64,
@@ -89,6 +99,8 @@ struct Depths {
 }
 
 enum StoreWork {
+    Resume(OriginalId, Box<durable_sink::AcceptedRef>),
+    Wake(SlotRef, OriginalId),
     Effect(SlotRef, Effect, Option<terminal::Ticket>),
 }
 
@@ -130,10 +142,44 @@ impl Dispatch for Lanes {
     }
 }
 
-/// Bounded retry for a durable write whose outcome is unknown. The same
-/// original is retried; the Store write is idempotent under it.
-const DURABLE_UNKNOWN_RETRIES: u32 = 3;
-const DURABLE_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(20);
+impl SessionRuntime {
+    /// An authenticated duplicate can wake an unanswered reservation. A
+    /// delayed hint never authorizes a second admission or a new ticket.
+    fn wake_reservation(&self, slot: SlotRef, original: &OriginalId) {
+        let mut waking = self
+            .lanes
+            .depths
+            .waking
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let key = (slot, original.clone());
+        if waking.insert(key.clone())
+            && self
+                .lanes
+                .store
+                .send(StoreWork::Wake(slot, original.clone()))
+                .is_err()
+        {
+            waking.remove(&key);
+        }
+    }
+
+    /// The same worker that issued the first write owns every continuation.
+    /// Shutdown waits for a resumed writer already inside the commit.
+    fn resume_finish(&self, original: OriginalId, accepted: durable_sink::AcceptedRef) {
+        if !self.stop.is_cancelled() {
+            self.lanes.depths.store.fetch_add(1, Ordering::Relaxed);
+            if self
+                .lanes
+                .store
+                .send(StoreWork::Resume(original, Box::new(accepted)))
+                .is_err()
+            {
+                self.lanes.depths.store.fetch_sub(1, Ordering::Relaxed);
+            }
+        }
+    }
+}
 
 /// Why a registry projection did not reach the runtime.
 #[derive(Debug, PartialEq, Eq)]

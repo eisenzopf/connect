@@ -18,6 +18,16 @@ fn tenant(c: &Connection, actor: &Actor, cid: &str) -> Result<String> {
     c.query_row("SELECT v.tenant_id FROM conversations v JOIN identities i ON i.tenant_id=v.tenant_id WHERE v.id=?1 AND i.id=?2 AND i.revoked=0",params![cid,actor.identity_id],|r|r.get(0)).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)
 }
 fn revision(c: &Connection, cid: &str) -> Result<u64> {
+    let revision = provisioned_revision(c, cid)?;
+    match crate::session_media::conversation_close(c, cid)? {
+        Some(crate::RuntimeConversationClose::Closed { revision: at, .. }) => {
+            crate::session_media::closed_revision(revision, at)
+        }
+        _ => Ok(revision),
+    }
+}
+
+fn provisioned_revision(c: &Connection, cid: &str) -> Result<u64> {
     c.query_row(
         "SELECT revision FROM conversations WHERE id=?1",
         [cid],

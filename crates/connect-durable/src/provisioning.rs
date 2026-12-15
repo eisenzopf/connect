@@ -43,6 +43,10 @@ pub(crate) const STORE_DISJOINT: &str = concat!(
     ")))"
 );
 
+// Restore numeric ownership in the same startup pass as receipt names.
+pub(crate) const OWNER_DIRECTORY: &str = " UNION ALL SELECT p.tenant_k,p.principal_k,NULL,NULL,1
+     FROM durable_principals p JOIN durable_tenants t ON p.tenant_k=t.tenant_k";
+
 pub(crate) fn seed(c: &Connection, keys: &mut Keys) -> Result<()> {
     // Both installation-wide frontiers are independent PK edge seeks.
     (keys.tenant, keys.principal) = c
@@ -100,11 +104,28 @@ impl Tx<'_> {
             _ => return Err(Error::Storage),
         }
         self.keys.principal = key;
+        self.live.originals.principals.insert(key, tenant.0);
+        self.undo.push(crate::worker::Undo::Principal(key));
         self.bytes += id.len() + 16;
         Ok(PrincipalKey {
             key,
             tenant: tenant.0,
         })
+    }
+
+    /// Simulate restoring a mismatched provisioning directory alongside an
+    /// intact journal. Never relax the admission or recovery joins themselves.
+    #[cfg(feature = "fault-injection")]
+    pub fn fault_misbind_principal(&mut self, owner: PrincipalKey, other: TenantKey) -> Result<()> {
+        if owner.tenant == other.0
+            || self.sql.execute(
+                "UPDATE durable_principals SET tenant_k=?1 WHERE principal_k=?2 AND tenant_k=?3",
+                params![other.0, owner.key, owner.tenant],
+            ).map_err(storage)? != 1
+        {
+            return Err(Error::Invalid("expected test principal"));
+        }
+        Ok(())
     }
 }
 
@@ -155,3 +176,5 @@ impl Reads<'_> {
 /// Current principals for a scoped membership join. Only this module names
 /// the provisioning relation.
 pub(crate) const PROVISIONED: &str = "(SELECT principal_k,tenant_k FROM durable_principals)";
+
+pub(crate) const TENANT_KEYS: &str = "(SELECT tenant_k FROM durable_tenants)";

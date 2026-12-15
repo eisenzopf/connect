@@ -246,6 +246,22 @@ impl InstallationOwnership {
             }
         }
     }
+    /// A Rust Session publication can remove an idle blocker without a
+    /// Store transaction. Notify only subscribers tracking this Conversation.
+    pub(crate) fn session_idle_changed(&self, cid: &str) {
+        let signals: Vec<_> = self
+            .change_signals
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter_map(Weak::upgrade)
+            .collect();
+        for signal in signals {
+            if signal.wants_conversation_changes() {
+                signal.conversation_changed(cid);
+            }
+        }
+    }
     /// Every writable handle of this runtime shares this owner, so a change
     /// committed through any of them reaches every registered component.
     pub(crate) fn store_changed(

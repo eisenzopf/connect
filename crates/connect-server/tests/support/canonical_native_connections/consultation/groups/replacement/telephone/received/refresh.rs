@@ -136,11 +136,11 @@ pub(crate) async fn exercise(
     config.credential = reader.token;
     let mut http = CanonicalHttpClient::open(config).await.unwrap();
     let db = rusqlite::Connection::open(&f.config.database).unwrap();
-    db.execute_batch("CREATE TRIGGER pause_original_received_frame BEFORE UPDATE OF attempted ON received_dtmf_recipients WHEN NEW.attempted=1 BEGIN SELECT RAISE(ABORT,'controlled-epoch-reservation-pause'); END;").unwrap();
+    db.execute_batch("CREATE TRIGGER pause_original_received_frame BEFORE INSERT ON durable_journal_facts WHEN NEW.subject_kind=15 AND NEW.kind=4 BEGIN SELECT RAISE(ABORT,'controlled-epoch-reservation-pause'); END;").unwrap();
     send_info(phone).await;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     let (original, registration, frozen) = loop {
-        let row:Option<(String,String,String)>=db.query_row("SELECT o.operation_id,r.registration_id,r.target_json FROM received_dtmf_sources s JOIN operations o ON o.record_id=s.operation_record_id JOIN received_dtmf_recipients r ON r.operation_record_id=s.operation_record_id WHERE s.parent_record_id=?1 AND o.state='preparing' AND r.attempted=0",[&moved.record_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().unwrap();
+        let row:Option<(String,String,String)>=db.query_row(signal_evidence!("SELECT o.operation_id,r.registration_tag,r.target_json FROM received_signals s JOIN signals o ON o.record_id=s.operation_record_id JOIN received_targets r ON r.operation_record_id=s.operation_record_id WHERE s.parent_record_id=?1 AND o.state='preparing' AND r.attempted=0"),[&moved.record_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().unwrap();
         if let Some(row) = row {
             break row;
         }
@@ -152,7 +152,10 @@ pub(crate) async fn exercise(
     };
     let original_snapshot: serde_json::Value = serde_json::from_str(&frozen).unwrap();
     assert_eq!(original_snapshot["credential_epoch"], 0);
-    assert_eq!(original_snapshot["credential_id"], old);
+    assert_eq!(
+        original_snapshot["credential_tag"],
+        signal_binding_tag!(old)
+    );
     let rotate_at = tokio::time::Instant::now();
     let authentication = peers[0].client.refresh_credential(token).await.unwrap();
     assert_eq!(authentication.identity_id, f.peer.identity_id);
@@ -161,7 +164,7 @@ pub(crate) async fn exercise(
         "rotation crossed the original one-second native metadata budget: {:?}",
         rotate_at.elapsed()
     );
-    let received_at:String=db.query_row("SELECT json_extract(s.observation_json,'$.received_at') FROM received_dtmf_sources s JOIN operations o ON o.record_id=s.operation_record_id WHERE o.operation_id=?1",[&original],|r|r.get(0)).unwrap();
+    let received_at:String=db.query_row(signal_evidence!("SELECT json_extract(s.observation_json,'$.received_at') FROM received_signals s JOIN signals o ON o.record_id=s.operation_record_id WHERE o.operation_id=?1"),[&original],|r|r.get(0)).unwrap();
     let input_age_ms = (chrono::Utc::now()
         - chrono::DateTime::parse_from_rfc3339(&received_at)
             .unwrap()
@@ -189,7 +192,7 @@ pub(crate) async fn exercise(
     assert!(refused.problem.as_ref().unwrap()["signal"]["recipients"][0]["frame_id"].is_null());
     let after:serde_json::Value=db.query_row("SELECT json_object('connection_id',n.connection_id,'record_id',n.operation_record_id,'generation',n.generation,'participant_id',n.participant_id,'membership_epoch',n.membership_epoch,'endpoint_id',n.endpoint_id,'stream_revision',json_extract(c.readiness_json,'$.stream_revision')) FROM native_admission_sources n JOIN connections c ON c.id=n.connection_id WHERE n.connection_id='codec-source'",[],|r|{let value:String=r.get(0)?;Ok(serde_json::from_str(&value).unwrap())}).unwrap();
     assert_eq!(before, after);
-    assert_eq!(db.query_row("SELECT target_json FROM received_dtmf_recipients r JOIN operations o ON o.record_id=r.operation_record_id WHERE o.operation_id=?1",[&original],|r|r.get::<_,String>(0)).unwrap(),frozen);
+    assert_eq!(db.query_row(signal_evidence!("SELECT target_json FROM received_targets r JOIN signals o ON o.record_id=r.operation_record_id WHERE o.operation_id=?1"),[&original],|r|r.get::<_,String>(0)).unwrap(),frozen);
     assert_eq!(
         db.query_row(
             "SELECT credential_id FROM native_admission_sources WHERE connection_id='codec-source'",
@@ -244,11 +247,11 @@ pub(crate) async fn exercise(
             rvoip_uctp::v2::payloads::OperationState::Completed,
         )
         .await;
-        let (id,target):(String,String)=db.query_row("SELECT r.registration_id,r.target_json FROM received_dtmf_recipients r JOIN operations o ON o.record_id=r.operation_record_id WHERE o.operation_id=?1",[operation],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+        let (id,target):(String,String)=db.query_row(signal_evidence!("SELECT r.registration_tag,r.target_json FROM received_targets r JOIN signals o ON o.record_id=r.operation_record_id WHERE o.operation_id=?1"),[operation],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
         assert_ne!(id, registration);
         let target: serde_json::Value = serde_json::from_str(&target).unwrap();
         assert_eq!(target["credential_epoch"], 1);
-        assert_eq!(target["credential_id"], next);
+        assert_eq!(target["credential_tag"], signal_binding_tag!(next));
         assert_eq!(target["connection_id"], before["connection_id"]);
         assert_eq!(
             done.result.as_ref().unwrap()["recipients"][0]["frame_id"],
@@ -302,7 +305,7 @@ pub(crate) async fn exercise(
         );
         tokio::time::sleep(Duration::from_millis(5)).await;
     };
-    let source:String=db.query_row("SELECT d.observation_json FROM native_dtmf_sources d JOIN operations o ON o.record_id=d.operation_record_id WHERE o.operation_id=?1",[outgoing],|r|r.get(0)).unwrap();
+    let source:String=db.query_row(signal_evidence!("SELECT d.observation_json FROM sent_signals d JOIN signals o ON o.record_id=d.operation_record_id WHERE o.operation_id=?1"),[outgoing],|r|r.get(0)).unwrap();
     let source: serde_json::Value = serde_json::from_str(&source).unwrap();
     assert_eq!(source["credential_revision"], 2);
     assert_eq!(source["signing_algorithm"], algorithm);

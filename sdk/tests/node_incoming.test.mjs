@@ -15,11 +15,11 @@ async function fixture(config,run) {
 async function sent(dir,type) {for(let i=0;i<200;i++){if((await calls(dir)).some(v=>v.request.action.type===type))return;await sleep(5);}assert.fail('original request not observed');}
 async function hint(incoming) {const next=await incoming.next();assert.equal(next.done,false);return next.value;}
 test('incoming metadata preserves original source and scoped Session without copied callee IDs or native ownership',async()=>{
- await fixture({incomingPendingPolls:2},async(client,dir)=>{
+ await fixture({incomingDelayMs:50},async(client,dir)=>{
   const options={...opts},incoming=client.incomingInvitations(options);options.timeoutMs=1;options.signal=AbortSignal.abort();const received=await hint(incoming);
   assert.equal(received.operationId,'original-invite');assert.equal(received.source.correlationId,received.operationId);assert.equal(received.source.kind,'session.invite');assert.equal(received.session.id,'session');assert.equal(received.session.conversationId,'room');assert.equal(received.from,'caller');assert.equal(received.to,'callee');assert.equal(received.medium,'voice');assert.throws(()=>received.source.kind='foreign');assert.throws(()=>received.capabilities.audio.push('foreign'));
   assert.equal((await received.session.refresh(opts)).id,'session');assert.equal(received.nativeOwner,undefined);await incoming.close();assert.deepEqual(await incoming.next(),{done:true,value:undefined});assert.equal((await client.capabilities.refresh(opts)).features.has('incoming-invitations'),true);
-  const written=await calls(dir);assert.equal(written.filter(v=>v.request.action.type==='incoming_poll').length,3);assert.equal(written.at(-2).request.action.acknowledged,'delivery-original');
+  const written=await calls(dir);assert.equal(written.filter(v=>v.request.action.type==='incoming_poll').length,1);assert.equal(written.at(-2).request.action.acknowledged,'delivery-original');
  });
 });
 test('cancelled incoming wait keeps the original in-flight reply unacknowledged and leaves control usable',async()=>{

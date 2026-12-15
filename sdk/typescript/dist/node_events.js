@@ -2,7 +2,7 @@ import { boundDeparture } from "./event_session.js";
 import { randomUUID } from "node:crypto";
 import { inspect } from "node:util";
 import { NodeSdkError, object } from "./sdk_helper.js";
-import { readerOptions, readerWait } from "./node_readers.js";
+import { discardReaderReply, readerBudget, readerOptions, readerWait } from "./node_readers.js";
 import { identifier } from "./uctp_wire.js";
 function cursor(value) {
     return (typeof value === "string" &&
@@ -263,56 +263,47 @@ export function createEvents(helper, cid, input, options) {
         try {
             const abandoned = flight;
             if (abandoned) {
-                await readerWait(abandoned, expires, captured.signal, stopped.signal);
+                await discardReaderReply(abandoned, expires, captured.signal, stopped.signal);
                 if (flight === abandoned)
                     flight = undefined;
             }
-            while (true) {
-                if (performance.now() >= expires)
-                    throw new NodeSdkError("deadline", "read-only");
-                if (!flight) {
-                    started = true;
-                    const original = helper.request({
-                        type: "events_poll",
-                        reader_id: reader,
-                        conversation_id: cid,
-                        after,
-                        acknowledged,
-                        ready,
-                    }, { timeoutMs: 2000 }, decode);
-                    flight = original;
-                    void original.catch(() => {
-                        if (flight === original)
-                            flight = undefined;
-                    });
-                }
-                const original = flight, value = await readerWait(original, expires, captured.signal, stopped.signal);
-                if (captured.signal?.aborted || closed)
-                    throw new NodeSdkError("cancelled", "read-only");
+            started = true;
+            const original = helper.request({
+                type: "events_poll",
+                reader_id: reader,
+                conversation_id: cid,
+                after,
+                acknowledged,
+                ready,
+            }, readerBudget(expires), decode);
+            flight = original;
+            void original.catch(() => {
                 if (flight === original)
                     flight = undefined;
-                if (value.done) {
-                    await close();
-                    return undefined;
-                }
-                if (ready && value.ready)
-                    return value;
-                if (!ready && value.event) {
-                    if (seen.has(value.event.eventId)) {
-                        helper.fence("protocol");
-                        return bad();
-                    }
-                    if (seen.size === 256)
-                        seen.delete(seen.values().next().value);
-                    seen.add(value.event.eventId);
-                    acknowledged = {
-                        event_id: value.event.eventId,
-                        cursor: value.event.cursor,
-                    };
-                    return value;
-                }
-                await readerWait(new Promise((resolve) => setTimeout(resolve, 5)), expires, captured.signal, stopped.signal);
+            });
+            const value = await readerWait(original, expires, captured.signal, stopped.signal);
+            if (captured.signal?.aborted || closed)
+                throw new NodeSdkError("cancelled", "read-only");
+            if (flight === original)
+                flight = undefined;
+            if (value.done) {
+                await close();
+                return undefined;
             }
+            if (ready && value.ready && !value.event)
+                return value;
+            if (ready || !value.event || seen.has(value.event.eventId)) {
+                helper.fence("protocol");
+                return bad();
+            }
+            if (seen.size === 256)
+                seen.delete(seen.values().next().value);
+            seen.add(value.event.eventId);
+            acknowledged = {
+                event_id: value.event.eventId,
+                cursor: value.event.cursor,
+            };
+            return value;
         }
         finally {
             busy = false;

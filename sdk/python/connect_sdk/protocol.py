@@ -8,7 +8,7 @@ from .errors import ConnectError
 from .contact_validation import valid_contact
 from ._validation import fields as _fields, array as _array, integer as _integer
 from .task_protocol import valid_task_outcome
-from .event_validation import valid_events
+from .event_validation import session_snapshot, valid_events
 
 MAX_REQUEST = 65537
 MAX_RESPONSE = 600000
@@ -97,7 +97,7 @@ def valid_data(kind, data, depth=0):
     if kind == "call":
         return _fields(data, ("id", "conversation_id", "route_id", "destination", "state", "direction"), ("provider_id", "ended_reason")) and type(data.get("end_requested")) is bool
     if kind == "session":
-        return _fields(data, ("id", "conversation_id", "initiator_id", "participant_id", "state"), ("ended_reason",)) and _array(data.get("media"), lambda x: isinstance(x, str)) and all(type(data.get(k)) is int and data[k] >= 0 for k in ("created_at", "updated_at"))
+        return session_snapshot(data)
     if kind == "sip_leg":
         return _fields(data, ("id", "conversation_id", "session_id", "destination", "state"), ("connection_id", "ended_reason")) and type(data.get("end_requested")) is bool and all(type(data.get(k)) is int and data[k] >= 0 for k in ("created_at", "updated_at"))
     if kind == "availability":

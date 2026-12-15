@@ -73,6 +73,18 @@ static GENERATION: AtomicU64 = AtomicU64::new(0);
 
 pub struct Probe(());
 
+/// Each sample is local to one synchronous append on its actual connection.
+/// SQLite's total_changes includes trigger rows and work subsequently rolled
+/// back. Commit and rollback controls are counted separately around the job.
+#[derive(Debug, Clone, Copy)]
+pub struct AppendSample {
+    pub sql: Counts,
+    pub changed_rows: Option<u64>,
+    pub vm_steps: u64,
+    pub elapsed: std::time::Duration,
+}
+static SAMPLES: Mutex<Vec<AppendSample>> = Mutex::new(Vec::new());
+
 // A transition callback can append to the ordinary journal. An append
 // scope alone proves neither the destination nor the two-table protocol.
 // Recognize only the actual templates. Never retain expanded SQL.
@@ -82,6 +94,8 @@ struct Append {
     facts: u64,
     deliveries: u64,
     invalid: bool,
+    sql: Counts,
+    vm_steps: u64,
 }
 
 impl Append {
@@ -113,11 +127,21 @@ thread_local! {
 
 /// Nested helpers share the outer append. SQLite invokes all trace callbacks
 /// synchronously, so no global lock needs to be held across an INSERT.
-pub(crate) struct JournalScope {
+pub(crate) struct JournalScope<'a> {
+    connection: Option<(&'a rusqlite::Connection, u64)>,
+    start: std::time::Instant,
     outer: bool,
     generation: u64,
 }
-impl JournalScope {
+impl<'a> JournalScope<'a> {
+    pub(crate) fn on(connection: &'a rusqlite::Connection) -> Self {
+        let mut scope = Self::enter();
+        if scope.outer && ACTIVE.load(Ordering::Acquire) {
+            scope.connection = Some((connection, connection.total_changes()));
+        }
+        scope
+    }
+
     pub(crate) fn enter() -> Self {
         let outer = JOURNAL.get().is_none();
         if outer {
@@ -125,11 +149,13 @@ impl JournalScope {
         }
         Self {
             outer,
+            start: std::time::Instant::now(),
+            connection: None,
             generation: GENERATION.load(Ordering::Acquire),
         }
     }
 }
-impl Drop for JournalScope {
+impl Drop for JournalScope<'_> {
     fn drop(&mut self) {
         if !self.outer {
             return;
@@ -143,6 +169,16 @@ impl Drop for JournalScope {
         if self.generation != GENERATION.load(Ordering::Acquire) {
             return;
         }
+        let sample = AppendSample {
+            sql: append.sql,
+            vm_steps: append.vm_steps,
+            changed_rows: self.connection.map(|(c, start)| c.total_changes() - start),
+            elapsed: self.start.elapsed(),
+        };
+        SAMPLES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(sample);
         if writes == 0 {
             totals.without_writes += 1;
         } else {
@@ -184,6 +220,7 @@ impl Probe {
         let mut appends = APPENDS.lock().unwrap_or_else(|e| e.into_inner());
         GENERATION.fetch_add(1, Ordering::AcqRel);
         *appends = AppendCounts::default();
+        SAMPLES.lock().unwrap_or_else(|e| e.into_inner()).clear();
         *counts = Counts::default();
         PROGRESS.store(0, Ordering::Relaxed);
         Self(())
@@ -200,6 +237,12 @@ impl Probe {
     /// snapshots is counted once with all its writes, including trigger SQL.
     pub fn take_appends(&self) -> AppendCounts {
         std::mem::take(&mut *APPENDS.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// Drain measurements from the same isolated installation. Read only
+    /// after the measured work has finished. No SQL text, IDs or payloads.
+    pub fn take_samples(&self) -> Vec<AppendSample> {
+        std::mem::take(&mut *SAMPLES.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     /// Close one measured interval and begin the next under the same lock.
@@ -225,6 +268,10 @@ pub(crate) fn attach(connection: &mut rusqlite::Connection) {
 pub(crate) fn progress() -> bool {
     if ACTIVE.load(Ordering::Relaxed) {
         PROGRESS.fetch_add(1, Ordering::Relaxed);
+        if let Some(mut app) = JOURNAL.get() {
+            app.vm_steps += 1;
+            JOURNAL.set(Some(app));
+        }
     }
     false
 }
@@ -242,8 +289,12 @@ pub(crate) fn record(sql: &str) {
     count(&mut counts, sql);
     // Only this process-wide trace advances the append counter. A local
     // measurement can run at the same time without counting the SQL twice.
-    if counts.journal_writes != before {
-        JOURNAL.set(JOURNAL.get().map(|append| append.write(sql)));
+    if let Some(mut app) = JOURNAL.get() {
+        count(&mut app.sql, sql);
+        if counts.journal_writes != before {
+            app = app.write(sql)
+        }
+        JOURNAL.set(Some(app));
     }
 }
 

@@ -339,8 +339,21 @@ pub(crate) fn ensure_conversation_closable(c: &Connection, conversation_id: &str
     let sessions = crate::audience::session_runtime(c)?
         .memberships
         .snapshot_sessions(conversation_id)?;
-    let live:bool=sessions.iter().any(|s|!matches!(s.session.state.as_str(),"ended"|"rejected"|"cancelled"|"failed"))
-        || c.query_row(
+    if sessions.iter().any(|s| {
+        !matches!(
+            s.session.state.as_str(),
+            "ended" | "rejected" | "cancelled" | "failed"
+        )
+    }) {
+        return Err(conflict(
+            "End or reject live sessions before closing the conversation",
+        ));
+    }
+    ensure_external_releases(c, conversation_id)
+}
+
+pub(crate) fn ensure_external_releases(c: &Connection, conversation_id: &str) -> Result<()> {
+    let live:bool=c.query_row(
             "SELECT EXISTS(SELECT 1 FROM voice_calls WHERE conversation_id=?1 AND state NOT IN ('ended','cancelled','failed','forbidden')) OR EXISTS(SELECT 1 FROM sip_legs WHERE conversation_id=?1 AND state NOT IN ('ended','cancelled','failed','forbidden')) OR EXISTS(SELECT 1 FROM operations WHERE conversation_id=?1 AND ledger_version=1 AND state NOT IN ('completed','cancelled','failed'))",
             [conversation_id],|r|r.get::<_,bool>(0)).map_err(|_|Error::storage())?;
     if live {

@@ -5,6 +5,10 @@ import { CanonicalError, } from "./canonical_error.js";
 import { canonicalJson, parseCanonicalJson, jsonObject, } from "./uctp_json.js";
 import { duration, } from "./canonical_validation.js";
 const profile = "connect-sdk-helper/4";
+// Profile 4 tags identify single bounded waits. A deadline frame may arrive
+// after the application has stopped waiting. Keep the child owned until then.
+const readerActions = new Set(["events_poll", "events_close", "incoming_poll", "incoming_close"]);
+const replyGraceMs = 5000;
 export function object(value, fields) {
     return (jsonObject(value) &&
         Object.keys(value).every((k) => fields.includes(k)));
@@ -29,6 +33,7 @@ export class SdkHelper {
     closed = false;
     queue = [];
     active;
+    readers = new Map();
     chunks = [];
     bytes = 0;
     timing;
@@ -101,7 +106,19 @@ export class SdkHelper {
             throw error("deadline");
         if (this.closed)
             throw error("configuration");
-        if (this.queue.length + Number(!!this.active) >= 16)
+        const participantRead = !this.administrative && !mutation;
+        const operationWait = participantRead && captured.type === "operation" &&
+            jsonObject(captured.action) &&
+            (captured.action.type === "wait" || captured.action.type === "wait_until_ready");
+        // Operation observations share the native RequestOptions budget.
+        // Only event and invitation waits have a separate reader deadline.
+        if (operationWait && options.timeoutMs > 60_000)
+            throw error("validation");
+        const reader = operationWait || (participantRead &&
+            typeof captured.type === "string" && readerActions.has(captured.type));
+        const wait = operationWait || (reader && (captured.type === "events_poll" || captured.type === "incoming_poll"));
+        if (this.queue.length + this.readers.size + Number(!!this.active) >= 16 ||
+            (wait && this.readers.size >= 15))
             throw error("application");
         return new Promise((resolve, reject) => {
             let job;
@@ -114,17 +131,23 @@ export class SdkHelper {
                 key,
                 mutation,
                 sent: false,
+                wait,
+                operationWait,
                 timing: this.timing.capture(started),
                 decode,
                 resolve,
                 reject,
                 abort,
-                timer: setTimeout(() => this.cancel(job, "deadline"), Math.max(1, expires - performance.now())),
+                timer: setTimeout(() => this.cancel(job, "deadline"), Math.max(1, expires - performance.now()) + (wait && !operationWait ? replyGraceMs : 0)),
             };
             options.signal?.addEventListener("abort", abort, { once: true });
-            this.queue.push(job);
+            if (!reader)
+                this.queue.push(job);
             this.timing.record("queued", job, this.child.pid, this.queue.length);
-            this.next();
+            if (reader)
+                this.send(job, true);
+            else
+                this.next();
         });
     }
     error(job, kind) {
@@ -139,7 +162,16 @@ export class SdkHelper {
         job.options.signal?.removeEventListener("abort", job.abort);
     }
     cancel(job, kind) {
-        if (this.active === job) {
+        if (this.active === job || this.readers.get(job.id) === job) {
+            if (job.operationWait) {
+                if (job.abandoned)
+                    return;
+                this.release(job);
+                job.abandoned = true;
+                job.reject(this.error(job, kind));
+                job.timer = setTimeout(() => this.fence("deadline"), Math.max(1, job.expires + replyGraceMs - performance.now()));
+                return;
+            }
             this.timing.record("cancelled", job, this.child.pid, this.queue.length, kind);
             this.fence(kind);
             return;
@@ -156,8 +188,10 @@ export class SdkHelper {
         if (this.closed || this.active)
             return;
         const job = this.queue.shift();
-        if (!job)
-            return;
+        if (job)
+            this.send(job, false);
+    }
+    send(job, reader) {
         const remaining = Math.floor(job.expires - performance.now());
         if (remaining < 1 || job.options.signal?.aborted) {
             this.timing.record(job.options.signal?.aborted
@@ -168,7 +202,10 @@ export class SdkHelper {
             this.next();
             return;
         }
-        this.active = job;
+        if (reader)
+            this.readers.set(job.id, job);
+        else
+            this.active = job;
         try {
             const line = canonicalJson({
                 profile: this.wireProfile,
@@ -199,7 +236,8 @@ export class SdkHelper {
     }
     fence(kind) {
         this.closed = true;
-        const jobs = [...(this.active ? [this.active] : []), ...this.queue];
+        const jobs = [...(this.active ? [this.active] : []), ...this.queue, ...this.readers.values()];
+        this.readers.clear();
         this.active = undefined;
         this.queue.length = 0;
         this.chunks = [];
@@ -231,45 +269,56 @@ export class SdkHelper {
         }
     }
     receive(chunk) {
-        if (this.closed)
-            return;
-        const job = this.active;
-        if (!job || this.bytes + chunk.length > 2 * 1024 * 1024 + 1) {
-            this.fence("protocol");
-            return;
-        }
-        if (performance.now() >= job.expires) {
-            this.fence("deadline");
-            return;
-        }
-        const newline = chunk.indexOf(10);
-        if (newline >= 0 && newline !== chunk.length - 1) {
-            this.fence("protocol");
-            return;
-        }
-        this.chunks.push(chunk);
-        this.bytes += chunk.length;
-        if (newline < 0)
-            return;
-        try {
-            const v = parseCanonicalJson(Buffer.concat(this.chunks, this.bytes).subarray(0, -1), 2 * 1024 * 1024, job.action.type === "raw_request" ||
-                job.action.type === "events_poll" ||
-                this.administrative
-                ? 40
-                : 32, job.action.type === "raw_request" ||
-                job.action.type === "events_poll"
-                ? 1100000
-                : 100000);
+        // Reader wakeups may be coalesced with a control reply, or split
+        // across chunks. The byte ceiling applies independently to each line.
+        let start = 0;
+        while (!this.closed && start < chunk.length) {
+            const newline = chunk.indexOf(10, start);
+            if (newline >= 0 && newline + 1 < chunk.length &&
+                this.readers.size + Number(!!this.active) < 2) {
+                this.fence("protocol");
+                return;
+            }
+            const part = chunk.subarray(start, newline < 0 ? chunk.length : newline);
+            if ((!this.active && !this.readers.size) || this.bytes + part.length > 2 * 1024 * 1024) {
+                this.fence("protocol");
+                return;
+            }
+            this.chunks.push(part);
+            this.bytes += part.length;
+            if (newline < 0)
+                return;
+            const bytes = Buffer.concat(this.chunks, this.bytes);
             this.chunks = [];
             this.bytes = 0;
+            this.reply(bytes);
+            start = newline + 1;
+        }
+    }
+    reply(bytes) {
+        try {
+            const large = this.active?.action.type === "raw_request" ||
+                Array.from(this.readers.values()).some(job => job.action.type === "events_poll");
+            const v = parseCanonicalJson(bytes, 2 * 1024 * 1024, large || this.administrative ? 40 : 32, large ? 1100000 : 100000);
             if (!object(v, ["profile", "id", "phase", "result"]) ||
                 v.profile !== this.wireProfile ||
-                v.id !== job.id ||
+                typeof v.id !== "string" ||
                 typeof v.phase !== "string" ||
                 !["startup", "request"].includes(v.phase) ||
                 !object(v.result, ["Ok", "Err"]) ||
                 Object.keys(v.result).length !== 1)
                 throw new Error();
+            const job = this.readers.get(v.id) ?? this.active;
+            if (!job?.sent || job.id !== v.id)
+                throw new Error();
+            if (large && job.action.type !== "raw_request" && job.action.type !== "events_poll") {
+                // A concurrent event lease cannot enlarge another action's limits.
+                parseCanonicalJson(bytes, 2 * 1024 * 1024, 32, 100000);
+            }
+            if (!job.wait && performance.now() >= job.expires) {
+                this.fence("deadline");
+                return;
+            }
             let error, result;
             if ("Err" in v.result) {
                 const e = v.result.Err;
@@ -338,15 +387,25 @@ export class SdkHelper {
             else {
                 if (v.phase !== "request")
                     throw new Error();
-                result = job.decode(v.result.Ok);
+                if (!job.abandoned && (!job.operationWait || performance.now() < job.expires))
+                    result = job.decode(v.result.Ok);
             }
-            if (performance.now() >= job.expires) {
+            if (!job.wait && performance.now() >= job.expires) {
                 this.fence("deadline");
                 return;
             }
             this.timing.record("reply", job, this.child.pid, this.queue.length, error?.kind);
-            this.active = undefined;
+            if (this.active === job)
+                this.active = undefined;
+            else
+                this.readers.delete(job.id);
             this.release(job);
+            if (job.abandoned)
+                return;
+            if (job.operationWait && performance.now() >= job.expires) {
+                job.reject(this.error(job, "deadline"));
+                return;
+            }
             if (error) {
                 job.reject(error);
                 if ([
@@ -373,7 +432,7 @@ export class SdkHelper {
         duration(options);
         if (!this.closed) {
             this.closed = true;
-            if (this.active || this.queue.length)
+            if (this.active || this.queue.length || this.readers.size)
                 this.fence("cancelled");
             else
                 this.child.stdin.end();

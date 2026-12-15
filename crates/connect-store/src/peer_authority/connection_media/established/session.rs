@@ -78,7 +78,10 @@ impl Capture {
         let mut keys = BTreeSet::new();
         let mut resolve = |origin: &NativeMediaOrigin| {
             check_original_runtime(origin, owner)?;
-            if origin.credential_epoch != 0 || origin.rtp_credential_projection.is_some() {
+            if !origin.credential_matches()
+                || (origin.rtp_credential_projection.is_some()
+                    && !matches!(&origin.attempt, NativeMediaAdmission::Session(_)))
+            {
                 return Err(Error::forbidden());
             }
             let active = origin.session_active().ok_or_else(Error::forbidden)?;

@@ -14,6 +14,7 @@ use std::sync::{
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+pub(crate) mod assistant_reads;
 pub(crate) mod established;
 
 #[cfg(feature = "test-support")]
@@ -391,7 +392,10 @@ impl<T: SnapshotFacts> Drop for Handle<T> {
 }
 impl<T: SnapshotFacts> Handle<T> {
     pub(crate) fn changes(&self) -> event_listener::EventListener {
-        self.slot.changed.get_or_init(event_listener::Event::new).listen()
+        self.slot
+            .changed
+            .get_or_init(event_listener::Event::new)
+            .listen()
     }
 
     /// Fresh admission linearizes before a later invalidation. The retained
@@ -771,6 +775,7 @@ struct Pending {
     scopes: Vec<AuthorityScope>,
 }
 struct Control {
+    assistants: assistant_reads::Readers,
     slots: Vec<Weak<dyn ErasedSlot>>,
     writers: Vec<Pending>,
     next_writer: u64,
@@ -829,6 +834,7 @@ impl Registry {
             session_owners: Default::default(),
             established: Default::default(),
             control: Mutex::new(Control {
+                assistants: Default::default(),
                 slots: Vec::new(),
                 writers: Vec::new(),
                 next_writer: 0,
@@ -1077,8 +1083,11 @@ impl Registry {
             slot.revoke_refusal();
             slot.revoke_for(&scopes, "local-writer");
         }
+        let mut assistant_wake = crate::runtime_membership::Withdrawals::default();
+        state.assistants.yield_to(&scopes, &mut assistant_wake);
         state.writers.push(Pending { id, scopes });
         drop(state);
+        drop(assistant_wake);
         self.changed.notify_all();
         Ok(WriterNotice {
             registry: Arc::downgrade(self),
@@ -1087,7 +1096,9 @@ impl Registry {
     }
     pub(crate) fn invalidate_all(&self) {
         self.availability.disable();
+        let mut assistant_wake = crate::runtime_membership::Withdrawals::default();
         if let Ok(mut state) = self.control.lock() {
+            state.assistants.drain(&mut assistant_wake);
             state.sequence = state.sequence.saturating_add(1);
             for slot in state.slots.iter().filter_map(Weak::upgrade) {
                 slot.revoke("registry-invalidated", None);
@@ -1182,6 +1193,7 @@ impl Registry {
                     let blocked = registry.blocked_external_scopes(&scopes);
                     let deferred = matches!(&blocked, Ok(None));
                     if !deferred {
+                        let mut assistant_wake = crate::runtime_membership::Withdrawals::default();
                         let Ok(mut state) = registry.control.lock() else {
                             return;
                         };
@@ -1195,6 +1207,13 @@ impl Registry {
                         if state.external_scopes.as_slice() != external_scopes
                             || state.external_failed != external_failed
                         {
+                            if external_failed {
+                                state.assistants.drain(&mut assistant_wake);
+                            } else {
+                                state
+                                    .assistants
+                                    .yield_to(external_scopes, &mut assistant_wake);
+                            }
                             state.external_scopes = external_scopes.to_vec();
                             state.external_failed = external_failed;
                             state.sequence = state.sequence.saturating_add(1);

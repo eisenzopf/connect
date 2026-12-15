@@ -176,7 +176,7 @@ fn route_current(c: &Connection, route: &Route, store: &Store) -> Result<bool> {
         return Err(Error::forbidden());
     }
     let valid:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM connections v JOIN participants p ON p.participant_id=v.participant_id AND p.membership_epoch=v.membership_epoch AND p.active=1 JOIN identities i ON i.id=p.identity_id AND i.revoked=0 JOIN endpoints e ON e.id=v.endpoint_id AND e.verification_state='verified' JOIN devices d ON d.id=e.device_id AND d.revoked=0 JOIN conversations room ON room.id=p.conversation_id AND room.closed=0 WHERE v.id=?1 AND v.session_id=?2 AND v.participant_id=?3 AND v.membership_epoch=?4 AND v.generation=?5 AND v.observed_runtime_id=?6 AND v.state IN ('ready','active','held') )",params![route.connection,route.sid,route.pid,route.epoch,route.generation,store.runtime_epoch()],|r|r.get(0)).map_err(|_|Error::storage())?;
-    if !valid {
+    if !valid || crate::session_media::fenced(c, &route.cid)? {
         return Ok(false);
     }
     for (pid, epoch) in &route.audience {

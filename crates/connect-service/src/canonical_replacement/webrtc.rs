@@ -386,6 +386,8 @@ impl Runtime {
                     {
                         cleanup_diagnostic(&owned, "original-route", &error);
                         failure.get_or_insert_with(|| denied(error));
+                    } else {
+                        root.wake.rtc_released();
                     }
                 }
                 _ => {
@@ -1140,6 +1142,9 @@ impl Runtime {
             }
             Err(_) => false,
         };
+        if registered {
+            root.observation_changed();
+        }
         // The physical cut and exact receipt are complete. Historical recording
         // may need a Writer if cancellation/uncertainty settles concurrently.
         // Drop all activation readers before recording this same receipt.

@@ -43,6 +43,18 @@ impl Drop for StagedCredentialRtp {
                     .is_none_or(|actual| !Arc::ptr_eq(actual, owner))
             });
         }
+        // A failed install must also release the exact custodian waiting
+        // between Core publication and the service registry swap.
+        for (id, owner) in &self.owners {
+            if owner.successor_current()
+                && self
+                    .policy
+                    .entry(id)
+                    .is_ok_and(|live| Arc::ptr_eq(&live, &owner.previous))
+            {
+                owner.previous.physical_retirement.changed.notify_waiters();
+            }
+        }
     }
 }
 

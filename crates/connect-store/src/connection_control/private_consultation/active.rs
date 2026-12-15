@@ -263,6 +263,9 @@ fn validate_with_expiry(
             private_actors.push((identity.clone(), vec![actor]));
             continue;
         }
+        if crate::session_media::fenced(c, &conversation)? {
+            return Err(Error::forbidden());
+        }
         let current:Option<(String,i64,i64,Vec<u8>,String)>=c.prepare_cached("SELECT v.identity_id,k.expires_at,key.expires_at,key.public_key,k.id FROM connections v
              JOIN connection_offers mapping ON mapping.connection_id=v.id
              JOIN native_connection_lifetimes life ON life.connection_id=v.id AND life.generation=v.generation AND life.runtime_epoch=v.observed_runtime_id AND life.retired=0

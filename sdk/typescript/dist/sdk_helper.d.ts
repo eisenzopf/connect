@@ -18,6 +18,7 @@ export declare class SdkHelper {
     private closed;
     private readonly queue;
     private active?;
+    private readonly readers;
     private chunks;
     private bytes;
     private readonly timing;
@@ -31,8 +32,10 @@ export declare class SdkHelper {
     private release;
     private cancel;
     private next;
+    private send;
     fence(kind: CanonicalErrorKind): void;
     private terminate;
     private receive;
+    private reply;
     close(options: CanonicalRequestOptions): Promise<void>;
 }

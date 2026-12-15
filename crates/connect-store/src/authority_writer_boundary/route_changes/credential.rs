@@ -33,7 +33,7 @@ pub(super) fn register(connection: &Connection) -> Result<()> {
             |context| {
                 let old: String = context.get(0)?;
                 let new: String = context.get(1)?;
-                Ok(dtmf_only(&old, &new).then_some("dtmf-only"))
+                Ok(operation_loss(&old, &new))
             },
         )
         .map_err(|_| Error::storage())
@@ -49,22 +49,42 @@ pub(super) fn subject(fields: &[&str]) -> String {
     format!("CASE WHEN {unchanged} AND OLD.operations IS NOT NEW.operations THEN {LOSS}(OLD.operations, NEW.operations) END")
 }
 
-fn dtmf_only(old: &str, new: &str) -> bool {
+// The SQL expression above emits a marker only when *all* other
+// credential fields are unchanged. Neither exception grants permission.
+fn operation_loss(old: &str, new: &str) -> Option<&'static str> {
     let parse = serde_json::from_str::<HashSet<String>>;
     let (Ok(old), Ok(new)) = (parse(old), parse(new)) else {
-        return false;
+        return None;
     };
-    new.contains("sip_dial")
+    let sip = new.contains("sip_dial")
         && new.len() < old.len()
         && new.is_subset(&old)
         && old
             .difference(&new)
-            .all(|op| matches!(op.as_str(), "dtmf.send" | "dtmf.receive"))
+            .all(|op| matches!(op.as_str(), "dtmf.send" | "dtmf.receive"));
+    // A live direct signal listener can also lose its last signal direction
+    // temporarily while it retains its metadata-only control connection.
+    let native = new.contains("dtmf.send")
+        || new.contains("dtmf.receive")
+        || (new.contains("conversation.get") && new.contains("conversation.subscribe"));
+    match (sip, native) {
+        (true, true) => Some("dtmf-and-native"),
+        (true, false) => Some("dtmf-only"),
+        (false, true) => Some("native-operations"),
+        (false, false) => None,
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::dtmf_only;
+    use super::operation_loss;
+
+    fn dtmf_only(old: &str, new: &str) -> bool {
+        matches!(
+            operation_loss(old, new),
+            Some("dtmf-only" | "dtmf-and-native")
+        )
+    }
 
     #[test]
     fn only_exact_named_dtmf_loss_is_narrow() {

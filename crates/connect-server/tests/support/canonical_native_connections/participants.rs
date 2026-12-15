@@ -149,6 +149,33 @@ pub(super) async fn end_coverage(
     }
     client.close();
 }
+// Operation and device events share the same cursor. Read each remaining
+// page exactly once, including any departure after the first page boundary.
+async fn catch_up(http: &mut CanonicalHttpClient, cid: &str, mut after: String) -> Vec<Envelope> {
+    let mut frames = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    loop {
+        assert!(seen.insert(after.clone()), "catch-up cursor repeated");
+        let page = http
+            .subscribe_conversation(
+                cid,
+                serde_json::from_value(json!({"after":after,"live":false,"limit":8})).unwrap(),
+            )
+            .await
+            .unwrap();
+        let details = page.ack().unwrap().details.as_ref().unwrap();
+        assert_eq!(details["resync_required"], false);
+        let more = details["has_more"].as_bool().unwrap();
+        if more {
+            after = details["cursor"].as_str().unwrap().to_owned();
+        }
+        frames.extend(page.frames);
+        if !more {
+            return frames;
+        }
+    }
+}
+
 async fn peer_event(peer: &mut CanonicalClient, kind: &str, cid: &str) -> Envelope {
     let event = peer.receive().await.unwrap();
     assert_eq!(event.kind(), kind, "{:?}", event.original());
@@ -364,15 +391,8 @@ async fn production_participant_presence_joins_once_across_connections_and_leave
         let mut http = CanonicalHttpClient::open(canonical_http_config(&f))
             .await
             .unwrap();
-        let catchup = http
-            .subscribe_conversation(
-                &cid,
-                serde_json::from_value(json!({"after":baseline,"live":false})).unwrap(),
-            )
-            .await
-            .unwrap();
-        catchup.ack().unwrap();
-        for frame in &catchup.frames {
+        let catchup = catch_up(&mut http, &cid, baseline).await;
+        for frame in &catchup {
             if matches!(
                 frame.kind(),
                 "session.participant.joined" | "session.participant.left"
@@ -388,7 +408,6 @@ async fn production_participant_presence_joins_once_across_connections_and_leave
         assert_eq!(source.session_command(leave).await.unwrap(), receipt);
         quiet(&mut peer).await;
         let kinds = catchup
-            .frames
             .iter()
             .filter(|e| {
                 e.original()["payload"]["participant"]["participant_id"] == pid
@@ -412,7 +431,6 @@ async fn production_participant_presence_joins_once_across_connections_and_leave
             ]
         );
         let data = catchup
-            .frames
             .iter()
             .filter(|e| e.kind() == "conversation.event")
             .filter_map(|e| {
@@ -579,16 +597,8 @@ async fn production_reconnect_grace_preserves_same_session_ignores_silence_and_e
         let mut http = CanonicalHttpClient::open(canonical_http_config(&f))
             .await
             .unwrap();
-        let catchup = http
-            .subscribe_conversation(
-                &cid,
-                serde_json::from_value(json!({"after":baseline,"live":false})).unwrap(),
-            )
-            .await
-            .unwrap();
-        catchup.ack().unwrap();
+        let catchup = catch_up(&mut http, &cid, baseline).await;
         let typed = catchup
-            .frames
             .iter()
             .filter(|e| e.kind() == "session.ended")
             .collect::<Vec<_>>();
@@ -596,7 +606,6 @@ async fn production_reconnect_grace_preserves_same_session_ignores_silence_and_e
         assert_eq!(typed[0].original()["payload"], ended.original()["payload"]);
         assert_ne!(typed[0].id(), ended.id());
         let journal = catchup
-            .frames
             .iter()
             .filter(|e| e.kind() == "conversation.event")
             .filter_map(|e| {
@@ -620,7 +629,7 @@ async fn production_reconnect_grace_preserves_same_session_ignores_silence_and_e
         if let Some(directory) = std::env::var_os("CONNECT_G6_RECONNECT_SAMPLES") {
             let directory = std::path::PathBuf::from(directory);
             std::fs::create_dir_all(&directory).unwrap();
-            std::fs::write(directory.join(format!("{algorithm}-session-reconnect.json")),serde_json::to_vec_pretty(&json!({"algorithm":algorithm,"configured_grace_seconds":2,"same_session":"native-session","ended":ended.original(),"journal":journal,"catchup":catchup.frames.iter().map(|e|e.original()).collect::<Vec<_>>()})).unwrap()).unwrap();
+            std::fs::write(directory.join(format!("{algorithm}-session-reconnect.json")),serde_json::to_vec_pretty(&json!({"algorithm":algorithm,"configured_grace_seconds":2,"same_session":"native-session","ended":ended.original(),"journal":journal,"catchup":catchup.iter().map(|e|e.original()).collect::<Vec<_>>()})).unwrap()).unwrap();
         }
         source.close();
         peer.close();
@@ -982,16 +991,8 @@ async fn production_confirmed_loss_deadline_survives_owned_listener_restart_and_
         let mut http = CanonicalHttpClient::open(canonical_http_config(&f))
             .await
             .unwrap();
-        let catchup = http
-            .subscribe_conversation(
-                &cid,
-                serde_json::from_value(json!({"after":baseline,"live":false})).unwrap(),
-            )
-            .await
-            .unwrap();
-        catchup.ack().unwrap();
+        let catchup = catch_up(&mut http, &cid, baseline).await;
         let journals = catchup
-            .frames
             .iter()
             .filter(|e| e.kind() == "conversation.event")
             .filter_map(|e| {

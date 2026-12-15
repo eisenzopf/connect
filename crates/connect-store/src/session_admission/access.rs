@@ -323,26 +323,61 @@ impl Store {
         )
     }
 
-    /// Admit only an HTTP decision's target lookup. The owner must still
-    /// check the original grant before disclosing that it already settled.
+    /// Admit lookup of a settled target only. Signed and HTTP decisions
+    /// must both pass the same original grant before disclosing a conflict.
     pub fn admit_settled_session_decision(
         &self,
         credential: &str,
         claim: &PeerOperationClaim,
         conversation: &str,
         session: &str,
+        peer: Option<&PeerAuthorityGuard>,
     ) -> Result<RuntimeSessionAdmission> {
+        let (_, scope) = RuntimeSessionAdmission::decision_target(claim, conversation, session)?;
+        if let Some(peer) = peer {
+            let grant = self.held_runtime_session(
+                credential,
+                peer,
+                conversation,
+                session,
+                |command| matches!(command,crate::PeerCommand::Operation(held) if held==claim),
+            )?;
+            grant.actor.require(scope)?;
+            return Ok(grant);
+        }
+        self.admit_session_http(credential, conversation, HttpSession::Target(scope))
+    }
+}
+
+impl RuntimeSessionAdmission {
+    pub(crate) fn decision_target<'a>(
+        claim: &'a PeerOperationClaim,
+        cid: &str,
+        sid: &str,
+    ) -> Result<(&'a str, &'static str)> {
         let (operation, target, scope) = match &claim.action {
             OperationAction::Cancel {
                 operation_id,
                 target_operation_id,
-                ..
-            } => (operation_id, target_operation_id, "operation.cancel"),
+                reason,
+            } => {
+                if reason
+                    .as_ref()
+                    .is_some_and(|s| s.len() > 512 || s.chars().any(char::is_control))
+                {
+                    return Err(Error::forbidden());
+                }
+                (operation_id, target_operation_id, "operation.cancel")
+            }
             OperationAction::Reconcile {
                 operation_id,
                 target_operation_id,
+                evidence_id,
                 ..
-            } => (operation_id, target_operation_id, "operation.reconcile"),
+            } => {
+                id(evidence_id)?;
+                (operation_id, target_operation_id, "operation.reconcile")
+            }
             OperationAction::Get { .. } => return Err(Error::forbidden()),
         };
         id(operation)?;
@@ -350,12 +385,10 @@ impl Store {
         if operation == target {
             return Err(Error::forbidden());
         }
-        require_target_scope(claim, conversation, session)?;
-        self.admit_session_http(credential, conversation, HttpSession::Target(scope))
+        require_target_scope(claim, cid, sid)?;
+        Ok((target, scope))
     }
-}
 
-impl RuntimeSessionAdmission {
     pub(crate) fn require_codec_cancel(
         claim: &PeerOperationClaim,
         cid: &str,

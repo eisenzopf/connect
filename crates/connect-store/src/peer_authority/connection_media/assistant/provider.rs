@@ -11,6 +11,7 @@ pub enum AssistantProviderTiming {
 #[derive(Clone)]
 pub struct AssistantProviderContext {
     origin: NativeMediaOrigin,
+    ready_sequence: Option<i64>,
     credential: String,
     endpoint: String,
     delivery: String,
@@ -23,6 +24,7 @@ pub struct AssistantProviderContext {
     )>,
 }
 pub struct AssistantProviderRead {
+    interest: Option<crate::media_authorization::assistant_reads::Interest>,
     context: AssistantProviderContext,
     read: NativeAssistantContextRead,
     provider_ref: Option<String>,
@@ -86,6 +88,16 @@ impl AssistantProviderContext {
     }
 }
 impl AssistantProviderRead {
+    /// A writer requests release of the idle memory read. This grants no
+    /// permission to continue on another generation.
+    pub async fn writer_waiting(&self) {
+        if let Some(interest) = &self.interest {
+            interest.requested().await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    }
+
     pub(crate) fn observation_interval(
         &self,
         context: &AssistantProviderContext,
@@ -183,7 +195,7 @@ impl AssistantProviderApplied {
     }
 }
 fn bound(c: &Connection, context: &AssistantProviderContext) -> Result<()> {
-    let same:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_assistant_providers p WHERE delivery_id=?1 AND attempt_id=?2 AND context_credential_id=?3 AND connection_id=?4 AND generation=?5 AND endpoint_id=?6 AND runtime_epoch=?7 AND EXISTS(SELECT 1 FROM native_assistant_initializations i WHERE i.delivery_id=p.delivery_id)=?8)",params![context.delivery,context.attempt,context.credential,context.origin.connection_id(),context.origin.generation(),context.endpoint,context.runtime,context.initialization],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let same:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_assistant_providers p WHERE delivery_id=?1 AND attempt_id=?2 AND context_credential_id=?3 AND connection_id=?4 AND generation=?5 AND endpoint_id=?6 AND runtime_epoch=?7 AND EXISTS(SELECT 1 FROM native_assistant_initializations i WHERE i.delivery_id=p.delivery_id)=?8 AND p.ready_record_id IS ?9 AND (?10 IS NULL OR p.ready_sequence=?10))",params![context.delivery,context.attempt,context.credential,context.origin.connection_id(),context.origin.generation(),context.endpoint,context.runtime,context.initialization,context.ready_sequence.map(|_|context.origin.offer_record_id()),context.ready_sequence],|r|r.get(0)).map_err(|_|Error::storage())?;
     if !same {
         return Err(Error::forbidden());
     }
@@ -265,13 +277,13 @@ impl Store {
     )> {
         original_runtime(self, context)?;
         let needed = {
-            let c = self.try_connection()?;
+            let c = self.assistant_connection()?;
             assistant_recording_scopes(&c, context)?
         };
         // A caller retaining the original IO Read must defer immediately, not
         // park a writer behind itself. Custody retains the same receipt to retry.
-        let held = self.try_acquire_authority(&needed)?;
-        let c = self.try_connection()?;
+        let held = self.assistant_authority(&needed)?;
+        let c = self.assistant_connection()?;
         c.bind_mutation_authority(self, &held, &needed)?;
         let current = assistant_recording_scopes(&c, context)?;
         if !self.authority_covers(&held, &current) {
@@ -443,7 +455,44 @@ impl Store {
         if !self.authority_covers(&held, &facts.scopes) {
             return Err(Error::forbidden());
         }
-        let existing:Option<(String,String,String,u64,String,String,String)>=tx.query_row("SELECT delivery_id,attempt_id,connection_id,generation,endpoint_id,runtime_epoch,context_credential_id FROM native_assistant_providers WHERE owner_id=?1 AND operation_id=?2",params![facts.actor.identity_id,operation_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))).optional().map_err(|_|Error::storage())?;
+        // The physical lease consumed the original committed publication.
+        // An activated device can never fall through to the ordinary journal.
+        let ready_sequence = origin
+            .session_active()
+            .map(|active| {
+                if active.record != origin.offer_record_id()
+                    || active.actor().identity_id != facts.delegate.identity_id
+                    || facts.view.connection.state != "ready"
+                    || facts.view.connection.endpoint_id != origin.bound_endpoint()
+                    || facts.view.connection.generation != origin.generation()
+                {
+                    return Err(Error::forbidden());
+                }
+                active.ready_sequence()
+            })
+            .transpose()?;
+        let existing = tx
+            .query_row(
+                "SELECT delivery_id,attempt_id,connection_id,generation,endpoint_id,runtime_epoch,
+                    context_credential_id,ready_record_id,ready_sequence
+             FROM native_assistant_providers WHERE owner_id=?1 AND operation_id=?2",
+                params![facts.actor.identity_id, operation_id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, u64>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, String>(5)?,
+                        r.get::<_, String>(6)?,
+                        r.get::<_, Option<String>>(7)?,
+                        r.get::<_, i64>(8)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|_| Error::storage())?;
         let initialization = timing == AssistantProviderTiming::Initialization;
         if let Some((
             delivery,
@@ -453,6 +502,8 @@ impl Store {
             saved_endpoint,
             runtime,
             saved_credential,
+            saved_record,
+            saved_sequence,
         )) = existing
         {
             let saved_initialization:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM native_assistant_initializations WHERE delivery_id=?1)",[&delivery],|r|r.get(0)).map_err(|_|Error::storage())?;
@@ -462,6 +513,8 @@ impl Store {
                 || saved_endpoint != endpoint
                 || runtime != self.runtime_epoch()
                 || saved_initialization != initialization
+                || saved_record.as_deref() != ready_sequence.map(|_| origin.offer_record_id())
+                || ready_sequence.is_some_and(|sequence| sequence != saved_sequence)
             {
                 return Err(Error::new(
                     "conflict",
@@ -470,6 +523,7 @@ impl Store {
             }
             return Ok(AssistantProviderContext {
                 origin,
+                ready_sequence,
                 credential,
                 endpoint,
                 delivery,
@@ -507,6 +561,7 @@ impl Store {
         }
         let context = AssistantProviderContext {
             origin,
+            ready_sequence,
             credential,
             endpoint,
             delivery: format!("actx_{}", uuid::Uuid::new_v4()),
@@ -516,21 +571,78 @@ impl Store {
             routing,
         };
         tx.execute("INSERT INTO context_deliveries(id,conversation_id,session_id,provider,watermark,selection_json,state,created_at,updated_at,sequence,owner_id) VALUES(?1,?2,?3,'vapi',?4,?5,'pending',?6,?6,(SELECT COALESCE(MAX(sequence),0)+1 FROM context_deliveries),?7)",params![context.delivery,context.origin.conversation_id(),context.origin.session_id(),view.watermark,encoded,crate::now(),facts.actor.identity_id]).map_err(|_|Error::storage())?;
-        // Select the latest observation for this exact origin in the INSERT.
-        // A later retirement must not allow us to fall back to an older Ready.
-        // The runtime handoff cursor excludes observations from prior hosts.
         let origin = &context.origin;
-        let first = if origin.session_active().is_some() {
-            self.require_runtime_owner()?
+        let inserted = if let Some(seq) = ready_sequence {
+            let owner = current_owner(self, origin)?;
+            let writer = owner
                 .session_writer
                 .get()
-                .ok_or_else(Error::forbidden)?
-                .previous
+                .filter(|w| seq > w.previous)
+                .and_then(|w| w.durable.upgrade())
+                .ok_or_else(Error::forbidden)?;
+            let op = writer
+                .ids()
+                .decode::<connect_durable::OpKey>(origin.offer_record_id())
+                .map_err(|_| Error::forbidden())?;
+            let binding = ready::Binding {
+                sequence: seq,
+                record: origin.offer_record_id().into(),
+                delivery: context.delivery.clone(),
+                attempt: context.attempt.clone(),
+                connection: origin.connection_id().into(),
+                generation: origin.generation(),
+                conversation: origin.conversation_id().into(),
+                session: origin.session_id().into(),
+                identity: facts.delegate.identity_id.clone(),
+                participant: origin.participant_id().into(),
+                epoch: origin.membership_epoch(),
+                endpoint: context.endpoint.clone(),
+                credential: context.credential.clone(),
+            };
+            // The existing reservation INSERT orders release against the exact
+            // committed Ready sequence. No history scan or second journal copy.
+            binding.insert(|| {
+                tx.execute(
+                    "INSERT INTO native_assistant_providers(
+                    delivery_id,operation_id,context_credential_id,connection_id,generation,
+                    runtime_epoch,endpoint_id,endpoint_json,audience_json,attempt_id,owner_id,
+                    prepared_expires_at,ready_sequence,ready_record_id)
+                 SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,f.seq,?14
+                 FROM durable_journal_facts f
+                 JOIN durable_journal_deliveries r ON r.seq=f.seq AND r.recipient_k=f.actor_k
+                 JOIN identities i ON i.id=?15 AND i.durable_tenant_k=f.tenant_k
+                   AND i.durable_principal_k=r.recipient_k
+                 WHERE f.seq=?13 AND f.subject_kind=?16 AND f.subject_k=?17
+                   AND f.kind=7 AND f.terminal=0 AND r.projection=2 AND r.membership_epoch=?18
+                   AND NOT EXISTS(SELECT 1 FROM durable_journal_facts t
+                                  WHERE t.original_seq=f.original_seq AND t.terminal=1)",
+                    params![
+                        context.delivery,
+                        operation_id,
+                        context.credential,
+                        origin.connection_id(),
+                        origin.generation(),
+                        self.runtime_epoch(),
+                        context.endpoint,
+                        crate::provisioning::canonical_json(&facts.endpoint)?,
+                        serde_json::to_string(&facts.audience).map_err(|_| Error::storage())?,
+                        context.attempt,
+                        facts.actor.identity_id,
+                        facts.expires,
+                        seq,
+                        origin.offer_record_id(),
+                        facts.delegate.identity_id,
+                        connect_durable::session_journal::SUBJECT_DEVICE,
+                        op.get(),
+                        origin.membership_epoch()
+                    ],
+                )
+                .map_err(|_| Error::storage())
+            })?
         } else {
-            0
-        };
-        let inserted = tx
-            .execute(
+            // Non-Session adapters still publish their physical delivery in
+            // the ordinary recipient journal. Never select an older Ready.
+            tx.execute(
                 "INSERT INTO native_assistant_providers(
                     delivery_id,operation_id,context_credential_id,connection_id,generation,
                     runtime_epoch,endpoint_id,endpoint_json,audience_json,attempt_id,owner_id,
@@ -565,13 +677,14 @@ impl Store {
                     facts.delegate.identity_id,
                     origin.participant_id(),
                     origin.membership_epoch(),
-                    first,
+                    0_i64,
                     origin.bound_endpoint(),
                     facts.view.device_id,
                     origin.intent.operation_id,
                 ],
             )
-            .map_err(|_| Error::storage())?;
+            .map_err(|_| Error::storage())?
+        };
         if inserted != 1 {
             return Err(Error::forbidden());
         }
@@ -586,6 +699,18 @@ impl Store {
             tx.execute("INSERT OR IGNORE INTO resource_audiences(kind,id,conversation_id,participant_id,membership_epoch) VALUES('context_delivery',?1,?2,?3,?4)",params![context.delivery,context.origin.conversation_id(),pid,epoch]).map_err(|_|Error::storage())?;
         }
         progress(&tx, &context.delivery, self)?;
+        if let Some(seq) = ready_sequence {
+            if origin
+                .session_active()
+                .ok_or_else(Error::forbidden)?
+                .ready_sequence()?
+                != seq
+                || !facts.view.session_lifetime.current()
+                || crate::now() >= facts.expires
+            {
+                return Err(Error::forbidden());
+            }
+        }
         tx.commit().map_err(|_| Error::storage())?;
         Ok(context)
     }
@@ -614,7 +739,7 @@ impl Store {
         allow_update: Option<&str>,
     ) -> Result<AssistantProviderRead> {
         original_runtime(self, context)?;
-        let c = self.try_connection()?;
+        let c = self.assistant_connection()?;
         bound(&c, context)?;
         let (json,endpoint,audience,reference):(String,String,String,Option<String>)=c.query_row("SELECT d.selection_json,p.endpoint_json,p.audience_json,p.provider_ref FROM native_assistant_providers p JOIN context_deliveries d ON d.id=p.delivery_id WHERE p.delivery_id=?1 AND p.uncertain=0 AND p.rejected_at IS NULL AND p.end_started=0 AND p.closed_at IS NULL AND ((?2 IS NULL AND d.state='pending' AND p.export_started=0 AND (p.creation_started=0 OR p.created_at IS NOT NULL)) OR (?2=p.provider_ref AND p.delivered_at IS NOT NULL AND d.state='delivered'))",params![context.delivery,memory],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(|_|Error::forbidden())?;
         drop(c);
@@ -630,7 +755,7 @@ impl Store {
         // before possible creation. Availability hints do not erase an owned call.
         if memory.is_none() && reference.is_none() {
             if let Some(routing) = &context.routing {
-                let c = self.try_connection()?;
+                let c = self.assistant_connection()?;
                 let actor = crate::identity::actor_from_connection(&c, &context.credential)?;
                 check_route(
                     self,
@@ -657,7 +782,7 @@ impl Store {
         if memory.is_some() {
             self.validate_assistant_updates(&context, &read, allow_update)?;
         }
-        let c = self.try_connection()?;
+        let c = self.assistant_connection()?;
         if let Some(until) = memory_deadline(&c, context)? {
             read.native.expires_at = read.native.expires_at.min(until);
         }
@@ -667,7 +792,14 @@ impl Store {
         if !read.current() {
             return Err(Error::forbidden());
         }
+        let interest = memory
+            .map(|_| {
+                self.media_authorization
+                    .watch_assistant(read.native.interval())
+            })
+            .transpose()?;
         Ok(AssistantProviderRead {
+            interest,
             context: context.clone(),
             read,
             provider_ref: reference,
@@ -707,9 +839,7 @@ impl Store {
     ) -> Result<()> {
         let context = &receipt.context;
         let (_held, mut c) = self.try_assistant_recording_connection(context)?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = self.assistant_recording_transaction(&mut c)?;
         bound(&tx, context)?;
         let reference:Option<String>=tx.query_row("SELECT provider_ref FROM native_assistant_providers WHERE delivery_id=?1 AND creation_started=1",[&context.delivery],|r|r.get(0)).map_err(|_|Error::forbidden())?;
         if let Some(saved) = reference {
@@ -772,9 +902,7 @@ impl Store {
     ) -> Result<()> {
         let context = &receipt.context;
         let (_held, mut c) = self.try_assistant_recording_connection(context)?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = self.assistant_recording_transaction(&mut c)?;
         bound(&tx, context)?;
         let delivered:Option<i64>=tx.query_row("SELECT delivered_at FROM native_assistant_providers WHERE delivery_id=?1 AND provider_ref=?2 AND export_started=1 AND rejected_at IS NULL",params![context.delivery,receipt.reference],|r|r.get(0)).map_err(|_|Error::forbidden())?;
         if delivered.is_some() {
@@ -812,9 +940,7 @@ impl Store {
         problem: &str,
     ) -> Result<()> {
         let (_held, mut c) = self.try_assistant_recording_connection(context)?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = self.assistant_recording_transaction(&mut c)?;
         bound(&tx, context)?;
         if tx.execute("UPDATE native_assistant_providers SET uncertain=1,problem=?2 WHERE delivery_id=?1 AND creation_started=1 AND delivered_at IS NULL",params![context.delivery,problem]).map_err(|_|Error::storage())?!=1{return Err(Error::forbidden());}
         tx.execute("UPDATE context_deliveries SET state='uncertain',updated_at=?2 WHERE id=?1 AND state='pending'",params![context.delivery,crate::now()]).map_err(|_|Error::storage())?;

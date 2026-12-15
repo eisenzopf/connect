@@ -1,7 +1,10 @@
 //! Hand the owner's exact preparation to Core without holding either the
 //! Session shard or the index of accepted originals across external work.
 use super::*;
+#[path = "replace_setup.rs"]
+mod setup;
 use crate::session_runtime::replace_wiring::ServiceReplacer;
+use connect_durable::movement_ledger::{Step, Ticket};
 
 impl ServiceReplacer {
     pub(crate) async fn begin_native(
@@ -74,10 +77,22 @@ impl ServiceMedia {
         self.0.get()?.upgrade()
     }
 
-    fn refuse(owner: &ServiceReplacer, slot: SlotRef, original: &OriginalId) {
-        let _ = owner
-            .owner
-            .turn(slot, |s| ((), s.prepare_refused(original)));
+    fn refuse(
+        owner: &ServiceReplacer,
+        slot: SlotRef,
+        original: &OriginalId,
+        candidate: &ConnectionId,
+        generation: u64,
+    ) {
+        let _ = owner.owner.turn(slot, |s| {
+            if s.attachment(candidate)
+                .is_some_and(|a| a.generation == generation)
+            {
+                ((), s.prepare_refused(original))
+            } else {
+                ((), Vec::new())
+            }
+        });
     }
 
     fn prepare(
@@ -129,14 +144,35 @@ impl ServiceMedia {
             })
         };
         let Some((plan, record, role)) = request else {
-            return Self::refuse(&owner, slot, &original);
+            return Self::refuse(&owner, slot, &original, &candidate, generation);
         };
         let runtime = owner.carriers.runtime.clone();
-        let pending = plan
-            .provisional
-            .as_ref()
-            .map(|_| (plan.clone(), record.clone()));
-        let reserve = move |joined: bool| {
+        let asynchronous = plan.native_setup() || plan.provisional.is_some();
+        let pending = {
+            let plan = plan.clone();
+            let owner = owner.clone();
+            let record = record.clone();
+            async move {
+                let ticket = if plan.native_setup() {
+                    plan.bind_setup(&record)?;
+                    plan.check_setup_generation(generation)?;
+                    let setup =
+                        plan.setup_request(Step::Prepare, &record.record_id, generation, None)?;
+                    let ticket = owner
+                        .begin_native_setup(&plan, &record.record_id, setup)
+                        .await?;
+                    plan.check_setup_generation(generation)?;
+                    Some(ticket)
+                } else {
+                    None
+                };
+                if plan.provisional.is_some() {
+                    plan.retire_candidate(&record).await?;
+                }
+                Ok::<_, connect_protocol::Error>(ticket)
+            }
+        };
+        let reserve = move |joined: connect_protocol::Result<Option<Ticket>>| {
             let viable = || {
                 owner.owner.read(slot, |s| {
                     matches!(
@@ -147,7 +183,18 @@ impl ServiceMedia {
                         .is_some_and(|a| a.generation == generation)
                 }) == Ok(true)
             };
-            if joined && viable() && plan.reserve(&record.record_id, &role).is_ok() && viable() {
+            let prepared = joined.and_then(|ticket| {
+                if !viable() {
+                    return Err(connect_protocol::Error::forbidden());
+                }
+                plan.reserve(&record.record_id, &role)?;
+                if let Some(ticket) = ticket {
+                    owner.record_native_setup(ticket)?;
+                    plan.check_setup_generation(generation)?;
+                }
+                Ok(())
+            });
+            if prepared.is_ok() && viable() {
                 let mut index = owner.carriers.lock();
                 if let Some(entry) = index.get_mut(&original).filter(|entry| {
                     entry.slot == slot
@@ -173,15 +220,27 @@ impl ServiceMedia {
                 }
             }
             plan.discard();
-            Self::refuse(&owner, slot, &original);
+            // A refused stale worker must not fail its successor by name.
+            let still_owned = owner.carriers.lock().get(&original).is_some_and(|entry| {
+                entry.slot == slot
+                    && entry.accepted.as_ref() == Some(&record)
+                    && entry
+                        .scope
+                        .native
+                        .as_ref()
+                        .is_some_and(|p| Arc::ptr_eq(p, &plan))
+            });
+            if still_owned {
+                Self::refuse(&owner, slot, &original, &candidate, generation);
+            }
         };
-        if let Some((plan, record)) = pending {
+        if asynchronous {
             runtime.spawn(async move {
-                let joined = plan.retire_candidate(&record).await.is_ok();
+                let joined = pending.await;
                 tokio::task::spawn_blocking(move || reserve(joined));
             });
         } else {
-            runtime.spawn_blocking(move || reserve(true));
+            runtime.spawn_blocking(move || reserve(Ok(None)));
         }
     }
 }

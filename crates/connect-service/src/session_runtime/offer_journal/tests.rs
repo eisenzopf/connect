@@ -53,7 +53,7 @@ async fn setup_on_writer(world: &TestStore, db: &Arc<durable::Durable>) -> Admis
     setup_with_reply(world, db, None).await
 }
 
-async fn setup_with_reply(
+pub(in crate::session_runtime) async fn setup_with_reply(
     world: &TestStore,
     db: &Arc<durable::Durable>,
     reply: Option<Request>,
@@ -136,6 +136,55 @@ async fn setup_with_reply(
         .unwrap();
     *world.session_view.lock().unwrap() = Some(observer);
     offer
+}
+
+/// A released observer cannot grant a post-restart cursor. Recover the
+/// Session from its own persisted grants on the successor installation.
+async fn restored_reader(world: TestStore, db: &Arc<durable::Durable>) -> TestStore {
+    use crate::session_runtime::{membership_journal, replace_wiring};
+    let world = world.reopen();
+    world.store.load_runtime_memberships().unwrap();
+    let (owner, _replacer) = replace_wiring::start_owner(
+        crate::RuntimeModel::compiled(),
+        world.store.clone(),
+        db.clone(),
+        replace_wiring::recovered_capacity(Vec::new()).unwrap(),
+        Arc::new(membership_journal::Catalog::load(db).await.unwrap()),
+        Default::default(),
+        Default::default(),
+    );
+    let observer: Arc<dyn connect_store::RuntimeSessionMedia> = owner.clone();
+    world
+        .store
+        .install_runtime_media(Arc::downgrade(&observer))
+        .unwrap();
+    // This fixture owns the Session shards without a physical server.
+    // Replay the persisted admission under each live provisioning witness.
+    let writer = owner.membership.get().unwrap();
+    let subjects = writer.subjects();
+    assert!(!subjects.is_empty());
+    for (key, conversation, session_k) in subjects {
+        let source = world
+            .store
+            .runtime_session_directory(conversation.as_str())
+            .unwrap();
+        let directory =
+            membership_journal::Directory::test_provisioned(&key.tenant, &source).unwrap();
+        writer
+            .recover(Arc::new(directory), key.session, session_k, move || {
+                source.current()
+            })
+            .await
+            .unwrap();
+    }
+    writer.restore_lifecycle().await.unwrap();
+    assert!(
+        owner
+            .shutdown_until(tokio::time::Instant::now() + std::time::Duration::from_secs(3))
+            .await
+    );
+    *world.session_view.lock().unwrap() = Some(observer);
+    world
 }
 
 fn inputs(world: &TestStore) -> (Admission, Request) {
@@ -332,6 +381,16 @@ fn admission_and_finish_are_atomic_and_a_replay_cannot_dispatch() {
     assert_eq!(events.len(), 2, "{events:?}");
     assert_eq!(events[0]["kind"], "operation_accepted");
     assert_eq!(events[1]["data"]["data"]["state"], "completed");
+    assert_eq!(
+        accepted.cost.data_statements(),
+        2,
+        "admission fact and owner delivery"
+    );
+    assert_eq!(
+        done.cost.data_statements(),
+        2,
+        "settlement fact and owner delivery"
+    );
     eprintln!(
         "offer journal data statements accept={} finish={}",
         accepted.cost.data_statements(),
@@ -406,6 +465,33 @@ fn restart_closes_once_and_retry_preserves_the_original_scope() {
         )
         .unwrap();
     assert_eq!(done.value.accepted_revision, 3);
+    // A definitely unissued interruption and authenticated retry share one
+    // mutation. The original attempt was never eligible for physical use.
+    let op = old.op();
+    drop((old, retry));
+    let tenant = done.value.owner.tenant().get();
+    let facts = rt
+        .block_on(db.read(move |read| {
+            read.session_subject(
+                tenant,
+                durable::session_journal::SUBJECT_DEVICE,
+                op.get(),
+                0,
+                8,
+            )
+        }))
+        .unwrap()
+        .value;
+    let [first, interrupted, retry, cancelled] = &facts[..] else {
+        panic!("interrupted offer lost or duplicated its original");
+    };
+    use durable::session_journal::Phase;
+    assert!(matches!(&first.fact.phase, Phase::Admission { .. }));
+    let original_seq = first.seq;
+    assert_eq!(interrupted.fact.phase, Phase::Observation { original_seq });
+    assert_eq!(retry.fact.phase, Phase::Observation { original_seq });
+    assert_eq!(cancelled.fact.phase, Phase::Final { original_seq });
+    let world = rt.block_on(restored_reader(world, &db));
     let events = world.operation_events(&start);
     let states: Vec<_> = events
         .iter()

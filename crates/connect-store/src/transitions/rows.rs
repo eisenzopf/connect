@@ -2,7 +2,7 @@ use super::*;
 use crate::cached_sql::CachedSql as _;
 mod authority_row;
 pub(super) use authority_row::{
-    operation_source_scopes as authority_operation_scopes, AuthoritySaved,
+    operation_source_scopes as authority_operation_scopes, read_chain, AuthoritySaved,
 };
 #[derive(Clone)]
 pub(crate) struct Saved {
@@ -400,6 +400,54 @@ pub(super) fn request(row: &Saved) -> Result<TransitionRequest> {
     );
     serde_json::from_value(value).map_err(|_| Error::storage())
 }
+/// The caller includes the active Conversation roster in the same transaction.
+/// Never return a private authority row or retain its receipt for a later read.
+pub(crate) fn snapshot_source(
+    c: &Connection,
+    actor: &Actor,
+    cid: &str,
+    record: &str,
+) -> Result<Option<(OperationRecord, Vec<crate::AuthorityScope>)>> {
+    actor.require("operation.get")?;
+    let render = || {
+        let row = by_record(c, record)?;
+        if row.tombstoned {
+            return Err(Error::new("gone", "Operation result expired"));
+        }
+        // Match the typed dispatch order in authority::read. For an ordinary
+        // receipt one current read supplies provenance, projection and scopes.
+        if row.control
+            && !row.ledger
+            && !row.initial_telephone
+            && !row.received_dtmf
+            && !row.native_stream
+            && !row.native
+        {
+            authority::require_owner(c, actor, &row)?;
+            let receipt = crate::operations::receipts::by_record(c, record)?;
+            let result = authority::control_result(c, actor, &receipt)?;
+            return Ok((row, Some(receipt), result));
+        }
+        authority::read(c, actor, &row)?;
+        let result = if row.ledger {
+            None
+        } else {
+            authority::local_result(c, actor, &row)?
+        };
+        Ok((row, None, result))
+    };
+    let (mut row, receipt, result) = match render() {
+        Ok(projected) => projected,
+        Err(e) if matches!(e.code.as_str(), "forbidden" | "gone") => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let scopes = authority_row::snapshot_scopes(c, cid, &row, receipt.as_ref())?;
+    if !row.ledger {
+        row.record.result = result;
+    }
+    Ok(Some((row.historical(), scopes)))
+}
+
 pub(super) fn view(c: &Connection, actor: &Actor, mut row: Saved) -> Result<OperationRecord> {
     authority::read(c, actor, &row)?;
     if row.tombstoned {

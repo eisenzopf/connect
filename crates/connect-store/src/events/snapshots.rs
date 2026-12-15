@@ -1,4 +1,5 @@
 use super::*;
+use crate::{AuthorityMode, AuthorityScope};
 #[derive(Clone)]
 pub(super) struct Cached {
     sequence: u64,
@@ -402,6 +403,14 @@ fn visible(c: &Connection, actor: &Actor, cid: &str, item: &SnapshotItem) -> Res
 /// Capture the exact topology under the current transaction and owned guard.
 type Captured = (u64, Vec<SnapshotItem>, usize, Through, i64);
 pub(super) fn capture(c: &Connection, actor: &Actor, cid: &str) -> Result<Captured> {
+    read_sources(c, actor, cid).map(|(capture, _)| capture)
+}
+
+pub(super) fn read_sources(
+    c: &Connection,
+    actor: &Actor,
+    cid: &str,
+) -> Result<(Captured, Vec<AuthorityScope>)> {
     #[cfg(test)]
     CAPTURES.with(|count| count.set(count.get() + 1));
     let (revision, closed, policy, key): (u64, bool, String, i64) = crate::authority_facts::one(
@@ -419,13 +428,22 @@ pub(super) fn capture(c: &Connection, actor: &Actor, cid: &str) -> Result<Captur
                 .upgrade()
                 .is_some_and(|media| media.snapshot_ready(cid))
             {
-                return Err(Error::new(
-                    "unavailable",
-                    "Session publication is in progress",
-                ));
+                return Err(admission::changed());
             }
         }
     }
+    let (revision, closed) = match crate::session_media::conversation_close(c, cid)? {
+        Some(crate::RuntimeConversationClose::Closed { revision: at, .. }) => {
+            (crate::session_media::closed_revision(revision, at)?, true)
+        }
+        Some(crate::RuntimeConversationClose::Closing) => {
+            return Err(Error::new(
+                "unavailable",
+                "Conversation close is in progress",
+            ))
+        }
+        None => (revision, closed),
+    };
     let mut items = vec![];
     let mut bytes = 0;
     push(
@@ -438,7 +456,7 @@ pub(super) fn capture(c: &Connection, actor: &Actor, cid: &str) -> Result<Captur
             policy,
         }),
     )?;
-    visit_sources(c, actor, cid, |item| {
+    let scopes = visit_sources(c, actor, cid, |item| {
         let SnapshotItem::Session(session) = &item else {
             return push(&mut items, &mut bytes, item);
         };
@@ -484,7 +502,7 @@ pub(super) fn capture(c: &Connection, actor: &Actor, cid: &str) -> Result<Captur
         }
         Ok(())
     })?;
-    Ok((revision, items, bytes, watermark, key))
+    Ok(((revision, items, bytes, watermark, key), scopes))
 }
 /// Enumerate only the visible source-bearing facts, in snapshot order.
 /// Admission consumes their current authority footprint and source-byte budget
@@ -495,29 +513,93 @@ pub(super) fn visit_sources(
     actor: &Actor,
     cid: &str,
     mut visit: impl FnMut(SnapshotItem) -> Result<()>,
-) -> Result<()> {
+) -> Result<Vec<AuthorityScope>> {
     let mut bytes = 0;
-    read_sources(c, actor, cid, |item| {
+    let mut scopes = roster(c, actor, cid, |item| {
         charge(&mut bytes, &item)?;
         visit(item)
-    })
+    })?;
+    read_topology(c, actor, cid, |item| {
+        charge(&mut bytes, &item)?;
+        admission::snapshot_items(c, actor, cid, std::slice::from_ref(&item), &mut scopes)?;
+        visit(item)
+    })?;
+    if actor.permits("operation.get") {
+        let rows = crate::authority_facts::all(c, "SELECT record_id FROM operations WHERE owner_id=?1 AND conversation_id=?2 AND tombstoned=0 ORDER BY created_at,record_id", params![actor.identity_id, cid], |r| r.get::<_, String>(0))?;
+        for id in rows {
+            if let Some((record, dependencies)) =
+                crate::transitions::snapshot_source(c, actor, cid, &id)?
+            {
+                let item = SnapshotItem::Operation(record);
+                charge(&mut bytes, &item)?;
+                scopes.extend(dependencies.iter().map(AuthorityScope::read_scope));
+                visit(item)?;
+            }
+        }
+    }
+    AuthorityScope::merged(&scopes)
 }
-fn read_sources(
+
+// The scope set includes every active identity, even a revoked or hidden
+// identity. Only an exact, visible tenant/identity join becomes a MemberView.
+fn roster(
+    c: &Connection,
+    actor: &Actor,
+    cid: &str,
+    mut visit: impl FnMut(SnapshotItem) -> Result<()>,
+) -> Result<Vec<AuthorityScope>> {
+    let mut scopes = vec![
+        AuthorityScope::conversation(cid, AuthorityMode::Read)?,
+        AuthorityScope::identity(&actor.identity_id, AuthorityMode::Read)?,
+    ];
+    let mut q = c
+        .prepare_cached(
+            "SELECT p.identity_id,p.participant_id,p.kind,p.role,p.membership_epoch,
+                p.removal_reason,i.id IS NOT NULL AND v.id IS NOT NULL
+         FROM participants p
+         LEFT JOIN identities i ON i.id=p.identity_id AND i.tenant_id=p.tenant_id AND i.revoked=0
+         LEFT JOIN conversations v ON v.id=p.conversation_id AND v.tenant_id=p.tenant_id
+         WHERE p.conversation_id=?1 AND p.active=1 ORDER BY p.participant_id LIMIT 1023",
+        )
+        .map_err(|_| Error::storage())?;
+    let mut rows = q.query([cid]).map_err(|_| Error::storage())?;
+    let storage = |_: rusqlite::Error| Error::storage();
+    while let Some(row) = rows.next().map_err(storage)? {
+        if scopes.len() >= 1024 {
+            return Err(Error::new(
+                "capacity-exceeded",
+                "Authority member scope capacity exceeded",
+            ));
+        }
+        let identity_id: String = row.get(0).map_err(storage)?;
+        scopes.push(AuthorityScope::identity(&identity_id, AuthorityMode::Read)?);
+        if !actor.permits_recipient(&identity_id) || !row.get::<_, bool>(6).map_err(storage)? {
+            continue;
+        }
+        let kind = row.get::<_, String>(2).map_err(storage)?;
+        visit(SnapshotItem::Participant(
+            connect_protocol::membership::MemberView {
+                identity_id,
+                conversation_id: cid.to_owned(),
+                participant_id: row.get(1).map_err(storage)?,
+                kind: serde_json::from_value(serde_json::Value::String(kind))
+                    .map_err(|_| Error::storage())?,
+                role: row.get(3).map_err(storage)?,
+                membership_epoch: row.get(4).map_err(storage)?,
+                active: true,
+                removal_reason: row.get(5).map_err(storage)?,
+            },
+        ))?;
+    }
+    Ok(scopes)
+}
+
+fn read_topology(
     c: &Connection,
     actor: &Actor,
     cid: &str,
     mut visit: impl FnMut(SnapshotItem) -> Result<()>,
 ) -> Result<()> {
-    let rows = crate::authority_facts::all(c, "SELECT identity_id FROM participants WHERE conversation_id=?1 AND active=1 ORDER BY participant_id", params![cid], |r| r.get::<_, String>(0))?;
-    for identity in rows {
-        if actor.permits_recipient(&identity) {
-            match audience::member(c, &identity, cid, true) {
-                Ok(member) => visit(SnapshotItem::Participant(member))?,
-                Err(e) if e.code == "forbidden" => (),
-                Err(e) => return Err(e),
-            }
-        }
-    }
     if actor.permits("session_get") {
         let owner = audience::session_runtime(c)?;
         for projection in owner.memberships.snapshot_sessions(cid)? {
@@ -544,16 +626,6 @@ fn read_sources(
     }
     for value in crate::transitions::provider_sessions::views_for_conversation(c, actor, cid)? {
         visit(SnapshotItem::ProviderCall(value))?;
-    }
-    if actor.permits("operation.get") {
-        let rows = crate::authority_facts::all(c, "SELECT record_id FROM operations WHERE owner_id=?1 AND conversation_id=?2 AND tombstoned=0 ORDER BY created_at,record_id", params![actor.identity_id, cid], |r| r.get::<_, String>(0))?;
-        for id in rows {
-            match crate::transitions::snapshot_record(c, actor, &id) {
-                Ok(record) => visit(SnapshotItem::Operation(record))?,
-                Err(e) if matches!(e.code.as_str(), "forbidden" | "gone") => (),
-                Err(e) => return Err(e),
-            }
-        }
     }
     Ok(())
 }

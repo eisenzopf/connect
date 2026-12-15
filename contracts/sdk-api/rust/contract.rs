@@ -428,7 +428,8 @@ pub struct CapabilitySnapshot {
     pub fallback_reason: Option<String>,
     pub features: Vec<String>,
 }
-pub trait Capabilities: Send + Sync {
+/// Owned client handle. Keeping it cannot extend authorization.
+pub trait Capabilities: Send + Sync + 'static {
     fn refresh(
         &self,
         options: RequestOptions,
@@ -442,7 +443,8 @@ pub trait Capabilities: Send + Sync {
 pub struct ValidatedEnvelope {
     value: Json,
 }
-pub trait RawCanonical: Send + Sync {
+/// Owned access to bounded exchanges on the same signed peer.
+pub trait RawCanonical: Send + Sync + 'static {
     fn validate(&self, value: Json) -> Result<ValidatedEnvelope>;
     fn request(
         &self,

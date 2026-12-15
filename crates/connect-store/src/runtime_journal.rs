@@ -1,21 +1,8 @@
-//! Journal entries of commands owned by the Session runtime (D6), during the
-//! transition (boundary entry 6).
-//!
-//! The journal moves as its own step, its writer and every reader together.
-//! Until then a switched command's client-visible entries go through the one
-//! journal writer, [`crate::journal_append`], called by the service's durable
-//! binding within the same transaction as the durable outcome. So
-//! there is one journal and one writer, and no switched command writes
-//! `durable_journal`.
-//!
-//! The operation itself lives in `connect-durable`, not in this crate's
-//! `operations` table, so an entry names it in its data (`operation_id`,
-//! `record_id`, `state`) and leaves `operation_record_id` empty; this writer
-//! marks the entry ([`MARKER`]) and the event reader projects a marked entry
-//! from its data. Entry IDs are chosen
-//! by the caller and stable across retries: an entry already present is not
-//! written again, so retrying a finish whose journal write failed appends each
-//! entry once.
+//! Bind the ordered Session journal to sealed Store projections. Device
+//! and replacement transitions publish their operation and audience from
+//! the original durable facts. Neither path mirrors entries into the
+//! ordinary Store journal. The operation marker is internal to projection.
+pub(crate) mod device;
 pub(crate) mod offer;
 use crate::journal_append::{append_new, JournalRow};
 use connect_protocol::{Error, Result};
@@ -258,6 +245,15 @@ pub fn runtime_transition_journal() -> connect_durable::TransitionJournal {
         register_runtime_journal_writer,
         |c, key| conversation_id_in(c, key).map_err(|_| connect_durable::Error::Storage),
         |c, entries| {
+            // A missing admission, wrong operation or lost registration
+            // cannot fall through to the ordinary journal.
+            for entry in entries {
+                if device::project(entry)?.is_some() {
+                    return Err(connect_durable::Error::Invalid(
+                        "unmatched device projection",
+                    ));
+                }
+            }
             append_runtime_journal_in(c, entries).map_err(|error| {
                 if error.code == "invalid-request" {
                     connect_durable::Error::Invalid("runtime journal entry")
@@ -268,6 +264,30 @@ pub fn runtime_transition_journal() -> connect_durable::TransitionJournal {
         },
         RuntimeJournalEntry::bound_bytes,
     )
+    .with_movement(|entry: &RuntimeJournalEntry| {
+        if entry.connection_source.is_some() || entry.kind != "operation_updated" {
+            return Ok(None);
+        }
+        let row = entry
+            .journal_row()
+            .map_err(|_| connect_durable::Error::Invalid("movement projection"))?;
+        let Some((participant, epoch)) = &entry.membership else {
+            return Ok(None);
+        };
+        Ok(Some(connect_durable::movement_ledger::Projection {
+            event_id: entry.id.clone(),
+            kind: entry.kind.clone(),
+            recipient: entry.recipient.clone(),
+            conversation_id: entry.conversation_id.clone(),
+            revision: entry.resource_revision,
+            participant: participant.clone(),
+            epoch: *epoch,
+            data_json: row
+                .data_json
+                .ok_or(connect_durable::Error::Invalid("missing projection"))?,
+        }))
+    })
+    .with_device(device::project)
 }
 
 /// Keep the installation alive and bracket admission while the ordered

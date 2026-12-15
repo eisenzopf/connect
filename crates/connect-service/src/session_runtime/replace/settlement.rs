@@ -1,9 +1,31 @@
 //! Finish the accepted operation and retry an unresolved durable handoff.
 use super::*;
+use tokio::sync::oneshot;
+
+impl Live {
+    pub(super) fn resume_finish(&mut self) {
+        if let Some(tx) = self.finish_hint.take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
+enum Request {
+    Decide(Finish),
+    Resume(AcceptedRef),
+}
 
 impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
     pub(super) fn finish(&self, original: &OriginalId, outcome: Finish) -> DurableOutcome {
-        let (accepted, recipients, outcome) = {
+        self.write_finish(original, Request::Decide(outcome))
+    }
+
+    pub(super) fn retry_finish(&self, original: OriginalId, accepted: AcceptedRef) {
+        self.write_finish(&original, Request::Resume(accepted));
+    }
+
+    fn write_finish(&self, original: &OriginalId, request: Request) -> DurableOutcome {
+        let (accepted, recipients, outcome, resume) = {
             let mut live = self.lock();
             let Some(entry) = live.get_mut(original) else {
                 return DurableOutcome::Committed;
@@ -15,6 +37,16 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
                 // Never accepted: nothing durable to finish.
                 return DurableOutcome::Committed;
             };
+            // A second media callback never supplies a replacement answer
+            // or grants a retry. Only the one waiter for this acceptance can.
+            if entry.finishing {
+                return DurableOutcome::Deferred;
+            }
+            let outcome = match (request, &entry.owed) {
+                (Request::Decide(result), None) => result,
+                (Request::Resume(expected), Some(owed)) if expected == accepted => owed.clone(),
+                _ => return DurableOutcome::Deferred,
+            };
             if entry
                 .telephone
                 .as_ref()
@@ -23,13 +55,12 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
                 // Media callbacks cannot bypass the owner's settlement gate.
                 return DurableOutcome::Deferred;
             }
-            if entry.finishing {
-                return DurableOutcome::Unknown;
-            }
+            // A grant can arrive before the write returns. Install the next
+            // listener in the same critical section on every attempt.
+            let (wake, resume) = oneshot::channel();
+            entry.finish_hint = Some(wake);
             entry.finishing = true;
-            // The first decided outcome is the one retried.
-            let outcome = entry.owed.clone().unwrap_or(outcome);
-            (accepted, entry.recipients.clone(), outcome)
+            (accepted, entry.recipients.clone(), outcome, resume)
         };
         // The result belongs to the operation once. Every delivery shares
         // a compact note, independent of the size of the result.
@@ -46,6 +77,13 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
                 membership: None,
             })
             .collect();
+        // Durable::write already waits for queue capacity. Sample the
+        // commit counter first so a commit racing the failure is latched.
+        // An empty group or our own rollback cannot advance this counter.
+        let progress = self.sink.progress().map(|writer| {
+            let before = writer.generation();
+            (writer, before)
+        });
         let written = self
             .sink
             .finish_published(&accepted, &outcome, &journal)
@@ -86,9 +124,11 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
                 if let Some(entry) = entry {
                     entry.finishing = false;
                     entry.owed = None;
+                    entry.finish_hint = None;
                     entry.finished = Some(record);
                     // Release the original settlement ticket only after commit.
                     entry.telephone = None;
+                    entry.settlement_ticket = None;
                 }
                 drop(live);
                 if announce {
@@ -98,56 +138,46 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
                 DurableOutcome::Committed
             }
             Err(error) => {
-                // Keep the handle and the decided outcome; retry the same
-                // finish until the writer recovers.
-                if let Some(entry) = entry {
-                    entry.finishing = false;
-                    entry.owed = Some(outcome);
-                    if !entry.retrying {
-                        entry.retrying = self.retry_later(original.clone());
-                    }
+                let Some(entry) = entry else {
+                    return DurableOutcome::Refused;
+                };
+                entry.finishing = false;
+                entry.owed = Some(outcome);
+                drop(live);
+                // A stale or retired record cannot be made current by an
+                // unrelated commit. Preserve its evidence for recovery.
+                if matches!(error, DurableError::NotOpen | DurableError::Gone) {
+                    return DurableOutcome::Refused;
                 }
-                match error {
-                    DurableError::Unknown => DurableOutcome::Unknown,
-                    _ => DurableOutcome::Refused,
+                if let Some(owner) = self.owner() {
+                    let original = original.clone();
+                    let stop = owner.stop.clone();
+                    let owner = Arc::downgrade(&owner);
+                    self.runtime.spawn(async move {
+                        tokio::select! {
+                            biased;
+                            _ = stop.cancelled() => return,
+                            result = resume => if result.is_err() { return },
+                            _ = async {
+                                if let Some((writer, before)) = progress {
+                                    writer.after(before).await;
+                                } else {
+                                    std::future::pending::<()>().await;
+                                }
+                            } => {}
+                        }
+                        // The same ordered lane serializes and joins the
+                        // write, including a retry racing shutdown.
+                        if let Some(owner) = owner.upgrade().filter(|_| !stop.is_cancelled()) {
+                            owner.resume_finish(original, accepted);
+                        }
+                    });
                 }
+                // Only this waiter can resume the finish. The ordered
+                // lane must remain free to process unrelated Sessions.
+                DurableOutcome::Deferred
             }
         }
-    }
-
-    /// Start the retry of an owed finish on the service runtime.
-    fn retry_later(&self, original: OriginalId) -> bool {
-        let me = self.me.clone();
-        self.runtime.spawn(async move {
-            let mut delay = FINISH_RETRY_FIRST;
-            loop {
-                tokio::time::sleep(delay).await;
-                delay = (delay * 2).min(FINISH_RETRY_MAX);
-                let Some(carriers) = me.upgrade() else { return };
-                let owed = carriers
-                    .lock()
-                    .get(&original)
-                    .and_then(|entry| entry.owed.clone());
-                let Some(outcome) = owed else {
-                    if let Some(entry) = carriers.lock().get_mut(&original) {
-                        entry.retrying = false;
-                    }
-                    return;
-                };
-                let attempt = original.clone();
-                let written =
-                    tokio::task::spawn_blocking(move || carriers.finish(&attempt, outcome)).await;
-                if matches!(written, Ok(DurableOutcome::Committed)) {
-                    if let Some(carriers) = me.upgrade() {
-                        if let Some(entry) = carriers.lock().get_mut(&original) {
-                            entry.retrying = false;
-                        }
-                    }
-                    return;
-                }
-            }
-        });
-        true
     }
 }
 

@@ -218,6 +218,22 @@ impl Store {
             self.require_peer_source(&tx, peer, credential_id)?;
         }
         tx.commit().map_err(|_| Error::storage())?;
+        if result.new_receipt {
+            if let Ok(Outcome::Membership(
+                connect_protocol::membership::MembershipOutcome::Participant {
+                    participant, ..
+                },
+            )) = &result.outcome
+            {
+                if !participant.active
+                    && participant.kind == connect_protocol::provisioning::IdentityKind::Ai
+                {
+                    if let Some(owner) = crate::authority_facts::active_owner(&connection) {
+                        owner.memberships.withdraw_assistant(participant);
+                    }
+                }
+            }
+        }
         #[cfg(feature = "test-support")]
         if result.new_receipt {
             if let Some(id) = operation.request_id() {
@@ -249,7 +265,7 @@ pub(crate) fn authorized_conversation(
         rusqlite::params![id],
         |r| r.get(0),
     )?;
-    let closed = closed.ok_or_else(Error::forbidden)?;
+    let closed = closed.ok_or_else(Error::forbidden)? || crate::session_media::fenced(c, id)?;
     let participants = crate::authority_facts::all(c, "SELECT p.identity_id FROM participants p JOIN identities i ON i.id=p.identity_id AND i.tenant_id=p.tenant_id WHERE p.conversation_id=?1 AND p.active=1 AND i.revoked=0 ORDER BY p.identity_id", rusqlite::params![id], |r| r.get::<_, String>(0))?;
     if !participants.contains(&actor.identity_id) {
         return Err(Error::forbidden());

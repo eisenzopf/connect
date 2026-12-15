@@ -198,9 +198,9 @@ async fn every_write_has_a_measured_budget() {
         let (_, c) = cost(&durable, move |tx| tx.accept(intent(fx, &dup)).map(|_| ())).await;
         if last {
             exact(
-                "operation.accept_duplicate (window missed; 0 writes)",
+                "operation.accept_duplicate (retained original)",
                 c,
-                2,
+                0,
                 steps::ACCEPT_DUPLICATE,
             );
         }
@@ -225,7 +225,7 @@ async fn every_write_has_a_measured_budget() {
             exact(
                 "operation.finish_with_payload (cancelled)",
                 c,
-                2,
+                1,
                 steps::FINISH_PAYLOAD,
             );
         }
@@ -252,7 +252,7 @@ async fn every_write_has_a_measured_budget() {
             exact(
                 "effect.begin (+ operation committing)",
                 c,
-                2,
+                1,
                 steps::EFFECT_BEGIN,
             );
         }
@@ -388,8 +388,7 @@ async fn every_write_has_a_measured_budget() {
     }
 }
 
-/// Retirement without a result body needs one DELETE with RETURNING
-/// and one immutable expiry INSERT per batch. Include both in the cost.
+/// A private retirement fact per batch. Keep the historical VM budget for the entire sweep.
 #[tokio::test]
 async fn purge_batch_budget() {
     let path = db("budget-purge");
@@ -409,7 +408,8 @@ async fn purge_batch_budget() {
     assert_eq!(durable.counters().live_operations, 0);
     assert_eq!(count(&path, "durable_operations"), 0);
     report("purge.2_batches", purged.cost);
-    assert_eq!(purged.cost.data_statements(), 2 * 2);
+    assert_eq!(purged.cost.control_statements, 2 * purged.batches);
+    assert_eq!(purged.cost.data_statements(), purged.batches);
     assert!(purged.cost.vm_steps <= steps::PURGE_2_BATCHES);
 }
 
@@ -486,11 +486,9 @@ async fn the_meter_counts_sqlite_work_not_calls() {
     assert_eq!(off, Cost::default());
 }
 
-/// A failed finish: one UPDATE, plus the one outcome INSERT only when a
-/// payload carries a problem code the stored code cannot name. A live
-/// `Expired` finish costs the same as any other failed finish.
+/// A failed finish carries the problem and any payload in one private fact.
 #[tokio::test]
-async fn a_failed_finish_is_one_statement_and_a_problem_payload_two() {
+async fn failed_finishes_with_and_without_a_problem_payload_use_one_statement() {
     let durable = open(&db("budget-failed-finish"));
     let fx = fixture(&durable).await;
     /// (name, code, payload, data statements, VM-step ceiling)
@@ -508,7 +506,7 @@ async fn a_failed_finish_is_one_statement_and_a_problem_payload_two() {
             "forbidden with problem credential-revoked",
             FailureCode::Forbidden,
             Some(br#"{"problem":"credential-revoked"}"#),
-            2,
+            1,
             steps::FINISH_PAYLOAD,
         ),
     ];

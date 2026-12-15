@@ -84,7 +84,7 @@ class EventStream(_Reader[JournalEvent]):
         self._baseline: Cursor | None = None
         self._seen: dict[str, None] = {}
 
-    def _poll_action(self, ready: bool) -> dict:
+    def _wait_action(self, ready: bool) -> dict:
         return {"type":"events_poll", "reader_id":self._reader, "conversation_id":self._cid, "after":self._after, "acknowledged":self._acknowledged, "ready":ready}
 
     def _close_action(self) -> dict:

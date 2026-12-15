@@ -42,6 +42,9 @@ struct Replacement {
 #[derive(Default)]
 struct Totals {
     charged: u64,
+    /// Immutable projections owned by the installed journal. Neither
+    /// the legacy journal count nor a Store writer can account for them.
+    addressed: u64,
     ordinary: shared::Allowance,
     covered: u64,
     offers: HashMap<durable::OpKey, offers::Offer>,
@@ -55,7 +58,14 @@ impl Totals {
 }
 
 #[derive(Default)]
-pub(crate) struct Book(Mutex<Totals>);
+pub(crate) struct Book(Mutex<Totals>, std::sync::atomic::AtomicBool);
+
+struct WriterToken(Arc<Book>);
+impl Drop for WriterToken {
+    fn drop(&mut self) {
+        self.0 .1.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
 
 impl Book {
     fn totals(&self) -> std::sync::MutexGuard<'_, Totals> {
@@ -69,8 +79,10 @@ impl Book {
 /// Only connection deliveries are charged here. The second count is the
 /// number of participant receipts reserved in this writer, which owns none.
 pub(crate) fn pending(c: &Connection) -> (u64, u64) {
-    let held = crate::authority_facts::active_owner(c)
-        .map_or(0, |o| o.facts().session_budget().totals().charged);
+    let held = crate::authority_facts::active_owner(c).map_or(0, |o| {
+        let book = o.facts().session_budget().totals();
+        book.charged.saturating_add(book.addressed)
+    });
     (held, 0)
 }
 
@@ -147,6 +159,82 @@ impl durable::TransitionCapacity for Limits {
                 .map_err(|_| durable::Error::Forbidden("foreign journal database"))?;
         }
         Ok(Some(owner))
+    }
+
+    fn claim_writer(&self) -> durable::Result<Option<Box<dyn Send>>> {
+        let _owner = self.owner()?;
+        if self.book.1.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            return Err(durable::Error::Busy);
+        }
+        Ok(Some(Box::new(WriterToken(self.book.clone()))))
+    }
+
+    fn restore_deliveries(
+        &self,
+        rows: u64,
+        holds: &mut dyn Iterator<Item = &durable::OperationRecord>,
+    ) -> durable::Result<()> {
+        let _owner = self.owner()?;
+        // The reader has validated each original, address and attempt.
+        // Derive only its remaining obligation. Replaying an opening is
+        // never a new admission or an additional acceptance event.
+        let mut next = Totals {
+            addressed: rows,
+            ..Default::default()
+        };
+        for row in holds {
+            let accepted_revision = row.accepted_revision;
+            let reserve = u64::from(row.terminal_reserve.unwrap_or(1));
+            if reserve == 0 || next.reserved(row.op) {
+                return Err(durable::Error::Storage);
+            }
+            if row.command == durable::Command::ConnectionReplace {
+                let deliveries = (reserve - 1).max(1);
+                next.charged = next
+                    .charged
+                    .checked_add(deliveries)
+                    .ok_or(durable::Error::Storage)?;
+                next.replacements.insert(
+                    row.op,
+                    Replacement {
+                        accepted_revision,
+                        deliveries,
+                    },
+                );
+            } else {
+                next.charged = next
+                    .charged
+                    .checked_add(2 * reserve - 1)
+                    .ok_or(durable::Error::Storage)?;
+                next.offers.insert(
+                    row.op,
+                    offers::Offer::Pending {
+                        accepted_revision,
+                        reserve,
+                    },
+                );
+                if !row.state.is_open() {
+                    next.finish_offer(row)
+                }
+            }
+        }
+        *self.book.lock()? = next;
+        Ok(())
+    }
+    fn record_deliveries(&self, rows: u64) -> durable::Result<()> {
+        let mut totals = self.book.lock()?;
+        totals.addressed = totals
+            .addressed
+            .checked_add(rows)
+            .ok_or(durable::Error::Storage)?;
+        Ok(())
+    }
+    fn rollback_deliveries(&self, rows: u64) {
+        let mut totals = self.book.totals();
+        totals.addressed = totals
+            .addressed
+            .checked_sub(rows)
+            .expect("owned delivery debit");
     }
 
     fn reserve_offer(
@@ -258,7 +346,7 @@ impl durable::TransitionCapacity for Limits {
                 durable::Command::ConnectionReplace if t.replacement(row).is_some() => {
                     t.release(row.op)
                 }
-                durable::Command::ConnectionOffer => t.finish_offer(row),
+                _ if t.offers.contains_key(&row.op) => t.finish_offer(row),
                 _ => {}
             }
         }

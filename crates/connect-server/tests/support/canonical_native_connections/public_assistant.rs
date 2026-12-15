@@ -179,11 +179,35 @@ impl Case {
         )
     }
 }
+// Use the same authorized Session snapshot as a signed client. The Store
+// has no mutable Session projection to consult after the runtime cutover.
+async fn assistant_invitation_source(
+    client: &mut CanonicalClient,
+    cid: &str,
+) -> connect_protocol::session_control::SessionView {
+    serde_json::from_value(current_session(client, cid).await.0).unwrap()
+}
+
+#[derive(Default)]
+struct RecordChanges(tokio::sync::Notify);
+
+impl connect_store::StoreChangeSignal for RecordChanges {
+    fn changed(&self, change: &connect_store::StoreChange) {
+        if matches!(change, connect_store::StoreChange::RecordWork) {
+            self.0.notify_one();
+        }
+    }
+}
+
 pub(super) async fn prior_record(
+    f: &Fixture,
     client: &mut CanonicalClient,
     cid: &str,
     participants: Vec<String>,
 ) -> String {
+    let changes = Arc::new(RecordChanges::default());
+    let signal: Arc<dyn connect_store::StoreChangeSignal> = changes.clone();
+    f.server.store.register_store_changes(&signal).unwrap();
     client
         .session_command(Request {
             operation_id: "supervised-record-invite".into(),
@@ -242,7 +266,9 @@ pub(super) async fn prior_record(
             tokio::time::Instant::now() < deadline,
             "prior source must become ready through the public SDK"
         );
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::time::timeout_at(deadline, changes.0.notified())
+            .await
+            .expect("prior record publication");
     }
 }
 #[tokio::test]
@@ -276,9 +302,9 @@ async fn case(mode: Case, http: bool) {
     let admin = f.server.store.authenticate(&f.admin).unwrap().credential_id;
     let ProvisioningOutcome::Identity { identity_id, .. } = f
         .server
-        .store
+        .service
         .execute_provisioning(
-            &admin,
+            admin.clone(),
             ProvisioningCommand::Identity {
                 operation_id: "supervised-ai".into(),
                 alias: "supervised-ai".into(),
@@ -286,6 +312,7 @@ async fn case(mode: Case, http: bool) {
                 display_name: None,
             },
         )
+        .await
         .unwrap()
     else {
         panic!()
@@ -331,7 +358,7 @@ async fn case(mode: Case, http: bool) {
             .map(|p| p.participant_id.clone())
             .chain(std::iter::once(participant.participant_id.clone()))
             .collect();
-        let uuid = prior_record(&mut clients[1], &cid, participants).await;
+        let uuid = prior_record(&f, &mut clients[1], &cid, participants).await;
         if matches!(mode, Case::RecordExpired) {
             // A later default cannot extend this already frozen source lifetime.
             f.server
@@ -353,57 +380,70 @@ async fn case(mode: Case, http: bool) {
     if matches!(mode, Case::RecordNoPermission) {
         scope.operations.retain(|s| s != "record_get");
     }
-    let config = party_with_scope(&f, &identity_id, 301, vec!["audio".into()], scope);
-    let ProvisioningOutcome::Endpoint { endpoint_id, .. } = f
-        .server
-        .store
-        .execute_provisioning(
-            &admin,
-            ProvisioningCommand::Endpoint {
-                operation_id: "supervised-vapi-endpoint".into(),
-                identity_id: identity_id.clone(),
-                device: DeviceSpec {
-                    id: "supervised-vapi-service".into(),
-                    kind: "service".into(),
-                    platform: "loopback-fixture".into(),
-                },
-                transport: EndpointTransport::VapiVoice,
-                address: "12345678-1234-1234-1234-123456789012".into(),
-                capabilities: vec!["audio".into()],
-                secret_ref: Some("supervised_fixture_secret".into()),
-            },
-        )
-        .unwrap()
-    else {
-        panic!()
-    };
-    f.server
-        .store
-        .execute_provisioning(
-            &admin,
-            ProvisioningCommand::VerifyEndpoint {
-                operation_id: "verify-supervised-vapi".into(),
-                endpoint_id: endpoint_id.clone(),
-                expected_revision: 0,
-                evidence_ref: "designated-local-fixture".into(),
-            },
-        )
-        .unwrap();
-    f.server
-        .store
-        .configure_voice_route(
-            &admin,
-            &VoiceRoute {
-                id: "supervised-public-voice".into(),
-                conversation_id: cid.clone(),
-                identity_id: identity_id.clone(),
-                assistant_id: "12345678-1234-1234-1234-123456789012".into(),
-                phone_number_id: "12345678-1234-1234-1234-123456789013".into(),
-                destinations: vec!["+15555550100".into()],
-                enabled: true,
-            },
-        )
-        .unwrap();
+    // Record delivery can still be completing its authorized send. Keep
+    // the runtime able to finish that send and release its identity reader
+    // while synchronous fixture provisioning acquires the same writer.
+    let (f, config, endpoint_id) = tokio::task::spawn_blocking({
+        let identity_id = identity_id.clone();
+        let cid = cid.clone();
+        let admin = admin.clone();
+        move || {
+            let config = party_with_scope(&f, &identity_id, 301, vec!["audio".into()], scope);
+            let ProvisioningOutcome::Endpoint { endpoint_id, .. } = f
+                .server
+                .store
+                .execute_provisioning(
+                    &admin,
+                    ProvisioningCommand::Endpoint {
+                        operation_id: "supervised-vapi-endpoint".into(),
+                        identity_id: identity_id.clone(),
+                        device: DeviceSpec {
+                            id: "supervised-vapi-service".into(),
+                            kind: "service".into(),
+                            platform: "loopback-fixture".into(),
+                        },
+                        transport: EndpointTransport::VapiVoice,
+                        address: "12345678-1234-1234-1234-123456789012".into(),
+                        capabilities: vec!["audio".into()],
+                        secret_ref: Some("supervised_fixture_secret".into()),
+                    },
+                )
+                .unwrap()
+            else {
+                panic!()
+            };
+            f.server
+                .store
+                .execute_provisioning(
+                    &admin,
+                    ProvisioningCommand::VerifyEndpoint {
+                        operation_id: "verify-supervised-vapi".into(),
+                        endpoint_id: endpoint_id.clone(),
+                        expected_revision: 0,
+                        evidence_ref: "designated-local-fixture".into(),
+                    },
+                )
+                .unwrap();
+            f.server
+                .store
+                .configure_voice_route(
+                    &admin,
+                    &VoiceRoute {
+                        id: "supervised-public-voice".into(),
+                        conversation_id: cid.clone(),
+                        identity_id: identity_id.clone(),
+                        assistant_id: "12345678-1234-1234-1234-123456789012".into(),
+                        phone_number_id: "12345678-1234-1234-1234-123456789013".into(),
+                        destinations: vec!["+15555550100".into()],
+                        enabled: true,
+                    },
+                )
+                .unwrap();
+            (f, config, endpoint_id)
+        }
+    })
+    .await
+    .unwrap();
     clients[1]
         .send_message(
             "supervised-history",
@@ -484,37 +524,19 @@ async fn case(mode: Case, http: bool) {
         secrets,
     )
     .unwrap();
-    let owner = f
-        .server
-        .store
-        .authenticate(&f.client.credential)
-        .unwrap()
-        .credential_id;
-    let revision = || {
-        f.server
-            .store
-            .session_view(&owner, &cid, "native-session")
-            .unwrap()
-            .topology_revision
-    };
+    let session = assistant_invitation_source(&mut clients[1], &cid).await;
     clients[1]
         .session_command(Request {
             operation_id: "supervised-invite".into(),
             conversation_id: cid.clone(),
             session_id: "native-session".into(),
             by_participant: None,
-            expected_revision: Some(revision()),
+            expected_revision: Some(session.topology_revision),
             action: Action::Invite {
                 participants: vec![participant.participant_id.clone()],
                 medium: "voice".into(),
                 intent: "conference".into(),
-                capabilities: f
-                    .server
-                    .store
-                    .session_view(&owner, &cid, "native-session")
-                    .unwrap()
-                    .capabilities_offer
-                    .unwrap(),
+                capabilities: session.capabilities_offer.unwrap(),
             },
         })
         .await
@@ -535,7 +557,11 @@ async fn case(mode: Case, http: bool) {
         conversation_id: cid.clone(),
         session_id: "native-session".into(),
         by_participant: Some(participant.participant_id),
-        expected_revision: Some(revision()),
+        expected_revision: Some(
+            assistant_invitation_source(&mut clients[1], &cid)
+                .await
+                .topology_revision,
+        ),
         action: Action::Accept {
             capabilities: json!({"audio":["g.711-mu"]}),
         },

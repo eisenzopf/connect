@@ -64,7 +64,7 @@ async fn offer_answer_ready_and_retire() {
         OperationState::Completed,
     )
     .await;
-    wait_connection(&r.f, &r.f.client.credential, &r.cid, "host-conn", "ready").await;
+    wait_connection(&r.f, &r.f.client, &r.cid, "host-conn", "ready").await;
 
     let guest = offer_connection(
         &mut r.guest,
@@ -75,15 +75,15 @@ async fn offer_answer_ready_and_retire() {
     )
     .await;
     assert_ne!(guest.handle(), 0);
-    wait_operation(
+    wait_signed_operation(
         &r.f,
-        &r.guest_config.credential,
+        &r.guest_config,
         &r.cid,
         "guest-offer",
         OperationState::Completed,
     )
     .await;
-    wait_connection(&r.f, &r.f.client.credential, &r.cid, "guest-conn", "ready").await;
+    wait_connection(&r.f, &r.f.client, &r.cid, "guest-conn", "ready").await;
 
     // Ready means media flows both ways once each side subscribes.
     subscribe(
@@ -110,14 +110,7 @@ async fn offer_answer_ready_and_retire() {
     // Explicit retirement ends only that connection.
     let ended = end_connection(&mut r.guest, &r.cid, "guest-conn", "guest-end").await;
     assert_eq!(ended["state"], "completed");
-    wait_connection(
-        &r.f,
-        &r.f.client.credential,
-        &r.cid,
-        "guest-conn",
-        "retired",
-    )
-    .await;
+    wait_connection(&r.f, &r.f.client, &r.cid, "guest-conn", "retired").await;
     assert_eq!(
         connections(&r.f, &r.f.client.credential, &r.cid).await["host-conn"],
         "ready"
@@ -130,14 +123,7 @@ async fn offer_answer_ready_and_retire() {
 
     // Losing the transport retires the connection it carried.
     r.host.close();
-    wait_connection(
-        &r.f,
-        &r.guest_config.credential,
-        &r.cid,
-        "host-conn",
-        "retired",
-    )
-    .await;
+    wait_connection(&r.f, &r.guest_config, &r.cid, "host-conn", "retired").await;
     r.guest.close();
     r.f.server.shutdown().await.unwrap();
 }
@@ -482,9 +468,9 @@ async fn server_restart_ends_live_connections_and_clients_rejoin() {
         OperationState::Completed,
     )
     .await;
-    wait_operation(
+    wait_signed_operation(
         &r.f,
-        &r.guest_config.credential,
+        &r.guest_config,
         &r.cid,
         "guest-offer-2",
         OperationState::Completed,
@@ -529,15 +515,15 @@ async fn another_connection_lifecycle_keeps_established_audio() {
     let cid = r.cid.clone();
     let ((), during) = with_audio(&r.host, call.host_handle, &mut r.guest, 20_000, async {
         offer_connection(&mut third, &cid, "third-conn", "third-offer", "third-voice").await;
-        wait_operation(
+        wait_signed_operation(
             f,
-            &third_config.credential,
+            &third_config,
             &cid,
             "third-offer",
             OperationState::Completed,
         )
         .await;
-        wait_connection(f, &third_config.credential, &cid, "third-conn", "ready").await;
+        wait_connection(f, &third_config, &cid, "third-conn", "ready").await;
         subscribe(
             &mut third,
             &cid,
@@ -547,7 +533,7 @@ async fn another_connection_lifecycle_keeps_established_audio() {
         )
         .await;
         end_connection(&mut third, &cid, "third-conn", "third-end").await;
-        wait_connection(f, &third_config.credential, &cid, "third-conn", "retired").await;
+        wait_connection(f, &third_config, &cid, "third-conn", "retired").await;
     })
     .await;
     assert_continuous("third connection lifecycle", &idle, &during);
@@ -601,27 +587,7 @@ async fn offer_cancelled_before_confirmation() {
                 .collect::<Vec<_>>();
             batch.ack().unwrap();
             // The outcome comes from the original's finish record.
-            let end = tokio::time::Instant::now() + Duration::from_secs(8);
-            let outcome = loop {
-                let state = operation_state(f, &third_config.credential, &cid, "third-offer").await;
-                if matches!(
-                    state,
-                    Some(
-                        OperationState::Cancelled
-                            | OperationState::Failed
-                            | OperationState::Completed
-                            | OperationState::Interrupted
-                            | OperationState::Unknown
-                    )
-                ) {
-                    break state;
-                }
-                assert!(
-                    tokio::time::Instant::now() < end,
-                    "cancel never finished: {state:?}"
-                );
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            };
+            let outcome = cancellation_outcome(f, &third_config, &cid, "third-offer").await;
             // Confirming the stale answer after the cancel must not revive it.
             let late = third
                 .answer_connection_offer(
@@ -669,9 +635,9 @@ async fn offer_cancelled_before_confirmation() {
     );
     // The finish record settles on Cancelled, and a late confirmation never
     // turns a cancelled offer into a completed one.
-    wait_operation(
+    wait_signed_operation(
         &r.f,
-        &third_config.credential,
+        &third_config,
         &r.cid,
         "third-offer",
         OperationState::Cancelled,
@@ -727,15 +693,15 @@ async fn refused_offer_retried_after_permission_is_granted() {
         )
         .await
         .unwrap();
-    wait_operation(
+    wait_signed_operation(
         &r.f,
-        &granted.credential,
+        &granted,
         &r.cid,
         "late-offer",
         OperationState::Completed,
     )
     .await;
-    wait_connection(&r.f, &granted.credential, &r.cid, "late-conn", "ready").await;
+    wait_connection(&r.f, &granted, &r.cid, "late-conn", "ready").await;
     client.close();
     r.host.close();
     r.guest.close();
@@ -801,19 +767,35 @@ async fn signed_idle_deadline_closes_only_the_due_conversation() {
         metadata: None,
         initial_participants: vec![],
     };
-    let later = client.create_conversation("later", request(60)).await.unwrap();
+    let later = client
+        .create_conversation("later", request(60))
+        .await
+        .unwrap();
     let due = client.create_conversation("due", request(1)).await.unwrap();
     assert_ne!(due.id, later.id);
     assert!(!due.closed);
     tokio::time::timeout(Duration::from_secs(5), async {
+        let mut observer = CanonicalClient::open(f.client.clone()).await.unwrap();
+        let source = observer
+            .subscribe_conversation(
+                &due.id,
+                serde_json::from_value(json!({"live":true,"lease_seconds":10})).unwrap(),
+            )
+            .await
+            .unwrap();
+        // Subscribe before the first read so that a close racing enrollment
+        // is observed either in the list or in its addressed journal event.
         loop {
-            let page = client.list_conversations(ListQuery {
-                filter: ListFilter {
-                    state: ConversationState::All,
-                    ..ListFilter::default()
-                },
-                ..ListQuery::default()
-            }).await.unwrap();
+            let page = client
+                .list_conversations(ListQuery {
+                    filter: ListFilter {
+                        state: ConversationState::All,
+                        ..ListFilter::default()
+                    },
+                    ..ListQuery::default()
+                })
+                .await
+                .unwrap();
             let original = |id: &str| page.conversations.iter().find(|c| c.id == id).unwrap();
             assert!(!original(&later.id).closed);
             let item = original(&due.id);
@@ -821,9 +803,21 @@ async fn signed_idle_deadline_closes_only_the_due_conversation() {
                 assert_eq!(item.reason.as_deref(), Some("idle timeout"));
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            loop {
+                let event = observer.receive().await.unwrap();
+                let wire = event.original();
+                if event.kind() == "conversation.event"
+                    && wire["in_reply_to"] == source.request_id
+                    && wire["cid"] == due.id
+                    && wire["payload"]["kind"] == "conversation_closed"
+                {
+                    break;
+                }
+            }
         }
-    }).await.expect("the due conversation should close without another change");
+    })
+    .await
+    .expect("the due conversation should close without another change");
     drop(client);
     f.server.shutdown().await.unwrap();
 }

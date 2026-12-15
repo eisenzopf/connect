@@ -2,7 +2,9 @@
 use connect_client::sdk::{
     self, helper, AdministrativeClient, Client, ClientConfig, RequestOptions,
 };
+use futures_util::{stream::FuturesUnordered, StreamExt};
 use serde::Deserialize;
+use std::collections::{HashSet, VecDeque};
 use std::{path::Path, time::Duration};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -17,6 +19,33 @@ enum Backend {
     Participant(sdk::Result<helper::ManagedClient>),
     Administrative(sdk::Result<AdministrativeClient>),
 }
+enum Job {
+    Participant(helper::Request),
+    Administrative(helper::administrative::Request),
+}
+
+impl Job {
+    /// Classify only after strict deserialization. A raw request and every
+    /// durable mutation always stay on the single ordered command lane.
+    fn reader(&self) -> bool {
+        matches!(
+            self,
+            Self::Participant(helper::Request {
+                action: helper::Action::EventsWait { .. }
+                    | helper::Action::EventsClose { .. }
+                    | helper::Action::IncomingWait { .. }
+                    | helper::Action::IncomingClose { .. }
+                    | helper::Action::Operation {
+                        action: helper::OperationAction::Wait
+                            | helper::OperationAction::WaitUntilReady,
+                        ..
+                    },
+                ..
+            })
+        )
+    }
+}
+
 enum Execution {
     Startup(sdk::Error),
     Request(sdk::Result<serde_json::Value>),
@@ -48,32 +77,44 @@ impl Backend {
             Self::Administrative(_) => 128 * 1024,
         }
     }
-    async fn execute(&self, value: serde_json::Value, bytes: usize) -> anyhow::Result<Execution> {
-        Ok(match self {
-            Self::Participant(client) => {
+    fn decode(&self, value: serde_json::Value, bytes: usize) -> anyhow::Result<Job> {
+        match self {
+            Self::Participant(_) => {
                 let request: helper::Request = serde_json::from_value(value)
                     .map_err(|_| anyhow::anyhow!("Invalid SDK request"))?;
                 anyhow::ensure!(
                     bytes <= 65536 || matches!(&request.action, helper::Action::RawRequest { .. }),
-                    "Typed SDK request exceeds64KiB"
+                    "Typed SDK request exceeds 64 KiB"
                 );
-                match client {
-                    Ok(client) => Execution::Request(client.execute(request).await),
-                    Err(error) => Execution::Startup(error.clone()),
-                }
+                Ok(Job::Participant(request))
             }
-            Self::Administrative(client) => {
-                let request: helper::administrative::Request = serde_json::from_value(value)
-                    .map_err(|_| anyhow::anyhow!("Invalid administrative SDK request"))?;
-                match client {
-                    Ok(client) => {
-                        Execution::Request(helper::administrative::execute(client, request).await)
-                    }
-                    Err(error) => Execution::Startup(error.clone()),
-                }
-            }
-        })
+            Self::Administrative(_) => serde_json::from_value(value)
+                .map(Job::Administrative)
+                .map_err(|_| anyhow::anyhow!("Invalid administrative SDK request")),
+        }
     }
+
+    async fn run(&self, request: Job) -> Execution {
+        match (self, request) {
+            (Self::Participant(client), Job::Participant(request)) => match client {
+                Ok(client) => Execution::Request(client.execute(request).await),
+                Err(error) => Execution::Startup(error.clone()),
+            },
+            (Self::Administrative(client), Job::Administrative(request)) => match client {
+                Ok(client) => {
+                    Execution::Request(helper::administrative::execute(client, request).await)
+                }
+                Err(error) => Execution::Startup(error.clone()),
+            },
+            _ => unreachable!("request decoded by this backend"),
+        }
+    }
+
+    #[cfg(test)]
+    async fn execute(&self, value: serde_json::Value, bytes: usize) -> anyhow::Result<Execution> {
+        Ok(self.run(self.decode(value, bytes)?).await)
+    }
+
     async fn close(self) -> sdk::Result<()> {
         let options = RequestOptions::new(Duration::from_secs(5))?;
         match self {
@@ -125,50 +166,100 @@ async fn serve_backend(
     Ok(())
 }
 async fn bridge(backend: &Backend) -> anyhow::Result<()> {
-    let mut input = tokio::io::BufReader::new(tokio::io::stdin());
-    let mut output = tokio::io::stdout();
+    let input = tokio::io::BufReader::new(tokio::io::stdin());
+    serve_stream(backend, input, tokio::io::stdout()).await
+}
+
+async fn exchange(backend: &Backend, id: String, job: Job) -> (String, bool, Execution) {
+    let reader = job.reader();
+    (id, reader, backend.run(job).await)
+}
+
+// Keep partial input outside select so a reader wake cannot truncate a frame.
+async fn read_frame(
+    input: &mut (impl tokio::io::AsyncRead + Unpin),
+    line: &mut Vec<u8>,
+    maximum: usize,
+) -> anyhow::Result<Option<Input>> {
     loop {
-        let mut line = Vec::new();
-        loop {
-            match input.read_u8().await {
-                Ok(b'\n') => break,
-                Ok(byte) => {
-                    line.push(byte);
-                    anyhow::ensure!(
-                        line.len() <= backend.maximum_line(),
-                        "SDK request exceeds configured bound"
-                    );
+        match input.read_u8().await {
+            Ok(b'\n') => break,
+            Ok(byte) => {
+                anyhow::ensure!(line.len() < maximum, "SDK request exceeds configured bound");
+                line.push(byte);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
+                anyhow::ensure!(line.is_empty(), "Incomplete SDK request");
+                return Ok(None);
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    serde_json::from_slice(line)
+        .map(Some)
+        .map_err(|_| anyhow::anyhow!("Invalid SDK request"))
+}
+
+async fn serve_stream(
+    backend: &Backend,
+    mut input: impl tokio::io::AsyncRead + Unpin,
+    mut output: impl tokio::io::AsyncWrite + Unpin,
+) -> anyhow::Result<()> {
+    const MAX_IN_FLIGHT: usize = 16;
+    let mut line = Vec::new();
+    let mut ids = HashSet::<String>::new();
+    let mut running = FuturesUnordered::new();
+    let mut commands = VecDeque::<(String, Job)>::new();
+    let mut active = false;
+    let mut eof = false;
+    while !eof || !running.is_empty() {
+        // Poll admitted readers before reading another line. An immediately
+        // following close can then wake even a completely quiet subscription.
+        tokio::select! { biased;
+            Some(done) = running.next(), if !running.is_empty() => {
+                let (id, reader, execution): (String, bool, Execution) = done;
+                ids.remove(&id);
+                let phase = execution.phase();
+                let result = execution.result().map_err(|error| helper::error_json(&error));
+                let mut bytes = serde_json::to_vec(
+                    &serde_json::json!({"profile":backend.profile(),"id":id,"phase":phase,"result":result}),
+                )?;
+                anyhow::ensure!(bytes.len() <= 2 * 1024 * 1024, "SDK reply exceeds 2 MiB");
+                bytes.push(b'\n');
+                output.write_all(&bytes).await?;
+                output.flush().await?;
+                if !reader {
+                    if let Some((id, job)) = commands.pop_front() {
+                        running.push(exchange(backend, id, job));
+                    } else {
+                        active = false;
+                    }
                 }
-                Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
-                    anyhow::ensure!(line.is_empty(), "Incomplete SDK request");
-                    return Ok(());
+            }
+            frame = read_frame(&mut input, &mut line, backend.maximum_line()),
+                if !eof && ids.len() < MAX_IN_FLIGHT => {
+                let Some(value) = frame? else {
+                    eof = true;
+                    continue;
+                };
+                anyhow::ensure!(value.profile == backend.profile(), "Invalid SDK helper profile");
+                anyhow::ensure!(
+                    rvoip_uctp::v2::Identifier::try_from(value.id.clone()).is_ok()
+                        && ids.insert(value.id.clone()),
+                    "Invalid or duplicate SDK exchange ID"
+                );
+                let job = backend.decode(value.request, line.len())?;
+                line.clear();
+                if !job.reader() && active {
+                    commands.push_back((value.id, job));
+                } else {
+                    active |= !job.reader();
+                    running.push(exchange(backend, value.id, job));
                 }
-                Err(error) => return Err(error.into()),
             }
         }
-        let value: Input =
-            serde_json::from_slice(&line).map_err(|_| anyhow::anyhow!("Invalid SDK request"))?;
-        anyhow::ensure!(
-            value.profile == backend.profile(),
-            "Invalid SDK helper profile"
-        );
-        anyhow::ensure!(
-            rvoip_uctp::v2::Identifier::try_from(value.id.clone()).is_ok(),
-            "Invalid SDK exchange ID"
-        );
-        let execution = backend.execute(value.request, line.len()).await?;
-        let phase = execution.phase();
-        let result = execution
-            .result()
-            .map_err(|error| helper::error_json(&error));
-        let bytes = serde_json::to_vec(
-            &serde_json::json!({"profile":backend.profile(),"id":value.id,"phase":phase,"result":result}),
-        )?;
-        anyhow::ensure!(bytes.len() <= 2 * 1024 * 1024, "SDK reply exceeds 2 MiB");
-        output.write_all(&bytes).await?;
-        output.write_all(b"\n").await?;
-        output.flush().await?;
     }
+    Ok(())
 }
 
 /// One bounded local frozen-schema check; configuration and endpoints are absent.
@@ -211,6 +302,103 @@ mod tests {
             observation: None,
         }
     }
+    #[test]
+    fn only_typed_reader_actions_bypass_the_fifo() {
+        let backend = Backend::Participant(Err(failed_initialization()));
+        for (action, reader) in [
+            (
+                serde_json::json!({"type":"events_poll","reader_id":"r","conversation_id":"c","after":null,"ready":false,"acknowledged":null}),
+                true,
+            ),
+            (
+                serde_json::json!({"type":"events_close","reader_id":"r","conversation_id":"c"}),
+                true,
+            ),
+            (
+                serde_json::json!({"type":"incoming_poll","reader_id":"r","acknowledged":null}),
+                true,
+            ),
+            (
+                serde_json::json!({"type":"incoming_close","reader_id":"r","acknowledged":null}),
+                true,
+            ),
+            (
+                serde_json::json!({"type":"conversation_refresh","conversation_id":"room"}),
+                false,
+            ),
+            (
+                serde_json::json!({"type":"conversation_create","participants":[],"policy":"persistent","mutation":{"operation_id":"original"}}),
+                false,
+            ),
+        ] {
+            let job = backend
+                .decode(serde_json::json!({"timeout_ms":100,"action":action}), 512)
+                .unwrap();
+            assert_eq!(job.reader(), reader);
+        }
+        for (observation, reader) in [
+            (serde_json::json!({"type":"wait"}), true),
+            (serde_json::json!({"type":"wait_until_ready"}), true),
+            (serde_json::json!({"type":"status"}), false),
+            (
+                serde_json::json!({"type":"cancel","mutation":{"operation_id":"decision"}}),
+                false,
+            ),
+        ] {
+            let request = serde_json::json!({"timeout_ms":100,"action":{
+                "type":"operation","kind":"message_send","reference":{},"action":observation
+            }});
+            assert_eq!(backend.decode(request, 512).unwrap().reader(), reader);
+        }
+        let forged = serde_json::json!({"timeout_ms":100,"action":{
+            "type":"incoming_poll","reader_id":"r","acknowledged":null,"mutation":{"operation_id":"forged"}
+        }});
+        assert!(backend.decode(forged, 512).is_err());
+    }
+
+    #[tokio::test]
+    async fn coalesced_frames_preserve_their_own_ids_and_control_order() {
+        let backend = Backend::Participant(Err(failed_initialization()));
+        let mut wire = Vec::new();
+        for (id, action) in [
+            (
+                "first",
+                serde_json::json!({"type":"conversation_refresh","conversation_id":"room"}),
+            ),
+            (
+                "reader",
+                serde_json::json!({"type":"incoming_poll","reader_id":"r","acknowledged":null}),
+            ),
+            (
+                "second",
+                serde_json::json!({"type":"conversation_refresh","conversation_id":"room"}),
+            ),
+        ] {
+            let frame = serde_json::json!({"profile":helper::PROFILE,"id":id,"request":{"timeout_ms":100,"action":action}});
+            wire.extend(serde_json::to_vec(&frame).unwrap());
+            wire.push(b'\n');
+        }
+        let mut replies = Vec::new();
+        serve_stream(&backend, wire.as_slice(), &mut replies)
+            .await
+            .unwrap();
+        let replies: Vec<serde_json::Value> = replies
+            .split(|&v| v == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(|line| serde_json::from_slice(line).unwrap())
+            .collect();
+        let ids: Vec<_> = replies.iter().map(|v| v["id"].as_str().unwrap()).collect();
+        assert_eq!(ids.len(), 3);
+        assert!(ids.contains(&"reader"));
+        assert_eq!(
+            ids.into_iter()
+                .filter(|id| *id != "reader")
+                .collect::<Vec<_>>(),
+            ["first", "second"]
+        );
+        assert!(replies.iter().all(|v| v["phase"] == "startup"));
+    }
+
     #[tokio::test]
     async fn administrative_initialization_failure_is_distinct_from_logical_submission() {
         let backend = Backend::Administrative(Err(failed_initialization()));

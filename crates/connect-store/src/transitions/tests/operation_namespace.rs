@@ -4,12 +4,6 @@ use super::*;
 use connect_durable as d;
 
 fn open(store: &Store) -> Arc<d::Durable> {
-    let journal = d::TransitionJournal::new(
-        crate::register_runtime_journal_writer,
-        |c, k| crate::conversation_id_in(c, k).map_err(|_| d::Error::Storage),
-        |c, rows| crate::append_runtime_journal_in(c, rows).map_err(|_| d::Error::Storage),
-        crate::RuntimeJournalEntry::bound_bytes,
-    );
     let writer = Arc::new(
         d::Durable::open(
             store.path(),
@@ -17,7 +11,7 @@ fn open(store: &Store) -> Arc<d::Durable> {
                 installation_id: [3; 16],
                 id_secret: [5; 32],
                 meter: true,
-                transition_journal: Some(crate::register_session_end(journal)),
+                transition_journal: Some(crate::runtime_transition_journal()),
                 ..Default::default()
             },
         )

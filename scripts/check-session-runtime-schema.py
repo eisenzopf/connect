@@ -113,7 +113,7 @@ def verify():
             db.executescript((STORE / 'migrations' / name).read_text())
         db.executescript((STORE / 'src/runtime_sql_indexes/indexes.sql').read_text())
         actual = db.execute('PRAGMA user_version').fetchone()[0]
-        if not version or int(version[1]) != actual or actual < 158:
+        if not version or int(version[1]) != actual or actual < 159:
             raise ValueError(f'Unexpected schema {actual}')
         check_sdp_custody(db)
         tables = {name for name, in db.execute(
@@ -145,11 +145,30 @@ def verify():
         durable = ROOT / 'crates/connect-durable'
         db.executescript((durable / 'migrations/013_session_journal.sql').read_text())
         db.executescript((durable / 'migrations/014_installation_order.sql').read_text())
-        inbox = (STORE / 'src/events/session_inbox.rs').read_text()
-        statement = re.search(r'"(SELECT f\.seq,f\.subject_kind,[^"]+)"', inbox)
-        if not statement:
-            raise ValueError('Missing addressed Session event query')
-        db.execute('EXPLAIN ' + statement[1], (None,) * 5)
+        db.executescript((durable / 'migrations/016_receipt_indexes.sql').read_text())
+        for index, expected in [('journal_phases', ['original_seq']),
+                                ('journal_conversation', ['tenant_k', 'conversation_k']),
+                                ('journal_subject', ['tenant_k', 'subject_kind', 'subject_k'])]:
+            keys = [row[2] for row in db.execute(f'PRAGMA index_info({index})')]
+            if keys != expected:
+                raise ValueError(f'Unexpected keys for {index}: {keys}')
+        events = STORE / 'src/events'
+        addressed = (events / 'device_inbox.rs').read_text()
+        prefix = re.search(r'macro_rules! addressed\s*\{\s*\(\)\s*=>\s*\{\s*"(SELECT f\.seq,f\.subject_kind,[^"]+)"', addressed)
+        if not prefix:
+            raise ValueError('Missing original-address join for Session deliveries')
+        for file, name, arity in [('session_inbox.rs', 'DELIVERY_QUERY', 9),
+                                  ('publications/offers/history.rs', 'HISTORY', 3)]:
+            suffix = re.search(r'const '+name+r': &str = concat!\(\s*device_inbox::addressed!\(\),\s*"([^"]+)"\s*\);',
+                               (events / file).read_text())
+            if not suffix:
+                raise ValueError('Missing addressed Session event query '+name)
+            sql = prefix[1] + suffix[1]
+            params = (None,) * arity
+            db.execute('EXPLAIN ' + sql, params)
+            plan = [row[3] for row in db.execute('EXPLAIN QUERY PLAN '+sql, params)]
+            if not any('SEARCH d ' in step and 'journal_inbox' in step for step in plan):
+                raise ValueError('Missing recipient index seek for '+name)
         admission = (STORE / 'src/session_admission.rs').read_text()
         provisioning = re.findall(r'"(SELECT [^"]+)"', admission)
         if not provisioning:
@@ -176,7 +195,7 @@ def verify():
         if db.execute("SELECT name FROM sqlite_schema WHERE type='trigger' AND tbl_name IN (?,?)",
                       templates).fetchone():
             raise ValueError('Unexpected Session journal trigger')
-        print(f'Compiled the Session inbox and {len(provisioning)} provisioning queries. '
+        print(f'Compiled both addressed Session readers and {len(provisioning)} provisioning queries. '
               'Found two append templates and no triggers on the journal tables.')
         print(f'Schema {actual}, {len(migrations)} bootstrap scripts, {len(tables)} registered tables, '
               f'{len(RETIRED)} retired Session tables absent. Structural checks only.')

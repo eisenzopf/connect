@@ -3,7 +3,7 @@
 mod dispatch;
 use super::{
     owner_move::NativeMove,
-    owner_start_control::Invocation,
+    owner_start_control::{Invocation, Proof},
     owner_webrtc::{Custody, Lifecycle},
     *,
 };
@@ -181,6 +181,15 @@ impl Start {
         }
     }
 
+    pub(super) fn planning(
+        self: &Arc<Self>,
+        command: &Arc<AuthorizedEnvelope>,
+        physical: &Arc<Physical>,
+        deadline: Instant,
+    ) -> Result<Arc<Invocation>> {
+        self.invocation(command, physical, deadline, Proof::Admission)
+    }
+
     pub(super) async fn authorize(
         self: &Arc<Self>,
         command: &Arc<AuthorizedEnvelope>,
@@ -191,6 +200,16 @@ impl Start {
             .reauthorize_resource_preparation()
             .await
             .map_err(|_| Error::forbidden())?;
+        self.invocation(command, physical, deadline, Proof::Activation(proof))
+    }
+
+    fn invocation(
+        self: &Arc<Self>,
+        command: &Arc<AuthorizedEnvelope>,
+        physical: &Arc<Physical>,
+        deadline: Instant,
+        proof: Proof,
+    ) -> Result<Arc<Invocation>> {
         let current = Arc::new(Invocation {
             start: self.clone(),
             command: command.clone(),
@@ -202,15 +221,41 @@ impl Start {
         Ok(current)
     }
 
+    // Narrow the original command in place. The caller keeps the exchange
+    // alive through Start confirmation without retaining a Store admission.
+    pub(super) fn prepare_resource(
+        &self,
+        command: Arc<AuthorizedEnvelope>,
+        deadline: Instant,
+    ) -> Result<Arc<AuthorizedEnvelope>> {
+        let command = Arc::try_unwrap(command)
+            .map_err(|_| Error::new("conflict", "Target invocation is still shared"))?;
+        let streams = self
+            .plan
+            .selected()
+            .iter()
+            .map(|s| s.requested.logical_id.as_str().to_owned())
+            .collect();
+        Ok(Arc::new(
+            command
+                .into_resource_preparation(
+                    self.target.connection.participant_id.clone(),
+                    streams,
+                    deadline,
+                )
+                .map_err(|_| Error::forbidden())?,
+        ))
+    }
+
     async fn activate(
         self: &Arc<Self>,
         runtime: &Arc<Runtime>,
         physical: &Arc<Physical>,
-        command: Arc<AuthorizedEnvelope>,
+        a: Arc<AuthorizedEnvelope>,
         work: &StartWork,
         deadline: Instant,
         rtc: Option<&mut Custody>,
-    ) -> Result<Arc<Started>> {
+    ) -> Result<(Arc<Started>, Arc<AuthorizedEnvelope>)> {
         let gate = work.gate.as_ref().ok_or_else(Error::forbidden)?;
         let (source, target) = gate.generations();
         let challenge = ReplacementReadinessChallenge::new(
@@ -220,23 +265,6 @@ impl Start {
             target,
         )
         .map_err(|_| Error::forbidden())?;
-        let command = Arc::try_unwrap(command)
-            .map_err(|_| Error::new("conflict", "Target invocation is still shared"))?;
-        let streams = self
-            .plan
-            .selected()
-            .iter()
-            .map(|s| s.requested.logical_id.as_str().to_owned())
-            .collect();
-        let a = Arc::new(
-            command
-                .into_resource_preparation(
-                    self.target.connection.participant_id.clone(),
-                    streams,
-                    deadline,
-                )
-                .map_err(|_| Error::forbidden())?,
-        );
         if let Some(custody) = rtc {
             return Box::pin(self.activate_webrtc(runtime, physical, a, work, deadline, custody))
                 .await;
@@ -256,7 +284,7 @@ impl Start {
             .profile
             .supports_data()
             .then(|| Arc::new(data_writes::PendingObserver::new(scope.clone())));
-        let current = self.authorize(&a, physical, deadline).await?;
+        let current = self.planning(&a, physical, deadline)?;
         self.register().map_err(|_| Error::forbidden())?;
         let controller = native
             .configure_negotiated_media_with_held(
@@ -287,6 +315,7 @@ impl Start {
             .await
             .map_err(|_| Error::forbidden())?;
         drop(current);
+        let a = self.prepare_resource(a, deadline)?;
         let prepared = native
             .prepare_quarantined_native_offer(id, a.clone(), candidate, Some(challenge))
             .await
@@ -310,7 +339,7 @@ impl Start {
             return Err(Error::forbidden());
         }
         let lifecycle = runtime.prepare_replacement_native_lifecycle(id, &a, physical)?;
-        Ok(Arc::new(Started {
+        let started = Arc::new(Started {
             start: self.clone(),
             controller,
             accepted: outcome
@@ -320,6 +349,7 @@ impl Start {
                 .collect(),
             lifecycle: Lifecycle::Native(lifecycle),
             observer,
-        }))
+        });
+        Ok((started, a))
     }
 }

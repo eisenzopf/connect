@@ -2,7 +2,7 @@
 //! here; an engine attempt is marked uncertain before the runtime may touch it.
 mod data;
 pub(crate) mod dtmf;
-pub(in crate::transitions) mod witness;
+pub(crate) mod witness;
 pub use dtmf::{NativeDtmfBatch, NativeDtmfRead, NativeDtmfRecipient, NativeDtmfTarget};
 pub use dtmf::{NativeDtmfGatewayRead, NativeDtmfGatewayRecipient, NativeDtmfGatewayTarget};
 mod ice;
@@ -703,6 +703,9 @@ impl Store {
         proof: &PeerAuthorityGuard,
         lease: &NativeStreamLease,
     ) -> Result<crate::NativeStreamProjection> {
+        if lease.command == Command::Dtmf {
+            return self.signal_attempt(credential, proof, lease);
+        }
         let c = self.connection()?;
         self.validate_native_stream_attempt_at(&c, credential, proof, lease)
     }

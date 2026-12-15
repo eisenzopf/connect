@@ -332,9 +332,11 @@ pub(super) async fn exercise(
         assert_eq!(&settled(&mut source_status, operation, cid).await, status);
     }
     let source_operation_count: u64 = db
-        .query_row("SELECT count(*) FROM received_dtmf_sources", [], |r| {
-            r.get(0)
-        })
+        .query_row(
+            signal_evidence!("SELECT count(*) FROM received_signals"),
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(
         source_operation_count, 6,

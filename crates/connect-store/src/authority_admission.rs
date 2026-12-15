@@ -223,7 +223,7 @@ impl Store {
                     ..
                 } => {
                     let current:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1 AND tenant_id=?2 AND closed=0)",rusqlite::params![conversation_id,tenant],|r|r.get(0)).map_err(|_|Error::storage())?;
-                    if !current {return Err(Error::forbidden());}
+                    if !current || crate::session_media::fenced(&c,conversation_id)? {return Err(Error::forbidden());}
                     scopes.extend(conversation_scopes(
                         &c,
                         conversation_id,

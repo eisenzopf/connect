@@ -322,7 +322,7 @@ fn apply(
         } => {
             require_identity(c, actor, tenant, identity_id, true)?;
             let permitted:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1 AND tenant_id=?2 AND closed=0)",params![conversation_id,tenant],|r|r.get(0)).map_err(|_|Error::storage())?;
-            if !permitted {
+            if !permitted || crate::session_media::fenced(c, conversation_id)? {
                 return Err(Error::forbidden());
             }
             let count: u64 = c.query_row("SELECT COUNT(*) FROM participants p JOIN identities i ON i.id=p.identity_id WHERE p.conversation_id=?1 AND p.active=1 AND i.revoked=0",[conversation_id],|r|r.get(0)).map_err(storage)?;

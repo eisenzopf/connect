@@ -68,7 +68,7 @@ pub(super) async fn begin(
     )
     .unwrap();
     let pending: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM native_dtmf_gateways g JOIN operations o ON o.record_id=g.operation_record_id WHERE o.operation_id=?1 AND json_extract(g.target_json,'$.connection_id')=?2 AND g.attempted=1 AND g.disposition IS NULL)",
+        signal_evidence!("SELECT EXISTS(SELECT 1 FROM sent_initial g JOIN signals o ON o.record_id=g.operation_record_id WHERE o.operation_id=?1 AND json_extract(g.target_json,'$.connection_id')=?2 AND g.attempted=1 AND g.disposition IS NULL)"),
         rusqlite::params![OPERATION,phone], |r|r.get(0),
     ).unwrap();
     assert!(
@@ -147,7 +147,7 @@ pub(super) async fn finish(
     )
     .unwrap();
     let original_targets: u64 = db.query_row(
-        "SELECT count(*) FROM native_dtmf_gateways g JOIN operations o ON o.record_id=g.operation_record_id WHERE o.operation_id=?1 AND json_extract(g.target_json,'$.connection_id')=?2 AND g.attempted=1 AND g.disposition='outcome_unknown'",
+        signal_evidence!("SELECT count(*) FROM sent_initial g JOIN signals o ON o.record_id=g.operation_record_id WHERE o.operation_id=?1 AND json_extract(g.target_json,'$.connection_id')=?2 AND g.attempted=1 AND g.disposition='outcome_unknown'"),
         rusqlite::params![OPERATION,phone], |r|r.get(0),
     ).unwrap();
     assert_eq!(original_targets, 1);

@@ -1,9 +1,7 @@
 //! Only a concrete successful public selection can start a materialization.
 //! Current route, credential and device authority belongs to the live owner.
 //! The immutable operation key, never the materialization plan, survives here.
-use crate::{
-    operations::read_by_key, AcceptIntent, Command, Error, OperationSource, Result, Status, Tx,
-};
+use crate::{AcceptIntent, Command, Error, OperationSource, Result, Status, Tx};
 
 impl Tx<'_> {
     /// Called on new admissions and the retry of a never-dispatched original.
@@ -20,7 +18,10 @@ impl Tx<'_> {
             .subscription()
             .filter(|p| p.get() < op)
             .ok_or_else(|| mismatch.clone())?;
-        let row = read_by_key(self.sql, parent.get())?.ok_or_else(|| mismatch.clone())?;
+        let row = self
+            .reads()
+            .operation_by_key(parent)?
+            .ok_or_else(|| mismatch.clone())?;
         let original = row.source.as_ref().ok_or_else(|| mismatch.clone())?;
         if !matches!(
             row.command,

@@ -247,6 +247,7 @@ impl Store {
                 digest,
                 RuntimeConnectionCommand::Update(digest),
                 origin,
+                &source.policy_generation,
             ),
             wire,
         };

@@ -5,6 +5,7 @@ use super::*;
 use crate::peer_authority::connection_projection::ControlAudience;
 use connect_protocol::membership::MemberView;
 
+#[derive(Clone)]
 pub(super) enum Audience {
     Offer(Arc<crate::OfferAudience>),
     Successor {

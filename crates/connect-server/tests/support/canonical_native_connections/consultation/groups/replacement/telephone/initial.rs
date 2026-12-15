@@ -817,7 +817,7 @@ async fn initial_selected_signal_case(
                 "info",
             )
             .await;
-            assert_eq!(db.query_row("SELECT count(DISTINCT g.frame_id) FROM native_dtmf_gateways g JOIN operations o ON o.record_id=g.operation_record_id WHERE o.operation_id IN ('native-sip-info-refusal','native-sip-info') AND g.attempted=1",[],|r|r.get::<_,u64>(0)).unwrap(),2);
+            assert_eq!(db.query_row(signal_evidence!("SELECT count(DISTINCT g.frame_id) FROM sent_initial g JOIN signals o ON o.record_id=g.operation_record_id WHERE o.operation_id IN ('native-sip-info-refusal','native-sip-info') AND g.attempted=1"),[],|r|r.get::<_,u64>(0)).unwrap(),2);
         }
     }
     if reference_kind != "participant" {

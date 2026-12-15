@@ -353,7 +353,10 @@ fn collect(
                 )?);
             }
             PeerCommand::Operation(claim) => {
-                let source = if recover_due {
+                let source = if let Some(signal) = store.signal_claim(c, &meta.actor, claim)? {
+                    membership = Some(signal.membership);
+                    signal.scopes
+                } else if recover_due {
                     crate::transitions::peer_operation_scopes(store, c, &meta.actor, claim)?
                 } else {
                     crate::transitions::operation_source_scopes(c, &meta.actor, claim, true)?

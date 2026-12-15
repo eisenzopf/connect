@@ -2,7 +2,11 @@
 use super::*;
 
 impl Store {
-    fn require_peer_origin(&self, proof: &PeerAuthorityGuard, credential: &str) -> Result<()> {
+    pub(super) fn require_peer_origin(
+        &self,
+        proof: &PeerAuthorityGuard,
+        credential: &str,
+    ) -> Result<()> {
         let owner = self.require_runtime_owner()?;
         if !Arc::ptr_eq(&owner, &proof._owner)
             || !proof.current()

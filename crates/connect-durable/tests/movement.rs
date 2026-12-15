@@ -139,6 +139,7 @@ async fn movement_conflict_and_commit_refusal_cannot_publish_or_advance_a_second
     let d = Durable::open(&path, config()).unwrap();
     let fx = fixture(&d).await;
     let accepted = accept(&d, fx, "topology_collision").await;
+    let op = accepted.op();
     let d = std::sync::Arc::new(d);
     let wait = d.clone();
     let waiter = tokio::spawn(async move { wait.wait_outcome(accepted.op()).await });
@@ -172,10 +173,29 @@ async fn movement_conflict_and_commit_refusal_cannot_publish_or_advance_a_second
     assert!(d.write(|_| Ok(())).await.is_err());
     d.close();
     let reopened = Durable::open(&path, config()).unwrap();
-    assert!(reopened
+    // Only the original private admission survives. Both attempted
+    // movement appends must leave the journal sequence untouched.
+    let facts = reopened
         .read(|r| r.session_recovery(0, 10))
         .await
         .unwrap()
-        .value
-        .is_empty());
+        .value;
+    assert_eq!(facts.len(), 1);
+    assert_eq!(facts[0].seq, 1);
+    assert_eq!(
+        facts[0].fact.subject_kind,
+        connect_durable::session_journal::SUBJECT_RECEIPT
+    );
+    assert_eq!(facts[0].fact.subject_k, op.get());
+    assert!(facts[0].fact.deliveries.is_empty());
+    assert_eq!(
+        reopened
+            .read(move |r| r.operation(fx.owner, b"topology_collision"))
+            .await
+            .unwrap()
+            .value
+            .unwrap()
+            .op,
+        op
+    );
 }

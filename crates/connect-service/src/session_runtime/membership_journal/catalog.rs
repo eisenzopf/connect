@@ -15,6 +15,7 @@ struct Address {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Catalog {
+    pub(super) has_closes: bool,
     pub(crate) codecs: CodecSnapshot,
     pub(super) mains: projection::Mains,
     pub(crate) decisions: crate::session_runtime::replace::decisions::Snapshot,
@@ -25,18 +26,25 @@ pub(crate) struct Catalog {
 /// The catalog only establishes ordered addresses and terminal markers.
 /// Full typed replay remains mandatory before the owner may be restored.
 pub(super) enum Update {
-    Opening,
-    Command { terminal: bool, end: bool },
-    Withdrawal(bool),
+    Opening(Member),
+    Command {
+        terminal: bool,
+        end: bool,
+        accepted: Option<Member>,
+        left: Option<String>,
+    },
+    Withdrawal(bool, String),
     Lifecycle(bool),
-    Movement,
+    Movement(Option<String>),
 }
 
 impl Update {
     pub(super) fn terminal(&self) -> bool {
         matches!(
             self,
-            Self::Command { terminal: true, .. } | Self::Withdrawal(true) | Self::Lifecycle(true)
+            Self::Command { terminal: true, .. }
+                | Self::Withdrawal(true, _)
+                | Self::Lifecycle(true)
         )
     }
 }
@@ -52,9 +60,8 @@ impl Catalog {
     }
 
     /// Scan every subject before any recovered owner is made visible.
-    /// The original directory is evidence of the old cut only. Until every
-    /// installed writer honors the close fence and the inbox serves subject
-    /// 6, starting with a close would reopen the room on other paths.
+    /// Authentication here cannot publish a closure. Installed activation
+    /// must stage the typed Session replay and projections before serving.
     pub(crate) async fn load_installed(
         journal: &Arc<Durable>,
         receipt_capacity: u64,
@@ -66,9 +73,6 @@ impl Catalog {
             closes
                 .verify_archives(journal)
                 .map_err(|_| Storage::Invalid("invalid Conversation close archive"))?;
-            return Err(Storage::Invalid(
-                "Conversation close publication unavailable",
-            ));
         }
         Ok(catalog)
     }
@@ -90,6 +94,34 @@ impl Catalog {
             })
             .await
             .map(|done| done.value)
+    }
+
+    /// A device or replacement has its own numeric operation address. Resolve its
+    /// Session through the opening already seen at this journal position.
+    /// A later opening cannot satisfy an earlier movement.
+    pub(super) fn check_movement(
+        &self,
+        history: &Ordered,
+        entry: &Entry,
+        source: &connect_durable::OperationSource,
+    ) -> connect_durable::Result<()> {
+        let invalid = || Storage::Invalid("crossed movement Session address");
+        let f = &entry.fact;
+        let session_k = f.session_k.ok_or_else(invalid)?;
+        let key = self
+            .numeric
+            .get(&(f.tenant_k, session_k))
+            .ok_or_else(invalid)?;
+        let address = self.subjects.get(key).ok_or_else(invalid)?;
+        if key.session.as_str() != source.session_id
+            || address.conversation.as_str() != source.conversation_id
+            || address.session_k != session_k
+            || address.tenant_k != f.tenant_k
+            || f.conversation_k != Some(address.conversation_k)
+        {
+            return Err(invalid());
+        }
+        history.movement(key, &address.conversation, entry, source)
     }
 
     fn scan(
@@ -116,6 +148,29 @@ impl Catalog {
                 }
                 if pending.is_some() {
                     return Err(Storage::Invalid("missing codec aggregate"));
+                }
+                if matches!(
+                    f.subject_kind,
+                    connect_durable::session_journal::SUBJECT_MOVEMENT
+                        | connect_durable::session_journal::SUBJECT_DEVICE
+                ) {
+                    let source = read.verify_movement(&entry)?;
+                    catalog.check_movement(closes, &entry, source)?;
+                    continue;
+                }
+                // The durable installation rebuilt and authenticated private
+                // receipt and retention facts before opening this ordered reader.
+                // They carry no membership, delivery or physical authority.
+                if matches!(
+                    f.subject_kind,
+                    connect_durable::session_journal::SUBJECT_RETENTION
+                        | connect_durable::session_journal::SUBJECT_RECEIPT
+                ) {
+                    continue;
+                }
+                if f.subject_kind == connect_durable::session_journal::SUBJECT_SIGNAL {
+                    crate::session_signal::replay(&entry)?;
+                    continue;
                 }
                 if f.subject_kind == connect_durable::session_journal::SUBJECT_EXPIRY {
                     connect_durable::session_journal::verify_expiry(f)?;
@@ -184,7 +239,7 @@ impl Catalog {
                 catalog
                     .mains
                     .observe(subject, scope.conversation_k, true, false);
-                closes.session(&key, &scope.conversation, &entry, Update::Opening)?;
+                closes.session(&key, &scope.conversation, &entry, Update::Opening(b.issuer))?;
                 catalog.numeric.insert(subject, key.clone());
                 if catalog.subjects.insert(key, scope).is_some() {
                     return Err(Storage::Invalid("ambiguous public Session"));
@@ -192,6 +247,7 @@ impl Catalog {
             }
             if !more {
                 closes.scanned(next);
+                catalog.has_closes = closes.requires_history();
                 if pending.is_some() {
                     return Err(Storage::Invalid("truncated codec aggregate"));
                 }
@@ -249,20 +305,31 @@ impl Address {
             return Ok(Update::Command {
                 terminal: body.terminal,
                 end: matches!(body.request.action, Action::End { .. }),
+                accepted: matches!(body.request.action, Action::Accept { .. })
+                    .then_some(body.issuer),
+                left: match body.request.action {
+                    Action::Leave { participant_id } => Some(participant_id),
+                    _ => None,
+                },
             });
         }
         if let Ok(loss) = serde_json::from_slice::<withdrawal::Withdrawal>(&f.body) {
             if loss.session != sid || i64::try_from(loss.revision).ok() != f.revision {
                 return Err(invalid);
             }
-            return Ok(Update::Withdrawal(loss.terminal));
+            return Ok(Update::Withdrawal(loss.terminal, loss.participant));
         }
         if let Ok(change) = serde_json::from_slice::<topology::Movement>(&f.body) {
             if change.effect.session == sid
                 && change.effect.conversation == cid
                 && change.issuer.principal == f.actor_k
             {
-                return Ok(Update::Movement);
+                let departure = change
+                    .effect
+                    .handoff
+                    .filter(|handoff| handoff.leave)
+                    .map(|handoff| handoff.outgoing);
+                return Ok(Update::Movement(departure));
             }
         }
         Err(invalid)
@@ -372,7 +439,7 @@ impl Writer {
 }
 
 impl Writer {
-    pub(super) fn subjects(&self) -> Vec<(SessionKey, ConversationId, i64)> {
+    pub(in crate::session_runtime) fn subjects(&self) -> Vec<(SessionKey, ConversationId, i64)> {
         let mut rows: Vec<_> = self
             .catalog
             .subjects

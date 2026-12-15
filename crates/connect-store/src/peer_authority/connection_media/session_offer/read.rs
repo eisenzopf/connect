@@ -24,9 +24,15 @@ impl PartialEq for SessionLifetime {
 
 impl SessionLifetime {
     pub(in crate::peer_authority::connection_media) fn current(&self) -> bool {
+        self.valid_with(Active::current)
+    }
+    pub(in crate::peer_authority::connection_media) fn signal_current(&self) -> bool {
+        self.valid_with(Active::physical_current)
+    }
+    fn valid_with(&self, valid: fn(&Active) -> bool) -> bool {
         self.0.as_ref().is_none_or(|weak| {
             weak.upgrade().is_some_and(|active| {
-                active.current()
+                valid(&active)
                     && self
                         .1
                         .as_ref()
@@ -125,7 +131,7 @@ impl Active {
             || proof.request.key_id != target.binding.key_id
             || proof.request.device != target.binding.device
             || proof.request.algorithm != target.binding.algorithm
-            || target.credential_epoch != 0
+            || !target.credential_matches()
             || proof.replacement_record().is_some()
         {
             return Err(Error::forbidden());
@@ -143,7 +149,7 @@ impl Store {
     ) -> Result<NativeMediaRead> {
         let owner = current_owner(self, target)?;
         let active = target.session_active().ok_or_else(Error::forbidden)?;
-        if target.credential_epoch != 0 || target.rtp_credential_projection.is_some() {
+        if !target.credential_matches() || target.rtp_credential_projection.is_some() {
             return Err(Error::forbidden());
         }
         let (view, mut scopes, mut expires_at) = active.facts()?;
@@ -151,7 +157,7 @@ impl Store {
             current_owner(self, source)?;
             if target.session_id() != source.session_id()
                 || target.conversation_id() != source.conversation_id()
-                || source.credential_epoch != 0
+                || !source.credential_matches()
                 || source.rtp_credential_projection.is_some()
             {
                 return Err(Error::forbidden());
@@ -274,5 +280,80 @@ impl SessionOfferLease {
             ));
         }
         Ok(())
+    }
+}
+
+impl NativeMediaOrigin {
+    /// Signal custody uses the exact currently published sender. A media
+    /// subscription and the original offer grant confer no tone permission.
+    pub(in crate::peer_authority) fn session_signal_projection(
+        &self,
+        store: &Store,
+        actor: &Actor,
+        device: &str,
+        key: &str,
+    ) -> Result<crate::NativeStreamProjection> {
+        current_owner(store, self)?;
+        let active = self.session_active().ok_or_else(Error::forbidden)?;
+        if !self.credential_matches()
+            || self.rtp_credential_projection.is_some()
+            || !active.current()
+            || active.phase.load(Ordering::Acquire) != READY
+            || self.binding.device.id != device
+            || self.binding.key_id != key
+            || active.actor.identity_id != actor.identity_id
+            || active.actor.credential_id != actor.credential_id
+        {
+            return Err(Error::forbidden());
+        }
+        let connection = active.view()?;
+        if connection.connection.connection_id != self.connection_id()
+            || connection.connection.membership_epoch != self.membership_epoch()
+            || connection.connection.participant_id != self.participant_id()
+            || connection.connection.generation != self.generation()
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(crate::NativeStreamProjection {
+            parent_record_id: self.offer_record_id().into(),
+            parent_operation_id: self.intent.operation_id.clone(),
+            stream_revision: active.revision()?,
+            connection,
+        })
+    }
+}
+
+impl NativeMediaOrigin {
+    pub(in crate::peer_authority) fn held_signal_projection(
+        &self,
+        store: &Store,
+        proof: &PeerAuthorityGuard,
+        wire: &connect_protocol::native_streams::Intent,
+    ) -> Result<crate::NativeStreamProjection> {
+        let active = self.session_active().ok_or_else(Error::forbidden)?;
+        let actor = active.actor();
+        actor.require("dtmf.send")?;
+        if wire.conversation_id != self.conversation_id()
+            || wire.session_id != self.session_id()
+            || wire.connection_id != self.connection_id()
+            || wire
+                .by_participant
+                .as_deref()
+                .is_some_and(|pid| pid != self.participant_id())
+            || proof.request.credentials.last() != self.binding.credentials.last()
+            || proof.request.algorithm != self.binding.algorithm
+            || proof.request.device != self.binding.device
+            || actor.identity_id != proof.metadata.actor.identity_id
+            || actor.credential_id != proof.metadata.actor.credential_id
+            || !store.authority_covers(Store::peer_scopes(proof), active.lifetime().0)
+        {
+            return Err(Error::forbidden());
+        }
+        self.session_signal_projection(
+            store,
+            actor,
+            &proof.request.device.id,
+            &proof.request.key_id,
+        )
     }
 }

@@ -21,7 +21,9 @@ pub(in crate::transitions) fn operation_source_scopes(
     let row = rows::find_for_authority(c, &tenant, &actor.identity_id, target)?
         .ok_or_else(Error::forbidden)?;
     let row = &row.0;
-    let mut sources = current_scopes(c, actor, claim, row)?;
+    let mut sources = current_scopes(c, claim, row, None, None)?;
+    // Validate typed provenance only after the bounded decision walk.
+    authority::read(c, actor, row)?;
     if let Some(store) = recover {
         if matches!(&claim.action, OperationAction::Get { .. }) {
             if row.telephone_commit_attempt
@@ -41,11 +43,32 @@ pub(in crate::transitions) fn operation_source_scopes(
     }
     Ok(sources)
 }
+/// The caller has just authorized this exact full row and supplies the
+/// complete roster of the snapshot's Conversation in the same transaction.
+pub(in crate::transitions::rows) fn snapshot_scopes(
+    c: &Connection,
+    cid: &str,
+    row: &Saved,
+    receipt: Option<&crate::operations::receipts::Saved>,
+) -> Result<Vec<AuthorityScope>> {
+    id(&row.record.operation_id)?;
+    let claim = PeerOperationClaim {
+        action: OperationAction::Get {
+            operation_id: row.record.operation_id.clone(),
+        },
+        conversation_id: Some(cid.into()),
+        session_id: None,
+        connection_id: None,
+    };
+    current_scopes(c, &claim, row, Some(cid), receipt)
+}
+
 fn current_scopes(
     c: &Connection,
-    actor: &Actor,
     claim: &PeerOperationClaim,
     row: &Saved,
+    covered: Option<&str>,
+    receipt: Option<&crate::operations::receipts::Saved>,
 ) -> Result<Vec<AuthorityScope>> {
     for (asserted, actual) in [
         (&claim.conversation_id, &row.record.conversation_id),
@@ -64,12 +87,7 @@ fn current_scopes(
     let mut loaded;
     let mut current = row;
     loop {
-        if seen.len() >= 32 || !seen.insert(current.record.record_id.clone()) {
-            return Err(Error::new(
-                "capacity-exceeded",
-                "Operation source depth exceeded",
-            ));
-        }
+        super::visit_source(&mut seen, &current.record.record_id)?;
         if matches!(&claim.action, OperationAction::Get { .. }) {
             if current.record.record_id == row.record.record_id {
                 sources.extend(admission::status_scopes(current)?);
@@ -80,11 +98,13 @@ fn current_scopes(
             sources.extend(admission::mutation_row_scopes(current)?);
         }
         if let Some(cid) = &current.record.conversation_id {
-            sources.extend(crate::authority_admission::conversation_scopes(
-                c,
-                cid,
-                AuthorityMode::Read,
-            )?);
+            if Some(cid.as_str()) != covered {
+                sources.extend(crate::authority_admission::conversation_scopes(
+                    c,
+                    cid,
+                    AuthorityMode::Read,
+                )?);
+            }
         }
         for identity in crate::authority_facts::all(c, "SELECT /*rows of operation ?1*/ identity_id FROM operation_members WHERE operation_record_id=?1 ORDER BY identity_id", rusqlite::params![&current.record.record_id], |r| r.get::<_, String>(0))?
         {
@@ -105,7 +125,13 @@ fn current_scopes(
             }
         }
         if next.is_none() && !current.ledger {
-            peer::projection_scopes(c, current, &mut sources)?;
+            if let Some(saved) = receipt.filter(|_| std::ptr::eq(current, row)) {
+                sources.extend(crate::operations::receipts::saved_projection_scopes(
+                    c, saved, covered,
+                )?);
+            } else {
+                peer::projection_scopes(c, current, &mut sources)?;
+            }
         }
         // Match the fence manager's bounded distinct resource footprint without
         // counting duplicate source/member entries as additional authority.
@@ -116,8 +142,5 @@ fn current_scopes(
         loaded = rows::for_authority(c, &next)?;
         current = &loaded.0;
     }
-    // Validate current typed provenance only after the bounded decision walk;
-    // authority::read follows those links recursively.
-    authority::read(c, actor, row)?;
     Ok(sources)
 }

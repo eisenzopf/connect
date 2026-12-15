@@ -462,6 +462,30 @@ pub(super) async fn stopped(
     })
 }
 
+pub(super) fn send_audio_frame(sender: &CanonicalClient, handle: u16, seq: u32) {
+    use rvoip_uctp::substrate::{pack_rtp_datagram, RtpDatagram, RtpMediaPayload};
+    sender
+        .send_native_media_datagram(
+            &pack_rtp_datagram(&RtpDatagram {
+                flags: 0,
+                stream_local_id: handle,
+                seq,
+                rtp: RtpMediaPayload {
+                    payload: (0..160)
+                        .map(|n| if n % 16 < 8 { 0x90 } else { 0x10 })
+                        .collect::<Vec<_>>()
+                        .into(),
+                    payload_type: 0,
+                    sequence_number: seq as u16,
+                    timestamp: seq.wrapping_mul(160),
+                    ssrc: 0x4736_0a11,
+                },
+            })
+            .unwrap(),
+        )
+        .unwrap();
+}
+
 /// Send host audio until the provider hears it, or give up after `limit`.
 pub(super) async fn feed_until_heard(
     sender: &CanonicalClient,
@@ -470,33 +494,13 @@ pub(super) async fn feed_until_heard(
     sequence: u32,
     limit: Duration,
 ) -> bool {
-    use rvoip_uctp::substrate::{pack_rtp_datagram, RtpDatagram, RtpMediaPayload};
     let before = provider.audio();
     let end = tokio::time::Instant::now() + limit;
     let mut tick = tokio::time::interval(Duration::from_millis(20));
     let mut seq = sequence;
     while tokio::time::Instant::now() < end {
         tick.tick().await;
-        sender
-            .send_native_media_datagram(
-                &pack_rtp_datagram(&RtpDatagram {
-                    flags: 0,
-                    stream_local_id: handle,
-                    seq,
-                    rtp: RtpMediaPayload {
-                        payload: (0..160)
-                            .map(|n| if n % 16 < 8 { 0x90 } else { 0x10 })
-                            .collect::<Vec<_>>()
-                            .into(),
-                        payload_type: 0,
-                        sequence_number: seq as u16,
-                        timestamp: seq.wrapping_mul(160),
-                        ssrc: 0x4736_0a11,
-                    },
-                })
-                .unwrap(),
-            )
-            .unwrap();
+        send_audio_frame(sender, handle, seq);
         seq = seq.wrapping_add(1);
         if provider.audio() > before + 1 {
             return true;

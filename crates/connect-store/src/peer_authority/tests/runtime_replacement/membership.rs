@@ -86,14 +86,20 @@ pub(super) fn rejoin(f: &Fixture, original: &RuntimeReplacement) {
     f.store.publish_runtime_roster(next).unwrap();
 }
 
-fn terminal(f: &Fixture, original: &RuntimeReplacement) {
+fn ended_roster(f: &Fixture, original: &RuntimeReplacement) -> crate::RuntimeRoster {
     let mut ended = roster(f, original, 2);
     ended.session.state = "ended".into();
     ended.session.ended_reason = Some("completed".into());
     for entry in &mut ended.members {
         entry.state = "left".into();
     }
-    f.store.publish_runtime_roster(ended).unwrap();
+    ended
+}
+
+fn terminal(f: &Fixture, original: &RuntimeReplacement) {
+    f.store
+        .publish_runtime_roster(ended_roster(f, original))
+        .unwrap();
 }
 
 #[test]
@@ -185,6 +191,133 @@ fn terminal_history_is_authorized_independently_of_current_devices() {
 }
 
 #[test]
+fn closed_replacement_history_requires_the_current_original_and_distinct_legs() {
+    let (f, mut original) = setup();
+    let before = generation(&f, &original);
+    let mut ended = ended_roster(&f, &original);
+    ended.closed = true;
+    f.store.publish_runtime_roster(ended).unwrap();
+    assert!(!before.current() && allowed(&f, &original));
+    let current = generation(&f, &original);
+    let other = original.retained_owner.clone();
+    original.retained_owner = original.owner.clone();
+    assert!(!allowed(&f, &original));
+    original.retained_owner = other;
+    original.initiator = original.retained_owner.clone();
+    assert!(!allowed(&f, &original));
+    original.initiator = original.owner.clone();
+    original.durable_keys.1 += 1;
+    assert!(!allowed(&f, &original));
+    original.durable_keys.1 -= 1;
+    original.epoch += 1;
+    assert!(!allowed(&f, &original));
+    original.epoch -= 1;
+    original.candidate = Some(original.source.clone());
+    assert!(!allowed(&f, &original));
+    original.candidate = None;
+    let retained = std::mem::replace(&mut original.retained, original.source.clone());
+    assert!(!allowed(&f, &original));
+    original.retained = retained;
+    assert!(allowed(&f, &original));
+    change(&f, &original, |c| revoke(c, &original));
+    assert!(!current.current() && !allowed(&f, &original));
+    assert_no_legacy(&f);
+}
+
+#[test]
+fn closing_after_owner_withdrawal_cannot_revive_replacement_access() {
+    let (f, original) = setup();
+    let prior = generation(&f, &original);
+    let mut ended = ended_roster(&f, &original);
+    change(&f, &original, |c| revoke(c, &original));
+    assert!(!prior.current() && !allowed(&f, &original));
+    ended.closed = true;
+    actor_member(&mut ended, &original).member.active = false;
+    f.store.publish_runtime_roster(ended).unwrap();
+    assert!(!prior.current() && !allowed(&f, &original));
+}
+
+#[test]
+fn a_receipt_does_not_grant_target_membership_even_with_a_stale_present_role() {
+    let (f, mut original) = setup();
+    let owner = f.store.require_runtime_owner().unwrap();
+    let actor = f.store.revalidate(&f.user).unwrap();
+    // Isolate the membership gate. Endpoint verification is a separate
+    // requirement for a signed offer and cannot give a missing role back.
+    let permitted = |scope: &RuntimeReplacement| {
+        let _held = f.store.connection().unwrap();
+        owner
+            .memberships
+            .permit(&actor, scope)
+            .is_ok_and(|v| v.is_some())
+    };
+    original.target = Some(RuntimeTarget {
+        runtime_connection_id: "target".into(),
+        endpoint: "endpoint".into(),
+        endpoint_revision: 1,
+        device: "device".into(),
+        route_owner: f.identity.clone(),
+        generation: None,
+        transport: EndpointTransport::Quic,
+        controller: f.user.clone(),
+        controller_witness: None,
+        expires_at: crate::now() + 60,
+    });
+    assert!(permitted(&original));
+    let mut ended = ended_roster(&f, &original);
+    ended.closed = true;
+    actor_member(&mut ended, &original).state = "present".into();
+    f.store.publish_runtime_roster(ended).unwrap();
+    assert!(!permitted(&original));
+    original.target = None;
+    assert!(allowed(&f, &original));
+}
+
+#[test]
+fn replacement_history_during_close_requires_the_exact_join_and_a_live_owner() {
+    use crate::RuntimeConversationClose::{Closed, Closing};
+    for (pending, crossed) in [(true, false), (false, true), (false, false)] {
+        let (f, original) = setup();
+        let ended = ended_roster(&f, &original);
+        let publication = if pending {
+            Closing
+        } else {
+            Closed {
+                sequence: 3,
+                revision: 1,
+                event: connect_protocol::events::ConversationClosed {
+                    conversation_id: if crossed {
+                        f.cid.clone()
+                    } else {
+                        original.conversation.clone()
+                    },
+                    reason_code: 200,
+                    reason: "released".into(),
+                    closed_at: 1,
+                },
+            }
+        };
+        let media: Arc<dyn crate::RuntimeSessionMedia> =
+            Arc::new(Observed(ended.session.clone(), Some(publication)));
+        f.store
+            .install_runtime_media(Arc::downgrade(&media))
+            .unwrap();
+        f.store.publish_runtime_roster(ended).unwrap();
+        assert_eq!(allowed(&f, &original), !pending && !crossed);
+        let c = f.store.connection().unwrap();
+        assert!(crate::runtime_membership::adapters::movement(
+            &c,
+            &original.conversation,
+            &original.session
+        )
+        .is_err());
+        drop(c);
+        drop(media);
+        assert!(!allowed(&f, &original));
+    }
+}
+
+#[test]
 fn roster_capacity_refusal_preserves_siblings_and_a_later_valid_load_recovers() {
     let (mut f, original) = unloaded();
     let other = original_for(&f, "other");
@@ -267,9 +400,18 @@ fn joined_handle_updates_are_seen_by_the_runtime_without_a_second_installation()
 
 // Preserve the owner's positive terminal observation after the indexed
 // Session is withdrawn. Absence alone is never an end-of-Session signal.
-struct Observed(connect_protocol::session_control::SessionView);
+struct Observed(
+    connect_protocol::session_control::SessionView,
+    Option<crate::RuntimeConversationClose>,
+);
 
 impl crate::RuntimeSessionMedia for Observed {
+    fn conversation_close(
+        &self,
+        _: &str,
+    ) -> connect_protocol::Result<Option<crate::RuntimeConversationClose>> {
+        Ok(self.1.clone())
+    }
     fn status(&self, sid: &str) -> Option<crate::RuntimeSessionStatus> {
         (self.0.id == sid).then(|| crate::RuntimeSessionStatus {
             conversation: self.0.conversation_id.clone(),
@@ -351,7 +493,7 @@ fn overflow_suppresses_active_duplicates_and_requires_a_positive_terminal_observ
         .memberships
         .projected(&original.conversation, &original.session)
         .unwrap();
-    let media: Arc<dyn crate::RuntimeSessionMedia> = Arc::new(Observed(projected.session));
+    let media: Arc<dyn crate::RuntimeSessionMedia> = Arc::new(Observed(projected.session, None));
     f.store
         .install_runtime_media(Arc::downgrade(&media))
         .unwrap();
@@ -395,4 +537,109 @@ fn a_role_change_wakes_only_the_frozen_membership_generation() {
     assert!(after.current() && !before.current() && !after.same(&before));
     assert!(pin!(after.invalidated()).poll(&mut cx).is_pending());
     assert!(pin!(before.invalidated()).poll(&mut cx).is_ready());
+}
+
+#[test]
+fn connection_end_survives_its_own_grace_deadline_and_still_fences_changed_authority() {
+    use crate::runtime_membership::ConnectionScope;
+    let (f, original) = setup();
+    let owner = f.store.require_runtime_owner().unwrap();
+    let actor = f.store.revalidate(&f.user).unwrap();
+    let admit = |ending| {
+        owner
+            .memberships
+            .connection_control(
+                &actor,
+                ConnectionScope {
+                    tenant: &original.tenant,
+                    conversation: &original.conversation,
+                    session: &original.session,
+                    participant: &original.participant,
+                    epoch: original.epoch,
+                    subjects: std::slice::from_ref(&original.retained_owner),
+                    epochs: None,
+                },
+                ending,
+            )
+            .unwrap()
+    };
+    let end = admit(true);
+    let other = admit(false);
+    let mut grace = roster(&f, &original, 1);
+    grace.reconnect_deadline = Some(crate::now() * 1000 + 30_000);
+    f.store.publish_runtime_roster(grace).unwrap();
+    assert!(end.current());
+    assert!(!other.current());
+    let mut changed = roster(&f, &original, 1);
+    actor_member(&mut changed, &original).state = "left".into();
+    f.store.publish_runtime_roster(changed).unwrap();
+    assert!(!end.current());
+    f.store
+        .publish_runtime_roster(roster(&f, &original, 1))
+        .unwrap();
+    assert!(!end.current());
+    let fresh = admit(true);
+    f.store.withdraw_runtime_roster(&original.session).unwrap();
+    assert!(!fresh.current());
+}
+
+#[test]
+fn signed_close_releases_the_only_writer_before_join_and_honors_revocation() {
+    let (f, original) = setup();
+    f.store
+        .record_identity_durable_keys(&original.retained_owner, 1, 3)
+        .unwrap();
+    let media: Arc<dyn crate::RuntimeSessionMedia> =
+        Arc::new(Observed(roster(&f, &original, 1).session, None));
+    f.store
+        .install_runtime_media(Arc::downgrade(&media))
+        .unwrap();
+    let admin = f.store.revalidate(&f.admin).unwrap();
+    let close = Operation::Close {
+        request_id: "close-signed".into(),
+        conversation_id: original.conversation.clone(),
+        options: connect_protocol::conversations::CloseOptions {
+            expected_revision: None,
+            reason_code: None,
+            reason: None,
+        },
+    };
+    let mut request = f.request.clone();
+    request.command = PeerCommand::Conversation(PeerConversationCommand {
+        operation: close.clone(),
+        candidate_cid: None,
+    });
+    let proof = Arc::new(f.admit(&request).unwrap());
+    let envelope = proof.clone();
+    f.store.held_peer_enrollment(&proof, &f.user).unwrap();
+    let writers = [
+        AuthorityScope::identity(&f.identity, AuthorityMode::Write).unwrap(),
+        AuthorityScope::conversation(&original.conversation, AuthorityMode::Write).unwrap(),
+    ];
+    assert!(f.store.try_acquire_authority(&writers).is_err());
+    let mut changed = close.clone();
+    if let Operation::Close { request_id, .. } = &mut changed {
+        *request_id = "other".into();
+    }
+    assert!(f
+        .store
+        .admit_conversation_close(&f.user, &changed, Some(&proof))
+        .is_err());
+    let (admission, _, cut) = f
+        .store
+        .admit_conversation_close(&f.user, &close, Some(&proof))
+        .unwrap();
+    assert!(admission.current() && envelope.current());
+    assert!(f.store.authority_covers(&cut, &writers));
+    assert!(f.store.try_acquire_authority(&writers).is_err());
+    drop(cut);
+    // Model the blocked physical join with both the original signed envelope
+    // and the retained invocation still live. Neither may own the writer.
+    drop(f.store.try_acquire_authority(&writers).unwrap());
+    assert!(f
+        .store
+        .admit_conversation_close(&f.user, &close, Some(&envelope))
+        .is_err());
+    f.store.revoke(&admin, &f.user).unwrap();
+    assert!(!admission.current() && !envelope.current() && !proof.current());
 }

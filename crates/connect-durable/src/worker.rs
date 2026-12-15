@@ -55,6 +55,7 @@ mod receipt;
 pub use counts::{Counters, LiveSizes};
 pub(crate) use counts::{Live, Tally, Undo};
 pub use open::Config;
+pub use receipt::WriteSlot;
 
 use crate::ids::IdCodec;
 use crate::journal::{self, JournalRecord, Period};
@@ -110,6 +111,8 @@ pub struct Done<R> {
 
 #[derive(Default)]
 struct Published {
+    writes: Arc<WriteProgress>,
+    devices: Arc<crate::device_ledger::Names>,
     sequence: Arc<crate::movement::Sequence>,
     live_operations: AtomicI64,
     journal_events: AtomicI64,
@@ -130,6 +133,7 @@ type SessionGuard = Box<dyn Fn() -> bool + Send>;
 /// One job's view of the write transaction. Only the writer modules issue
 /// its SQL.
 pub struct Tx<'c> {
+    pub(crate) movement: crate::movement_ledger::Batch,
     /// Allocated only for jobs that issue operation handles.
     pub(crate) issuance: Option<Arc<AtomicBool>>,
     pub(crate) charges: crate::transition_capacity::Charges,
@@ -190,12 +194,31 @@ impl Tx<'_> {
         Ok(())
     }
 
+    /// Order the setup ticket with withdrawal in the final group turn.
+    pub fn guard_setup_commit(
+        &mut self,
+        ticket: &crate::movement_ledger::Ticket,
+        current: impl Fn() -> bool + Send + 'static,
+    ) -> Result<()> {
+        if self.session_guard.is_some()
+            || !self
+                .issuance
+                .as_ref()
+                .is_some_and(|v| Arc::ptr_eq(v, &ticket.issuance))
+        {
+            return self.poison(Error::Conflict("expected this job's setup ticket"));
+        }
+        self.session_guard = Some(Box::new(current));
+        Ok(())
+    }
+
     /// Reads inside this transaction, for example the unfinished rows that
     /// restart recovery judges and then closes in the same transaction.
     pub fn reads(&self) -> Reads<'_> {
         Reads {
             sql: self.sql,
             originals: None,
+            moves: Some(&self.live.moves),
             installation: self.installation,
             periods: self.periods,
         }
@@ -234,6 +257,17 @@ impl Tx<'_> {
         let _ = self.sql.execute_batch("ROLLBACK");
     }
 
+    /// Subprocess fault after the movement batch has been inserted but
+    /// before COMMIT. A refused append never reaches this guard.
+    #[cfg(feature = "fault-injection")]
+    pub fn fault_exit_after_move_insert(&mut self, code: i32) -> Result<()> {
+        if !self.movement.finishing() || self.session_guard.is_some() {
+            return self.poison(Error::Conflict("expected a staged movement outcome"));
+        }
+        self.session_guard = Some(Box::new(move || std::process::exit(code)));
+        Ok(())
+    }
+
     /// A writer found a violation after its statement ran: this job's
     /// savepoint rolls back even if the caller ignores the error.
     pub(crate) fn poison<T>(&mut self, error: Error) -> Result<T> {
@@ -244,6 +278,7 @@ impl Tx<'_> {
 
 /// Reads on the worker connection, ordered after every earlier write.
 pub struct Reads<'c> {
+    pub(crate) moves: Option<&'c crate::movement_ledger::Ledger>,
     // Only an ordered, committed read may rule out an absent operation.
     pub(crate) originals: Option<&'c crate::originals::Originals>,
     pub(crate) sql: &'c Connection,
@@ -328,7 +363,7 @@ pub struct Durable {
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
-/// A job queued by [`Durable::try_write`].
+/// A job queued by [`Durable::try_write`] or [`Durable::queue_write`].
 pub struct Pending<R>(oneshot::Receiver<Result<Done<R>>>);
 
 impl<R> Pending<R> {
@@ -338,6 +373,13 @@ impl<R> Pending<R> {
 }
 
 impl Durable {
+    /// Exposes no owner or operation data. This is only a veto for a
+    /// preparation that might reuse an active or retired device name.
+    pub fn device_name_taken(&self, id: &str) -> Result<bool> {
+        self.published.sequence.ensure_current()?;
+        self.published.devices.contains(id)
+    }
+
     /// A committed expiry only identifies the original audience. It does
     /// not authorize disclosure or allow a physical retry.
     pub fn expired_replacement(
@@ -346,6 +388,16 @@ impl Durable {
         operation: &[u8],
     ) -> Result<Option<Arc<crate::ExpiredReplacement>>> {
         self.retired.lookup(owner, operation)
+    }
+
+    /// Read the committed scope of a retired offer or control. The caller
+    /// must verify current grants against the returned scope before disclosure.
+    pub fn expired_device(
+        &self,
+        owner: PrincipalKey,
+        operation: &[u8],
+    ) -> Result<Option<Arc<crate::device_ledger::Expired>>> {
+        self.retired.device(owner, operation)
     }
 
     pub(crate) fn movement_wake(&self) -> Result<MovementWake> {
@@ -403,6 +455,16 @@ impl Durable {
         F: for<'t, 'c> FnOnce(&'t mut Tx<'c>) -> Result<R> + Send + 'static,
         R: Send + 'static,
     {
+        self.queue_write(body).await?.wait().await
+    }
+
+    /// Queue one job in order, waiting only for queue space. Startup can
+    /// submit a bounded page without losing work when the writer is busy.
+    pub async fn queue_write<R, F>(&self, body: F) -> Result<Pending<R>>
+    where
+        F: for<'t, 'c> FnOnce(&'t mut Tx<'c>) -> Result<R> + Send + 'static,
+        R: Send + 'static,
+    {
         self.write_job(body, false).await
     }
 
@@ -411,10 +473,10 @@ impl Durable {
         F: for<'t, 'c> FnOnce(&'t mut Tx<'c>) -> Result<R> + Send + 'static,
         R: Send + 'static,
     {
-        self.write_job(body, true).await
+        self.write_job(body, true).await?.wait().await
     }
 
-    async fn write_job<R, F>(&self, body: F, solo: bool) -> Result<Done<R>>
+    async fn write_job<R, F>(&self, body: F, solo: bool) -> Result<Pending<R>>
     where
         F: for<'t, 'c> FnOnce(&'t mut Tx<'c>) -> Result<R> + Send + 'static,
         R: Send + 'static,
@@ -424,7 +486,7 @@ impl Durable {
             .send(Job::Write { run, solo })
             .await
             .map_err(|_| Error::Closed)?;
-        done.await.map_err(|_| Error::Closed)?
+        Ok(Pending(done))
     }
 
     /// Queue a write without waiting for queue space; refuses with
@@ -467,6 +529,8 @@ impl Durable {
             let before = meter::snapshot();
             let value = body(&Reads {
                 sql: &state.connection,
+                moves: (!state.fenced && state.connection.is_autocommit())
+                    .then_some(&state.live.moves),
                 originals: (!state.fenced && state.connection.is_autocommit())
                     .then_some(&state.live.originals),
                 installation: &state.installation,
@@ -503,7 +567,17 @@ impl Durable {
         let woken = self
             .other(move |state| {
                 let (waiter, woken) = oneshot::channel();
-                match operations::read_by_key(&state.connection, op.0)? {
+                if state.fenced {
+                    return Err(Error::Storage);
+                }
+                if state.live.moves.retention.expired.contains(&op) {
+                    return Err(Error::NotFound);
+                }
+                let current = match state.live.moves.record(op) {
+                    Some(row) => Some(row.clone()),
+                    None => operations::read_by_key(&state.connection, op.0)?,
+                };
+                match current {
                     None => return Err(Error::NotFound),
                     Some(record) if !record.state.is_open() => {
                         let _ = waiter.send(record);
@@ -610,4 +684,166 @@ where
             },
         })
     })
+}
+
+/// A confirmed transaction can release a waiter after a storage failure.
+/// This marker never proves that a specific caller's job succeeded.
+#[derive(Default)]
+pub struct WriteProgress {
+    generation: std::sync::atomic::AtomicU64,
+    waiters: tokio::sync::Notify,
+    turn: std::sync::atomic::AtomicU64,
+    released: tokio::sync::Notify,
+}
+
+/// A sample taken before a nonblocking BEGIN on another connection to this
+/// installation. A worker release is a retry hint, never evidence of commit.
+pub struct WriterActivity {
+    progress: Arc<WriteProgress>,
+    before: u64,
+}
+
+impl WriterActivity {
+    /// Was the worker in a transaction, or did it enter one during BEGIN?
+    pub fn overlapped(&self) -> bool {
+        self.before & 1 != 0 || self.progress.turn() != self.before
+    }
+
+    /// Wait for the competing turn only. If release raced the BUSY response,
+    /// or even another writer turn has begun, the observed turn is over.
+    pub async fn released(&self) {
+        let released = self.progress.released.notified();
+        tokio::pin!(released);
+        released.as_mut().enable();
+        if self.progress.turn() == (self.before | 1) {
+            released.await;
+        }
+    }
+}
+
+struct WriterTurn<'a>(&'a WriteProgress);
+
+impl Drop for WriterTurn<'_> {
+    fn drop(&mut self) {
+        self.0
+            .turn
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
+        self.0.released.notify_waiters();
+    }
+}
+
+impl Durable {
+    pub fn write_progress(&self) -> Arc<WriteProgress> {
+        self.published.writes.clone()
+    }
+}
+
+impl WriteProgress {
+    // Odd only between the worker's BEGIN attempt and transaction exit.
+    // The single ordered worker is the sole writer of this counter.
+    fn begin_turn(&self) -> WriterTurn<'_> {
+        self.turn.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        WriterTurn(self)
+    }
+
+    fn turn(&self) -> u64 {
+        self.turn.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub fn watch_turn(self: &Arc<Self>) -> WriterActivity {
+        WriterActivity {
+            progress: self.clone(),
+            before: self.turn(),
+        }
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Model a writer commit when exercising a carrier without a database.
+    #[cfg(feature = "fault-injection")]
+    pub fn signal_commit_for_test(&self) {
+        self.committed()
+    }
+
+    fn committed(&self) {
+        // Only the ordered writer advances this marker.
+        let next = self.generation().wrapping_add(1);
+        self.generation
+            .store(next, std::sync::atomic::Ordering::Release);
+        self.waiters.notify_waiters();
+    }
+
+    pub async fn after(&self, before: u64) {
+        loop {
+            // A notification can belong to the generation we just read.
+            // Compare the actual counter on both sides of every event.
+            let changed = self.waiters.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if self.generation() != before {
+                return;
+            }
+            changed.await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn release_is_latched_even_on_rollback_and_does_not_imply_a_commit() {
+        let progress = Arc::new(WriteProgress::default());
+        let before = progress.watch_turn();
+        assert!(!before.overlapped());
+        let turn = progress.begin_turn();
+        let inside = progress.watch_turn();
+        assert!(before.overlapped() && inside.overlapped());
+        let first = before.released();
+        tokio::pin!(first);
+        tokio::select! {
+            biased;
+            _ = &mut first => panic!("writer still inside the transaction"),
+            _ = std::future::ready(()) => drop(turn),
+        }
+        let next = progress.begin_turn();
+        tokio::join!(first, inside.released());
+        assert_eq!(progress.generation(), 0);
+        drop(next);
+        assert!(!progress.watch_turn().overlapped());
+    }
+
+    #[tokio::test]
+    async fn progress_is_latched_before_and_after_subscribing() {
+        let progress = WriteProgress::default();
+        let before = progress.generation();
+        progress.committed();
+        progress.after(before).await;
+        let next = progress.generation();
+        let pending = progress.after(next);
+        tokio::pin!(pending);
+        tokio::select! {
+            biased;
+            _ = &mut pending => panic!("no progress yet"),
+            _ = std::future::ready(()) => progress.waiters.notify_waiters(),
+        }
+        tokio::select! {
+            biased;
+            _ = &mut pending => panic!("notification without a new generation"),
+            _ = std::future::ready(()) => {},
+        }
+        let first = progress.after(next);
+        let second = progress.after(next);
+        tokio::pin!(first, second);
+        tokio::select! {
+            biased;
+            _ = &mut first => panic!("previous commit leaked"),
+            _ = &mut second => panic!("previous commit leaked"),
+            _ = std::future::ready(()) => progress.committed(),
+        }
+        tokio::join!(first, second);
+    }
 }

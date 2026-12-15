@@ -607,12 +607,12 @@ async fn corrupted_phase_never_appears_as_an_authorized_result_or_an_empty_recov
         d.write(|tx| tx.append_session_facts(&start("test")))
             .await
             .unwrap();
-        d.close();
+        // A reader already serving this file must reject the damaged stream.
         rusqlite::Connection::open(&path)
             .unwrap()
             .execute_batch(damage)
             .unwrap();
-        let d = open(&path);
+
         assert!(matches!(
             d.read(|r| r.session_recovery(0, 10)).await,
             Err(Error::Storage)
@@ -622,6 +622,11 @@ async fn corrupted_phase_never_appears_as_an_authorized_result_or_an_empty_recov
             Err(Error::Storage)
         ));
         d.close();
+        // A fresh owner now verifies every link before it can serve any read.
+        assert!(matches!(
+            Durable::open(&path, metered()),
+            Err(Error::Storage)
+        ));
     }
 }
 
@@ -662,7 +667,7 @@ async fn a_torn_terminal_cannot_hide_an_unresolved_sibling_attempt() {
     })
     .await
     .unwrap();
-    d.close();
+    // A reader already serving this file must reject the damaged stream.
     rusqlite::Connection::open(&path)
         .unwrap()
         .execute(
@@ -670,7 +675,7 @@ async fn a_torn_terminal_cannot_hide_an_unresolved_sibling_attempt() {
             [],
         )
         .unwrap();
-    let d = open(&path);
+
     assert!(matches!(
         d.read(|r| r.session_result(1, 4, "effects")).await,
         Err(Error::Storage)
@@ -680,6 +685,11 @@ async fn a_torn_terminal_cannot_hide_an_unresolved_sibling_attempt() {
         Err(Error::Storage)
     ));
     d.close();
+    // A fresh owner now verifies every link before it can serve any read.
+    assert!(matches!(
+        Durable::open(&path, metered()),
+        Err(Error::Storage)
+    ));
 }
 
 #[tokio::test]

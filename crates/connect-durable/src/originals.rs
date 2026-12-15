@@ -33,6 +33,7 @@ pub(crate) enum Owner {
 
 pub(crate) struct Originals {
     names: HashMap<Name, Owner>,
+    pub(crate) principals: HashMap<i64, i64>,
     pub(crate) retired: std::sync::Arc<crate::replacement_expiry::Index>,
 }
 
@@ -40,6 +41,7 @@ impl Originals {
     pub(crate) fn new(retired: std::sync::Arc<crate::replacement_expiry::Index>) -> Self {
         Self {
             names: HashMap::new(),
+            principals: HashMap::new(),
             retired,
         }
     }
@@ -72,6 +74,14 @@ impl Originals {
         }
     }
 
+    pub(crate) fn retire(&mut self, name: Name, command: Command, digest: [u8; 32]) -> Result<()> {
+        if !self.holds_operation(name) {
+            return Err(Error::Conflict("missing operation for expiry"));
+        }
+        self.names
+            .insert(name, Owner::Expired(Box::new((command, digest))));
+        Ok(())
+    }
     pub(crate) fn undo_expiry(&mut self, name: Name) {
         self.names.insert(name, Owner::Operation);
     }
@@ -96,13 +106,9 @@ impl Tx<'_> {
         digest: [u8; 32],
         witness: Option<crate::replacement_expiry::Witness>,
     ) -> Result<()> {
-        if !matches!(self.live.originals.names.get(&name), Some(Owner::Operation)) {
-            return self.poison(Error::Conflict("missing operation for expiry"));
+        if let Err(error) = self.live.originals.retire(name, command, digest) {
+            return self.poison(error);
         }
-        self.live
-            .originals
-            .names
-            .insert(name, Owner::Expired(Box::new((command, digest))));
         self.undo.push(Undo::Expired(name, witness));
         Ok(())
     }

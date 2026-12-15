@@ -182,7 +182,7 @@ pub(super) async fn exercise(
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .unwrap();
-    assert_eq!(db.query_row("SELECT count(*) FROM native_dtmf_gateways g JOIN operations o ON o.record_id=g.operation_record_id WHERE o.operation_id=?1 AND g.attempted=1 AND g.disposition='outcome_unknown'",[&operation],|r|r.get::<_,u64>(0)).unwrap(),1);
+    assert_eq!(db.query_row(signal_evidence!("SELECT count(*) FROM sent_initial g JOIN signals o ON o.record_id=g.operation_record_id WHERE o.operation_id=?1 AND g.attempted=1 AND g.disposition='outcome_unknown'"),[&operation],|r|r.get::<_,u64>(0)).unwrap(),1);
     if mode == "info-cancel" {
         let replay = client
             .send_native_dtmf(scope, "58#", 1000, "info")

@@ -865,7 +865,7 @@
     "contracts/connect-events.md": "69f4cd795fb8ff0f9fda9e46115cfcc274e337249884a20ac14998010e4d72d4",
     "contracts/connect-media-v2.md": "79d582e875d1c13b58903bc0c38d081c145b4b0d777656e2a1acc80302619de1",
     "contracts/connect-media-vp8-v1.md": "1a7665a3fb49447eb755b160b872af6c0f8b9a341e51d573778167fbd866aff3",
-    "contracts/connect-operations.md": "3c0061bc7ad11e012cbcfd6138c71e4c6a11486739a836558210c5890f93cb33",
+    "contracts/connect-operations.md": "cd7d7f1cd332579422908c71e35cbe9e69a938fc660747e5f662fe130b33eae2",
     "contracts/connect-records.md": "fa2e6354b24e3e8f1454b5696cba7766fc8bfc9c946102c2de4a0a2e611af5ca",
     "contracts/connect-task-access-v1.md": "0a1ece5af39804024d2ec1537e00bef9dac88fd7ac3632dc7f4af82410a3fe74",
     "contracts/connect-task-v1.md": "7eba70da25b02fd23b0b9d57343c3b990dce0d60defa256f9de23d9a88dc4b67",
@@ -1004,11 +1004,11 @@
     "contracts/schemas/uctp-envelope-2.schema.json": "b817ae9d4e6685e353c152dad2f6a995cc836e9176bd06d773f0396ca80c66e8",
     "contracts/schemas/webrtc-public-video-1.schema.json": "642afe5f7c164ef0be193a5a0a0ad2b765a01c770af2c0b63235ba6bab2467bf",
     "contracts/schemas/webrtc-public-video-bridge-1.schema.json": "4c1e06a53d423a1e30a6c2c4e406c791b7e5b80f9bc6155345c2045569847b4b",
-    "contracts/sdk-api/README.md": "000efd42c916b9cd711efd6c3f772be716ab1e5782471aee8b43c41e7d41810a",
-    "contracts/sdk-api/python/contract.py": "4f4ad1caa14136391ff581f314ddf98ca77802a4ab9019a037c7ed2b3c230197",
+    "contracts/sdk-api/README.md": "8314f90f5c434a38e5563d617b385e1b81c476b362a28a389a8db5772b1f184c",
+    "contracts/sdk-api/python/contract.py": "ebdf0d57b591326d1cc2c8143f924352ce289194acd72209ad4b6c9dc767fbb8",
     "contracts/sdk-api/python/negative.py": "1d532cadbf1738c5aed643ac2dcacf60914f60f6abcaf715b75c6543e367c5d0",
     "contracts/sdk-api/python/outline.py": "556df4a36656e9ded6d71d8e73c558ca47b8c91438d0c4db4591f5ad4dbc1b10",
-    "contracts/sdk-api/rust/contract.rs": "d92b04dc974fc11ba6ed89d37cb569420d6bdc983151ae2c92374f578d24ee32",
+    "contracts/sdk-api/rust/contract.rs": "6bb11c898b0b17bd496f1004e22d78324caa692af5581c99a42569befdcbf339",
     "contracts/sdk-api/rust/negative.rs": "26f949a3401e53c25d9a649df79559e99e705e4ed3c8bea14dd7fbfa2bc7f97c",
     "contracts/sdk-api/rust/outline.rs": "5e082c3f60f88ce803b5bf884bdd5e0258eadd20c778a216418e762efefd1742",
     "contracts/sdk-api/typescript/browser.tsconfig.json": "0bbb4b46d4a74fbd787a13c85e60459e6054db4f261ad62a97c39fae4e7bcc37",
@@ -1024,9 +1024,10 @@
     "contracts/uctp-vectors/operation-transitions.json": "e50a6fdaefd9a92905785b73fa0e3f7eafc3a1bad4e922c9a120f720279cd8fb",
     "contracts/webrtc-ice-restart.md": "f4e0d00a6b58757e5090b946db39e092198a411d345087503d8b95323ffce2d4",
     "contracts/webrtc-public-video-precut-bridge.md": "2107e6ea77bc5659509e47f966036b74e1ae3e597e071e2d539e624ae6c43356",
-    "contracts/webrtc-public-video.md": "0b07c5610ef4550e7b04d75b6eca88609bf31cfc464f448e066dd8e2c3a7363b"
+    "contracts/webrtc-public-video.md": "0b07c5610ef4550e7b04d75b6eca88609bf31cfc464f448e066dd8e2c3a7363b",
+    "contracts/sdk-api/rust/participant_surface.rs": "5a68ebebb3c02c4a501bf0c74b14c474ae7e87b30efca2858258408ab23929b8"
   },
-  "journal_sha256": "483af53cdd47b1eb767c73163f4af7a5008f7fbea84bace5cd9e02166115fbc5",
+  "journal_sha256": "d2b7cd85d2d17f3aaf4e76ae92a7163bd22eb6821402a54e3c1d3bf9a6394c60",
   "transactions_sha256": "11cf02e499d2596b7f0e3e17d1f6402a5e244cf8a8dbf3d07388991fda5ad0e4",
   "related_rule_flows": {
     "Participant.join": [

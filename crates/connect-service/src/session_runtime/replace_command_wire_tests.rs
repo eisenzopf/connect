@@ -7,12 +7,18 @@ use crate::{
         durable_binding::DurableBinding,
         durable_keys::provision,
         durable_open::TestStore,
-        durable_sink::{Accept, AcceptRecord, DurableSink, Finish, JournalNote, OperationKey},
+        durable_sink::{
+            Accept, AcceptRecord, DurableSink, ExternalAttempt, Finish, JournalNote, OperationKey,
+        },
         replace_submit::digest,
     },
     Service, StoreCredentialBinding, StoreValidator,
 };
-use connect_protocol::session_control::{Action, Request};
+use connect_protocol::{
+    conversations::CloseOptions,
+    session_control::{Action, Request},
+    Operation, Outcome,
+};
 use connect_store::Scope;
 use rvoip_auth_core::BearerValidator;
 use rvoip_uctp::v2::Envelope;
@@ -144,6 +150,21 @@ async fn wire_replay(expire: bool, probe: Probe) {
         let Accept::New(accepted) = sink.accept(&intent).unwrap() else {
             panic!("new operation")
         };
+        sink.confirm_native_setup_for_test(
+            &tokio::runtime::Handle::current(),
+            &accepted,
+            "successor",
+            &intent.digest,
+        );
+        sink.begin_external(
+            &accepted,
+            &ExternalAttempt {
+                id: "replay:takeover:1".into(),
+                provider: "device-takeover",
+                idempotency_key: "replay:1".into(),
+            },
+        )
+        .unwrap();
         let result = json!({"generation":2,"connection_id":"successor"}).to_string();
         let note = JournalNote {
             recipient: intent.key.owner.clone(),
@@ -180,6 +201,35 @@ async fn wire_replay(expire: bool, probe: Probe) {
         .await
         .unwrap();
         durable.close_period().await.unwrap();
+        // A successful move can still own the connected leg. Even a cutoff
+        // beyond its result cannot retire it before the verified room join.
+        assert_eq!(
+            durable
+                .purge_operations(i64::MAX, 16)
+                .await
+                .unwrap()
+                .removed,
+            0
+        );
+        let Outcome::Conversation(closed) = service
+            .execute(
+                world.key.clone(),
+                Operation::Close {
+                    request_id: "release-move".into(),
+                    conversation_id: world.conversation.clone(),
+                    options: CloseOptions {
+                        expected_revision: None,
+                        reason_code: Some(200),
+                        reason: Some("completed".into()),
+                    },
+                },
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected the Conversation close receipt")
+        };
+        assert!(closed.closed && closed.receipt.is_some());
         assert_eq!(
             durable
                 .purge_operations(i64::MAX, 16)

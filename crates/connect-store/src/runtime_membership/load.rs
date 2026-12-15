@@ -45,8 +45,20 @@ pub(super) fn capacity() -> Error {
     )
 }
 
+impl Session {
+    fn blocks_idle(&self) -> bool {
+        !matches!(
+            self.view.session.state.as_str(),
+            "ended" | "rejected" | "cancelled" | "failed"
+        )
+    }
+}
+
 impl RuntimeRoster {
-    fn build(self) -> Result<Session> {
+    fn build(
+        self,
+        authority: Option<std::sync::Weak<dyn crate::RuntimeSessionMedia>>,
+    ) -> Result<Session> {
         let mut original = HashMap::with_capacity(self.members.len());
         let mut identities = HashSet::new();
         for entry in self.members {
@@ -98,9 +110,11 @@ impl RuntimeRoster {
                 conversation_k: self.conversation_k,
                 conversation_revision: self.conversation_revision,
                 closed: self.closed,
+                authority,
             }),
             generation: Generation::default(),
             controls: OnceLock::new(),
+            connection_ends: OnceLock::new(),
             enrollment: OnceLock::new(),
         })
     }
@@ -115,7 +129,7 @@ impl Store {
         if roster.closed && terminal.is_none() {
             return Err(Error::forbidden());
         }
-        let mut next = roster.build()?;
+        let mut next = roster.build(owner.session_media.get().cloned())?;
         let id = next.id.clone();
         let mut retired = Withdrawals::default();
         let mut entries = index.directory.write().map_err(|_| Error::storage())?;
@@ -169,6 +183,12 @@ impl Store {
         }
         entries.bindings.reconcile(&next);
         let previous = entries.remove(&id, &mut retired);
+        // SessionProjection::is_open concerns the Conversation fence.
+        // Idle eligibility instead follows the Session terminal state.
+        let released = previous
+            .as_ref()
+            .filter(|old| old.blocks_idle() && !next.blocks_idle())
+            .map(|old| old.view.session.conversation_id.clone());
         let result = entries.install(next, &index.limits);
         if let Some(prior) = previous {
             let current = entries.sessions.get(id.as_ref());
@@ -193,6 +213,9 @@ impl Store {
         };
         drop(entries);
         drop(retired);
+        if let Some(cid) = released {
+            owner.session_idle_changed(&cid);
+        }
         if wake {
             owner.store_changed(&[crate::StoreChange::RecordWork], false, &[]);
         }
@@ -205,12 +228,18 @@ impl Store {
         let mut retired = Withdrawals::default();
         let mut entries = index.directory.write().map_err(|_| Error::storage())?;
         entries.bindings.retire(sid);
-        if let Some(prior) = entries.remove(sid, &mut retired) {
+        let removed = entries.remove(sid, &mut retired);
+        if let Some(prior) = &removed {
             prior.withdraw_controls(&mut retired);
             prior.transfer_presence(None, &mut retired);
             if let Some(enrollment) = prior.enrollment.get() {
                 retired.invalidate(enrollment);
             }
+        }
+        drop(entries);
+        drop(retired);
+        if let Some(prior) = removed.filter(Session::blocks_idle) {
+            owner.session_idle_changed(&prior.view.session.conversation_id);
         }
         Ok(())
     }

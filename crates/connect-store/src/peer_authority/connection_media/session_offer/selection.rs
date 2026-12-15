@@ -1,7 +1,17 @@
 //! Resolve the signed receiver and its current Session peers without
 //! consulting connection rows or enumerating other Rooms.
 use super::*;
-use connect_protocol::native_streams::Command;
+use connect_protocol::{membership::MemberView, native_streams::Command};
+
+fn appearance(original: &MemberView, current: &MemberView) -> bool {
+    original.active
+        && current.active
+        && original.conversation_id == current.conversation_id
+        && original.identity_id == current.identity_id
+        && original.participant_id == current.participant_id
+        && original.membership_epoch == current.membership_epoch
+        && original.membership_epoch != 0
+}
 
 impl control::PreparedControl {
     pub fn validate_selection_sources(
@@ -27,6 +37,70 @@ impl control::PreparedControl {
             _ => return Err(Error::forbidden()),
         }
         check()
+    }
+
+    /// A signed receiver may select an original public telephone appearance.
+    /// Its command audience and the telephone invitation must both contain
+    /// the exact appearances. The pair read separately enforces the endpoint,
+    /// route, private floors, native signer and their current recipient grants.
+    pub fn initial_selection_source(
+        &self,
+        store: &Store,
+        target: &NativeMediaRead,
+        phone: Arc<crate::InitialTelephoneMediaOrigin>,
+    ) -> Result<Option<crate::InitialTelephoneNativeRead>> {
+        let origin = self.origin();
+        let active = origin.session_active().ok_or_else(Error::forbidden)?;
+        let receiver = target.target();
+        let member = &receiver.session.actor;
+        let source = phone.source();
+        if !matches!(
+            self.intent().command,
+            Command::Subscribe | Command::Unsubscribe
+        ) && !self.intent().codec_update()
+        {
+            return Err(Error::forbidden());
+        }
+        if !active.current()
+            || !target.current()
+            || target.source().is_some()
+            || receiver.runtime_connection_id != origin.runtime_connection_id()
+            || receiver.connection.state != "ready"
+            || receiver.session.conversation_k != self.conversation_key()
+            || !appearance(&active.view.session.actor, member)
+        {
+            return Err(Error::forbidden());
+        }
+        if source.is_private_candidate()
+            || source.session_id != origin.session_id()
+            || source.conversation_id != origin.conversation_id()
+            || source.target.participant_id == member.participant_id
+            || !active.audience.addressed_to(&source.target)
+            || !(appearance(&source.caller, member)
+                || source.audience.iter().any(|peer| appearance(peer, member)))
+            || !target.permits_subscriptions()
+        {
+            return Ok(None);
+        }
+        let pair = match store.try_initial_telephone_native_read(phone, origin.clone()) {
+            Ok(pair) => pair,
+            Err(error) if error.code == "forbidden" => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if !target.current()
+            || !pair.current()
+            || pair.native().target().session_lifetime != receiver.session_lifetime
+        {
+            return Err(changed());
+        }
+        if !pair.native().permits_subscriptions()
+            || !pair.phone().is_connected()
+            || !appearance(&pair.phone().source().target, pair.phone().member())
+            || !connect_protocol::session_control::role_permits_rtp_source(pair.phone().role())
+        {
+            return Ok(None);
+        }
+        Ok(Some(pair))
     }
 
     /// A retained receipt never grants a scene. The original subscriber
@@ -220,5 +294,50 @@ impl Store {
             return Err(changed());
         }
         Ok(reads)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn initial_leg_membership_requires_the_same_active_appearance_in_both_audiences() {
+        let original = MemberView {
+            participant_id: "pid".into(),
+            conversation_id: "room".into(),
+            identity_id: "caller".into(),
+            kind: connect_protocol::provisioning::IdentityKind::Human,
+            role: "participant".into(),
+            membership_epoch: 8,
+            active: true,
+            removal_reason: None,
+        };
+        assert!(appearance(&original, &original));
+        for current in [
+            MemberView {
+                active: false,
+                ..original.clone()
+            },
+            MemberView {
+                identity_id: "other".into(),
+                ..original.clone()
+            },
+            MemberView {
+                conversation_id: "other".into(),
+                ..original.clone()
+            },
+            MemberView {
+                participant_id: "other".into(),
+                ..original.clone()
+            },
+            MemberView {
+                membership_epoch: 9,
+                ..original.clone()
+            },
+        ] {
+            assert!(!appearance(&original, &current));
+            assert!(!appearance(&current, &original));
+        }
     }
 }

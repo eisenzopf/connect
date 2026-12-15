@@ -303,6 +303,7 @@ pub(crate) struct TestStore {
     // reads, then release it explicitly before joining the metered writer.
     pub(crate) session_view:
         std::sync::Mutex<Option<std::sync::Arc<dyn connect_store::RuntimeSessionMedia>>>,
+    pub(crate) offer_directory: std::sync::Mutex<Option<connect_store::RuntimeSessionDirectory>>,
     pub(crate) store: std::sync::Arc<connect_store::Store>,
     pub(crate) owner: String,
     pub(crate) key: String,
@@ -314,6 +315,52 @@ pub(crate) struct TestStore {
 impl TestStore {
     pub(crate) fn release_view(&self) {
         self.session_view.lock().unwrap().take();
+    }
+
+    /// Use the credential's actual tenant and persist its principal keys on
+    /// both sides of the Store/Durable boundary before issuing a movement.
+    pub(crate) fn provision_owner(&self, db: &durable::Durable, runtime: &tokio::runtime::Runtime) {
+        let keys = runtime
+            .block_on(super::durable_keys::provision(&self.store, db, &self.owner))
+            .unwrap();
+        assert_eq!(keys, TEST_KEYS);
+    }
+
+    /// Movement component fixtures have no Session invitations or live media.
+    /// Install the real reader over an empty roster. Store resolves every
+    /// addressed movement through the recorded principal and current grants.
+    /// The operation ledger itself is rebuilt by Durable::open.
+    pub(crate) fn install_history(
+        &self,
+        db: &std::sync::Arc<durable::Durable>,
+        runtime: &tokio::runtime::Runtime,
+    ) {
+        use super::replace_wiring;
+        self.store.load_runtime_memberships().unwrap();
+        let observer: std::sync::Arc<dyn connect_store::RuntimeSessionMedia> =
+            runtime.block_on(async {
+                let (owner, _replacer) = replace_wiring::start_owner(
+                    crate::RuntimeModel::compiled(),
+                    self.store.clone(),
+                    db.clone(),
+                    replace_wiring::recovered_capacity(Vec::new()).unwrap(),
+                    Default::default(),
+                    Default::default(),
+                    Default::default(),
+                );
+                assert!(
+                    owner
+                        .shutdown_until(
+                            tokio::time::Instant::now() + std::time::Duration::from_secs(3)
+                        )
+                        .await
+                );
+                owner
+            });
+        self.store
+            .install_runtime_media(std::sync::Arc::downgrade(&observer))
+            .unwrap();
+        *self.session_view.lock().unwrap() = Some(observer);
     }
 
     pub(crate) fn create(path: &Path) -> Self {
@@ -348,6 +395,7 @@ impl TestStore {
         let conversation_k = store.conversation_key(&conversation.id).unwrap().unwrap();
         Self {
             session_view: Default::default(),
+            offer_directory: Default::default(),
             store,
             owner,
             key,
@@ -360,6 +408,7 @@ impl TestStore {
     pub(crate) fn reopen(self) -> Self {
         let path = self.store.path().to_owned();
         self.release_view();
+        self.offer_directory.lock().unwrap().take();
         drop(self.store);
         let store = connect_store::Store::open(&path, connect_protocol::Limits::default()).unwrap();
         Self {

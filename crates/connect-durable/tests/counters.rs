@@ -52,19 +52,37 @@ struct Recount {
 
 fn recount(path: &Path) -> Recount {
     let c = rusqlite::Connection::open(path).expect("open");
-    let operations: i64 = c
-        .query_row("SELECT COUNT(*) FROM durable_operations", [], |r| r.get(0))
-        .expect("ops");
-    let mut tenants: HashMap<i64, TenantCounts> = HashMap::new();
+    // Independently replay physical admissions and retirement ranges. Check
+    // each key and its owner rather than trusting the production counters.
+    let mut live = HashMap::new();
     let mut statement = c
-        .prepare("SELECT tenant_k,COUNT(*) FROM durable_operations GROUP BY tenant_k")
-        .expect("prepare");
-    for row in statement
-        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
-        .expect("query")
-    {
-        let (t, n) = row.expect("row");
-        tenants.entry(t).or_default().operations += n;
+        .prepare(
+            "SELECT tenant_k,actor_k,subject_kind,subject_k,body FROM durable_journal_facts
+         WHERE (subject_kind=16 AND kind=2) OR subject_kind=14 ORDER BY seq",
+        )
+        .unwrap();
+    let mut rows = statement.query([]).unwrap();
+    while let Some(row) = rows.next().unwrap() {
+        let owner = (row.get::<_, i64>(0).unwrap(), row.get::<_, i64>(1).unwrap());
+        let key = row.get::<_, i64>(3).unwrap();
+        if row.get::<_, i64>(2).unwrap() == 16 {
+            assert!(live.insert(key, owner).is_none());
+        } else {
+            let body = row.get::<_, Vec<u8>>(4).unwrap();
+            assert!(body.len() >= 9 && body.len() % 8 == 1);
+            assert_eq!(key, i64::from_be_bytes(body[1..9].try_into().unwrap()));
+            for bytes in body[1..].chunks_exact(8) {
+                let op = i64::from_be_bytes(bytes.try_into().unwrap());
+                assert_eq!(live.remove(&op), Some(owner));
+            }
+        }
+    }
+    assert_eq!(count(path, "durable_operations"), 0);
+    assert_eq!(count(path, "durable_operation_outcomes"), 0);
+    let operations = live.len() as i64;
+    let mut tenants: HashMap<i64, TenantCounts> = HashMap::new();
+    for (tenant, _) in live.into_values() {
+        tenants.entry(tenant).or_default().operations += 1;
     }
     let (mut events, mut deliveries) = (0, 0);
     for period in live_periods(&c) {
@@ -167,6 +185,7 @@ async fn counts_match_count_star_under_random_sequences() {
     let mut rng = Lcg(0x5EED_0001);
     let mut open_handles: Vec<(usize, Accepted)> = Vec::new();
     let mut next_id = 0u32;
+    let mut survivors = Vec::new();
     let (mut purged, mut rolled_back, mut dropped) = (0i64, 0u32, 0u32);
     for step in 0..900 {
         let who = rng.below(people.len() as u64) as usize;
@@ -218,7 +237,7 @@ async fn counts_match_count_star_under_random_sequences() {
                 let at = rng.below(open_handles.len() as u64) as usize;
                 let (_, mut handle) = open_handles.swap_remove(at);
                 let unknown = rng.below(2) == 0;
-                durable
+                let closed = durable
                     .write(move |tx| {
                         let op = handle.op();
                         if unknown {
@@ -245,7 +264,17 @@ async fn counts_match_count_star_under_random_sequences() {
                         }
                     })
                     .await
-                    .expect("close");
+                    .expect("close")
+                    .value;
+                assert_eq!(
+                    closed.status().unwrap(),
+                    if unknown {
+                        Status::Unknown
+                    } else {
+                        Status::Interrupted
+                    }
+                );
+                survivors.push(closed);
             }
             // A lone job that accepts and appends, then rolls back.
             6 => {
@@ -325,22 +354,7 @@ async fn counts_match_count_star_under_random_sequences() {
         "{purged} {rolled_back} {dropped}"
     );
     let c = rusqlite::Connection::open(&path).expect("open");
-    let survivors: i64 = c
-        .query_row(
-            "SELECT COUNT(*) FROM durable_operations WHERE state=6 OR (state=4 AND code=1)",
-            [],
-            |r| r.get(0),
-        )
-        .expect("survivors");
-    assert!(survivors > 0, "Unknown and Interrupted rows remain");
-    let orphans: i64 = c
-        .query_row(
-            "SELECT COUNT(*) FROM durable_operation_outcomes WHERE op_k NOT IN (SELECT op_k FROM durable_operations)",
-            [],
-            |r| r.get(0),
-        )
-        .expect("orphans");
-    assert_eq!(orphans, 0);
+    assert!(!survivors.is_empty());
     // Purge everything that may go, then reopen: the ledger keeps the key
     // bound and the count.
     durable.close_period().await.expect("close");
@@ -349,17 +363,26 @@ async fn counts_match_count_star_under_random_sequences() {
     let durable = open(&path);
     assert_counts(&durable, &path, "final reopen").await;
     let fx = fixture_again(&durable).await;
-    let (high, max): (i64, Option<i64>) = c
+    for expected in survivors {
+        let key = expected.op;
+        let restored = durable
+            .read(move |read| read.operation_by_key(key))
+            .await
+            .unwrap();
+        assert_eq!(restored.value, Some(expected));
+        assert_eq!(restored.cost.data_statements(), 0);
+    }
+    let high: i64 = c
         .query_row(
-            "SELECT (SELECT max(subject_k) FROM durable_journal_facts WHERE subject_kind=10),(SELECT max(op_k) FROM durable_operations)",
+            "SELECT max(subject_k) FROM durable_journal_facts WHERE subject_kind=16 AND kind=2",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| r.get(0),
         )
-        .expect("bounds");
+        .expect("admission bound");
     let fresh = accept(&durable, fx, "after-purge").await;
     assert_eq!(
         fresh.op().get(),
-        high.max(max.unwrap_or(0)) + 1,
+        high + 1,
         "keys continue above the ledger bound"
     );
     assert_counts(&durable, &path, "after reopen accept").await;
@@ -386,7 +409,10 @@ async fn purge_writes_its_ledger_only_when_it_removes_rows_and_never_per_admissi
     let report = durable.purge_operations(now_ms(), 8).await.expect("purge");
     assert_eq!(report.removed, 20);
     assert_no_legacy_purges(&path);
-    assert_eq!(count(&path, "durable_journal_facts"), 20);
+    assert_eq!(report.batches, 3);
+    assert_eq!(report.cost.data_statements(), 3);
+    // Twenty admissions, twenty results and three immutable retirements.
+    assert_eq!(count(&path, "durable_journal_facts"), 43);
     assert_eq!(count(&path, "durable_journal_deliveries"), 0);
     assert_counts(&durable, &path, "purged").await;
 }
@@ -792,7 +818,7 @@ fn period_recount(
     let c = rusqlite::Connection::open(path).expect("open");
     let mut out: HashMap<i64, (i64, i64)> = HashMap::new();
     let mut q = c
-        .prepare("SELECT tenant_k,COUNT(*) FROM durable_operations WHERE op_k>?1 AND op_k<=?2 GROUP BY tenant_k")
+        .prepare("SELECT tenant_k,COUNT(*) FROM durable_journal_facts WHERE subject_kind=16 AND kind=2 AND subject_k>?1 AND subject_k<=?2 GROUP BY tenant_k")
         .expect("prepare");
     for row in q
         .query_map([after_op, through_op], |r| {

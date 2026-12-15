@@ -321,6 +321,7 @@ impl Proposal {
                         && p.identity == old.identity
                         && p.epoch == old.epoch
                 }) {
+                    p.appearance = live.appearance;
                     for connection in &live.connections {
                         p.connections.insert(connection.clone());
                         candidate.connections.insert(connection.clone(), id.clone());

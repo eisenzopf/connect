@@ -11,15 +11,16 @@ use std::sync::Arc;
 
 const DIGEST: &str = "0000000000000000000000000000000000000000000000000000000000000001";
 
-/// For tests about the operation rows only: appends nothing.
-struct NoJournal;
-impl JournalWriter for NoJournal {
+/// Native fixture with a single conversation. Use the registered movement
+/// projection so recovery must write the addressed terminal in the ledger.
+struct MovementJournal;
+impl JournalWriter for MovementJournal {
     fn append_in(
         &self,
-        _tx: &mut durable::Tx<'_>,
-        _entries: &[connect_store::RuntimeJournalEntry],
+        tx: &mut durable::Tx<'_>,
+        entries: &[connect_store::RuntimeJournalEntry],
     ) -> durable::Result<()> {
-        Ok(())
+        tx.append_transition_journal(entries)
     }
     fn unit(&self) -> Result<Option<connect_store::RuntimeJournalUnit>, DurableError> {
         Ok(None)
@@ -30,6 +31,65 @@ impl JournalWriter for NoJournal {
         _key: i64,
     ) -> durable::Result<Option<String>> {
         Ok(Some("cnv".to_owned()))
+    }
+}
+
+impl DurableBinding {
+    /// Protocol fixture for a physical adapter that completed all three
+    /// preparations. Every ticket must commit before the corresponding
+    /// confirmation, exactly as on the installed native path.
+    pub(in crate::session_runtime) fn confirm_native_setup_for_test(
+        &self,
+        runtime: &tokio::runtime::Handle,
+        accepted: &AcceptedRef,
+        target: &str,
+        digest: &str,
+    ) {
+        self.native_setup_fixture(runtime, accepted, target, digest, false);
+    }
+
+    fn native_setup_fixture(
+        &self,
+        runtime: &tokio::runtime::Handle,
+        accepted: &AcceptedRef,
+        target: &str,
+        digest: &str,
+        withdraw: bool,
+    ) {
+        use durable::movement_ledger::{Setup, Step};
+        let request = crate::session_runtime::durable_binding::digest_bytes(digest);
+        runtime.block_on(async {
+            for step in [Step::Prepare, Step::Allocate, Step::Start] {
+                let setup = Setup {
+                    step,
+                    target: target.into(),
+                    generation: 2,
+                    endpoint: "old-endpoint".into(),
+                    device: "new-device".into(),
+                    binding: (step != Step::Prepare).then_some(1),
+                    request,
+                };
+                let record_id = accepted.record_id.clone();
+                let revision = accepted.accepted_revision;
+                let ticket = self
+                    .durable()
+                    .write(move |tx| tx.begin_setup(&record_id, revision, setup))
+                    .await
+                    .unwrap()
+                    .value;
+                let record = accepted.record_id.clone();
+                self.durable()
+                    .write(move |tx| {
+                        if step == Step::Start && withdraw {
+                            tx.record_cancelled_start(ticket, &record, revision)
+                        } else {
+                            tx.confirm_setup(ticket)
+                        }
+                    })
+                    .await
+                    .unwrap();
+            }
+        });
     }
 }
 
@@ -51,7 +111,7 @@ fn now_ms() -> u64 {
 }
 
 fn accept(sink: &DurableBinding, operation: &str, expires_at: Option<i64>) -> AcceptedRef {
-    // The row-only fixture has no Store journal or membership database.
+    // The movement fixture has no live roster or media.
     let scope = durable::ReplacementAuthority {
         transport: Some(connect_durable::ReplacementTransport::Native),
         actor_participant_id: "participant-idn".into(),
@@ -124,11 +184,12 @@ fn a_restart_closes_unfinished_replaces_and_reholds_their_capacity_first() {
         crate::session_runtime::durable_open::test_provision(&durable, &runtime);
         let sink = DurableBinding::new(
             durable.clone(),
-            Arc::new(NoJournal),
+            Arc::new(MovementJournal),
             runtime.handle().clone(),
         );
         accept(&sink, "op-preparing", None);
         let sent = accept(&sink, "op-sent", None);
+        sink.confirm_native_setup_for_test(runtime.handle(), &sent, "successor", DIGEST);
         sink.begin_external(
             &sent,
             &ExternalAttempt {
@@ -145,7 +206,11 @@ fn a_restart_closes_unfinished_replaces_and_reholds_their_capacity_first() {
     // The next process recovers before it admits anything.
     let durable = open(&path, 2);
     let recovered = runtime
-        .block_on(recover_unfinished(&durable, Arc::new(NoJournal), now_ms()))
+        .block_on(recover_unfinished(
+            &durable,
+            Arc::new(MovementJournal),
+            now_ms(),
+        ))
         .unwrap();
     assert_eq!(recovered.closed.len(), 3);
     assert_eq!(recovered.effects, 1);
@@ -198,7 +263,11 @@ fn a_restart_closes_unfinished_replaces_and_reholds_their_capacity_first() {
     Arc::try_unwrap(durable).ok().unwrap().close();
     let durable = open(&path, 3);
     let again = runtime
-        .block_on(recover_unfinished(&durable, Arc::new(NoJournal), now_ms()))
+        .block_on(recover_unfinished(
+            &durable,
+            Arc::new(MovementJournal),
+            now_ms(),
+        ))
         .unwrap();
     assert!(again.closed.is_empty());
     assert_eq!(again.effects, 0);
@@ -218,12 +287,16 @@ fn recovery_leaves_the_current_process_alone() {
     crate::session_runtime::durable_open::test_provision(&durable, &runtime);
     let sink = DurableBinding::new(
         durable.clone(),
-        Arc::new(NoJournal),
+        Arc::new(MovementJournal),
         runtime.handle().clone(),
     );
     accept(&sink, "op-live", None);
     let recovered = runtime
-        .block_on(recover_unfinished(&durable, Arc::new(NoJournal), now_ms()))
+        .block_on(recover_unfinished(
+            &durable,
+            Arc::new(MovementJournal),
+            now_ms(),
+        ))
         .unwrap();
     assert!(recovered.closed.is_empty());
     assert!(recovered.rehold.is_empty());
@@ -233,8 +306,8 @@ fn recovery_leaves_the_current_process_alone() {
     );
 }
 
-/// Only used by the subprocess test. The caller dies after executing
-/// the journal INSERT and before the job returns to the commit loop.
+/// Only used by the subprocess test. append_in stages a projection, and
+/// the worker runs the fault after flushing the real journal INSERT.
 struct ExitBeforeCommit(Arc<connect_store::Store>);
 const EXIT_BEFORE_COMMIT: i32 = 83;
 impl JournalWriter for ExitBeforeCommit {
@@ -244,7 +317,7 @@ impl JournalWriter for ExitBeforeCommit {
         entries: &[connect_store::RuntimeJournalEntry],
     ) -> durable::Result<()> {
         self.0.append_in(tx, entries)?;
-        std::process::exit(EXIT_BEFORE_COMMIT)
+        tx.fault_exit_after_move_insert(EXIT_BEFORE_COMMIT)
     }
     fn unit(&self) -> Result<Option<connect_store::RuntimeJournalUnit>, DurableError> {
         self.0.unit()
@@ -271,7 +344,7 @@ fn runtime() -> tokio::runtime::Runtime {
 /// by a helper returning an error or cleanly dropping the connection.
 #[test]
 fn process_exit_before_commit_recovers_exactly_one_journal_entry() {
-    use crate::session_runtime::durable_open::{test_provision_as, TestStore};
+    use crate::session_runtime::durable_open::TestStore;
     use crate::session_runtime::durable_sink::{Finish, JournalNote};
     use std::process::Command;
     const CHILD: &str = "CONNECT_TEST_EXIT_BEFORE_COMMIT";
@@ -282,18 +355,20 @@ fn process_exit_before_commit_recovers_exactly_one_journal_entry() {
             serde_json::from_slice(&std::fs::read(dir.join("fixture.json")).unwrap()).unwrap();
         let runtime = runtime();
         let store = Arc::new(connect_store::Store::open(&path, Default::default()).unwrap());
+        store.load_runtime_memberships().unwrap();
         let conversation_k = store.conversation_key(&conversation).unwrap().unwrap();
         let durable = open(&path, 1);
-        test_provision_as(&durable, &runtime, &owner);
-        let scope = TestStore {
+        let world = TestStore {
             session_view: Default::default(),
+            offer_directory: Default::default(),
             store: store.clone(),
             owner: owner.clone(),
             conversation: conversation.clone(),
             key,
             conversation_k,
-        }
-        .replacement_authority("conn-1");
+        };
+        world.provision_owner(&durable, &runtime);
+        let scope = world.replacement_authority("conn-1");
         let journal = Arc::new(ExitBeforeCommit(store));
         let sink = DurableBinding::new(durable, journal, runtime.handle().clone());
         let accepted = accept_in(
@@ -320,6 +395,7 @@ fn process_exit_before_commit_recovers_exactly_one_journal_entry() {
     let start = world.cursor();
     let TestStore {
         session_view: _,
+        offer_directory: _,
         store,
         owner,
         key,
@@ -348,6 +424,7 @@ fn process_exit_before_commit_recovers_exactly_one_journal_entry() {
     let runtime = runtime();
     let world = TestStore {
         session_view: Default::default(),
+        offer_directory: Default::default(),
         store: Arc::new(connect_store::Store::open(&path, Default::default()).unwrap()),
         owner,
         key,
@@ -355,6 +432,7 @@ fn process_exit_before_commit_recovers_exactly_one_journal_entry() {
         conversation_k,
     };
     let durable = open(&path, 2);
+    world.install_history(&durable, &runtime);
     assert_eq!(
         state(&durable, &runtime, "op-died"),
         (durable::OperationState::Accepted, None)
@@ -379,8 +457,11 @@ fn process_exit_before_commit_recovers_exactly_one_journal_entry() {
         entries[0]["data"]["data"]["record_id"],
         durable.ids().encode(recovered.closed[0].op)
     );
+    world.release_view();
     Arc::try_unwrap(durable).ok().unwrap().close();
     let durable = open(&path, 3);
+    let world = world.reopen();
+    world.install_history(&durable, &runtime);
     let again = runtime
         .block_on(recover_unfinished(&durable, world.store.clone(), now_ms()))
         .unwrap();
@@ -400,7 +481,7 @@ fn a_restart_close_out_is_journaled() {
     let start = world.cursor();
     {
         let durable = open(&path, 1);
-        crate::session_runtime::durable_open::test_provision_as(&durable, &runtime, &world.owner);
+        world.provision_owner(&durable, &runtime);
         let sink = DurableBinding::new(
             durable.clone(),
             world.store.clone(),
@@ -419,6 +500,7 @@ fn a_restart_close_out_is_journaled() {
         Arc::try_unwrap(durable).ok().unwrap().close();
     }
     let durable = open(&path, 2);
+    world.install_history(&durable, &runtime);
     let recovered = runtime
         .block_on(recover_unfinished(&durable, world.store.clone(), now_ms()))
         .unwrap();
@@ -448,19 +530,20 @@ fn a_restart_close_out_is_journaled() {
 /// recipient's conversation. Re-opening must not silently lose either fact.
 #[test]
 fn unresolved_journal_address_rolls_back_all_close_outs() {
-    use crate::session_runtime::durable_open::{test_provision_as, TestStore};
+    use crate::session_runtime::durable_open::TestStore;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.sqlite");
     let runtime = runtime();
     let world = TestStore::create(&path);
     let start = world.cursor();
     let durable = open(&path, 1);
-    test_provision_as(&durable, &runtime, &world.owner);
+    world.provision_owner(&durable, &runtime);
     let sink = DurableBinding::new(
         durable.clone(),
         world.store.clone(),
         runtime.handle().clone(),
     );
+    let scope = world.replacement_authority("conn-1");
     for (operation, key) in [
         ("first", world.conversation_k),
         ("lost", world.conversation_k + 1),
@@ -472,12 +555,13 @@ fn unresolved_journal_address_rolls_back_all_close_outs() {
             &world.conversation,
             key,
             &world.owner,
-            world.replacement_authority("conn-1"),
+            scope.clone(),
         );
     }
     drop(sink);
     Arc::try_unwrap(durable).ok().unwrap().close();
     let durable = open(&path, 2);
+    world.install_history(&durable, &runtime);
     let result = runtime.block_on(recover_unfinished(&durable, world.store.clone(), now_ms()));
     assert_eq!(
         result.unwrap_err(),
@@ -506,15 +590,29 @@ fn a_restart_with_a_begun_dial_closes_unknown_and_tears_down_by_call_id() {
         .enable_all()
         .build()
         .unwrap();
+    let world = crate::session_runtime::durable_open::TestStore::create(&path);
+    let start = world.cursor();
     {
         let durable = open(&path, 1);
-        crate::session_runtime::durable_open::test_provision(&durable, &runtime);
+        world.provision_owner(&durable, &runtime);
         let sink = DurableBinding::new(
             durable.clone(),
-            Arc::new(NoJournal),
+            world.store.clone(),
             runtime.handle().clone(),
         );
-        let dialed = accept(&sink, "op-dialed", None);
+        let scope = world.replacement_authority("conn-1");
+        let mut telephone = scope.clone();
+        telephone.transport = Some(durable::ReplacementTransport::Telephone);
+        telephone.candidate_connection_id = None;
+        let dialed = accept_in(
+            &sink,
+            "op-dialed",
+            None,
+            &world.conversation,
+            world.conversation_k,
+            &world.owner,
+            telephone,
+        );
         sink.begin_external(
             &dialed,
             &ExternalAttempt {
@@ -524,7 +622,21 @@ fn a_restart_with_a_begun_dial_closes_unknown_and_tears_down_by_call_id() {
             },
         )
         .unwrap();
-        let native = accept(&sink, "op-native", None);
+        let native = accept_in(
+            &sink,
+            "op-native",
+            None,
+            &world.conversation,
+            world.conversation_k,
+            &world.owner,
+            scope.clone(),
+        );
+        sink.confirm_native_setup_for_test(
+            runtime.handle(),
+            &native,
+            scope.candidate_connection_id.as_deref().unwrap(),
+            DIGEST,
+        );
         sink.begin_external(
             &native,
             &ExternalAttempt {
@@ -538,8 +650,9 @@ fn a_restart_with_a_begun_dial_closes_unknown_and_tears_down_by_call_id() {
         Arc::try_unwrap(durable).ok().unwrap().close();
     }
     let durable = open(&path, 2);
+    world.install_history(&durable, &runtime);
     let recovered = runtime
-        .block_on(recover_unfinished(&durable, Arc::new(NoJournal), now_ms()))
+        .block_on(recover_unfinished(&durable, world.store.clone(), now_ms()))
         .unwrap();
     assert_eq!(
         state(&durable, &runtime, "op-dialed"),
@@ -556,26 +669,60 @@ fn a_restart_with_a_begun_dial_closes_unknown_and_tears_down_by_call_id() {
         .rehold
         .iter()
         .any(|r| r.original == replacement_id(1, 1, "op-dialed").unwrap()));
+    assert_eq!(
+        state(&durable, &runtime, "op-native"),
+        (durable::OperationState::Unknown, None)
+    );
+    let entries = world.operation_events(&start);
+    assert_eq!(entries.len(), 2, "{entries:?}");
+    for id in ["op-native", "op-dialed"] {
+        assert_eq!(
+            entries
+                .iter()
+                .filter(
+                    |item| item["operation_id"] == id && item["data"]["data"]["state"] == "unknown"
+                )
+                .count(),
+            1
+        );
+    }
+    world.release_view();
     // A second restart before reconciliation hands the same call back again
     // (the teardown is idempotent); it is never a dial.
     Arc::try_unwrap(durable).ok().unwrap().close();
     let durable = open(&path, 3);
+    let world = world.reopen();
+    world.install_history(&durable, &runtime);
     let again = runtime
-        .block_on(recover_unfinished(&durable, Arc::new(NoJournal), now_ms()))
+        .block_on(recover_unfinished(&durable, world.store.clone(), now_ms()))
         .unwrap();
     assert_eq!(again.teardown, recovered.teardown);
+    assert_eq!(world.operation_events(&start).len(), 2);
 }
 
 #[test]
 fn a_missing_recipient_mapping_refuses_recovery_before_admission() {
-    use crate::session_runtime::durable_open::{test_provision_as, TestStore};
+    use crate::session_runtime::durable_open::TestStore;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.sqlite");
     let runtime = runtime();
     let world = TestStore::create(&path);
     let start = world.cursor();
     let durable = open(&path, 1);
-    test_provision_as(&durable, &runtime, &world.owner);
+    world.provision_owner(&durable, &runtime);
+    let tenant_id = world
+        .store
+        .identity_durable_keys(&world.owner)
+        .unwrap()
+        .tenant_id;
+    let (owner, other) = runtime
+        .block_on(durable.write(move |tx| {
+            let tenant = tx.reads().tenant_by_id(&tenant_id)?.unwrap();
+            let other = tx.provision_tenant("tnt-other")?;
+            Ok((durable::PrincipalKey::new(tenant, 1), other))
+        }))
+        .unwrap()
+        .value;
     let conversation = world.conversation_k;
     let source = durable::OperationSource {
         conversation_id: world.conversation.clone(),
@@ -586,14 +733,11 @@ fn a_missing_recipient_mapping_refuses_recovery_before_admission() {
             world.replacement_authority("conn-1"),
         )),
     };
-    // Persist a mis-bound operation directly. The principal belongs to
-    // tenant 1. This recovered row bears tenant 2 with the same principal
-    // number, so a bare principal lookup would deliver to the wrong owner.
-    let key = runtime
-        .block_on(durable.write(move |tx| {
-            let other = tx.provision_tenant("tnt-other")?;
+    let accept_for = |principal| {
+        let source = source.clone();
+        runtime.block_on(durable.write(move |tx| {
             let intent = durable::AcceptIntent {
-                owner: durable::PrincipalKey::new(other, 1),
+                owner: principal,
                 operation_id: b"orphan",
                 command: durable::Command::ConnectionReplace,
                 digest: &[1; 32],
@@ -607,10 +751,23 @@ fn a_missing_recipient_mapping_refuses_recovery_before_admission() {
                 durable::Accept::Replay(_) => panic!("unexpected replay"),
             }
         }))
-        .unwrap()
-        .value;
+    };
+    // The Rust provisioning directory rejects a crossed owner before SQL.
+    // The next valid operation must be able to claim that same name.
+    assert!(matches!(
+        accept_for(durable::PrincipalKey::new(other, owner.get())),
+        Err(durable::Error::Invalid("inconsistent replacement evidence"))
+    ));
+    let key = accept_for(owner).unwrap().value;
     Arc::try_unwrap(durable).ok().unwrap().close();
     let durable = open(&path, 2);
+    world.install_history(&durable, &runtime);
+    // Lose the binding between the installation check and recovery. The
+    // numeric key still exists in another tenant, so a bare lookup would
+    // misdeliver even though the original passed the startup check.
+    runtime
+        .block_on(durable.write(move |tx| tx.fault_misbind_principal(owner, other)))
+        .unwrap();
     let result = runtime.block_on(recover_unfinished(&durable, world.store.clone(), now_ms()));
     assert_eq!(
         result.unwrap_err(),
@@ -623,6 +780,14 @@ fn a_missing_recipient_mapping_refuses_recovery_before_admission() {
         .unwrap();
     assert_eq!(record.state, durable::OperationState::Accepted);
     assert!(world.operation_events(&start).is_empty());
+    // If the binding is already missing at startup, the shared owner
+    // check must refuse the installation before any recovery job runs.
+    world.release_view();
+    Arc::try_unwrap(durable).ok().unwrap().close();
+    assert!(matches!(
+        durable::Durable::open(&path, crate::session_runtime::durable_open::test_config(3)),
+        Err(durable::Error::Conflict("ambiguous Store operation owner"))
+    ));
 }
 
 #[path = "replace_recovery_scope_tests.rs"]
@@ -630,3 +795,56 @@ mod owner_scope;
 
 #[path = "replace_recovery_batch_tests.rs"]
 mod batch;
+
+#[test]
+fn a_cancelled_start_recovers_one_target_lost_delivery_without_takeover() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.sqlite");
+    let runtime = runtime();
+    let world = crate::session_runtime::durable_open::TestStore::create(&path);
+    let start = world.cursor();
+    {
+        let durable = open(&path, 1);
+        world.provision_owner(&durable, &runtime);
+        let sink = DurableBinding::new(
+            durable.clone(),
+            world.store.clone(),
+            runtime.handle().clone(),
+        );
+        let accepted = accept_in(
+            &sink,
+            "op-cut-short",
+            None,
+            &world.conversation,
+            world.conversation_k,
+            &world.owner,
+            world.replacement_authority("conn-1"),
+        );
+        sink.native_setup_fixture(runtime.handle(), &accepted, "conn-target", DIGEST, true);
+        drop(sink);
+        Arc::try_unwrap(durable).ok().unwrap().close();
+    }
+    let durable = open(&path, 2);
+    world.install_history(&durable, &runtime);
+    let recovered = runtime
+        .block_on(recover_unfinished(&durable, world.store.clone(), now_ms()))
+        .unwrap();
+    assert_eq!(recovered.closed.len(), 1);
+    let entries = world.operation_events(&start);
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    let op = &recovered.closed[0];
+    let id = durable.ids().encode(op.op);
+    assert_eq!(op.code, Some(durable::FailureCode::Refused));
+    assert_eq!(
+        crate::session_runtime::replace_finish::problem(op),
+        Some(connect_media::replace::FinishProblem::TargetLost)
+    );
+    assert_eq!(entries[0]["event_id"], format!("rt-{id}-{}-0", op.revision));
+    assert_eq!(entries[0]["data"]["data"]["state"], "failed");
+    assert!(runtime
+        .block_on(recover_unfinished(&durable, world.store.clone(), now_ms()))
+        .unwrap()
+        .closed
+        .is_empty());
+    assert_eq!(world.operation_events(&start).len(), 1);
+}

@@ -87,6 +87,18 @@ pub(crate) fn visible(
     epoch: u64,
     data: &Value,
 ) -> Result<bool> {
+    visible_at(c, actor, conversation, participant, epoch, data, None)
+}
+
+pub(crate) fn visible_at(
+    c: &Connection,
+    actor: &crate::Actor,
+    conversation: &str,
+    participant: &str,
+    epoch: u64,
+    data: &Value,
+    original: Option<i64>,
+) -> Result<bool> {
     let Some(command) = data["command_type"].as_str().filter(|s| scoped_command(s)) else {
         return Ok(false);
     };
@@ -124,7 +136,7 @@ pub(crate) fn visible(
             Some(text("connection_id")?)
         },
     }
-    .permits(c, actor, None, None)
+    .permits_at(c, actor, None, None, original)
 }
 
 /// Resolve the exact acceptance for both the historical event page and a
@@ -149,8 +161,20 @@ impl Acceptance<'_> {
         receipt: Option<&crate::RuntimeOffer>,
         wire: Option<&connect_protocol::native_streams::Intent>,
     ) -> Result<bool> {
+        self.permits_at(c, actor, receipt, wire, None)
+    }
+
+    fn permits_at(
+        &self,
+        c: &Connection,
+        actor: &crate::Actor,
+        receipt: Option<&crate::RuntimeOffer>,
+        wire: Option<&connect_protocol::native_streams::Intent>,
+        original: Option<i64>,
+    ) -> Result<bool> {
         let session_end = self.command == "session.end";
-        if !scoped_command(self.command)
+        if (session_end && original.is_some())
+            || !scoped_command(self.command)
             || !actor.permits(permission(self.command))
             || self.connection.is_none() != session_end
             || (session_end && (receipt.is_some() || wire.is_some()))
@@ -169,8 +193,8 @@ impl Acceptance<'_> {
         // The recipient, conversation, exact actor incarnation and logical
         // command must all identify this very admission. Missing history is
         // never interpreted as an empty (unrestricted) set of subjects.
-        let raw: Option<String> = c
-            .prepare_cached(
+        let raw: Option<String> = if session_end {
+            c.prepare_cached(
                 "SELECT data_json FROM journal
          WHERE id=?1 AND recipient=?2 AND conversation_id=?3 AND kind='operation_accepted'
          AND recipient_participant_id=?4 AND recipient_epoch=?5 AND resource_revision=?6
@@ -190,7 +214,10 @@ impl Acceptance<'_> {
                 )
                 .optional()
             })
-            .map_err(|_| Error::storage())?;
+            .map_err(|_| Error::storage())?
+        } else {
+            self.device_acceptance(c, actor, original)?
+        };
         let Some(raw) = raw else { return Ok(false) };
         let original: Value = serde_json::from_str(&raw).map_err(|_| Error::storage())?;
         if original[MARKER] != true
@@ -244,6 +271,7 @@ impl Acceptance<'_> {
     }
 }
 
+mod accepted;
 mod control;
 
 /// Cold status checks the complete captured publisher ceiling in a single

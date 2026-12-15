@@ -137,6 +137,7 @@ pub struct AuthorityWait {
     /// Signals this wait is blocked on, so `cancel` can wake it.
     parked: Arc<std::sync::Mutex<Vec<Arc<crate::wake::Signal>>>>,
     poll_interval: Duration,
+    kernel_release: bool,
     projection_diagnostic: bool,
     #[cfg(feature = "test-support")]
     read_wait_signal: Option<Arc<ReadWaitSignal>>,
@@ -163,6 +164,7 @@ impl AuthorityWait {
             cancelled: Arc::new(AtomicBool::new(false)),
             parked: Arc::default(),
             poll_interval: Duration::from_millis(2),
+            kernel_release: false,
             projection_diagnostic: false,
             #[cfg(feature = "test-support")]
             read_wait_signal: None,
@@ -183,6 +185,7 @@ impl AuthorityWait {
             cancelled: self.cancelled.clone(),
             parked: self.parked.clone(),
             poll_interval: self.poll_interval,
+            kernel_release: self.kernel_release,
             projection_diagnostic: self.projection_diagnostic,
             #[cfg(feature = "test-support")]
             read_wait_signal: self.read_wait_signal.clone(),
@@ -682,6 +685,46 @@ impl Manager {
     ) -> Result<Arc<AuthorityGuardSet>> {
         self.acquire_with(scopes, None)
     }
+    /// An overdue idle policy only requests writes. On contention, keep the
+    /// exact failed name. A process-wide release event cannot see metadata
+    /// contention, an abandoned partial set or another process unlocking.
+    pub(crate) fn try_idle_writer(
+        self: &Arc<Self>,
+        scopes: &[AuthorityScope],
+        pending: &mut Option<AuthorityScope>,
+    ) -> Result<Arc<AuthorityGuardSet>> {
+        *pending = None;
+        let mut diagnostic = Admission::new(None);
+        let result = self.acquire_with_diagnostic(scopes, None, &mut diagnostic);
+        if result.as_ref().is_err_and(|e| e.code == "authority-busy") {
+            let selected = AuthorityScope::merged(scopes)?
+                .into_iter()
+                .nth(diagnostic.completed)
+                .filter(|s| s.mode == AuthorityMode::Write)
+                .ok_or_else(Error::forbidden)?;
+            *pending = Some(selected);
+        }
+        result
+    }
+
+    /// Only the bounded background idle queue may park on a kernel lock.
+    /// Take this single name in normal admission/resource order, using the
+    /// metadata lock's own release signal and the kernel's real unlock wake.
+    /// Never retain a grant across the async handoff or use it to close.
+    pub(crate) fn wait_idle_writer(self: &Arc<Self>, scope: AuthorityScope) -> Result<()> {
+        if scope.mode != AuthorityMode::Write {
+            return Err(Error::forbidden());
+        }
+        let mut wait = AuthorityWait::new(MAX_WAIT);
+        wait.kernel_release = true;
+        match self.acquire(&[scope], &wait) {
+            // A long-lived holder may release after the admission deadline.
+            // The scheduler must still retry under fresh current authority.
+            Err(e) if e.code == "authority-busy" => Ok(()),
+            other => other.map(drop),
+        }
+    }
+
     #[track_caller]
     fn acquire_with(
         self: &Arc<Self>,
@@ -1268,6 +1311,11 @@ fn lock_admission(
 }
 fn lock_with(file: &File, wait: Option<(&AuthorityWait, &Arc<crate::wake::Signal>)>) -> Result<()> {
     if let Some((wait, released)) = wait {
+        if wait.kernel_release {
+            wait.check()?;
+            return FileExt::lock_exclusive(file)
+                .map_err(|_| Error::new("authority-unavailable", "Authority lock failed"));
+        }
         return lock(file, wait, released);
     }
     FileExt::try_lock_exclusive(file).map_err(|error| {

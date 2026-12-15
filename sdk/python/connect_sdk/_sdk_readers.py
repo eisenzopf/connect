@@ -1,4 +1,4 @@
-"""Bounded local waits over owned short polls; never ACK an abandoned reply."""
+"""Bounded notification waits. Only an application delivery earns an ACK."""
 from __future__ import annotations
 
 import asyncio
@@ -33,13 +33,14 @@ class _Reader(Generic[T]):
         self._closing: asyncio.Task[Any] | None = None
         self._busy = False
         self._closed = False
+        self._stopped = asyncio.Event()
         self._started = False
         self._detached = False
 
     def __repr__(self):
         return "<Connect SDK owned reader>"
 
-    def _poll_action(self, ready: bool) -> dict:
+    def _wait_action(self, ready: bool) -> dict:
         raise NotImplementedError()
 
     def _close_action(self) -> dict:
@@ -56,21 +57,32 @@ class _Reader(Generic[T]):
 
     async def _wait(self, task: asyncio.Task, expires: float, options: RequestOptions | None, *, closing: bool = False):
         loop = asyncio.get_running_loop()
-        while True:
+        wake = []
+        if not closing:
+            wake.append(loop.create_task(self._stopped.wait()))
+        if options is not None and options.signal is not None:
+            wake.append(loop.create_task(options.signal.wait_cancelled()))
+        try:
+            # Only the local wake registrations are disposable. The helper
+            # still owns the original read when this caller goes away.
+            await asyncio.wait({task, *wake}, timeout=max(0, expires - loop.time()),
+                               return_when=asyncio.FIRST_COMPLETED)
             if (not closing and self._closed) or (options is not None and cancelled(options.signal)):
                 raise SdkError("cancelled", "read-only")
-            remaining = expires - loop.time()
-            if remaining <= 0:
+            if not task.done() or loop.time() >= expires:
                 raise SdkError("deadline", "read-only")
-            if task.done():
-                return task.result()
-            # asyncio.wait does not cancel the original task when this wait is
-            # abandoned. Poll the thread-safe signal/close flag with a finite bound.
-            await asyncio.wait({task}, timeout=min(remaining, .01))
+            return task.result()
+        finally:
+            for listener in wake:
+                listener.cancel()
 
-    def _poll(self, ready: bool) -> asyncio.Task[_Reply[T]]:
+    def _request(self, ready: bool, expires: float) -> asyncio.Task[_Reply[T]]:
+        remaining = expires - asyncio.get_running_loop().time()
+        if remaining <= 0:
+            raise SdkError("deadline", "read-only")
         self._started = True
-        task = self._helper._own(self._helper.request(self._poll_action(ready), RequestOptions(2000), self._decode))
+        budget = RequestOptions(max(1, int(remaining * 1000)))
+        task = self._helper._own(self._helper.request(self._wait_action(ready), budget, self._decode))
         self._flight = task
         def failed(done):
             if (done.cancelled() or done.exception() is not None) and self._flight is done:
@@ -93,30 +105,32 @@ class _Reader(Generic[T]):
         try:
             abandoned = self._flight
             if abandoned is not None:
-                # Never deliver a Python-cached reply after a local timeout or
-                # cancellation. Re-poll the same Rust source under current health.
-                await self._wait(abandoned, expires, selected)
+                # Discard an abandoned result. Only the Rust owner can
+                # revalidate its still-unacknowledged front under current authority.
+                try:
+                    await self._wait(abandoned, expires, selected)
+                except SdkError as error:
+                    if error.kind != "deadline" or not abandoned.done():
+                        raise
                 if self._flight is abandoned:
                     self._flight = None
-            while True:
-                if asyncio.get_running_loop().time() >= expires:
-                    raise SdkError("deadline", "read-only")
-                task = self._flight if self._flight is not None else self._poll(ready)
-                reply = await self._wait(task, expires, selected)
-                if self._closed or cancelled(selected.signal):
-                    raise SdkError("cancelled", "read-only")
-                if self._flight is task:
-                    self._flight = None
-                if reply.done:
-                    await self.close()
-                    raise StopAsyncIteration()
-                if ready and reply.ready:
-                    return reply
-                if not ready and reply.value is not None:
-                    self._delivered(reply.value)
-                    self._acknowledged = reply.acknowledged
-                    return reply
-                await asyncio.sleep(.005)
+            task = self._request(ready, expires)
+            reply = await self._wait(task, expires, selected)
+            if self._closed or cancelled(selected.signal):
+                raise SdkError("cancelled", "read-only")
+            if self._flight is task:
+                self._flight = None
+            if reply.done:
+                await self.close()
+                raise StopAsyncIteration()
+            if ready and reply.ready and reply.value is None:
+                return reply
+            if not ready and reply.value is not None:
+                self._delivered(reply.value)
+                self._acknowledged = reply.acknowledged
+                return reply
+            self._helper._fence("protocol")
+            raise SdkError("protocol", "read-only")
         except asyncio.CancelledError:
             raise SdkCancelledError(SdkError("cancelled", "read-only")) from None
         finally:
@@ -126,6 +140,7 @@ class _Reader(Generic[T]):
         if self._detached:
             return
         self._closed = True
+        self._stopped.set()
         if not self._started:
             self._detached = True
             return

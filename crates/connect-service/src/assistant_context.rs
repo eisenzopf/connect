@@ -122,6 +122,7 @@ fn source_current(
         return false;
     };
     if runtime.stop.is_cancelled()
+        || entry.physical_retirement.peer_ended()
         || !runtime.native_connection_live(&ConnectionId::from_string(
             entry.origin.runtime_connection_id().to_owned(),
         ))
@@ -158,6 +159,53 @@ impl AssistantProviderContextRead {
     pub fn expires_at(&self) -> i64 {
         self.inner.expires_at()
     }
+    /// Subscribe before inspecting the installed source. A registry change
+    /// can be unrelated, so only actual loss or expiry interrupts bounded IO.
+    pub async fn invalidated(&self) {
+        let Some(runtime) = self.runtime.upgrade() else {
+            return;
+        };
+        let Some(retired) = self.entry.physical_retirement.notice() else {
+            return;
+        };
+        loop {
+            let (signed, changes) = self.entry.observe_lifetime();
+            let changed = self.entry.physical_retirement.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if !self.current() {
+                return;
+            }
+            let expiry = self.expires_at().saturating_mul(1000);
+            let deadline = signed.map_or(expiry, |at| at.min(expiry));
+            let remaining = deadline.saturating_sub(chrono::Utc::now().timestamp_millis());
+            if remaining <= 0 {
+                return;
+            }
+            tokio::select! {
+                _ = runtime.stop.cancelled() => return,
+                _ = retired.cancelled() => return,
+                _ = tokio::time::sleep(std::time::Duration::from_millis(remaining as u64)) => return,
+                _ = &mut changed => {},
+                _ = async {
+                    match changes {
+                        Some(event) => event.await,
+                        None => std::future::pending::<()>().await,
+                    }
+                } => {},
+            }
+        }
+    }
+
+    /// Idle readers also yield to a writer that reserved this exact scope.
+    /// Drop this read before attempting a fresh admission.
+    pub async fn changed(&self) {
+        tokio::select! {
+            _ = self.invalidated() => {},
+            _ = self.inner.writer_waiting() => {},
+        }
+    }
+
     /// Preserve an original control cutoff while rechecking current authority.
     pub fn limit(&mut self, expires_at: i64) -> Result<()> {
         self.inner.limit(expires_at)?;

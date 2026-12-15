@@ -2,6 +2,43 @@
 use super::*;
 mod operation_scopes;
 pub(in crate::transitions) use operation_scopes::operation_source_scopes;
+pub(super) use operation_scopes::snapshot_scopes;
+
+fn visit_source(seen: &mut std::collections::BTreeSet<String>, id: &str) -> Result<()> {
+    if seen.len() >= 32 || !seen.insert(id.to_owned()) {
+        return Err(Error::new(
+            "capacity-exceeded",
+            "Operation source depth exceeded",
+        ));
+    }
+    Ok(())
+}
+
+/// Status rendering, replay and authority planning can start at different
+/// points. Follow the same bounded source graph even before scope discovery.
+/// A direct source performs no allocation for the visit set.
+pub(in crate::transitions) fn read_chain(
+    c: &Connection,
+    actor: &Actor,
+    first: &Saved,
+) -> Result<()> {
+    let mut current = first;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut target;
+    while let Some(id) = authority::read_step(c, actor, current)? {
+        if seen.is_empty() {
+            visit_source(&mut seen, &current.record.record_id)?;
+        }
+        visit_source(&mut seen, &id)?;
+        let cleanup = current.record.command_type == "operation.cleanup";
+        target = super::for_authority(c, &id)?;
+        if cleanup {
+            return target.require_cleanup(c, actor);
+        }
+        current = &target.0;
+    }
+    Ok(())
+}
 
 // Do not implement Clone, Deref, AsRef<Saved>, Serialize or a record accessor.
 // The inner row has no rendered causal page and must never escape as a reply.

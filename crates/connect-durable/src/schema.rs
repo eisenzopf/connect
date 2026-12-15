@@ -39,6 +39,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
         15,
         include_str!("../migrations/015_retire_purge_ledgers.sql"),
     ),
+    (16, include_str!("../migrations/016_receipt_indexes.sql")),
 ];
 
 /// Every table this crate owns. Each has exactly one writer module.

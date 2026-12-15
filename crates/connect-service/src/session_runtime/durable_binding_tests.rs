@@ -108,7 +108,8 @@ fn fixture() -> Fixture {
         durable::Durable::open(&path, crate::session_runtime::durable_open::test_config(1))
             .unwrap(),
     );
-    crate::session_runtime::durable_open::test_provision_as(&durable, &runtime, &world.owner);
+    world.provision_owner(&durable, &runtime);
+    world.install_history(&durable, &runtime);
     let journal = Arc::new(TestJournal::new(world.store.clone()));
     let sink = DurableBinding::new(durable.clone(), journal.clone(), runtime.handle().clone());
     let start = world.cursor();

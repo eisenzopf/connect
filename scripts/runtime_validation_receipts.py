@@ -11,8 +11,25 @@ def require(ok, message):
         raise ValueError(message)
 
 
+# Registry keys are permanent. The recovered index removed even the first
+# SQL read from RTEST-255, so only the new zero-read test may prove it.
+TEST_RENAMES = {
+    'Regression/crates/connect-service/src/session_runtime/offer_journal/tests/dispatch.rs'
+    '#the_shared_lookup_reads_once_when_cold_and_never_on_the_live_path':
+        'the_shared_lookup_uses_only_the_recovered_index_and_live_owners',
+}
+
+
+def regression_key(path, case):
+    for key, current in TEST_RENAMES.items():
+        if current == case and key.split('#')[0] == 'Regression/' + path:
+            return key
+    return 'Regression/' + path + '#' + case
+
+
 def references(register):
-    return {f'RTEST-{i:03}': tuple(key.removeprefix('Regression/').split('#', 1))
+    return {f'RTEST-{i:03}': (key.removeprefix('Regression/').split('#', 1)[0],
+                                TEST_RENAMES.get(key, key.split('#', 1)[1]))
             for i, key in enumerate(register['RTEST'], 1)}
 
 
@@ -144,7 +161,33 @@ def log_result(run, key, ref, log):
         blocks = re.split(r'^[ \t]*Running +', log, flags=re.M)[1:]
         prefix = re.compile(re.escape(header) + r' \((?:[^\n]*/)?' + re.escape(target) + r'-[a-f0-9]+\)\s')
         pattern = re.compile(r'^test ' + re.escape(name) + r' \.\.\. (ok|FAILED|ignored)\b', re.M)
-        hits = [hit for block in blocks if prefix.match(block) for hit in pattern.findall(block)]
+        hits = []
+        start = re.compile(r'^test ' + re.escape(name) + r' \.\.\. *\n(?=running 1 test\n)', re.M)
+        for block in blocks:
+            if not prefix.match(block):
+                continue
+            split = list(start.finditer(block))
+            if not split:
+                hits.extend(pattern.findall(block))
+                continue
+            # A crash fixture launches this exact test in an installation
+            # subprocess. Its output can split the parent's result line. A
+            # child verdict or the target total cannot stand in for the parent.
+            if len(split) != 1 or pattern.search(block):
+                return 'Unrun'
+            end = re.match(r'running 1 test\nInitialized local installation: [^\n]+\n'
+                           r'(ok|FAILED)\n', block[split[0].end():])
+            if not end:
+                return 'Unrun'
+            status = end[1]
+            # Require libtest --show-output to corroborate the *same* named
+            # case in exactly one matching parent list. Reject ambiguity.
+            lists = re.findall(r'^(successes|failures):\n((?:    [^\n]+\n)+)', block, re.M)
+            matches = [label for label, names in lists for entry in names.splitlines()
+                       if entry == '    ' + name]
+            if matches != ['successes' if status == 'ok' else 'failures']:
+                return 'Unrun'
+            hits.append(status)
     elif runner == 'node':
         hits = []
         names = node_names(name)

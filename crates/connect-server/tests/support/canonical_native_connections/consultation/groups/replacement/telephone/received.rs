@@ -153,7 +153,7 @@ pub(super) async fn exercise(
         );
         assert_eq!(
             db.query_row(
-                "SELECT count(*) FROM received_dtmf_sources WHERE parent_record_id=?1",
+                signal_evidence!("SELECT count(*) FROM received_signals WHERE parent_record_id=?1"),
                 [&moved.record_id],
                 |r| r.get::<_, u64>(0)
             )
@@ -279,14 +279,17 @@ pub(super) async fn exercise(
             assert!(result.get(field).is_none());
             assert!(result["source_observation"].get(field).is_none());
         }
-        let (owner,parent,kind,source):(String,String,String,String)=db.query_row("SELECT o.owner_id,s.parent_record_id,s.parent_kind,s.source_json FROM operations o JOIN received_dtmf_sources s ON s.operation_record_id=o.record_id WHERE o.operation_id=?1",[&operation],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
+        let (owner,parent,kind,source):(String,String,String,String)=db.query_row(signal_evidence!("SELECT o.owner_id,s.parent_record_id,s.parent_kind,s.source_json FROM signals o JOIN received_signals s ON s.operation_record_id=o.record_id WHERE o.operation_id=?1"),[&operation],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
         assert_eq!(owner, f.client.identity_id);
         assert_eq!(parent, moved.record_id);
         assert_eq!(kind, "sip-established");
         let source: serde_json::Value = serde_json::from_str(&source).unwrap();
         assert_eq!(source["generation"], 2);
         assert_eq!(source["connection_id"], logical);
-        assert_eq!(source["sip_call_id"], phone.calls.lock().unwrap()[0]);
+        assert_eq!(
+            source["call_tag"],
+            signal_binding_tag!(phone.calls.lock().unwrap()[0])
+        );
         assert_ne!(source["route_owner_id"], source["identity_id"]);
         assert!(source.get("endpoint_credential_id").is_none());
         assert!(source.get("key_id").is_none());
@@ -301,7 +304,7 @@ pub(super) async fn exercise(
     }
     assert_eq!(
         db.query_row(
-            "SELECT count(*) FROM received_dtmf_sources WHERE parent_record_id=?1",
+            signal_evidence!("SELECT count(*) FROM received_signals WHERE parent_record_id=?1"),
             [&moved.record_id],
             |r| r.get::<_, u64>(0)
         )
@@ -309,9 +312,12 @@ pub(super) async fn exercise(
         3
     );
     assert_eq!(
-        db.query_row("SELECT count(*) FROM native_dtmf_sources", [], |r| r
-            .get::<_, u64>(0))
-            .unwrap(),
+        db.query_row(
+            signal_evidence!("SELECT count(*) FROM sent_signals"),
+            [],
+            |r| r.get::<_, u64>(0)
+        )
+        .unwrap(),
         0
     );
     assert_eq!(phone.unique(), 1);

@@ -62,6 +62,12 @@ impl<'a> OperationSql<'a> {
             }
             Err(error) => return Err(error),
         };
+        // A private Session signal has no operations row. A same-name
+        // receipt in another tenant may influence the reader pool only.
+        // The caller still checks exact credential, original and roster.
+        if store.signal_candidate(operation)?.is_some() {
+            return Ok(reader);
+        }
         // This indexed classification makes no authorization or recovery decision.
         let original: bool = crate::authority_facts::one(&reader, "SELECT EXISTS(SELECT 1 FROM credentials k JOIN identities i ON i.id=k.identity_id
              JOIN operations o ON o.tenant_id=i.tenant_id AND o.owner_id=i.id

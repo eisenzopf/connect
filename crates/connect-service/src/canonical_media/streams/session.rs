@@ -8,15 +8,30 @@ use rvoip_uctp::v2::auth_dispatch::ResourceActivationAuthority;
 impl StreamInvocation {
     pub(crate) fn selection_current(&self) -> Result<()> {
         self.current().map_err(|_| Error::forbidden())?;
-        if self
-            .sources
-            .values()
-            .all(|s| matches!(s,StreamSource::Native(_,read) if read.current()))
-        {
-            Ok(())
-        } else {
-            Err(Error::forbidden())
+        for (id, source) in &self.sources {
+            let current = match source {
+                StreamSource::Native(_, read) => read.current(),
+                StreamSource::Initial(leg, read) => {
+                    read.current()
+                        && read.phone().is_connected()
+                        && read.native().permits_subscriptions()
+                        && read.native().target().session_lifetime
+                            == self.target.target().session_lifetime
+                        && !leg.cancel.is_cancelled()
+                        && leg.admitted_dialog_is_live()
+                        && self
+                            .policy
+                            .initial_target(id)
+                            .map_err(|_| Error::forbidden())?
+                            .is_some_and(|installed| Arc::ptr_eq(leg, &installed))
+                }
+                StreamSource::Telephone(..) => false,
+            };
+            if !current {
+                return Err(Error::forbidden());
+            }
         }
+        Ok(())
     }
 }
 
@@ -167,6 +182,25 @@ impl Policy {
             }
         }
         drop(installed);
+        // The Session's native origin index excludes SIP. Resolve only the
+        // matching room's installed initial dialogs before entering Core.
+        // A resumed resource exchange constructs fresh pairs here as well.
+        for leg in self.initial_sources(&connection)? {
+            if leg.cancel.is_cancelled() || !leg.admitted_dialog_is_live() {
+                continue;
+            }
+            let origin = leg.origin().map_err(|_| Error::forbidden())?;
+            let Some(read) = control.initial_selection_source(&self.store, &target, origin)? else {
+                continue;
+            };
+            let id = leg.connection();
+            if sources
+                .insert(id, StreamSource::Initial(leg, Arc::new(read)))
+                .is_some()
+            {
+                return Err(Error::forbidden());
+            }
+        }
         let invocation = Arc::new(StreamInvocation {
             policy: self.clone(),
             connection,

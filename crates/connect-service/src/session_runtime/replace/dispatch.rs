@@ -80,6 +80,14 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
         self.runtime.spawn_blocking(send);
     }
 
+    fn progress(&self) -> Option<Arc<connect_durable::WriteProgress>> {
+        self.sink.progress()
+    }
+
+    fn resume_finish(&self, original: OriginalId, accepted: AcceptedRef) {
+        self.retry_finish(original, accepted);
+    }
+
     fn durable(
         &self,
         slot: SlotRef,
@@ -163,7 +171,18 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
                         }
                         _ => Finish::Unknown,
                     };
-                    entry.decide(slot, original, effect, finish, ticket)
+                    let decision = entry.decide(slot, original, effect, finish, ticket);
+                    if decision.is_ok()
+                        && entry.telephone.is_none()
+                        && entry.settlement_ticket.is_none()
+                        && entry.finished.is_none()
+                        && entry.replayed.is_none()
+                        && entry.accepted.is_some()
+                        && ticket.as_ref().is_some_and(|t| t.covers(slot, original))
+                    {
+                        entry.settlement_ticket = ticket.take();
+                    }
+                    decision
                 };
                 match decision {
                     Ok(finish) => self.finish(original, finish),

@@ -8,6 +8,59 @@ use std::time::Duration;
 
 use crate::session_runtime::membership_journal::tests::{first, room, slot, writer};
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn snapshot_during_receipt_publication_refuses_a_cursor_with_temporary_authority_status() {
+    use crate::session_runtime::durable_open::TestStore;
+    use connect_protocol::{
+        canonical_http::Problem,
+        events::{EventQuery, SnapshotQuery},
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let world = TestStore::create(&tmp.path().join("publication.sqlite"));
+    let service = crate::Service::new(world.store.clone());
+    service.install_canonical_runtime().unwrap();
+    service.activate_session_journal().await.unwrap();
+    let runtime = service.canonical_runtime.get().unwrap();
+    let cid = &world.conversation;
+    let directory = runtime
+        .membership_writer()
+        .unwrap()
+        .activate(runtime, world.store.runtime_session_directory(cid).unwrap())
+        .await
+        .unwrap();
+    let snapshot = || {
+        world.store.conversation_snapshot(
+            &world.key,
+            cid,
+            SnapshotQuery {
+                page: None,
+                limit: Some(1),
+            },
+        )
+    };
+    let events = || {
+        world.store.conversation_events(
+            &world.key,
+            cid,
+            EventQuery {
+                limit: Some(1),
+                ..Default::default()
+            },
+        )
+    };
+    let held = directory.receipts.write().await;
+    for error in [snapshot().unwrap_err(), events().unwrap_err()] {
+        assert_eq!(error.code, "authority-busy");
+        let problem = Problem::from_error(&error);
+        assert_eq!(problem.code, 503);
+        assert_eq!(problem.reason, "authority_unavailable");
+    }
+    drop(held);
+    assert!(snapshot().unwrap().has_more);
+    assert!(events().unwrap().snapshot.unwrap().has_more);
+    service.drain_canonical_runtime().await.unwrap();
+}
+
 fn named_room(name: &str) -> Arc<Directory> {
     let mut directory = room();
     Arc::get_mut(&mut directory)
@@ -269,6 +322,94 @@ async fn final_end_receipt_waits_for_the_exact_committed_departure_and_reopens()
 }
 
 #[tokio::test]
+async fn a_committed_loss_allows_one_fresh_invite_in_source_order_across_recovery() {
+    use crate::session_runtime::membership_journal::tests::{accept, admission, req};
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("reissue.sqlite");
+    let at = 1_765_432_101_000;
+    let w = writer(&path);
+    w.delivery.prepare();
+    let d = room();
+    first(&w, &d).await;
+    w.execute(
+        admission(&d, 2, false),
+        req("accept", Some(0), accept()),
+        || true,
+        |_, _| {},
+    )
+    .await
+    .unwrap();
+    let mut event = appearance(&w, &d, "spf_before_loss", at);
+    let target = d.member("id2").unwrap();
+    event.members = vec![target.clone()];
+    let JournalData::SessionParticipantJoined(v) = &mut event.data else {
+        unreachable!()
+    };
+    v.participant.identity_id = target.identity.clone();
+    v.participant.participant_id = target.participant.clone();
+    v.participant.display_name = d.joined_label(target).unwrap().into();
+    append(&w, &d, event.clone(), at).await.unwrap();
+    event.data = JournalData::SessionParticipantLeft(SessionParticipantLeft {
+        fact_id: "spf_lost".into(),
+        session: w.views.session("call").unwrap(),
+        participant_id: target.participant.clone(),
+        membership_epoch: target.epoch,
+        left_at: at / 1000 + 1,
+        reason: "disconnected".into(),
+    });
+    append(&w, &d, event, at + 1000).await.unwrap();
+    let invite = |id: &str, rev| {
+        req(
+            id,
+            Some(rev),
+            Action::Invite {
+                participants: vec!["pid2".into()],
+                medium: "voice".into(),
+                intent: "conference".into(),
+                capabilities: serde_json::json!({"audio":["opus"]}),
+            },
+        )
+    };
+    w.execute(
+        admission(&d, 1, false),
+        invite("reissue", 1),
+        || true,
+        |_, _| {},
+    )
+    .await
+    .unwrap();
+    let participant = ParticipantId::new("pid2").unwrap();
+    let sid = SessionId::new("call").unwrap();
+    assert_eq!(d.owner.lock().unwrap().grants_held(&participant, &sid), 1);
+    drop(w);
+
+    let w = writer(&path);
+    let d = room();
+    w.delivery.prepare();
+    w.recover(d.clone(), sid.clone(), 101, || true)
+        .await
+        .unwrap();
+    w.execute(
+        admission(&d, 2, false),
+        req("next-accept", Some(2), accept()),
+        || true,
+        |_, _| {},
+    )
+    .await
+    .unwrap();
+    assert!(w
+        .execute(
+            admission(&d, 1, false),
+            invite("third", 3),
+            || true,
+            |_, _| {}
+        )
+        .await
+        .is_err());
+    assert_eq!(d.owner.lock().unwrap().grants_held(&participant, &sid), 1);
+}
+
+#[tokio::test]
 async fn confirmed_leave_and_removal_keep_their_cause_across_both_restart_windows() {
     use crate::session_runtime::membership_journal::tests::{accept, admission, req};
     let at = 1_765_432_101_000;
@@ -327,6 +468,14 @@ async fn confirmed_leave_and_removal_keep_their_cause_across_both_restart_window
             assert_eq!(v.participant_id, "pid2");
             assert_eq!(v.membership_epoch, 1);
             assert_eq!(v.reason, expected);
+            assert_eq!(
+                rows[0]
+                    .members
+                    .iter()
+                    .filter(|m| m.participant == "pid2" && m.identity == "id2" && m.epoch == 1)
+                    .count(),
+                1
+            );
         };
         check(&pending(&w, &d));
         drop(w);

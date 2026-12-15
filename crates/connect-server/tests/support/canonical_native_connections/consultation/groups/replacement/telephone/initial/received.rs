@@ -78,7 +78,7 @@ pub(super) async fn exercise(
         let frame=tokio::time::timeout(Duration::from_secs(5),async {
             for _ in 0..128 {let frame=native.client.receive().await.unwrap();if frame.kind()=="dtmf.received" {return frame;}}
             panic!("received SIP signal missing behind lifecycle hints")
-        }).await.unwrap_or_else(|e|panic!("actual {kind} native delivery timed out: {e:?}; sources={:?}",db.query_row("SELECT group_concat(o.state||':'||COALESCE(o.problem_json,'')) FROM operations o JOIN received_dtmf_sources s ON s.operation_record_id=o.record_id",[],|r|r.get::<_,Option<String>>(0)).unwrap()));
+        }).await.unwrap_or_else(|e|panic!("actual {kind} native delivery timed out: {e:?}; sources={:?}",db.query_row(signal_evidence!("SELECT group_concat(o.state||':'||o.operation_id) FROM signals o JOIN received_signals s ON s.operation_record_id=o.record_id"),[],|r|r.get::<_,Option<String>>(0)).unwrap()));
         assert_eq!(
             frame.scope(rvoip_uctp::v2::Scope::Connection),
             Some(native.id.as_str())
@@ -167,15 +167,21 @@ pub(super) async fn exercise(
         );
     }
     assert_eq!(
-        db.query_row("SELECT count(*) FROM native_dtmf_sources", [], |r| r
-            .get::<_, u64>(0))
-            .unwrap(),
+        db.query_row(
+            signal_evidence!("SELECT count(*) FROM sent_signals"),
+            [],
+            |r| r.get::<_, u64>(0)
+        )
+        .unwrap(),
         0
     );
     assert_eq!(
-        db.query_row("SELECT count(*) FROM received_dtmf_sources", [], |r| r
-            .get::<_, u64>(0))
-            .unwrap(),
+        db.query_row(
+            signal_evidence!("SELECT count(*) FROM received_signals"),
+            [],
+            |r| r.get::<_, u64>(0)
+        )
+        .unwrap(),
         2
     );
     assert_eq!(peer.unique(), 1);
@@ -262,7 +268,7 @@ pub(super) async fn rejected_timing(
     assert_eq!(warmup.original()["payload"]["source"], "sip-info");
     until(|| {
         db.query_row(
-            "SELECT count(*) FROM received_dtmf_sources WHERE closed=1",
+            signal_evidence!("SELECT count(*) FROM received_signals WHERE closed=1"),
             [],
             |r| r.get::<_, u64>(0),
         )
@@ -298,7 +304,7 @@ pub(super) async fn rejected_timing(
         let count = index as u64 + 2;
         until(|| {
             db.query_row(
-                "SELECT count(*) FROM received_dtmf_sources WHERE closed=1",
+                signal_evidence!("SELECT count(*) FROM received_signals WHERE closed=1"),
                 [],
                 |r| r.get::<_, u64>(0),
             )
@@ -306,7 +312,7 @@ pub(super) async fn rejected_timing(
                 == count
         })
         .await;
-        let operation:String=db.query_row("SELECT o.operation_id FROM operations o JOIN received_dtmf_sources s ON s.operation_record_id=o.record_id WHERE json_extract(s.observation_json,'$.rtp.ssrc')=?1",[0x87654322+index as u32],|r|r.get(0)).unwrap();
+        let operation:String=db.query_row(signal_evidence!("SELECT o.operation_id FROM signals o JOIN received_signals s ON s.operation_record_id=o.record_id WHERE json_extract(s.observation_json,'$.rtp.ssrc')=?1"),[0x87654322+index as u32],|r|r.get(0)).unwrap();
         let status = http.operation_get(&operation, scope.clone()).await.unwrap();
         assert_eq!(
             status.state,
@@ -351,7 +357,7 @@ pub(super) async fn rejected_timing(
     let operation = frame.scope(rvoip_uctp::v2::Scope::Operation).unwrap();
     until(|| {
         db.query_row(
-            "SELECT count(*) FROM received_dtmf_sources WHERE closed=1",
+            signal_evidence!("SELECT count(*) FROM received_signals WHERE closed=1"),
             [],
             |r| r.get::<_, u64>(0),
         )

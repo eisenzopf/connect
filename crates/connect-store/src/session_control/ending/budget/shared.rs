@@ -1,5 +1,5 @@
 //! Check actual journal occupancy in the ordered writer's transaction.
-//! The Rust ledger owns outstanding reservations only.
+//! Rust owns reservations and committed device delivery occupancy.
 use super::*;
 use std::sync::MutexGuard;
 
@@ -111,6 +111,7 @@ impl Totals {
             .ok_or(durable::Error::Storage)?;
         let available = limit
             .checked_sub(usage.events)
+            .and_then(|n| n.checked_sub(self.addressed))
             .and_then(|n| n.checked_sub(mandatory))
             .filter(|n| *n >= rows)
             .ok_or(durable::Error::Busy)?;

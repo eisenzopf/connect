@@ -11,6 +11,7 @@ use std::{
 
 pub struct RuntimeControllerMembership {
     pub(crate) generation: Generation,
+    view: Arc<crate::session_control::SessionProjection>,
     telephone: Option<[Endpoint; 2]>,
 }
 
@@ -85,6 +86,7 @@ impl Index {
             });
             Ok(RuntimeControllerMembership {
                 generation: session.generation.clone(),
+                view: session.view.clone(),
                 telephone,
             })
         })?
@@ -95,7 +97,14 @@ impl Index {
 impl RuntimeControllerMembership {
     /// Any membership change invalidates the original pending move.
     pub fn current(&self) -> bool {
+        // A close fences new physical work before its per-Session end
+        // changes the generation. Existing physical lines still join under
+        // their own receipt, independently of controller admission.
         self.generation.current()
+            && self.view.authority.as_ref().is_none_or(|host| {
+                host.upgrade()
+                    .is_some_and(|h| h.conversation_can_issue(&self.view.session.conversation_id))
+            })
     }
 
     pub async fn invalidated(&self) {

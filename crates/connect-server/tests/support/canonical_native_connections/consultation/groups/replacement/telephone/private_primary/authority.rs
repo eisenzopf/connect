@@ -2,9 +2,11 @@
 use super::*;
 
 fn count(db: &rusqlite::Connection) -> u64 {
-    db.query_row("SELECT count(*) FROM received_dtmf_sources", [], |r| {
-        r.get(0)
-    })
+    db.query_row(
+        signal_evidence!("SELECT count(*) FROM received_signals"),
+        [],
+        |r| r.get(0),
+    )
     .unwrap()
 }
 fn credential(db: &rusqlite::Connection, key: &str) -> (String, Vec<String>) {
@@ -303,7 +305,7 @@ pub(in super::super) async fn exercise(
     quiet(peers).await;
     let receive_denied_info = peer.info.lock().unwrap().len() - info_before;
     assert_eq!(receive_denied_info, 0);
-    assert_eq!(db.query_row("SELECT count(*) FROM native_dtmf_deliveries d JOIN operations o ON o.record_id=d.operation_record_id WHERE o.operation_id='private-phone-receive-denied'",[],|r|r.get::<_,u64>(0)).unwrap(),0);
+    assert_eq!(db.query_row(signal_evidence!("SELECT count(*) FROM sent_targets d JOIN signals o ON o.record_id=d.operation_record_id WHERE o.operation_id='private-phone-receive-denied'"),[],|r|r.get::<_,u64>(0)).unwrap(),0);
     set_credential_operations(f, &source_identity, source_key, source_operations).await;
     let phone_receive_replay = peers[1]
         .client

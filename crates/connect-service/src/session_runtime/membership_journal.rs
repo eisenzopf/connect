@@ -502,6 +502,15 @@ impl Writer {
             .clone()
             .try_read_owned()
             .map_err(|_| Refusal::Unavailable)?;
+        if admission.closing.is_none()
+            && self
+                .host
+                .closure(directory.conversation.as_str())
+                .map_err(|_| Refusal::Unavailable)?
+                .is_some()
+        {
+            return Err(Refusal::WrongState);
+        }
         directory.live_actor(&admission, &request)?;
         let address = SessionId::new(&request.session_id).map_err(|_| Refusal::InvalidRequest)?;
         self.activate_if_cold(&admission, &address, generation)

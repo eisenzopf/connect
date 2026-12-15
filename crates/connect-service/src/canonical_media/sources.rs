@@ -163,7 +163,7 @@ impl Policy {
     ) -> connect_protocol::Result<Vec<Arc<crate::initial_telephone::policy::Leg>>> {
         let session = self
             .initial_targets
-            .lock()
+            .snapshot()
             .map_err(|_| connect_protocol::Error::storage())?
             .session(target.origin.session_id());
         Ok(session

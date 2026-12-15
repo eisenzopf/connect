@@ -38,6 +38,7 @@ fn key(session: &str) -> SessionKey {
 
 #[derive(Default)]
 struct Fake {
+    progress: Arc<connect_durable::WriteProgress>,
     media: Mutex<Vec<Effect>>,
     cuts: Mutex<Vec<(SlotRef, CutPlan)>>,
     durable: Mutex<Vec<Effect>>,
@@ -72,6 +73,9 @@ impl Fake {
 }
 
 impl Carriers for Fake {
+    fn progress(&self) -> Option<Arc<connect_durable::WriteProgress>> {
+        Some(self.progress.clone())
+    }
     fn media(&self, _slot: SlotRef, effect: Effect) {
         self.media.lock().unwrap().push(effect);
     }
@@ -305,10 +309,7 @@ async fn an_unrecorded_reservation_never_prepares() {
         {
             let mut replies = fake.record_intent.lock().unwrap();
             if outcome == DurableOutcome::Unknown {
-                replies.extend(std::iter::repeat_n(
-                    outcome,
-                    DURABLE_UNKNOWN_RETRIES as usize,
-                ));
+                replies.extend(std::iter::repeat_n(outcome, 3));
             }
             replies.push_back(DurableOutcome::Refused);
         }
@@ -316,6 +317,16 @@ async fn an_unrecorded_reservation_never_prepares() {
         let owner = SessionRuntime::start(4, 64, fake.clone(), stop.clone());
         let slot = two_party(&owner);
         owner.admit(slot, replace("m3", true)).unwrap().unwrap();
+        if outcome == DurableOutcome::Unknown {
+            // Deliberately race every ambiguous reply. The lane samples
+            // progress before entering the writer and must retain each wake.
+            for _ in 0..3 {
+                tokio::time::timeout(Duration::from_secs(5), fake.writer_entered.notified())
+                    .await
+                    .expect("writer entered");
+                fake.progress.signal_commit_for_test();
+            }
+        }
         eventually("reservation abandoned", || {
             state(&owner, slot, "m3") == Some(ReceiptState::Refused("reservation"))
         })
@@ -326,7 +337,7 @@ async fn an_unrecorded_reservation_never_prepares() {
             .filter(|e| matches!(e, Effect::RecordIntent { .. }))
             .count();
         let expected = match outcome {
-            DurableOutcome::Unknown => DURABLE_UNKNOWN_RETRIES as usize + 1,
+            DurableOutcome::Unknown => 3 + 1,
             _ => 1,
         };
         assert_eq!(attempts, expected, "{outcome:?}");
@@ -951,3 +962,117 @@ async fn an_earlier_deadline_interrupts_a_sleep_and_stale_timers_cannot_expire_a
 mod attachments;
 
 mod terminal;
+
+#[tokio::test]
+async fn only_the_matching_parked_reservation_can_consume_a_duplicate_wake() {
+    let fake = Arc::new(Fake::default());
+    fake.record_intent.lock().unwrap().extend([
+        DurableOutcome::Unknown,
+        DurableOutcome::Committed,
+        DurableOutcome::Refused,
+    ]);
+    let stop = CancellationToken::new();
+    let owner = SessionRuntime::start(4, 64, fake.clone(), stop.clone());
+    let slot = two_party(&owner);
+    owner.admit(slot, replace("held", true)).unwrap().unwrap();
+    tokio::time::timeout(Duration::from_secs(5), fake.writer_entered.notified())
+        .await
+        .expect("writer entered");
+    let other = two_party_in(&owner, "first-marker");
+    owner.wake_reservation(slot, &o("unrelated"));
+    owner.wake_reservation(other, &o("held"));
+    owner
+        .admit(other, replace("marker", true))
+        .unwrap()
+        .unwrap();
+    eventually("unrelated work passed the parked job", || {
+        fake.durable()
+            .iter()
+            .any(|e| matches!(e, Effect::RecordIntent {original, ..} if *original == o("marker")))
+    })
+    .await;
+    assert_eq!(fake.durable().len(), 2);
+    owner.wake_reservation(slot, &o("held"));
+    owner.wake_reservation(slot, &o("held"));
+    let barrier = two_party_in(&owner, "second-marker");
+    owner
+        .admit(barrier, replace("barrier", true))
+        .unwrap()
+        .unwrap();
+    eventually("queued barrier proves both hints consumed", || {
+        fake.durable()
+            .iter()
+            .any(|e| matches!(e, Effect::RecordIntent {original, ..} if *original == o("barrier")))
+    })
+    .await;
+    assert_eq!(
+        fake.durable()
+            .iter()
+            .filter(|e| matches!(e, Effect::RecordIntent {original, ..} if *original == o("held")))
+            .count(),
+        2
+    );
+    assert_eq!(
+        state(&owner, slot, "held"),
+        Some(ReceiptState::Refused("reservation"))
+    );
+    stop.cancel();
+}
+
+#[tokio::test]
+async fn cancellation_wakes_one_parked_intent_before_settling_without_other_commits() {
+    let fake = Arc::new(Fake::default());
+    fake.record_intent
+        .lock()
+        .unwrap()
+        .extend([DurableOutcome::Unknown, DurableOutcome::Committed]);
+    let stop = CancellationToken::new();
+    let owner = SessionRuntime::start(4, 64, fake.clone(), stop.clone());
+    let slot = two_party(&owner);
+    owner
+        .admit(slot, replace("pending", true))
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), fake.writer_entered.notified())
+        .await
+        .expect("writer entered");
+    owner.cancel(slot, &o("pending")).unwrap().unwrap();
+    // ORCH-REPLACE/late-reservation also releases the exact original.
+    // The queued release must follow the retained settlement.
+    eventually("one confirmation before the cancelled receipt and release", || {
+        matches!(fake.durable().as_slice(),
+            [Effect::RecordIntent { original: first, .. },
+             Effect::RecordIntent { original: same, .. },
+             Effect::Settle { original: settled, state: ReceiptState::Cancelled },
+             Effect::ReleaseReservation { original: released }]
+                if *first == o("pending") && first == same && same == settled && settled == released)
+    })
+    .await;
+    assert!(fake.prepare_generation().is_none());
+    stop.cancel();
+}
+
+#[tokio::test]
+async fn repeated_authorized_retries_queue_one_wake_while_the_writer_is_held() {
+    let fake = Arc::new(Fake::default());
+    fake.hold();
+    let stop = CancellationToken::new();
+    let owner = SessionRuntime::start(4, 64, fake.clone(), stop.clone());
+    let slot = two_party(&owner);
+    owner.admit(slot, replace("held", true)).unwrap().unwrap();
+    tokio::time::timeout(Duration::from_secs(5), fake.writer_entered.notified())
+        .await
+        .expect("writer entered");
+    for _ in 0..1000 {
+        owner.wake_reservation(slot, &o("held"));
+    }
+    let queued = owner.lanes.depths.waking.lock().unwrap().len();
+    fake.unhold();
+    assert_eq!(queued, 1);
+    eventually("stale wake discarded", || {
+        owner.lanes.depths.waking.lock().unwrap().is_empty()
+    })
+    .await;
+    assert_eq!(fake.durable().len(), 1);
+    stop.cancel();
+}

@@ -1,0 +1,210 @@
+//! An installed device original must never enter the old operation writer.
+mod common;
+#[path = "support/reserved.rs"]
+mod reserved;
+use common::*;
+#[path = "support/device_fixture.rs"]
+mod device_fixture;
+use connect_durable::{session_journal::Phase, *};
+use device_fixture::*;
+use serde_json::json;
+#[tokio::test]
+async fn refused_device_delivery_returns_the_name_and_replay_never_reissues() {
+    let path = db("offer-owner-proof");
+    let d = installed(&path);
+    let fx = fixture(&d).await;
+    assert!(d
+        .write(move |tx| admit(tx, fx, "op", DIGEST, true))
+        .await
+        .is_err());
+    assert!(!d.device_name_taken("device-op").unwrap());
+    let done = d
+        .write(move |tx| admit(tx, fx, "op", DIGEST, false))
+        .await
+        .unwrap();
+    assert_eq!(done.cost.data_statements(), 2);
+    let h = accepted(done.value);
+    reserved::reject_foreign_followups(&d, session_journal::SUBJECT_DEVICE).await;
+    let op = h.op();
+    assert!(d.device_name_taken("device-op").unwrap());
+    let done = d
+        .write(move |tx| {
+            let r = tx.close_operation(op, OperationState::Accepted, 1, Close::Interrupted)?;
+            let mut p = projection(op, "op", "failed", r.revision, 1);
+            let mut value: serde_json::Value = serde_json::from_str(&p.data_json).unwrap();
+            value["code"] = json!("interrupted");
+            p.data_json = value.to_string();
+            tx.append_transition_journal(&[p])
+        })
+        .await
+        .unwrap();
+    assert_eq!(done.cost.data_statements(), 2);
+    d.close();
+    let d = installed(&path);
+    let h = accepted(
+        d.write(move |tx| admit(tx, fx, "op", DIGEST, false))
+            .await
+            .unwrap()
+            .value,
+    );
+    assert_eq!((h.op(), h.revision()), (op, 3));
+    let begin = d
+        .write(move |tx| {
+            tx.begin_effect_kept(
+                &h,
+                EffectIntent {
+                    provider: Provider::DeviceSignal,
+                    provider_ref: None,
+                },
+            )
+        })
+        .await
+        .unwrap();
+    assert_eq!(begin.cost.data_statements(), 1);
+    let (_, effect) = begin.value;
+    let done = d
+        .write(move |tx| {
+            let r = tx.close_operation(op, OperationState::Committing, 4, Close::Unknown)?;
+            tx.record_device_registration(&r, 1)?;
+            tx.append_transition_journal(&[projection(op, "op", "unknown", 5, 3)])?;
+            tx.lose_effect_outcome(effect)?;
+            Ok(r)
+        })
+        .await
+        .unwrap();
+    assert_eq!(done.cost.data_statements(), 2);
+    d.close();
+    let d = installed(&path);
+    let answer = d
+        .write(move |tx| admit(tx, fx, "op", DIGEST, false))
+        .await
+        .unwrap();
+    assert_eq!(answer.cost.data_statements(), 0);
+    assert!(matches!(answer.value,Accept::Replay(r) if r==done.value));
+    assert!(d
+        .write(move |tx| admit(tx, fx, "op", OTHER_DIGEST, false))
+        .await
+        .is_err());
+    let facts = d.read(|r| r.session_recovery(0, 8)).await.unwrap().value;
+    assert_eq!(facts.len(), 5);
+    assert!(matches!(
+        facts[4].fact.phase,
+        Phase::Unknown {
+            original_seq: 1,
+            attempt_seq: 4
+        }
+    ));
+    d.close_period().await.unwrap();
+    assert_eq!(d.purge_operations(i64::MAX, 32).await.unwrap().removed, 0);
+    for name in [
+        "durable_operations",
+        "durable_external_effects",
+        "durable_operation_outcomes",
+    ] {
+        assert_eq!(count(&path, name), 0)
+    }
+}
+
+#[tokio::test]
+async fn journal_retirement_of_sixty_four_answers_preserves_originals_in_two_inserts() {
+    let path = db("offer-tombstones");
+    let d = installed(&path);
+    let fx = fixture(&d).await;
+    for n in 0..64 {
+        let id = format!("o-{n}");
+        let h = accepted(
+            d.write(move |tx| admit(tx, fx, &id, DIGEST, false))
+                .await
+                .unwrap()
+                .value,
+        );
+        let r = d
+            .write(move |tx| {
+                let row = tx.finish(h, Outcome::Cancelled(None))?;
+                tx.append_transition_journal(&[projection(
+                    row.op,
+                    &format!("o-{n}"),
+                    "cancelled",
+                    2,
+                    1,
+                )])?;
+                Ok(row)
+            })
+            .await
+            .unwrap();
+        assert_eq!(r.cost.data_statements(), 2);
+    }
+    d.close_period().await.unwrap();
+    let start = std::time::Instant::now();
+    let purge = d.purge_operations(i64::MAX, 32).await.unwrap();
+    println!(
+        "64 journal-owned answers, two ranges, {purge:?} in {:?}",
+        start.elapsed()
+    );
+    assert_eq!(
+        (purge.removed, purge.batches, purge.cost.data_statements()),
+        (64, 2, 2)
+    );
+    assert!(purge.cost.vm_steps <= 4_889);
+    assert_eq!(d.counters().live_operations, 0);
+    d.close();
+    let d = installed(&path);
+    assert_eq!(d.counters().live_operations, 0);
+    assert_eq!(d.purge_operations(i64::MAX, 32).await.unwrap().removed, 0);
+    assert!(matches!(
+        d.write(move |tx| admit(tx, fx, "o-0", DIGEST, false)).await,
+        Err(Error::Gone)
+    ));
+    assert!(matches!(
+        d.write(move |tx| admit(tx, fx, "o-63", OTHER_DIGEST, false))
+            .await,
+        Err(Error::Conflict(_))
+    ));
+    assert!(d.device_name_taken("device-o-0").unwrap());
+    let scope = d.expired_device(fx.owner, b"o-0").unwrap().unwrap();
+    assert_eq!(scope.source.connection_id.as_deref(), Some("device-o-0"));
+    assert_eq!(scope.accepted_revision, 1);
+    assert_eq!(scope.command, Command::ConnectionOffer);
+    assert!(d.expired_replacement(fx.owner, b"o-0").unwrap().is_none());
+    assert!(d.expired_device(fx.owner, b"o-64").unwrap().is_none());
+    assert_eq!(count(&path, "durable_journal_facts"), 130);
+    assert_eq!(count(&path, "durable_journal_deliveries"), 128);
+    d.close();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute(
+        "UPDATE durable_journal_facts SET digest=zeroblob(32) WHERE seq=129",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    assert!(Durable::open(&path, metered()).is_err());
+}
+
+#[tokio::test]
+async fn device_requires_a_provisioned_tenant_at_admission_and_recovery() {
+    let path = db("device-owner-tenant");
+    let d = installed(&path);
+    let fx = fixture(&d).await;
+    let other = provisioned(&d, "other-tenant", "other-owner").await;
+    let wrong = Fixture {
+        owner: PrincipalKey::new(fx.tenant, other.get()),
+        ..fx
+    };
+    assert!(d
+        .write(move |tx| admit(tx, wrong, "proof", DIGEST, false))
+        .await
+        .is_err());
+    assert_eq!(count(&path, "durable_journal_facts"), 0);
+    assert!(matches!(
+        d.write(move |tx| admit(tx, fx, "proof", DIGEST, false))
+            .await
+            .unwrap()
+            .value,
+        Accept::New(_)
+    ));
+    d.write(move |tx| tx.fault_misbind_principal(fx.owner, other.tenant()))
+        .await
+        .unwrap();
+    d.close();
+    assert!(Durable::open(&path, config()).is_err());
+}

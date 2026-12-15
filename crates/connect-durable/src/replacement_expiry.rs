@@ -23,6 +23,7 @@ pub struct ExpiredReplacement {
 #[derive(Clone)]
 pub(crate) enum Witness {
     Unbound,
+    Device(Arc<crate::device_ledger::Expired>),
     Scoped(Arc<ExpiredReplacement>),
 }
 
@@ -119,25 +120,20 @@ impl Index {
         id: &[u8],
     ) -> Result<Vec<u8>> {
         let code = u8::try_from(command.code()).map_err(|_| INVALID)?;
-        if command != Command::ConnectionReplace
-            || row
-                .get::<_, Option<String>>(10)
-                .map_err(crate::check::storage)?
-                .is_none()
-        {
+        let Some(bytes) = row
+            .get_ref(7)
+            .map_err(crate::check::storage)?
+            .as_str_or_null()
+            .map_err(|_| INVALID)?
+        else {
             return Ok(vec![1, code]);
-        }
-        let scope = Scope {
-            conversation: row.get(7).map_err(crate::check::storage)?,
-            session: row.get(8).map_err(crate::check::storage)?,
-            source: row.get(9).map_err(crate::check::storage)?,
-            participant: row.get(10).map_err(crate::check::storage)?,
-            epoch: row.get(11).map_err(crate::check::storage)?,
-            initiator: row.get(12).map_err(crate::check::storage)?,
-            retained_owner: row.get(13).map_err(crate::check::storage)?,
-            retained: row.get(14).map_err(crate::check::storage)?,
-            candidate: row.get(15).map_err(crate::check::storage)?,
         };
+        if command != Command::ConnectionReplace {
+            return Err(INVALID);
+        }
+        // Decode the projected fields before signing. Only the canonical
+        // Rust encoding is accepted by restore and replay.
+        let scope: Scope = serde_json::from_str(bytes).map_err(|_| INVALID)?;
         let mut body = vec![2, code];
         serde_json::to_writer(&mut body, &scope).map_err(|_| INVALID)?;
         let name = Name::new(
@@ -219,6 +215,27 @@ impl Index {
         index.suspended = false;
     }
 
+    pub(crate) fn device(
+        &self,
+        owner: PrincipalKey,
+        operation: &[u8],
+    ) -> Result<Option<Arc<crate::device_ledger::Expired>>> {
+        let Some(index) = self.retired.get() else {
+            return Ok(None);
+        };
+        let snapshot = index.read().map_err(|_| Error::Storage)?;
+        if snapshot.suspended {
+            return Err(Error::Closed);
+        }
+        match snapshot
+            .entries
+            .get(&Name::new(owner.tenant, owner.key, operation))
+        {
+            Some(Witness::Device(scope)) => Ok(Some(scope.clone())),
+            _ => Ok(None),
+        }
+    }
+
     pub(crate) fn lookup(
         &self,
         owner: PrincipalKey,
@@ -235,7 +252,7 @@ impl Index {
         match snapshot.entries.get(&name) {
             Some(Witness::Scoped(scope)) => Ok(Some(scope.clone())),
             Some(Witness::Unbound) => Err(Error::Forbidden("unbound expired replacement")),
-            None => Ok(None),
+            Some(Witness::Device(_)) | None => Ok(None),
         }
     }
 }

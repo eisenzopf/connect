@@ -2,6 +2,7 @@
 //! The provisioning witness wakes the owner on invalidation. It does not
 //! confer Session presence or authorize a replay.
 use super::*;
+use crate::back_reference::BackRef;
 use crate::canonical_runtime::Runtime as Server;
 use crate::session_runtime::SessionRuntime;
 use connect_protocol::{transitions::OperationRecord, Error, Result as ApiResult};
@@ -19,9 +20,11 @@ type Room = Arc<AsyncMutex<Option<Activated>>>;
 #[derive(Default)]
 pub(crate) struct Host {
     store: Option<Weak<Store>>,
-    server: std::sync::OnceLock<Weak<Server>>,
-    owner: Weak<SessionRuntime>,
+    server: std::sync::OnceLock<BackRef<Server>>,
+    owner: BackRef<SessionRuntime>,
     rooms: Mutex<HashMap<String, Room>>,
+    pub(super) closes: std::sync::RwLock<HashMap<String, close_journal::Record>>,
+    pub(super) close_receipts: AtomicU64,
     ready: OnceCell<()>,
 }
 
@@ -45,7 +48,7 @@ impl Host {
         Published(
             self.server
                 .get()
-                .and_then(Weak::upgrade)
+                .and_then(BackRef::upgrade)
                 .and_then(|server| server.journal_changes.get().cloned()),
         )
     }
@@ -65,7 +68,7 @@ impl Host {
         let runtime = self
             .server
             .get()
-            .and_then(Weak::upgrade)
+            .and_then(BackRef::upgrade)
             .ok_or(Refusal::Unavailable)?;
         let owner = self.owner.upgrade().ok_or(Refusal::Unavailable)?;
         let key = SessionKey {
@@ -131,18 +134,33 @@ impl Host {
         let (ended, released) = tokio::join!(biased;end,release.joined());
         ended?;
         released.map_err(|_| Refusal::Unavailable)?;
-        let same = match (core, runtime.core.session(&sid)) {
-            (None, None) => true,
-            (Some(first), Some(now)) if Arc::ptr_eq(&first, &now) => {
-                let s = now.try_read().map_err(|_| Refusal::Unavailable)?;
-                s.id == sid
-                    && s.conversation_id.as_str() == request.conversation_id
-                    && s.state == SessionState::Ended
-                    && s.ended_at.is_some()
+        // The effect has already completed. Contention and withdrawal must
+        // not erase its witness or require a second call to end_session.
+        let same = loop {
+            match (&core, runtime.core.session(&sid)) {
+                (None, None) => break true,
+                (Some(first), Some(now)) if Arc::ptr_eq(first, &now) => {
+                    let (observed, refused) =
+                        rvoip_core::staged_streams::metadata_release::recording(|| {
+                            now.try_read().ok().map(|s| {
+                                s.id == sid
+                                    && s.conversation_id.as_str() == request.conversation_id
+                                    && s.state == SessionState::Ended
+                                    && s.ended_at.is_some()
+                            })
+                        });
+                    if let Some(same) = observed {
+                        break same;
+                    }
+                    if refused.is_empty() {
+                        return Err(Refusal::Unavailable);
+                    }
+                    refused.released().await;
+                }
+                _ => break false,
             }
-            _ => false,
         };
-        let correlated = owner.resolve(&key) == Ok(slot) && !runtime.stop.is_cancelled();
+        let correlated = owner.resolve(&key) == Ok(slot);
         owner
             .turn(slot, |s| {
                 (
@@ -182,6 +200,10 @@ impl Host {
         }
     }
 
+    pub(super) fn close_history_ready(&self) -> bool {
+        self.ready.get().is_some()
+    }
+
     pub(crate) fn snapshot_ready(&self, cid: &str) -> bool {
         let Ok(rooms) = self.rooms.lock() else {
             return false;
@@ -214,7 +236,7 @@ impl Host {
     pub(crate) fn new(store: &Arc<Store>, owner: &Arc<SessionRuntime>) -> Self {
         Self {
             store: Some(Arc::downgrade(store)),
-            owner: Arc::downgrade(owner),
+            owner: Arc::downgrade(owner).into(),
             ..Default::default()
         }
     }
@@ -346,15 +368,11 @@ impl Writer {
     /// Derive an installation-local address for a new public Session. A
     /// collision is rejected in both directions before admitting an opening.
     pub(super) fn allocate(directory: &Directory, id: &SessionId) -> i64 {
-        let mut hash = Sha256::new();
-        hash.update(b"connect/session-address/v1");
-        hash.update(directory.tenant_k.to_be_bytes());
-        hash.update(directory.conversation_k.to_be_bytes());
-        hash.update(id.as_str().as_bytes());
-        let digest = hash.finalize();
-        let mut prefix = [0u8; 8];
-        prefix.copy_from_slice(&digest[..8]);
-        (i64::from_be_bytes(prefix) & i64::MAX).max(1)
+        connect_durable::movement_ledger::session_address(
+            directory.tenant_k,
+            directory.conversation_k,
+            id.as_str(),
+        )
     }
 
     async fn reconcile(
@@ -603,11 +621,30 @@ impl Server {
     pub(crate) async fn activate_memberships(self: &Arc<Self>) -> ApiResult<()> {
         self.ensure_session_owner();
         let writer = self.membership_writer()?;
-        writer.host.server.get_or_init(|| Arc::downgrade(self));
+        writer
+            .host
+            .server
+            .get_or_init(|| Arc::downgrade(self).into());
         writer
             .host
             .ready
             .get_or_try_init(|| async {
+                // Only installations with explicit closes need the ordered
+                // cross-subject cut. Keep it private until all typed replays
+                // and all terminal deliveries agree.
+                let mut close_history = if writer.catalog.has_closes {
+                    let capacity = usize::try_from(self.media.store.limits().operation_receipts)
+                        .map_err(|_| Error::storage())?;
+                    let (candidate, ordered) = Catalog::load_registered(&writer.journal, capacity)
+                        .await
+                        .map_err(|_| Error::storage())?;
+                    if candidate != *writer.catalog {
+                        return Err(Error::storage());
+                    }
+                    Some(ordered)
+                } else {
+                    None
+                };
                 for (key, conversation, k) in writer.subjects() {
                     if key.tenant != self.session_namespace {
                         return Err(Error::storage());
@@ -624,13 +661,64 @@ impl Server {
                         .ok_or_else(Error::forbidden)?
                         .provision
                         .clone();
-                    let slot = writer
-                        .recover(directory, key.session, k, move || generation.current())
-                        .await
-                        .map_err(refused)?;
+                    let slot = if let Some(history) = close_history.as_mut() {
+                        history
+                            .recover_session(writer, directory, key.session, k, move || {
+                                generation.current()
+                            })
+                            .await
+                    } else {
+                        writer
+                            .recover(directory, key.session, k, move || generation.current())
+                            .await
+                    }
+                    .map_err(refused)?;
                     writer.host.retire_if_complete(slot);
                 }
                 writer.restore_lifecycle().await.map_err(refused)?;
+                if let Some(ordered) = close_history {
+                    let reserved = self
+                        .media
+                        .store
+                        .limits()
+                        .operation_receipts
+                        .checked_sub(ordered.remaining() as u64)
+                        .ok_or_else(Error::storage)?;
+                    let recovered = ordered
+                        .restore(
+                            |_, directory| {
+                                if directory.tenant != self.session_namespace {
+                                    return Err(Refusal::WrongScope);
+                                }
+                                Ok(())
+                            },
+                            chrono::Utc::now().timestamp_millis(),
+                        )
+                        .await
+                        .map_err(refused)?;
+                    let mut records = HashMap::new();
+                    for room in recovered {
+                        let cid = room.directory.conversation.as_str().to_owned();
+                        let active = self.refresh_membership(&cid).await?;
+                        if active.tenant_k != room.directory.tenant_k
+                            || active.conversation_k != room.directory.conversation_k
+                            || active.owner_identity != room.directory.owner_identity
+                            || active.tenant_label != room.directory.tenant_label
+                            || active.revision() < room.directory.revision()
+                            || active.closed
+                            || records
+                                .insert(cid, room.record().map_err(refused)?)
+                                .is_some()
+                        {
+                            return Err(Error::storage());
+                        }
+                    }
+                    *writer.host.closes.write().map_err(|_| Error::storage())? = records;
+                    writer
+                        .host
+                        .close_receipts
+                        .store(reserved, MemoryOrder::Release);
+                }
                 self.codec_book.finish_recovery(&self.durable).await?;
                 self.install_routed_adapter()?;
                 self.install_topology_adapter()?;

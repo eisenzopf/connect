@@ -12,10 +12,10 @@
     "contracts/connect-events.md:11",
     "crates/connect-durable/migrations/013_session_journal.sql:4",
     "crates/connect-durable/migrations/013_session_journal.sql:40",
-    "crates/connect-durable/src/session_journal.rs:386",
-    "crates/connect-durable/src/session_journal.rs:452",
-    "crates/connect-durable/src/session_journal.rs:623",
-    "crates/connect-durable/src/session_journal.rs:662"
+    "crates/connect-durable/src/session_journal.rs:493",
+    "crates/connect-durable/src/session_journal.rs:559",
+    "crates/connect-durable/src/session_journal.rs:770",
+    "crates/connect-durable/src/session_journal.rs:833"
   ],
   "flows": {
     "invite": {
@@ -29,7 +29,7 @@
         "orchestration/connect.yaml:3678",
         "orchestration/connect.yaml:3752",
         "orchestration/connect.yaml:8487",
-        "crates/connect-session-runtime/src/membership/lifecycle/state.rs:63"
+        "crates/connect-session-runtime/src/membership/lifecycle/state.rs:64"
       ],
       "variants": [
         {
@@ -111,12 +111,22 @@
         "orchestration/connect.yaml:5872",
         "contracts/native-codec-profile.md:31",
         "contracts/connect-operations.md:74",
-        "contracts/openapi-canonical-http.json:280"
+        "contracts/openapi-canonical-http.json:280",
+        "contracts/native-codec-profile.md:65",
+        "contracts/native-codec-profile.md:74",
+        "contracts/native-codec-profile.md:81",
+        "contracts/sdk-gate-6-api.json:566",
+        "orchestration/connect.yaml:5965",
+        "orchestration/connect.yaml:5996",
+        "crates/connect-service/src/session_runtime/membership_journal.rs:560",
+        "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:170",
+        "crates/connect-service/src/canonical_session_codecs/aggregate/journal.rs:68",
+        "crates/connect-service/src/canonical_session_codecs/aggregate/journal.rs:110"
       ],
       "variants": [
         {
           "id": "policy",
-          "branch": "Role, leave or codec policy decision",
+          "branch": "Role, leave or policy change without live codec reconciliation",
           "scope": "command",
           "why": "The policy and affected set are available in one turn. Reconciliation and any physical teardown have their own identity and evidence.",
           "checkpoints": [
@@ -129,19 +139,19 @@
         },
         {
           "id": "aggregate",
-          "branch": "Live codec reconciliation with one ready set of device attempts",
-          "scope": "child",
-          "why": "Conditional design for a distinct child under the frozen policy. Only batch independently authorized, ready-to-issue attempts. Preserve each refusal and uncertainty. Finish once every child has evidence. Aggregate status is still missing.",
+          "branch": "Codec policy with live reconciliation through a definitive aggregate result",
+          "scope": "command",
+          "why": "This path includes the policy append once. Do not add change/policy. Count each separate device admission, attempt and result under control. Unissued targets have no attempt. An unknown outcome uses a private Observation instead of Final. A status reply or owner wake adds no delivery. Count a separate cancellation independently.",
           "checkpoints": [
             {
-              "phase": "dispatch",
-              "addressed": false,
-              "fact": "Reconciliation original and one correlated attempt per eligible target."
+              "phase": "accept",
+              "addressed": true,
+              "fact": "One batch for the addressed policy decision and the private reconciliation admission with frozen target set and child obligations. Only policy recipients receive deliveries."
             },
             {
-              "phase": "complete",
-              "addressed": true,
-              "fact": "Per-target proof and aggregate disposition, status and event audience."
+              "phase": "final",
+              "addressed": false,
+              "fact": "Reconciliation original, verified target outcomes and final disposition. No public Session event."
             }
           ]
         }
@@ -157,7 +167,7 @@
         "orchestration/connect.yaml:5356",
         "orchestration/connect.yaml:5537",
         "contracts/connect-records.md:3",
-        "crates/connect-service/src/session_runtime/membership_journal.rs:578"
+        "crates/connect-service/src/session_runtime/membership_journal.rs:587"
       ],
       "variants": [
         {
@@ -222,7 +232,7 @@
         "orchestration/connect.yaml:2810",
         "orchestration/connect.yaml:8840",
         "orchestration/connect.yaml:8873",
-        "crates/connect-service/src/session_runtime/offer_journal.rs:231"
+        "crates/connect-service/src/session_runtime/offer_journal.rs:260"
       ],
       "variants": [
         {
@@ -1130,7 +1140,12 @@
         "contracts/native-signals-profile.md:41",
         "contracts/native-signals-profile.md:233",
         "orchestration/connect.yaml:5791",
-        "orchestration/connect.yaml:5845"
+        "orchestration/connect.yaml:5845",
+        "contracts/native-signals-profile.md:475",
+        "contracts/native-signals-profile.md:500",
+        "crates/connect-store/src/session_signal.rs:346",
+        "crates/connect-store/src/session_signal.rs:534",
+        "crates/connect-store/src/session_signal.rs:581"
       ],
       "variants": [
         {
@@ -1155,19 +1170,24 @@
         },
         {
           "id": "send",
-          "branch": "Send an external tone or signal",
+          "branch": "Send a signal to one independently authorized destination",
           "scope": "command",
-          "why": "A peer may hear it before the result is known. Commit the attempt before sending. Partial submission stays uncertain and cannot be blindly retried.",
+          "why": "Freeze the schedule before any dispatch. A later permission refusal must be distinguishable from a possible send. Each issued destination has its own attempt and observed outcome. For N issued targets this costs 1 + 2N private appends. A refusal without an attempt skips that issue. The owner wake is transient and carries no result.",
           "checkpoints": [
             {
-              "phase": "dispatch",
+              "phase": "accept",
               "addressed": false,
-              "fact": "Opaque intent witness, destination attempts and expiry."
+              "fact": "Keyed witness, original expiry and authorized destination set. No tone bytes."
+            },
+            {
+              "phase": "issue",
+              "addressed": false,
+              "fact": "Exact target generation and frame identity before local submission."
             },
             {
               "phase": "complete",
-              "addressed": true,
-              "fact": "Attributed per-destination outcome and authorized status without raw tones."
+              "addressed": false,
+              "fact": "Correlated local outcome. An unresolved attempt stays unknown and cannot be submitted again."
             }
           ]
         }

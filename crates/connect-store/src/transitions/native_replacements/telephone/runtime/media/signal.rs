@@ -169,7 +169,7 @@ impl Store {
         let phone =
             self.telephone_signal_in(c, phone, direction, interval.clone(), until.min(expiry))?;
         let native_read = self.native_signal_read_in(c, &native, interval, phone.expires_at())?;
-        let actor = self.native_media_route_actor(c, &native)?;
+        let actor = self.native_signal_actor(c, &native)?;
         actor.require(direction.native_permission())?;
         let view = native_read.target();
         self.require_sip_native_pair_context(

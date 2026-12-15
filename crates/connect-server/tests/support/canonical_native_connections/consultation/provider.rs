@@ -469,7 +469,8 @@ pub(super) async fn case(
             .map(|p| p.participant_id)
             .collect();
         let uuid =
-            super::super::public_assistant::prior_record(&mut clients[1], &cid, participants).await;
+            super::super::public_assistant::prior_record(&f, &mut clients[1], &cid, participants)
+                .await;
         #[cfg(unix)]
         if mode.write_custody() {
             write_custody::pad_record(&f, &cid).await;

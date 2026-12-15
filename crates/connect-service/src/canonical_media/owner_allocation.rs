@@ -6,6 +6,7 @@ use crate::canonical_native::Reply;
 use crate::canonical_runtime::{Physical, Runtime};
 use crate::session_runtime::replace::target::{TargetArrival, TargetEndpoints, TargetView};
 use crate::session_runtime::replace_submit;
+use connect_durable::movement_ledger::Step;
 use connect_media::replace::{
     target::{self, Observed, PhysicalTransport},
     TargetEndpoint,
@@ -258,6 +259,34 @@ impl NativeMove {
             endpoint,
             may_prepare: true,
         });
+        // allocate_with invokes this callback only for a newly claimed
+        // lease, after releasing the Session and target maps.
+        let checkpoint = if self.native_setup() {
+            let record = handle.intent().operation_id.as_str();
+            let replacer = runtime.replacer.get().ok_or_else(Error::forbidden)?;
+            let generation = self.setup_generation()?;
+            let setup = self.setup_request(
+                Step::Allocate,
+                record,
+                generation,
+                Some((physical.binding_id, intent)),
+            )?;
+            let ticket = replacer.reserve_native_setup(self, record, setup)?;
+            self.check_setup_generation(generation)?;
+            physical.validate(a, authority)?;
+            if !proof.current()
+                || !session_proof.current()
+                || !credentials.current()
+                || physical.lifetime.is_cancelled()
+                || a.invocation_cancellation().is_cancelled()
+                || handle.cancellation().is_cancelled()
+            {
+                return Err(Error::forbidden());
+            }
+            Some((replacer, generation, ticket))
+        } else {
+            None
+        };
         runtime.attach(session, a.principal(), peer.clone(), authority.retained())?;
         let webrtc = if self.endpoint.transport == EndpointTransport::Webrtc {
             let host = runtime.webrtc.get().ok_or_else(Error::forbidden)?;
@@ -302,6 +331,18 @@ impl NativeMove {
                 .retain(a.principal(), &lease)
                 .map_err(|_| Error::forbidden())?;
         }
+        // Capture removal while the original reserved route is still
+        // selected, before any durable confirmation or asynchronous wake.
+        let removed = if webrtc.is_some() {
+            None
+        } else {
+            Some(
+                runtime
+                    .native_adapter(physical.binding.transport())?
+                    .route_removal(&self.candidate)
+                    .ok_or_else(Error::forbidden)?,
+            )
+        };
         let saved = Allocation {
             session: session_proof,
             credentials,
@@ -328,8 +369,15 @@ impl NativeMove {
                 }),
         };
         if observed.replacement_live && observed.same_credential {
+            if let Some((replacer, generation, ticket)) = checkpoint {
+                replacer.record_native_setup(ticket)?;
+                self.check_setup_generation(generation)?;
+                saved.current(physical, a)?;
+            }
+            let grant = saved.credentials.clone();
             self.allocated.set(saved).map_err(|_| Error::forbidden())?;
-            self.watch.allocated();
+            self.watch
+                .allocated(grant, physical.lifetime.clone(), removed);
         }
         Ok(observed)
     }

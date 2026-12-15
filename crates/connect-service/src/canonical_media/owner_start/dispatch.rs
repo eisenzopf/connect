@@ -1,6 +1,7 @@
 //! One signed start admission for both native and WebRTC transports.
 //! Retain the original worker until all of its RTC resources have joined.
 use super::*;
+use connect_durable::movement_ledger::Step;
 
 impl Runtime {
     pub(crate) async fn session_target_worker(
@@ -114,13 +115,93 @@ impl Runtime {
                 ));
             }
             let cancel = command.invocation_cancellation();
-            let outcome = tokio::select! { biased;
-                _ = root.cancel.cancelled() => Err(Error::forbidden()),
-                _ = cancel.cancelled() => Err(Error::forbidden()),
-                _ = physical.lifetime.cancelled() => Err(Error::forbidden()),
-                _ = tokio::time::sleep_until(deadline) => Err(Error::new("expired", "Replacement start deadline elapsed")),
-                result = start.activate(self, &physical, command, &work, deadline, rtc.as_mut()) => result,
+            // Replay never receives StartWork. For new native work, finish
+            // recording the observation before giving the readiness gate
+            // to the owner. Never infer a cut result from a missing reply.
+            let _observation = if root.native_setup() {
+                Some(root.watch.start_observation().await)
+            } else {
+                None
             };
+            let mut issued = None;
+            let outcome = async {
+                let checkpoint = if root.native_setup() {
+                    if root.watch.target_refused().is_cancelled() {
+                        return Err(Error::forbidden());
+                    }
+                    let generation = root.setup_generation()?;
+                    let setup = root.setup_request(
+                        Step::Start,
+                        &record,
+                        generation,
+                        Some((physical.binding_id, &arrival.intent)),
+                    )?;
+                    issued = Some(replacer.begin_native_setup(&root, &record, setup).await?);
+                    root.check_setup_generation(generation)?;
+                    allocated.current(&physical, &command)?;
+                    if !self.native_connection_live(&root.candidate) || Instant::now() >= deadline {
+                        return Err(Error::forbidden());
+                    }
+                    Some(generation)
+                } else {
+                    None
+                };
+                // Dropping the last envelope cancels its invocation, including
+                // `cancel`. Hold only its resource lease across the observation.
+                let (started, exchange) = tokio::select! { biased;
+                    _ = root.watch.target_refused().cancelled() => Err(Error::forbidden()),
+                    _ = root.cancel.cancelled() => Err(Error::forbidden()),
+                    _ = cancel.cancelled() => Err(Error::forbidden()),
+                    _ = physical.lifetime.cancelled() => Err(Error::forbidden()),
+                    _ = tokio::time::sleep_until(deadline) =>
+                        Err(Error::new("expired", "Replacement start deadline elapsed")),
+                    result = start.activate(self, &physical, command, &work, deadline, rtc.as_mut()) => result,
+                }?;
+                if let Some(generation) = checkpoint {
+                    let ticket = issued.take().ok_or_else(Error::forbidden)?;
+                    replacer.confirm_native_setup(ticket).await?;
+                    root.check_setup_generation(generation)?;
+                    // The fresh activation proof has been released. Check
+                    // the original admission's live witnesses and exact route
+                    // after the writer wait, without another admission.
+                    if !replacer
+                        .native_plan(&record)
+                        .is_some_and(|p| Arc::ptr_eq(&p, &root))
+                        || !Weak::ptr_eq(&allocated.physical, &Arc::downgrade(&physical))
+                        || !exchange.peer_admission().is_some_and(|peer| {
+                            Weak::ptr_eq(&allocated.peer, &Arc::downgrade(peer))
+                        })
+                        || start.pending.binding().connection() != &root.candidate
+                        || !matches!(
+                            start.activation.get().map(Arc::as_ref),
+                            Some(Activation::Native(media))
+                                if media.confirmed_generation() == Some(start.pending.generation())
+                        )
+                        || started.controller.revision() != 2
+                        || !self.native_connection_live(&root.candidate)
+                        || !self.core.connection_principal(&root.candidate).is_ok_and(|p| {
+                            rvoip_core::staged_streams::reliable_data::same_credential(
+                                &p, exchange.principal(),
+                            )
+                        })
+                        || physical.lifetime.is_cancelled()
+                        || cancel.is_cancelled()
+                        || Instant::now() >= deadline
+                        || chrono::Utc::now().timestamp() >= work.until.min(expires)
+                    {
+                        return Err(Error::forbidden());
+                    }
+                }
+                Ok(started)
+            }
+            .await;
+            // If the activation future was dropped, Core teardown can still
+            // establish non-publication for this exact issued candidate.
+            // A lost settlement or refused teardown leaves the journal
+            // attempt unresolved. The finish owner then preserves Unknown.
+            if let Some(ticket) = issued {
+                let _ = replacer.cancel_native_start(&root, ticket).await;
+            }
             let current =
                 outcome.is_ok() && root.current().is_ok() && !physical.lifetime.is_cancelled();
             let settle = replacer

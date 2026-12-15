@@ -40,7 +40,7 @@ fn signed_get_wake_reacquires_original_scope_without_sql_and_rejects_revocation(
     });
     let proof = f
         .store
-        .admit_runtime_session_get(&request, &f.identity, &record, &wait())
+        .admit_runtime_session_status(&request, &f.identity, &record, &wait())
         .unwrap();
     let alive = proof.retained_custody_probe_for_test();
     let mark = proof.operation_delivery(&record).unwrap();
@@ -49,6 +49,75 @@ fn signed_get_wake_reacquires_original_scope_without_sql_and_rejects_revocation(
     assert!(proof.operation_delivery(&wrong).is_err());
     drop(proof);
     assert!(!alive());
+    // ALIGN-049. Both signed decisions may observe a settled original under
+    // their own verb. Neither proof can be repurposed to target another turn.
+    let mut settled = record.clone();
+    settled.state = OperationState::Completed;
+    for action in [
+        OperationAction::Cancel {
+            operation_id: "cancel".into(),
+            target_operation_id: record.operation_id.clone(),
+            reason: None,
+        },
+        OperationAction::Reconcile {
+            operation_id: "reconcile".into(),
+            target_operation_id: record.operation_id.clone(),
+            outcome: connect_protocol::transitions::ReconcileOutcome::Completed,
+            evidence_id: "fact".into(),
+        },
+    ] {
+        let claim = PeerOperationClaim {
+            action,
+            conversation_id: record.conversation_id.clone(),
+            session_id: record.session_id.clone(),
+            connection_id: None,
+        };
+        let mut decision = request.clone();
+        decision.command = PeerCommand::Operation(claim.clone());
+        assert!(f
+            .store
+            .admit_runtime_session_status(&decision, &f.identity, &record, &wait())
+            .is_err());
+        let held = f
+            .store
+            .admit_runtime_session_status(&decision, &f.identity, &settled, &wait())
+            .unwrap();
+        let credential = decision.credentials.last().unwrap();
+        assert!(f
+            .store
+            .admit_settled_session_decision(credential, &claim, &f.cid, "s-wait", Some(&held))
+            .is_ok());
+        let mut wrong = claim.clone();
+        wrong.session_id = Some("s-other".into());
+        assert!(f
+            .store
+            .admit_settled_session_decision(credential, &wrong, &f.cid, "s-wait", Some(&held))
+            .is_err());
+        let mut wrong = claim;
+        match &mut wrong.action {
+            OperationAction::Cancel {
+                target_operation_id,
+                ..
+            }
+            | OperationAction::Reconcile {
+                target_operation_id,
+                ..
+            } => {
+                *target_operation_id = "other-target".into();
+            }
+            _ => unreachable!(),
+        }
+        assert!(f
+            .store
+            .admit_settled_session_decision(credential, &wrong, &f.cid, "s-wait", Some(&held))
+            .is_err());
+        drop(held);
+        decision.command = PeerCommand::Operation(wrong);
+        assert!(f
+            .store
+            .admit_runtime_session_status(&decision, &f.identity, &settled, &wait())
+            .is_err());
+    }
     let bare = crate::OperationStateChange {
         owner_id: f.identity.clone(),
         operation_id: record.operation_id.clone(),

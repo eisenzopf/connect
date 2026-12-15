@@ -1,4 +1,28 @@
 //! Real production native adapter, signed SDK confirmation and durable readiness.
+// Inspect real journal evidence without exposing a runtime projection.
+macro_rules! signal_evidence {
+    ($query:literal) => {
+        concat!(
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/support/canonical_native_connections/signal-evidence.sql"
+            )),
+            $query
+        )
+    };
+}
+macro_rules! signal_binding_tag {
+    ($value:expr) => {{
+        use sha2::{Digest, Sha256};
+        hex::encode(
+            Sha256::new()
+                .chain_update(b"signal-binding-v1")
+                .chain_update(($value).as_bytes())
+                .finalize(),
+        )
+    }};
+}
+
 #[path = "canonical_native_connections/capabilities.rs"]
 mod capabilities;
 #[path = "canonical_native_connections/capability_quic.rs"]
@@ -136,6 +160,35 @@ pub(super) async fn ready_endpoint_with_capabilities(f: &Fixture, capabilities: 
     });
     identities::ready_endpoint_with_capabilities(f, capabilities).await;
 }
+async fn current_session(client: &mut CanonicalClient, cid: &str) -> (Value, Vec<Value>) {
+    let mut next = None;
+    let mut appearances = Vec::new();
+    let mut session = None;
+    loop {
+        let page = client
+            .conversation_snapshot(
+                cid,
+                serde_json::from_value(json!({"limit":100,"page":next})).unwrap(),
+            )
+            .await
+            .unwrap();
+        for item in page.items {
+            let data = &item["data"];
+            if item["kind"] == "session" && data["id"] == "native-session" {
+                assert!(session.replace(data.clone()).is_none());
+            }
+            if item["kind"] == "session_participant" && data["session_id"] == "native-session" {
+                appearances.push(data.clone());
+            }
+        }
+        if !page.has_more {
+            break;
+        }
+        next = Some(page.next_page.expect("snapshot continuation"));
+    }
+    (session.expect("current Session"), appearances)
+}
+
 async fn session(f: &Fixture, client: &mut CanonicalClient) -> String {
     session_with_media(f, client, "voice", json!({"audio":["g.711-mu"]})).await
 }

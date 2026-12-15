@@ -350,9 +350,12 @@ pub(crate) async fn exercise(
         private_status
     );
     assert_eq!(
-        db.query_row("SELECT count(*) FROM received_dtmf_sources", [], |r| r
-            .get::<_, u64>(0))
-            .unwrap(),
+        db.query_row(
+            signal_evidence!("SELECT count(*) FROM received_signals"),
+            [],
+            |r| r.get::<_, u64>(0)
+        )
+        .unwrap(),
         3
     );
     assert_eq!(peer.unique(), 1);

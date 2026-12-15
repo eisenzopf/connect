@@ -291,10 +291,16 @@ impl SessionInitializer for PublicVapiCoordinator {
         self.stop.cancel();
     }
     async fn drain(&self) -> Result<()> {
+        self.drain_for(Duration::from_secs(10)).await
+    }
+}
+
+impl PublicVapiCoordinator {
+    async fn drain_for(&self, timeout: Duration) -> Result<()> {
         self.stop.cancel();
         let _held = self.draining.lock().await;
         let mut jobs = std::mem::take(&mut *self.jobs.lock().map_err(|_| Error::storage())?);
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let deadline = tokio::time::Instant::now() + timeout;
         let mut failed = self.cleanup_unconfirmed.load(Ordering::Acquire);
         let mut problems = Vec::new();
         while let Some((id, mut job)) = jobs.pop_first() {
@@ -304,6 +310,9 @@ impl SessionInitializer for PublicVapiCoordinator {
                         result.is_err() || job.cleanup_unconfirmed.load(Ordering::Acquire);
                     failed |= unconfirmed;
                     if unconfirmed {
+                        // A later job can time out. Once this job leaves the
+                        // map, its missing proof must survive every drain.
+                        self.cleanup_unconfirmed.store(true, Ordering::Release);
                         problems.push(
                             match &result {
                                 Ok(Err(error)) => error.code.as_str(),
@@ -325,7 +334,6 @@ impl SessionInitializer for PublicVapiCoordinator {
             }
         }
         if failed {
-            self.cleanup_unconfirmed.store(true, Ordering::Release);
             return Err(Error::new(
                 "public-provider-unconfirmed",
                 &format!(
@@ -511,4 +519,65 @@ async fn run_job(
     let (result, confirmed) = job.finish().await;
     cleanup.store(!confirmed, Ordering::Release);
     result
+}
+
+#[cfg(test)]
+mod drain_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_unconfirmed_job_stays_unconfirmed_after_a_sibling_times_out() {
+        let (finished, first_ready) = oneshot::channel();
+        let (release, blocker) = oneshot::channel();
+        let completed = tokio::spawn(async move {
+            let _ = finished.send(());
+            Ok(())
+        });
+        first_ready.await.unwrap();
+        let pending = tokio::spawn(async move {
+            blocker.await.map_err(|_| Error::storage())?;
+            Ok(())
+        });
+        let mut jobs = BTreeMap::new();
+        for (id, task, missing) in [("first", completed, true), ("next", pending, false)] {
+            jobs.insert(
+                id.to_owned(),
+                Job {
+                    acceptance: id.to_owned(),
+                    state: watch::channel(AssistantVapiStatus::Preparing).1,
+                    task,
+                    cleanup_unconfirmed: Arc::new(AtomicBool::new(missing)),
+                },
+            );
+        }
+        let host = PublicVapiCoordinator {
+            service: Weak::new(),
+            targets: Default::default(),
+            secrets: Arc::new(|_| Err(Error::forbidden())),
+            stop: CancellationToken::new(),
+            jobs: Mutex::new(jobs),
+            published: tokio::sync::Notify::new(),
+            draining: tokio::sync::Mutex::new(()),
+            cleanup_unconfirmed: AtomicBool::new(false),
+            capacity: 2,
+        };
+        assert_eq!(
+            host.drain_for(Duration::from_millis(10))
+                .await
+                .unwrap_err()
+                .code,
+            "timeout"
+        );
+        assert_eq!(host.job_count(), 1);
+        release.send(()).unwrap();
+        assert_eq!(
+            host.drain().await.unwrap_err().code,
+            "public-provider-unconfirmed"
+        );
+        assert_eq!(host.job_count(), 0);
+        assert_eq!(
+            host.drain().await.unwrap_err().code,
+            "public-provider-unconfirmed"
+        );
+    }
 }

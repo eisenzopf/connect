@@ -420,6 +420,7 @@ impl Runtime {
                 }
                 let capture = Arc::new(attempt.submitted(serde_json::json!({"submitted":true,"call_reference":{"kind":references[0].kind(),"value":references[0].expose_secret()}}))?);
                 *leg.submitted.lock().map_err(|_| Error::storage())? = Some(capture.clone());
+                root.observation_changed();
                 retry_metadata(&self.stop, || {
                     let store = self.media.store.clone();
                     let capture = capture.clone();

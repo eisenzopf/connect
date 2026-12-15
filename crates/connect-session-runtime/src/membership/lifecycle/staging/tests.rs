@@ -364,6 +364,86 @@ fn equal_public_ids_different_issuers_and_exact_replies_survive_reinvitation() {
 }
 
 #[test]
+fn a_disconnected_appearance_can_be_reissued_once_without_stealing_a_reconnect() {
+    let (r, slot) = setup_with(SessionLimits {
+        participants: 2,
+        ..Default::default()
+    });
+    commit(&r, slot, open(&["guest"]));
+    commit(
+        &r,
+        slot,
+        command("guest", "accept", 0, MembershipAction::Accept),
+    );
+    let issue = |revision| {
+        command(
+            "host",
+            "reinvite",
+            revision,
+            MembershipAction::Invite {
+                invited: vec![grant("guest", 2)],
+            },
+        )
+    };
+    let guest = p("guest");
+    let device = ConnectionId::new("returned").unwrap();
+    let observe = |epoch, change| {
+        r.turn(slot, 4, |s| {
+            s.confirm_member_appearance(&guest, epoch, change)
+        })
+        .unwrap()
+    };
+    // Neither acceptance nor the absence of a device proves a departure.
+    assert!(r.stage_membership(slot, 4, issue(1)).is_err());
+    assert_eq!(observe(2, AppearanceChange::Left), Err(Refusal::WrongState));
+    observe(2, AppearanceChange::Joined).unwrap();
+    assert_eq!(observe(1, AppearanceChange::Left), Err(Refusal::StaleEpoch));
+    assert!(r.stage_membership(slot, 4, issue(1)).is_err());
+    observe(2, AppearanceChange::Left).unwrap();
+    let attach = || {
+        r.turn(slot, 4, |s| s.attach_member(device.clone(), &guest))
+            .unwrap()
+    };
+    let stage = write(&r, slot, issue(1));
+    assert!(attach().is_err());
+    r.finish_membership(&stage, 4, MembershipWrite::RolledBack)
+        .unwrap();
+    attach().unwrap();
+    assert!(r.stage_membership(slot, 4, issue(1)).is_err());
+    r.turn(slot, 4, |s| s.detach_device(&device)).unwrap();
+    let decision = commit(&r, slot, issue(1));
+    assert_eq!(decision.releases.len(), 1);
+    assert!(attach().is_err());
+    commit(
+        &r,
+        slot,
+        command("guest", "accept-again", 2, MembershipAction::Accept),
+    );
+    assert_eq!(observe(2, AppearanceChange::Left), Err(Refusal::WrongState));
+    assert!(r
+        .stage_membership(
+            slot,
+            4,
+            command(
+                "host",
+                "third",
+                3,
+                MembershipAction::Invite {
+                    invited: vec![grant("guest", 2)],
+                }
+            )
+        )
+        .is_err());
+    // Reacceptance authorizes a new device, never a retired connection ID.
+    assert!(attach().is_err());
+    r.turn(slot, 4, |s| {
+        s.attach_member(ConnectionId::new("new-device").unwrap(), &guest)
+    })
+    .unwrap()
+    .unwrap();
+}
+
+#[test]
 fn authority_loss_is_immediate_while_the_role_write_is_outstanding() {
     let (r, slot) = setup();
     commit(&r, slot, open(&["guest"]));

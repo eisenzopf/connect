@@ -311,10 +311,20 @@ fn native_dtmf_cancellation_preserves_the_actual_attempt_cutoff_and_reserved_ide
     }
 }
 
-#[test]
-fn native_dtmf_successor_recovers_original_uncertainty_without_automatic_resubmission() {
-    let signal_fixture::Setup { f, mut request, .. } = signal_fixture::setup(false);
-    let f = std::sync::Arc::try_unwrap(f).ok().unwrap();
+fn capture_signal(
+    f: &Fixture,
+    request: &mut PeerAuthorityRequest,
+    registrations: &[crate::SessionOfferLease; 2],
+) -> (crate::NativeStreamLease, crate::NativeDtmfBatch) {
+    capture_signal_named(f, request, registrations, "native-dtmf")
+}
+
+fn capture_signal_named(
+    f: &Fixture,
+    request: &mut PeerAuthorityRequest,
+    registrations: &[crate::SessionOfferLease; 2],
+    operation: &str,
+) -> (crate::NativeStreamLease, crate::NativeDtmfBatch) {
     let PeerCommand::NativeConnectionOffer(offer) = &request.command else {
         panic!()
     };
@@ -328,20 +338,259 @@ fn native_dtmf_successor_recovers_original_uncertainty_without_automatic_resubmi
         command: Command::Dtmf,
         payload: json!({}),
     });
-    configure_dtmf(&mut request);
-    let lease = begin(&f, &request);
+    configure_dtmf(request);
+    let PeerCommand::NativeStream(wire) = &mut request.command else {
+        panic!("expected a signal")
+    };
+    wire.operation_id = operation.into();
+    let proof = f.admit(request);
+    assert!(f
+        .store
+        .session_signal_record(&f.keys[0], &proof)
+        .unwrap()
+        .is_none());
+    let lease = f.store.prepare_session_signal(&f.keys[0], &proof).unwrap();
+    let source = registrations[0].origin();
+    let selected = f
+        .store
+        .select_native_dtmf_recipients_with_peer(
+            &lease,
+            source,
+            vec![crate::NativeDtmfRecipient {
+                origin: registrations[1].origin().clone(),
+                registration_id: "original-recipient".into(),
+            }],
+            &proof,
+        )
+        .unwrap();
+    assert_eq!(selected.len(), 1);
+    let batch = f
+        .store
+        .prepare_native_dtmf_with_peer(
+            &lease,
+            source.clone(),
+            selected,
+            &proof,
+            connect_protocol::native_dtmf::SourceObservation {
+                envelope_id: "signed-signal".into(),
+                received_at: chrono::Utc::now(),
+                stream_revision: lease.expected_revision(),
+                credential_revision: source.credential_epoch() + 1,
+                signing_key_id: request.key_id.clone(),
+                signing_algorithm: request.algorithm.clone(),
+            },
+        )
+        .unwrap();
+    drop(proof);
+    (lease, batch)
+}
+
+#[test]
+fn signed_signal_get_bypasses_command_mutex_and_preserves_other_actors_same_name() {
+    let (f, mut request, registrations) = signal_fixture::native_pair();
+    // The second principal already completed a real connection.offer with
+    // this mutation name. The first principal can use it independently.
+    let PeerCommand::NativeConnectionOffer(other) =
+        f.enrolled_request(1, "signal-recipient").command
+    else {
+        panic!("expected the recipient's enrolled offer")
+    };
+    let target = registrations[1].origin();
+    assert_eq!(other.connection_id, target.connection_id());
+    assert_eq!(target.session_offer_live(), Some(true));
+    let (_lease, batch) =
+        capture_signal_named(&f, &mut request, &registrations, &other.operation_id);
+    let started = batch.record().unwrap();
+    assert_eq!(started.operation_id, other.operation_id);
+    assert_ne!(started.record_id, target.offer_record_id());
+    let claim = crate::PeerOperationClaim {
+        action: OperationAction::Get {
+            operation_id: started.operation_id.clone(),
+        },
+        conversation_id: started.conversation_id.clone(),
+        session_id: started.session_id.clone(),
+        connection_id: started.connection_id.clone(),
+    };
+    request.command = PeerCommand::Operation(claim.clone());
+    let store = &f.store;
+    let issuer = &f.keys[0];
+    let recipient = &f.keys[1];
+    let command = store.connection().unwrap();
+    let before = command.total_changes();
+    let (signed, http, foreign, own_offer) = std::thread::scope(|scope| {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let worker = scope.spawn(move || {
+            let wait = AuthorityWait::new(Duration::from_secs(2));
+            let signed = store
+                .admit_peer_authority(&request, &wait)
+                .and_then(|proof| {
+                    store
+                        .observe_operation_get(issuer, &claim, Some(&proof))
+                        .map(|snapshot| snapshot.operation)
+                });
+            let http = store
+                .observe_operation_get(issuer, &claim, None)
+                .map(|snapshot| snapshot.operation);
+            // A name hit alone neither discloses the signal nor shadows the
+            // other principal's offer when its own status route is selected.
+            let foreign = store.signal_get(recipient, &claim, None, None);
+            let own_claim = crate::PeerOperationClaim {
+                connection_id: Some(other.connection_id),
+                ..claim
+            };
+            let own_offer = store.signal_get(recipient, &own_claim, None, None);
+            tx.send((signed, http, foreign, own_offer)).unwrap();
+        });
+        let observed = rx.recv_timeout(Duration::from_secs(4));
+        // A regression waiting on the command connection must fail cleanly.
+        assert_eq!(command.total_changes(), before);
+        drop(command);
+        worker.join().unwrap();
+        observed.expect("signal status waited on the held command connection")
+    });
+    assert_eq!(signed.unwrap(), started);
+    assert_eq!(http.unwrap(), started);
+    assert!(foreign.unwrap().is_none());
+    assert!(own_offer.unwrap().is_none());
+    assert_eq!(target.session_offer_live(), Some(true));
+}
+
+#[test]
+fn signal_cancel_refuses_roster_loss_at_the_writer_for_signed_and_http_callers() {
+    for signed in [false, true] {
+        let (f, mut request, registrations) = signal_fixture::native_pair();
+        let (_lease, batch) = capture_signal(&f, &mut request, &registrations);
+        let started = batch.record().unwrap();
+        assert!(!started.cancel_requested);
+        let claim = crate::PeerOperationClaim {
+            action: OperationAction::Cancel {
+                operation_id: "withdraw-signal".into(),
+                target_operation_id: started.operation_id.clone(),
+                reason: None,
+            },
+            conversation_id: started.conversation_id.clone(),
+            session_id: started.session_id.clone(),
+            connection_id: None,
+        };
+        request.command = PeerCommand::Operation(claim.clone());
+        let store = &f.store;
+        let issuer = &f.keys[0];
+        let sid = started.session_id.as_deref().unwrap();
+        let result = std::thread::scope(|scope| {
+            let (entered, ready) = std::sync::mpsc::channel();
+            let (release, wait) = std::sync::mpsc::channel();
+            let caller = scope.spawn(move || {
+                Store::before_signal_cancel_commit_for_test(move || {
+                    entered.send(()).unwrap();
+                    wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                });
+                if signed {
+                    let proof = store.admit_peer_authority(
+                        &request,
+                        &AuthorityWait::new(Duration::from_secs(2)),
+                    )?;
+                    store.execute_operation_action_with_peer(issuer, claim.action, &proof)
+                } else {
+                    store.execute_operation_action_claim(issuer, claim)
+                }
+            });
+            // The INSERT is staged. Withdraw the Rust generation without
+            // invalidating the SQL credential or waiting on a file writer.
+            ready.recv_timeout(Duration::from_secs(5)).unwrap();
+            store.withdraw_runtime_roster(sid).unwrap();
+            release.send(()).unwrap();
+            caller.join().unwrap()
+        });
+        assert_eq!(result.unwrap_err().code, "forbidden");
+        assert_eq!(batch.record().unwrap(), started);
+        assert!(store.signal_candidate("withdraw-signal").unwrap().is_none());
+        let count: i64 = store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM durable_journal_facts WHERE mutation_id='withdraw-signal'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+}
+
+#[test]
+fn signed_signal_get_wake_expires_on_runtime_roster_withdrawal() {
+    let (f, mut request, registrations) = signal_fixture::native_pair();
+    let (_lease, batch) = capture_signal(&f, &mut request, &registrations);
+    let started = batch.record().unwrap();
+    assert_eq!(started.state, OperationState::Preparing);
+    let claim = crate::PeerOperationClaim {
+        action: OperationAction::Get {
+            operation_id: started.operation_id.clone(),
+        },
+        conversation_id: started.conversation_id.clone(),
+        session_id: started.session_id.clone(),
+        connection_id: started.connection_id.clone(),
+    };
+    request.command = PeerCommand::Operation(claim.clone());
+    // A signal ID routes directly to a read snapshot. It cannot use a
+    // legacy handoff row or grant the right to observe the result.
+    let wait = crate::AuthorityWait::new(std::time::Duration::from_secs(2));
+    assert!(matches!(
+        crate::transitions::OperationSql::get_metadata(
+            &f.store,
+            &f.keys[0],
+            &started.operation_id,
+            &wait
+        )
+        .unwrap(),
+        crate::transitions::OperationSql::Snapshot { .. }
+    ));
+    let proof = f.admit(&request);
+    let record = f
+        .store
+        .observe_operation_get(&f.keys[0], &claim, Some(&proof))
+        .unwrap()
+        .operation;
+    assert_eq!(record, started);
+    let wake = proof.operation_delivery(&record).unwrap();
+    drop(proof);
+    assert!(wake.current());
+    // Only the in-memory roster changes. The signed credential stays valid.
+    let before = f.store.connection().unwrap().total_changes();
+    f.store
+        .withdraw_runtime_roster(record.session_id.as_deref().unwrap())
+        .unwrap();
+    assert!(!wake.current());
+    assert_eq!(f.store.connection().unwrap().total_changes(), before);
+    assert!(admit(&f, &request).is_err());
+}
+
+#[test]
+fn native_dtmf_successor_recovers_original_uncertainty_without_automatic_resubmission() {
+    let (f, mut request, registrations) = signal_fixture::native_pair();
+    let (lease, batch) = capture_signal(&f, &mut request, &registrations);
+    // Lose custody after the exact frame reservation, before the observation.
+    let read = f.store.try_native_dtmf_read(&batch.targets()[0]).unwrap();
+    f.store
+        .try_start_native_dtmf_write(&read, "original-frame")
+        .unwrap();
+    drop(read);
     let started = status(&f);
+    assert_eq!(started.state, OperationState::Preparing);
+    assert_eq!(started, batch.record().unwrap());
     let old_epoch = f.store.runtime_epoch().to_owned();
     let path = f.store.path.clone();
     let credential = f.keys[0].clone();
+    drop(registrations);
     drop(f.signal_writer);
     drop(f.store);
     let successor = Store::open(&path, Limits::default()).unwrap();
     let _writer = signal_writer(&successor);
     let _owner = signal_fixture::restore(&successor, &f.signal_history);
     assert_ne!(old_epoch, successor.runtime_epoch());
-    assert_eq!(successor.recover_native_streams(256).unwrap(), 1);
-    assert_eq!(successor.recover_native_streams(256).unwrap(), 0);
+    assert_eq!(successor.recover_native_dtmf(256).unwrap(), 1);
+    assert_eq!(successor.recover_native_dtmf(256).unwrap(), 0);
+    assert!(successor.try_native_dtmf_read(&batch.targets()[0]).is_err());
     let saved = successor
         .execute_operation_action(
             &credential,
@@ -354,19 +603,22 @@ fn native_dtmf_successor_recovers_original_uncertainty_without_automatic_resubmi
     assert_eq!(saved.record_id, started.record_id);
     assert_eq!(saved.expires_at, started.expires_at);
     assert_eq!(saved.effects[0].id, lease.effect_id());
+    let receipt = &saved.problem.as_ref().unwrap()["signal"]["recipients"][0];
+    assert_eq!(receipt["frame_id"], "original-frame");
+    assert_eq!(receipt["disposition"], "outcome_unknown");
     let proof = successor
         .admit_peer_authority(&request, &AuthorityWait::new(Duration::from_secs(1)))
         .unwrap();
     assert_eq!(
         successor
-            .accept_native_stream_with_peer(&credential, &proof)
+            .session_signal_record(&credential, &proof)
+            .unwrap()
             .unwrap(),
         saved
     );
     assert!(successor
-        .begin_native_stream_with_peer(&credential, &proof)
-        .unwrap()
-        .is_none());
+        .prepare_session_signal(&credential, &proof)
+        .is_err());
     assert!(successor
         .validate_native_stream_attempt(&credential, &proof, &lease)
         .is_err());
@@ -379,17 +631,14 @@ fn native_dtmf_successor_recovers_original_uncertainty_without_automatic_resubmi
     };
     wire.payload["digits"] = json!("12AB*#");
     let before = successor.connection().unwrap().total_changes();
-    let proof = successor
-        .admit_peer_authority(&changed, &AuthorityWait::new(Duration::from_secs(1)))
-        .unwrap();
     assert_eq!(
         successor
-            .accept_native_stream_with_peer(&credential, &proof)
-            .unwrap_err()
+            .admit_peer_authority(&changed, &AuthorityWait::new(Duration::from_secs(1)))
+            .err()
+            .unwrap()
             .code,
         "conflict"
     );
-    drop(proof);
     assert_eq!(successor.connection().unwrap().total_changes(), before);
 }
 

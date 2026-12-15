@@ -20,6 +20,9 @@ pub(in crate::session_runtime::membership_journal) struct Restored {
     pub directory: Directory,
     pub recovery: Recovery,
     pub finalize: Option<Fact>,
+    scope: Scope,
+    options: CloseOptions,
+    occurred_ms: i64,
 }
 
 struct Group {
@@ -30,6 +33,10 @@ struct Group {
 }
 
 struct Session {
+    // Historical appearances, never live grants. A signed departure or
+    // withdrawal removes just that participant from the evidentiary cut.
+    initiator: String,
+    present: BTreeMap<String, Member>,
     generation: i64,
     terminal: bool,
     through: i64,
@@ -70,6 +77,10 @@ impl Ordered {
 
     pub(in crate::session_runtime::membership_journal) fn scanned(&mut self, through: i64) {
         self.through = through;
+    }
+
+    pub(in crate::session_runtime::membership_journal) fn remaining(&self) -> usize {
+        self.available
     }
 
     pub(in crate::session_runtime::membership_journal) fn requires_history(&self) -> bool {
@@ -186,17 +197,20 @@ impl Ordered {
                 Update::Command {
                     terminal: true,
                     end: true,
+                    ..
                 } => group.releases.push(entry.clone()),
                 // These remain independent obligations. Neither counts as
                 // affirmative evidence of a requested child release.
-                Update::Withdrawal(_) | Update::Lifecycle(_) => {}
+                Update::Withdrawal(..) | Update::Lifecycle(_) => {}
                 _ => return Err(invalid()),
             }
         }
-        if matches!(change, Update::Opening) {
+        if let Update::Opening(issuer) = change {
             room.sessions.insert(
                 key.session.clone(),
                 Session {
+                    initiator: issuer.identity.clone(),
+                    present: BTreeMap::from([(issuer.participant.clone(), issuer)]),
                     generation: fact.subject_k,
                     terminal: false,
                     through: entry.seq,
@@ -209,7 +223,90 @@ impl Ordered {
                 return Err(invalid());
             }
             session.terminal = change.terminal();
+            match change {
+                Update::Command {
+                    accepted: Some(member),
+                    ..
+                } => {
+                    session.present.insert(member.participant.clone(), member);
+                }
+                Update::Command { left: Some(id), .. }
+                | Update::Movement(Some(id))
+                | Update::Withdrawal(_, id) => {
+                    session.present.remove(&id);
+                }
+                _ => {}
+            }
+            if session.terminal {
+                session.present.clear();
+            }
             session.through = entry.seq;
+        }
+        Ok(())
+    }
+
+    /// Record-only settlements still belong to the original even when
+    /// authority has since been withdrawn. They can neither authorize a new
+    /// issue nor satisfy a Conversation's outstanding Session end.
+    pub(in crate::session_runtime::membership_journal) fn movement(
+        &self,
+        key: &SessionKey,
+        conversation: &ConversationId,
+        entry: &Entry,
+        source: &connect_durable::OperationSource,
+    ) -> ResultAtScan<()> {
+        let invalid = || Storage::Invalid("movement outside active Session");
+        let f = &entry.fact;
+        let room = self
+            .rooms
+            .get(&(f.tenant_k, f.conversation_k.ok_or_else(invalid)?))
+            .ok_or_else(invalid)?;
+        let session = room.sessions.get(&key.session).ok_or_else(invalid)?;
+        if room.identity.as_ref() != Some(&(key.tenant.clone(), conversation.clone()))
+            || f.session_k != Some(session.generation)
+            || entry.seq <= session.through
+        {
+            return Err(invalid());
+        }
+        if f.subject_kind == connect_durable::session_journal::SUBJECT_DEVICE {
+            // Only admissions and attempts can initiate new physical work.
+            // Never infer a join from an observed device retirement.
+            if connect_durable::device_ledger::is_admission(entry)? {
+                let issuer = source.device_issuer().ok_or_else(invalid)?;
+                if room.first.is_some()
+                    || session.terminal
+                    || !session
+                        .present
+                        .get(&issuer.actor_participant_id)
+                        .is_some_and(|actor| {
+                            actor.principal == f.actor_k
+                                && actor.epoch == issuer.actor_epoch
+                                && actor.identity == issuer.initiator_identity
+                        })
+                {
+                    return Err(invalid());
+                }
+            }
+            return Ok(());
+        }
+        if connect_durable::movement_ledger::is_admission(entry)? {
+            let authority = source.replacement().ok_or_else(invalid)?;
+            if room.first.is_some()
+                || session.terminal
+                || authority.initiator_identity != session.initiator
+                || !session
+                    .present
+                    .get(&authority.actor_participant_id)
+                    .is_some_and(|actor| {
+                        actor.principal == f.actor_k && actor.epoch == authority.actor_epoch
+                    })
+                || !session
+                    .present
+                    .values()
+                    .any(|m| m.identity == authority.retained_identity && m.principal != f.actor_k)
+            {
+                return Err(invalid());
+            }
         }
         Ok(())
     }
@@ -325,13 +422,23 @@ impl Group {
                 .ok_or(Refusal::WrongScope)?,
         };
         // Never recover historical authorization by reusing a live owner.
-        let directory = Reservation::verified(journal, first)?.historical(cut)?;
+        let reservation = Reservation::verified(journal, first)?;
+        let options = reservation.options.clone();
+        let issuer = reservation.issuer.clone();
+        let directory = reservation.historical(cut)?;
         let checkpoint = Checkpoint {
             journal,
             subject,
             original: &directory,
             owned: &self.owned,
         };
+        let operation = match &first.phase {
+            Phase::Immediate { mutation_id, .. } | Phase::Admission { mutation_id, .. } => {
+                mutation_id
+            }
+            _ => return Err(Refusal::WrongState),
+        };
+        let scope = checkpoint.scope(&issuer, operation, &options)?;
         let (recovery, finalize) = {
             let mut owner = directory.owner.lock().map_err(|_| Refusal::Unavailable)?;
             checkpoint.restore(
@@ -346,10 +453,51 @@ impl Group {
         Ok((
             cut,
             Restored {
+                scope,
+                options,
+                occurred_ms: self
+                    .committed
+                    .as_ref()
+                    .map_or(first.occurred_ms, |e| e.fact.occurred_ms),
                 directory,
                 recovery,
                 finalize,
             },
         ))
+    }
+}
+
+impl Restored {
+    /// Keep a recovery-only owner for a joined but unpublished original.
+    /// No archived participant or credential is used to authorize a retry.
+    pub(in crate::session_runtime::membership_journal) fn record(self) -> Result<Record, Refusal> {
+        use connect_store::RuntimeConversationClose as Status;
+        let (status, finalize) = match (self.recovery, self.finalize) {
+            (Recovery::Closed { revision, sequence }, None) => (
+                installed::closed(
+                    &self.options,
+                    self.directory.conversation.as_str(),
+                    revision,
+                    sequence,
+                    self.occurred_ms,
+                ),
+                None,
+            ),
+            (Recovery::Reconcile(_), None) => (Status::Closing, None),
+            (Recovery::Finalize(ticket), Some(fact)) => (
+                Status::Closing,
+                Some(installed::Resume::Joined(
+                    ticket,
+                    fact,
+                    self.directory.owner,
+                )),
+            ),
+            _ => return Err(Refusal::WrongState),
+        };
+        Ok(Record {
+            scope: self.scope,
+            status,
+            finalize,
+        })
     }
 }

@@ -440,32 +440,46 @@ impl Store {
         token: &str,
         actual_origin: Option<&str>,
     ) -> Result<()> {
-        let credential = self.enrollment_bearer_credential(token)?;
-        self.check_enrollment_http_origin(&credential, actual_origin)
-    }
-    /// An enrollment cannot be adopted by an ingress with no trusted physical
-    /// transport/Origin context. Explicit Task scope never bypasses this ceiling.
-    pub fn check_unbound_enrollment_bearer(&self, token: &str) -> Result<()> {
-        let credential = self.enrollment_bearer_credential(token)?;
-        if self.enrollment_credential_binding(&credential)?.is_some() {
+        if self
+            .enrollment_bearer_binding(token)?
+            .is_some_and(|binding| binding.browser_origin.as_deref() != actual_origin)
+        {
             return Err(Error::forbidden());
         }
         Ok(())
     }
-    fn enrollment_bearer_credential(&self, token: &str) -> Result<String> {
-        let credential = if token.starts_with("ctg1.") {
-            let invocation = self.authenticate_local_task_grant(token)?;
-            self.connection()?
-                .query_row(
-                    "SELECT credential_id FROM task_grants WHERE id=?1",
-                    [invocation.grant_id()],
-                    |r| r.get::<_, String>(0),
-                )
-                .map_err(|_| Error::unauthorized())?
-        } else {
-            self.authenticate(token)?.credential_id
-        };
-        Ok(credential)
+    /// An enrollment cannot be adopted by an ingress with no trusted physical
+    /// transport/Origin context. Explicit Task scope never bypasses this ceiling.
+    pub fn check_unbound_enrollment_bearer(&self, token: &str) -> Result<()> {
+        if self.enrollment_bearer_binding(token)?.is_some() {
+            return Err(Error::forbidden());
+        }
+        Ok(())
+    }
+    /// The ordinary bearer lookup already verifies any enrollment inside
+    /// the same credential snapshot. Avoid opening a second reader between
+    /// authentication and the Origin ceiling. A task still uses its own
+    /// grant and derives the enrollment from its parent credential.
+    fn enrollment_bearer_binding(
+        &self,
+        token: &str,
+    ) -> Result<Option<EnrollmentCredentialBinding>> {
+        if !token.starts_with("ctg1.") {
+            return Ok(self
+                .authenticate_metadata(token)?
+                .enrollment
+                .map(|binding| *binding));
+        }
+        let invocation = self.authenticate_local_task_grant(token)?;
+        let c = self.connection()?;
+        let credential = c
+            .query_row(
+                "SELECT credential_id FROM task_grants WHERE id=?1",
+                [invocation.grant_id()],
+                |row| row.get::<_, String>(0),
+            )
+            .map_err(|_| Error::unauthorized())?;
+        credential_binding(&c, &credential)
     }
     /// Finite HTTP control is independent of the approved signaling transport,
     /// but must preserve the exact enrollment Origin (including native absence).

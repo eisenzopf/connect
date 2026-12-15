@@ -2,6 +2,7 @@ use super::*;
 use crate::session_runtime::{
     durable_open::{self, TestStore, TEST_KEYS},
     membership_journal,
+    offer_journal::tests::setup_with_reply,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -81,7 +82,7 @@ async fn private_decision_is_one_insert_after_one_held_check_and_restores_the_sa
     .await
     .unwrap();
     eprintln!(
-        "one private decision, no physical Session, cost {cost:?}, elapsed {:?}",
+        "one private decision, one active Session without physical media, cost {cost:?}, elapsed {:?}",
         start.elapsed()
     );
     assert_eq!(seen.load(Ordering::Relaxed), 2);
@@ -101,12 +102,12 @@ async fn private_decision_is_one_insert_after_one_held_check_and_restores_the_sa
     assert_ne!(original.record().unwrap().record_id, saved.target_record);
 }
 
-async fn accepted_decision(world: &TestStore, db: &Durable) -> Evidence {
+async fn accepted_decision(world: &TestStore, db: &Arc<Durable>) -> Evidence {
     use connect_durable::{Accept, AcceptIntent, Command, OperationAuthority, OperationSource};
+    use connect_protocol::session_control::{Action, Request};
     let mut saved = decision();
     saved.owner = world.owner.clone();
     saved.conversation = world.conversation.clone();
-    let owner = saved.owner.clone();
     let journal = world.conversation_k;
     let source = OperationSource {
         conversation_id: saved.conversation.clone(),
@@ -117,10 +118,27 @@ async fn accepted_decision(world: &TestStore, db: &Durable) -> Evidence {
             world.replacement_authority("source"),
         )),
     };
+    // The production scanner verifies the exact admission against the
+    // Session and both current appearances at the movement's position.
+    let reply = Request {
+        operation_id: "accept".into(),
+        conversation_id: saved.conversation.clone(),
+        session_id: saved.session.clone(),
+        expected_revision: Some(0),
+        by_participant: None,
+        action: Action::Accept {
+            capabilities: serde_json::json!({"audio":["opus"]}),
+        },
+    };
+    setup_with_reply(world, db, Some(reply)).await;
+    world.release_view();
+    let principal = world.store.identity_durable_keys(&saved.owner).unwrap();
+    saved.tenant = principal.tenant_id;
+    let (tenant, actor) = principal.keys.unwrap();
+    assert_eq!((tenant, actor), (TEST_KEYS.tenant, TEST_KEYS.principal));
+    let actor = connect_durable::PrincipalKey::new(connect_durable::TenantKey::new(tenant), actor);
     let key = db
         .write(move |tx| {
-            let tenant = tx.provision_tenant("tenant")?;
-            let actor = tx.provision_principal(tenant, &owner)?;
             let intent = AcceptIntent {
                 owner: actor,
                 operation_id: b"replace",
@@ -148,7 +166,7 @@ async fn accepted_decision(world: &TestStore, db: &Durable) -> Evidence {
 async fn reject_crossed_decision_identity_phase_delivery_and_duplicate() {
     let directory = tempfile::tempdir().unwrap();
     let world = TestStore::create(&directory.path().join("decisions.sqlite"));
-    let db = durable_open::open_for_store(&world.store, true).unwrap();
+    let db = Arc::new(durable_open::open_for_store(&world.store, true).unwrap());
     let saved = accepted_decision(&world, &db).await;
     let ids = db.ids().clone();
     db.read(move |read| {

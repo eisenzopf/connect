@@ -386,7 +386,7 @@ async fn current_signed_cancel_reaches_only_the_registered_offer_and_its_termina
 }
 
 #[test]
-fn the_shared_lookup_reads_once_when_cold_and_never_on_the_live_path() {
+fn the_shared_lookup_uses_only_the_recovered_index_and_live_owners() {
     let directory = tempfile::tempdir().unwrap();
     let world = TestStore::create(&directory.path().join("meter.sqlite"));
     let db = Arc::new(durable_open::open_for_store(&world.store, true).unwrap());
@@ -406,7 +406,7 @@ fn the_shared_lookup_reads_once_when_cold_and_never_on_the_live_path() {
         assert_eq!(offer.scope.record, db.ids().encode(open.op()));
     };
     identify();
-    assert_eq!(sink.spent().data_statements(), 1);
+    assert_eq!(sink.spent().data_statements(), 0);
     let active = sink
         .offers
         .register(key.clone(), &open, CancellationToken::new())
@@ -414,13 +414,13 @@ fn the_shared_lookup_reads_once_when_cold_and_never_on_the_live_path() {
     for _ in 0..128 {
         identify();
     }
-    assert_eq!(sink.spent().data_statements(), 1);
+    assert_eq!(sink.spent().data_statements(), 0);
     let mut foreign = key.clone();
     foreign.keys.principal += 1;
     assert!(sink.lookup(&foreign).unwrap().is_none());
     // The ordered writer excludes an unclaimed principal locally. A name
     // hit would still need the original scope and current authority.
-    assert_eq!(sink.spent().data_statements(), 1);
+    assert_eq!(sink.spent().data_statements(), 0);
     let stale = sink.offers.observe(&key).unwrap().unwrap();
     drop(active);
     let late = connect_store::PeerOperationClaim {
@@ -435,6 +435,47 @@ fn the_shared_lookup_reads_once_when_cold_and_never_on_the_live_path() {
     };
     assert!(stale.prepare_cancel(&late).is_err());
     identify();
-    assert_eq!(sink.spent().data_statements(), 2);
+    assert_eq!(sink.spent().data_statements(), 0);
     assert_eq!(db.counters().live_operations, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retired_device_status_needs_current_scope_on_http_and_signed_after_restart() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = TestStore::create(&directory.path().join("retired.sqlite"));
+    let db = Arc::new(durable_open::open_for_store(&world.store, true).unwrap());
+    let mut request = setup_on_writer(&world, &db).await;
+    let key = enroll(&world, &db, &mut request).await;
+    let open = reserve(&world, &db, request).await;
+    let done = open
+        .finish(&db, world.store.clone(), finish::Answer::Cancelled)
+        .await
+        .unwrap();
+    assert_eq!(done.value.status().unwrap(), durable::Status::Cancelled);
+    drop(open);
+    db.close_period().await.unwrap();
+    assert_eq!(db.purge_operations(i64::MAX, 32).await.unwrap().removed, 1);
+    world.release_view();
+    Arc::try_unwrap(db).ok().unwrap().close();
+    let world = world.reopen();
+    let service = activate(&world).await;
+    let (credential, reader) = issue(&world, Scope::collaboration(vec!["*".into()])).await;
+    let request = get(&world);
+    assert_eq!(request["payload"]["operation_id"], key.operation);
+    let answer = http(&service, &reader, request.clone(), false).await;
+    assert_eq!(answer["code"], 410, "{answer}");
+    assert_eq!(answer["reason"], "operation_gone");
+    assert!(answer.get("result").is_none());
+    assert_eq!(
+        signed(&service, &world, credential, &request).await["payload"],
+        answer
+    );
+    let (_, narrow) = issue(&world, Scope::collaboration(vec![world.owner.clone()])).await;
+    assert_eq!(
+        http(&service, &narrow, request.clone(), false).await["code"],
+        403
+    );
+    let mut crossed = request;
+    crossed["connid"] = json!("unrelated");
+    assert_eq!(http(&service, &reader, crossed, false).await["code"], 403);
 }

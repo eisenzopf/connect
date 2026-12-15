@@ -233,6 +233,7 @@ impl OperationRecord {
 pub struct PurgeReport {
     pub removed: i64,
     pub batches: u64,
-    /// Summed cost of the batch jobs (metered configs only).
+    /// Full sweep cost including the cutoff check even when no closed
+    /// range exists (metered configs only).
     pub cost: crate::Cost,
 }

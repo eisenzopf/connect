@@ -154,7 +154,13 @@ impl Tx<'_> {
         {
             return Err(Error::Invalid("control requires a device signal"));
         }
-        let key = self.keys.effect + 1;
+        if self.live.moves.receipt(operation.op()) {
+            return self.begin_receipt(operation, effect);
+        }
+        if self.live.moves.record(operation.op()).is_some() {
+            return self.begin_move(operation, effect);
+        }
+        let key = self.keys.effect.checked_add(1).ok_or(Error::Storage)?;
         // The first INSERT is fenced by mark_committing in this same
         // transaction. Further attempts use the current revision in the
         // INSERT itself, without a second read or operation update.
@@ -211,6 +217,15 @@ impl Tx<'_> {
             Settlement::Confirmed => EffectState::Confirmed,
             Settlement::Failed => EffectState::Failed,
         };
+        if let Some(found) = self.live.moves.effect(effect) {
+            if self.live.moves.receipt(found.op) {
+                return self.settle_receipt(effect, state, provider_ref, None);
+            }
+            if provider_ref.is_some() {
+                return Err(Error::Invalid("device provider reference"));
+            }
+            return self.settle_move(effect, state, None);
+        }
         let settled = self
             .sql
             .prepare_cached(&format!("UPDATE durable_external_effects SET state=?2,provider_ref=COALESCE(provider_ref,?3),settled_at=?4 WHERE effect_k=?1 AND state IN (1,4) RETURNING {COLUMNS}"))
@@ -260,6 +275,12 @@ impl Tx<'_> {
     }
 
     fn mark_effect_unknown(&mut self, effect: EffectKey, from: i64) -> Result<EffectRecord> {
+        if let Some(found) = self.live.moves.effect(effect) {
+            if self.live.moves.receipt(found.op) {
+                return self.settle_receipt(effect, EffectState::Unknown, None, Some(from));
+            }
+            return self.settle_move(effect, EffectState::Unknown, Some(from));
+        }
         let closed = self
             .sql
             .prepare_cached(&format!("UPDATE durable_external_effects SET state=4 WHERE effect_k=?1 AND state=1 AND owner_epoch=?2 RETURNING {COLUMNS}"))
@@ -279,18 +300,26 @@ impl Tx<'_> {
 
 impl Reads<'_> {
     pub fn effect(&self, effect: EffectKey) -> Result<Option<EffectRecord>> {
+        if let Some(row) = self.moves.ok_or(Error::Storage)?.effect(effect) {
+            return Ok(Some(row.clone()));
+        }
         read(self.sql, self.installation, effect.0)
     }
 
     /// Attempts restart recovery judges: Submitting and Unknown, from the
     /// partial index.
     pub fn unfinished_effects(&self) -> Result<Vec<EffectRecord>> {
-        self.sql
+        let mut rows=self.sql
             .prepare_cached(&format!("SELECT {COLUMNS} FROM durable_external_effects WHERE state IN (1,4) ORDER BY effect_k"))
             .map_err(storage)?
             .query_map([], record(self.installation))
             .map_err(storage)?
             .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(storage)
+            .map_err(storage)?;
+        rows.extend(self.moves.ok_or(Error::Storage)?.unfinished_effects());
+        rows.sort_unstable_by_key(|r| r.effect);
+        Ok(rows)
     }
 }
+
+pub(crate) const MOVE_EFFECT_COLLISION:&str="EXISTS (SELECT 1 FROM durable_external_effects e WHERE e.effect_k=coalesce(json_extract(CAST(f.body AS TEXT),'$.change.Issue.effect'),json_extract(CAST(f.body AS TEXT),'$.change.Receipt.Issue.effect')))";

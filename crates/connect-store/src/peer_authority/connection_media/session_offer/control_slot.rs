@@ -8,7 +8,7 @@ mod publication;
 
 /// The slot and selector change under one lock. A selection can change
 /// without advancing the stream revision if no port needed replacement.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct ControlState {
     pub(super) capture: Option<Arc<Capture>>,
     pub(super) held: Option<Weak<OfferAudience>>,

@@ -153,13 +153,15 @@ pub(super) async fn exercise(
         assert_eq!(leak, 0, "private audio reached held SIP call");
     }
     let before: u64 = db
-        .query_row("SELECT count(*) FROM received_dtmf_sources", [], |r| {
-            r.get(0)
-        })
+        .query_row(
+            signal_evidence!("SELECT count(*) FROM received_signals"),
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     let submitted = || {
         db.query_row(
-            "SELECT count(*) FROM received_dtmf_recipients WHERE attempted=1",
+            signal_evidence!("SELECT count(*) FROM received_targets WHERE attempted=1"),
             [],
             |row| row.get::<_, u64>(0),
         )
@@ -178,9 +180,11 @@ pub(super) async fn exercise(
         "held SIP signal reached private pair"
     );
     let source_count = || {
-        db.query_row("SELECT count(*) FROM received_dtmf_sources", [], |row| {
-            row.get::<_, u64>(0)
-        })
+        db.query_row(
+            signal_evidence!("SELECT count(*) FROM received_signals"),
+            [],
+            |row| row.get::<_, u64>(0),
+        )
         .unwrap()
     };
     let after_held = source_count();

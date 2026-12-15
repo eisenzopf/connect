@@ -259,8 +259,7 @@ impl Inbox {
             state.reader = false;
         }
     }
-    async fn receive(&self, options: &RequestOptions) -> Result<Hint> {
-        let until = tokio::time::Instant::now() + options.timeout;
+    async fn receive(&self, options: &RequestOptions, until: tokio::time::Instant) -> Result<Hint> {
         loop {
             let changed = self.changed.notified();
             tokio::pin!(changed);
@@ -318,6 +317,13 @@ impl Client {
 }
 impl InvitationStream {
     pub async fn next(&mut self) -> Result<Option<IncomingInvitation>> {
+        self.next_until(tokio::time::Instant::now() + self.options.timeout)
+            .await
+    }
+    pub(in crate::sdk) async fn next_until(
+        &mut self,
+        until: tokio::time::Instant,
+    ) -> Result<Option<IncomingInvitation>> {
         let Some(client) = self.client.as_ref() else {
             return Ok(None);
         };
@@ -329,7 +335,7 @@ impl InvitationStream {
             self.inbox.claim()?;
             self.active = true;
         }
-        let hint = self.inbox.receive(&self.options).await?;
+        let hint = self.inbox.receive(&self.options, until).await?;
         let (cid, sid, operation_id, to_participant) = hint.key;
         Ok(Some(IncomingInvitation {
             session: client.conversation_by_id(cid).session_by_id(sid),

@@ -297,12 +297,12 @@ async fn empty_close_persists_its_exact_scope_reason_and_audience_in_one_append(
         .await
         .unwrap();
     assert_eq!(result.cost.data_statements(), 2);
-    assert!(matches!(
-        Catalog::load_installed(&db.journal, 1).await,
-        Err(Storage::Invalid(
-            "Conversation close publication unavailable"
-        ))
-    ));
+    assert!(
+        Catalog::load_installed(&db.journal, 1)
+            .await
+            .unwrap()
+            .has_closes
+    );
     let (_, index) = Catalog::load_registered(&db.journal, 1).await.unwrap();
     let mut restored = index
         .restore(
@@ -709,4 +709,197 @@ async fn dropping_a_close_waiter_cannot_abandon_the_queued_admission() {
         w.close_explicit(command(&dir)).await,
         Ok(Close::Closed { sequence: 4, .. })
     ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn joined_child_retries_only_the_receipt_after_precommit_denial() {
+    use crate::{session_runtime::durable_open::TestStore, Service};
+    let tmp = tempfile::tempdir().unwrap();
+    let world = TestStore::create(&tmp.path().join("child-retry.sqlite"));
+    let service = Service::new(world.store.clone());
+    service.install_canonical_runtime().unwrap();
+    let runtime = service.canonical_runtime.get().unwrap();
+    service.activate_session_journal().await.unwrap();
+    let provision = world
+        .store
+        .runtime_session_directory(&world.conversation)
+        .unwrap();
+    let peer = provision
+        .members
+        .iter()
+        .find(|m| m.member.identity_id != world.owner)
+        .unwrap()
+        .member
+        .identity_id
+        .clone();
+    let mut open = req("open", None, invite(&[&peer]));
+    open.conversation_id = world.conversation.clone();
+    service
+        .execute(
+            world.key.clone(),
+            connect_protocol::Operation::SessionControl { request: open },
+        )
+        .await
+        .unwrap();
+    let writer = runtime.membership_writer().unwrap();
+    let dir = writer.activate(runtime, provision).await.unwrap();
+    let close = || {
+        let mut close = command(&dir);
+        close.actor = Actor::member(dir.owner_identity.clone());
+        close.epoch = dir.member(&world.owner).unwrap().epoch;
+        close.options.expected_revision = Some(dir.revision());
+        close
+    };
+    let mut denied = close();
+    // Reserve, append admission, enter the child, fence physical release,
+    // then deny the child's actual precommit after the completed join.
+    let checks = AtomicUsize::new(0);
+    denied.current = Arc::new(move || checks.fetch_add(1, Ordering::SeqCst) < 4);
+    assert!(matches!(
+        writer.close_explicit(denied).await,
+        Err(Refusal::Forbidden)
+    ));
+    let key = SessionKey {
+        tenant: dir.tenant.clone(),
+        session: SessionId::new("call").unwrap(),
+    };
+    let slot = writer.runtime.resolve(&key).unwrap();
+    assert!(writer
+        .runtime
+        .read(slot, |s| s.awaiting_terminal_commit())
+        .unwrap());
+    assert_eq!(
+        writer
+            .journal
+            .read(|r| r.session_recovery(0, 8))
+            .await
+            .unwrap()
+            .value
+            .len(),
+        2
+    );
+    assert!(matches!(
+        writer.close_explicit(close()).await,
+        Ok(Close::Closed { sequence: 4, .. })
+    ));
+    assert_eq!(
+        writer
+            .journal
+            .read(|r| r.session_recovery(0, 8))
+            .await
+            .unwrap()
+            .value
+            .len(),
+        4
+    );
+    service.drain_canonical_runtime().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unissued_child_needs_fresh_same_scope_authority_on_the_live_cut() {
+    use crate::{session_runtime::durable_open::TestStore, Service};
+    let tmp = tempfile::tempdir().unwrap();
+    let world = TestStore::create(&tmp.path().join("child-unissued.sqlite"));
+    let service = Service::new(world.store.clone());
+    service.install_canonical_runtime().unwrap();
+    let runtime = service.canonical_runtime.get().unwrap();
+    service.activate_session_journal().await.unwrap();
+    let provision = world
+        .store
+        .runtime_session_directory(&world.conversation)
+        .unwrap();
+    let peer = provision
+        .members
+        .iter()
+        .find(|m| m.member.identity_id != world.owner)
+        .unwrap()
+        .member
+        .identity_id
+        .clone();
+    let mut open = req("open", None, invite(&[&peer]));
+    open.conversation_id = world.conversation.clone();
+    service
+        .execute(
+            world.key.clone(),
+            connect_protocol::Operation::SessionControl { request: open },
+        )
+        .await
+        .unwrap();
+    let writer = runtime.membership_writer().unwrap();
+    let dir = writer.activate(runtime, provision).await.unwrap();
+    let close = || {
+        let mut close = command(&dir);
+        close.actor = Actor::member(dir.owner_identity.clone());
+        close.epoch = dir.member(&world.owner).unwrap().epoch;
+        close.options.expected_revision = Some(dir.revision());
+        close
+    };
+    let mut denied = close();
+    // Reservation and admission succeed. Lose the pin before the first
+    // child enters execute_ordered. No terminal or attempted join exists.
+    let checks = AtomicUsize::new(0);
+    denied.current = Arc::new(move || checks.fetch_add(1, Ordering::SeqCst) < 2);
+    assert!(matches!(
+        writer.close_explicit(denied).await,
+        Err(Refusal::Forbidden)
+    ));
+    assert!(dir.owner.lock().unwrap().is_fenced());
+    assert!(matches!(
+        writer.close_explicit(close()).await,
+        Ok(Close::Pending)
+    ));
+    let mut wrong = close();
+    wrong.actor = Actor::member(IdentityId::new(&peer).unwrap());
+    wrong.epoch = dir.member(&peer).unwrap().epoch;
+    assert!(matches!(
+        writer.close_explicit(wrong).await,
+        Err(Refusal::Conflict)
+    ));
+    let cut = close();
+    let mut changed = cut.options.clone();
+    changed.reason = Some("changed".into());
+    let retry = |options| connect_protocol::Operation::Close {
+        conversation_id: world.conversation.clone(),
+        request_id: cut.operation.clone(),
+        options,
+    };
+    assert!(service
+        .execute(world.key.clone(), retry(changed))
+        .await
+        .is_err());
+    let before = writer
+        .journal
+        .read(|r| r.session_recovery(0, 8))
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(before.len(), 2);
+    assert!(matches!(before[1].fact.phase, Phase::Admission { .. }));
+    assert!(before[1].fact.deliveries.is_empty());
+    assert!(!crate::canonical_sessions::terminal(
+        &writer.views.session("call").unwrap().state
+    ));
+    // A fresh Store writer can consume the never-issued tail once.
+    for _ in 0..2 {
+        let outcome = service
+            .execute(world.key.clone(), retry(cut.options.clone()))
+            .await
+            .unwrap();
+        assert!(matches!(outcome,connect_protocol::Outcome::Conversation(view) if view.closed));
+    }
+    let after = writer
+        .journal
+        .read(|r| r.session_recovery(0, 8))
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(after.len(), 4);
+    assert_eq!(before[1].fact.body, after[1].fact.body);
+    let body: Body = serde_json::from_slice(&after[2].fact.body).unwrap();
+    assert!(body.terminal && matches!(body.request.action, Action::End { .. }));
+    assert!(matches!(
+        after[3].fact.phase,
+        Phase::Final { original_seq: 2 }
+    ));
+    service.drain_canonical_runtime().await.unwrap();
 }

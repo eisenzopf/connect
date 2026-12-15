@@ -161,14 +161,18 @@ impl Store {
     /// A transitional adapter must check this while holding its original
     /// write transaction. A subscriber or End does not reserve another name.
     pub(crate) fn require_unclaimed_name(&self, c: &Connection, id: &str) -> Result<()> {
-        if self
-            .runtime_ownership
-            .permit(&self.path)?
-            .is_some_and(|owner| owner.session_writer.get().is_some())
-            && connect_durable::operations::offer_name_taken_in(c, id)
-                .map_err(|_| Error::storage())?
-        {
-            return Err(conflict());
+        if let Some(owner) = self.runtime_ownership.permit(&self.path)? {
+            if let Some(installed) = owner.session_writer.get() {
+                let durable = installed.durable.upgrade().ok_or_else(Error::storage)?;
+                if durable
+                    .device_name_taken(id)
+                    .map_err(|_| Error::storage())?
+                    || connect_durable::operations::offer_name_taken_in(c, id)
+                        .map_err(|_| Error::storage())?
+                {
+                    return Err(conflict());
+                }
+            }
         }
         Ok(())
     }

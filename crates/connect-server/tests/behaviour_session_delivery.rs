@@ -96,9 +96,9 @@ impl Delivery {
         );
         let mut recipient = NativePeer::open(&config).await;
         recipient.native(&room.cid).await;
-        wait_operation(
+        wait_signed_operation(
             &room.f,
-            &config.credential,
+            &config,
             &room.cid,
             "capability-slow-offer",
             OperationState::Completed,

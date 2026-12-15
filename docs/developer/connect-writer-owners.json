@@ -1,0 +1,1102 @@
+{
+  "WR-001": {
+    "title": "Store admission and SQL commit",
+    "storage": "SQL callback",
+    "transactions": [
+      "TX-023",
+      "TX-024",
+      "TX-027"
+    ],
+    "responsibility": "The primary connection validates row footprints and exact permits. Commit and rollback decide which suspended readers and invalidations survive. A SQL callback cannot confer a grant.",
+    "owners": [
+      "authority_writer_boundary#State::register",
+      "authority_writer_boundary/schema#definitions",
+      "authority_writer_boundary/route_changes#before_commit",
+      "authority_writer_boundary#Unit::finish"
+    ],
+    "readers": [
+      "authority_writer_boundary#permits",
+      "authority_facts#steady",
+      "recovery#inspect"
+    ],
+    "tables": [
+      "installation"
+    ]
+  },
+  "WR-002": {
+    "title": "Change delivery and revocation",
+    "storage": "SQL callback",
+    "transactions": [
+      "TX-004",
+      "TX-012",
+      "TX-020",
+      "TX-022",
+      "TX-023"
+    ],
+    "responsibility": "Stage operation, lifecycle and route changes. Commit notifies waiters. Rollback clears pending changes. A wake triggers a new authorized read, never completion by itself.",
+    "owners": [
+      "authority_writer_boundary/store_changes#register_store_changes",
+      "authority_writer_boundary/store_changes#install_store_change_triggers",
+      "authority_writer_boundary/session_owner_changes#install_session_owner_triggers",
+      "authority_writer_boundary/session_owner_commit#take_committed"
+    ],
+    "readers": [
+      "S/store_commits#Signal::changed",
+      "S/store_commits#Signal::committed",
+      "S/canonical_session_lifecycle#Changes::changed",
+      "S/idle_policy#Updates::changed"
+    ],
+    "tables": []
+  },
+  "WR-003": {
+    "title": "Ordinary event and transition envelopes",
+    "storage": "Store journal",
+    "transactions": [
+      "TX-004",
+      "TX-005",
+      "TX-006",
+      "TX-009",
+      "TX-014",
+      "TX-015",
+      "TX-018",
+      "TX-020",
+      "TX-021",
+      "TX-022",
+      "TX-027"
+    ],
+    "responsibility": "Trace the Session end, replacement and device delegates to the transition writer. That writer routes installed device and movement results to their journal owners and freezes ordinary envelopes in the Store insert. The page merges ordinary sequence and the durable anchor, then rechecks scope and audience.",
+    "owners": [
+      "D/worker_ending#finish_session_end",
+      "S/session_runtime/ending/dispatch#Dispatch::uncertain",
+      "S/session_runtime/durable_binding#connect_store::Store::append_in",
+      "D/transition#append_transition_journal",
+      "D/transition#append_ordinary",
+      "journal_append#append",
+      "journal_append#append_all",
+      "journal_append#append_new",
+      "journal_append/bound#append",
+      "journal_append#write",
+      "journal_append#insert_batch",
+      "journal_append#register",
+      "runtime_journal#register_runtime_journal_writer",
+      "runtime_journal#append_runtime_journal_in",
+      "runtime_journal#runtime_transition_journal"
+    ],
+    "readers": [
+      "events/admission#prepare",
+      "events/journal#page",
+      "events/journal#ordinary",
+      "events/mod#conversation_events",
+      "events/mod#conversation_events_with_peer",
+      "events/snapshots#render_page",
+      "events/mod#conversation_snapshot",
+      "events/mod#conversation_snapshot_with_peer"
+    ],
+    "tables": [
+      "journal",
+      "journal_context"
+    ]
+  },
+  "WR-004": {
+    "title": "Session journal and restart",
+    "storage": "Durable journal",
+    "transactions": [
+      "TX-001",
+      "TX-002",
+      "TX-003",
+      "TX-004",
+      "TX-005",
+      "TX-006",
+      "TX-009",
+      "TX-010",
+      "TX-011",
+      "TX-012",
+      "TX-018",
+      "TX-019",
+      "TX-020",
+      "TX-021",
+      "TX-022",
+      "TX-027"
+    ],
+    "responsibility": "The ordered worker and confirmed topology publisher share one sequence and one append function. The worker also flushes replacement, device and private receipt batches. Only committed facts and addressed deliveries advance the reader. Recovery rebuilds Rust state before serving projections.",
+    "owners": [
+      "S/session_runtime/durable_open#open_for_store",
+      "D/session_journal#append_session_facts",
+      "D/session_journal#append_session_batch",
+      "D/session_journal#write_batch",
+      "D/session_journal#append",
+      "D/movement_ledger/write#stage_move",
+      "D/movement_ledger/write#flush_moves",
+      "D/movement#append_confirmed_movement",
+      "D/movement#MovementTransaction<'c>::commit",
+      "D/movement#Sequence::commit_group",
+      "D/worker_commit#run_group",
+      "session_control/ending/budget#Limits::claim_writer",
+      "session_control/ending/budget#Limits::record_deliveries",
+      "session_control/ending/budget#Limits::rollback_deliveries"
+    ],
+    "readers": [
+      "D/movement#Sequence::adopt",
+      "D/session_journal#session_recovery",
+      "D/session_journal#session_result",
+      "events/session_inbox#events",
+      "events/session_inbox#project",
+      "events/journal#page",
+      "S/canonical_sessions#activate_session_journal",
+      "session_control/ending/budget#Limits::restore_deliveries"
+    ],
+    "tables": [
+      "durable_journal_facts",
+      "durable_journal_deliveries"
+    ]
+  },
+  "WR-005": {
+    "title": "Explicit Conversation close",
+    "storage": "Rust and facts",
+    "transactions": [
+      "TX-004",
+      "TX-012",
+      "TX-020",
+      "TX-021",
+      "TX-027"
+    ],
+    "responsibility": "Reserve the current scope and exact child set. Each child must join before a terminal close can publish. Only the live owner can retain an unissued continuation. Recovered admission alone leaves the close pending.",
+    "owners": [
+      "session_admission/explicit_close#admit_conversation_close",
+      "peer_authority/session_admission#take_close_enrollment",
+      "S/session_runtime/membership_journal/close_journal/installed#runtime_close_conversation",
+      "S/session_runtime/membership_journal/close_journal/driver#finish_children",
+      "R/membership/conversation/close#observe_close"
+    ],
+    "readers": [
+      "S/session_runtime/membership_journal/close_journal/installed#replay_close",
+      "S/session_runtime/membership_journal/close_journal/ordered#restore",
+      "events/session_inbox#project"
+    ],
+    "tables": [],
+    "subject": "SUBJECT_CONVERSATION_CLOSE"
+  },
+  "WR-006": {
+    "title": "Session roster, invitations, topology and end",
+    "storage": "Rust and facts",
+    "transactions": [
+      "TX-001",
+      "TX-002",
+      "TX-003",
+      "TX-004",
+      "TX-009",
+      "TX-010",
+      "TX-011",
+      "TX-020",
+      "TX-021",
+      "TX-022",
+      "TX-027"
+    ],
+    "responsibility": "Hold the current issuer, exact membership epoch and recipient set. The Session owner stages a proposal, joins physical release for end and publishes only after the correlated commit. Withdrawal fences access immediately.",
+    "owners": [
+      "S/canonical_sessions#run_member_command",
+      "S/session_runtime/membership_journal#execute_ordered",
+      "S/session_runtime/membership_journal/host#join_end",
+      "S/session_runtime/membership_journal/receipt#submit",
+      "S/session_runtime/membership_journal/withdrawal#withdraw",
+      "S/session_runtime/membership_journal/topology#install_topology_adapter",
+      "runtime_membership/topology#stage_confirmed_topology",
+      "runtime_membership/topology#PendingMovement::commit",
+      "runtime_membership/load#publish_runtime_roster",
+      "runtime_membership/load#withdraw_runtime_roster"
+    ],
+    "readers": [
+      "S/session_runtime/membership_journal/projection/read#Views::session",
+      "S/session_runtime/membership_journal/projection/read#Views::operation",
+      "S/session_runtime/membership_journal/recovery#recover",
+      "events/session_inbox#project",
+      "runtime_membership/journal_audience#register"
+    ],
+    "tables": [],
+    "subject": "SUBJECT_SESSION"
+  },
+  "WR-007": {
+    "title": "Session started and participant appearance",
+    "storage": "Rust and facts",
+    "transactions": [
+      "TX-001",
+      "TX-002",
+      "TX-003",
+      "TX-004",
+      "TX-021",
+      "TX-022",
+      "TX-027"
+    ],
+    "responsibility": "Commit the observed lifecycle and original appearance audience. A later roster or a wake cannot reconstruct a missing observation.",
+    "owners": [
+      "S/session_runtime/membership_journal/delivery/lifecycle#record_connections",
+      "S/session_runtime/membership_journal/delivery/lifecycle/receipt#append_observations"
+    ],
+    "readers": [
+      "S/session_runtime/membership_journal/delivery/lifecycle/receipt#restore_lifecycle",
+      "S/session_runtime/membership_journal/projection/read#project_lifecycle",
+      "events/session_inbox#project"
+    ],
+    "tables": [],
+    "subject": "SUBJECT_LIFECYCLE"
+  },
+  "WR-008": {
+    "title": "Cancel and reconcile decisions",
+    "storage": "Rust and facts",
+    "transactions": [
+      "TX-018",
+      "TX-020",
+      "TX-027"
+    ],
+    "responsibility": "Private decision evidence pins the target operation. Replay checks the same original and current authority. No public inbox row is implied.",
+    "owners": [
+      "S/session_runtime/replace/decisions#append",
+      "S/session_runtime/replace/decisions#decide"
+    ],
+    "readers": [
+      "S/session_runtime/replace/decisions#recorded_decision",
+      "S/session_runtime/replace/decisions#install_decisions"
+    ],
+    "tables": [],
+    "subject": "SUBJECT_DECISION"
+  },
+  "WR-009": {
+    "title": "Legacy result expiry and Store retention",
+    "storage": "Maintenance SQL",
+    "transactions": [
+      "TX-018",
+      "TX-020",
+      "TX-021",
+      "TX-027"
+    ],
+    "responsibility": "Offline legacy purges delete result rows and may delete outcome blobs. Private expiry facts preserve the scoped digest. Store pruning uses its own floor. Journal-owned operations use WR-031. Check the measured purge VM cost separately under ALIGN-046.",
+    "owners": [
+      "D/operations#purge_operations",
+      "D/operations#purge_batch",
+      "D/operations#retire_legacy",
+      "D/session_journal#append_expiries",
+      "authority_writer_boundary/history_retention/runtime#sweep_runtime_history_at",
+      "events/mod#prune_conversation_journal"
+    ],
+    "readers": [
+      "D/originals#restore",
+      "S/session_runtime/durable_lookup#expired",
+      "D/session_journal#verify_expiry",
+      "events/journal#page"
+    ],
+    "tables": [
+      "journal_retention"
+    ],
+    "subject": "SUBJECT_EXPIRY"
+  },
+  "WR-010": {
+    "title": "Codec reconciliation",
+    "storage": "Rust and facts",
+    "transactions": [
+      "TX-003",
+      "TX-006",
+      "TX-008",
+      "TX-018",
+      "TX-020",
+      "TX-027"
+    ],
+    "responsibility": "Seal the target set with the policy. Track definitive child settlements and leave unresolved work for recovery. Only authorized operation reads disclose the private aggregate.",
+    "owners": [
+      "S/canonical_session_codecs/aggregate/journal#Batch::settle",
+      "S/canonical_session_codecs/aggregate/journal#Route::cancel"
+    ],
+    "readers": [
+      "S/canonical_session_codecs/aggregate/journal#Book::restore",
+      "S/canonical_sessions#runtime_session_status"
+    ],
+    "tables": [],
+    "subject": "SUBJECT_CODEC"
+  },
+  "WR-011": {
+    "title": "Native replacement",
+    "storage": "Rust and facts",
+    "transactions": [
+      "TX-005",
+      "TX-009",
+      "TX-018",
+      "TX-020",
+      "TX-022",
+      "TX-027"
+    ],
+    "responsibility": "Record exact setup attempts and outcomes before publication. Retain the former route until the successor is confirmed. Only addressed outcomes enter the issuer inbox under current operation authority. Check telephone and WebRTC paths separately.",
+    "owners": [
+      "S/session_runtime/replace_adapter#prepare",
+      "S/session_runtime/replace_setup#begin_native_setup",
+      "S/session_runtime/replace_setup#confirm_native_setup",
+      "S/session_runtime/replace_setup#cancel_native_start",
+      "S/session_runtime/durable_binding/finish#commit_finish",
+      "S/canonical_media/owner_allocation#allocate_session_target",
+      "S/canonical_media/owner_start/dispatch#start_session_target",
+      "D/movement_ledger/setup#begin_setup",
+      "D/movement_ledger/setup#confirm_setup",
+      "D/movement_ledger/setup#record_cancelled_start",
+      "D/movement_ledger/setup#settle_setup",
+      "D/movement_ledger/write#flush_moves"
+    ],
+    "readers": [
+      "D/movement_ledger#Ledger::lookup",
+      "D/movement_ledger/fold#restore",
+      "D/movement_ledger#projection",
+      "events/movement_inbox#project",
+      "events/session_inbox#events"
+    ],
+    "tables": [],
+    "subject": "SUBJECT_MOVEMENT"
+  },
+  "WR-012": {
+    "title": "Identity, credentials and devices",
+    "storage": "Store SQL",
+    "transactions": [
+      "TX-013",
+      "TX-023",
+      "TX-024"
+    ],
+    "responsibility": "Provision identities, credentials, keys, devices and endpoints under current authority. Revocation invalidates readers. Tenant bootstrap is separate from runtime admission.",
+    "owners": [
+      "provisioning#execute_provisioning",
+      "identity#revoke",
+      "credential_issuance#issue_scoped_credential",
+      "peer_credentials#apply",
+      "enrollment/claim#claim_enrollment",
+      "user_delegation#issue_user_delegation",
+      "availability#set"
+    ],
+    "readers": [
+      "identity#authenticate",
+      "peer_credentials#credential_metadata",
+      "peer_authority#PeerAuthorityGuard::current",
+      "availability#get",
+      "session_admission/access#RuntimeSessionAdmission::current"
+    ],
+    "tables": [
+      "availability",
+      "client_enrollments",
+      "credential_signing_keys",
+      "credentials",
+      "devices",
+      "endpoints",
+      "identities",
+      "identity_subjects",
+      "peer_signing_keys",
+      "tenants",
+      "user_delegations"
+    ]
+  },
+  "WR-013": {
+    "title": "Conversation and history rights",
+    "storage": "Store SQL",
+    "transactions": [
+      "TX-012",
+      "TX-013",
+      "TX-020",
+      "TX-021"
+    ],
+    "responsibility": "Create and authorize the Conversation, change its member epochs and explicit history grants. Ordinary metadata and closure facts remain separate from the installed joined close.",
+    "owners": [
+      "conversation_control#create",
+      "membership#execute_membership",
+      "membership/mutations#apply",
+      "membership/mutations#emit",
+      "S/idle_policy#run_idle_policy",
+      "conversation_control/idle#check_idle_conversation_waiting",
+      "authority_fences#Manager::try_idle_writer",
+      "authority_fences#Manager::wait_idle_writer"
+    ],
+    "readers": [
+      "conversation_control#view",
+      "conversation_control#list_conversations",
+      "conversation_control/idle#idle_deadlines_after",
+      "events/snapshots#read_sources",
+      "events/journal#project"
+    ],
+    "tables": [
+      "conversations",
+      "conversation_closure_facts",
+      "history_share_items",
+      "history_shares",
+      "membership_invitations",
+      "participants"
+    ]
+  },
+  "WR-014": {
+    "title": "Messages, artifacts and receipts",
+    "storage": "Store SQL",
+    "transactions": [
+      "TX-014",
+      "TX-015",
+      "TX-016",
+      "TX-017",
+      "TX-020",
+      "TX-021"
+    ],
+    "responsibility": "The Store owns immutable messages, artifact progression and recipient receipt preferences. Membership, actor and original recipient visibility are rechecked on delivery.",
+    "owners": [
+      "messages#write_members",
+      "artifacts#begin",
+      "artifacts#append",
+      "artifacts#finish",
+      "recipient_receipts#acknowledge",
+      "recipient_receipts#set_preferences"
+    ],
+    "readers": [
+      "artifacts#metadata",
+      "recipient_receipts#page",
+      "events/journal#project",
+      "events/snapshots#visible"
+    ],
+    "tables": [
+      "artifact_audiences",
+      "artifacts",
+      "audience_resources",
+      "message_attachments",
+      "message_audiences",
+      "message_receipts",
+      "messages",
+      "receipt_preferences",
+      "resource_audiences"
+    ]
+  },
+  "WR-015": {
+    "title": "Record creation and retention",
+    "storage": "Store SQL",
+    "transactions": [
+      "TX-020",
+      "TX-021",
+      "TX-026",
+      "TX-027"
+    ],
+    "responsibility": "Capture the record obligation and original reader audience. Freeze policy on the intent. Process retention only through its eligible operation or artifact scope.",
+    "owners": [
+      "records/outcomes#finalize_record_intent",
+      "records/mutations#mutate_authorized_record",
+      "records/readiness#capture",
+      "records/retention#apply_record_retention"
+    ],
+    "readers": [
+      "records#read_record",
+      "records#list_records",
+      "records/readiness#record_ready_notices",
+      "records/retention#pending_record_retention"
+    ],
+    "tables": [
+      "record_ready_audiences",
+      "record_ready_facts",
+      "record_retention_jobs",
+      "record_retention_settings",
+      "session_record_audiences",
+      "session_record_intents",
+      "session_record_mutation_authority",
+      "session_record_mutations",
+      "session_record_retention",
+      "session_records",
+      "tenant_record_readers"
+    ]
+  },
+  "WR-016": {
+    "title": "Task and delegated work",
+    "storage": "Store SQL",
+    "transactions": [
+      "TX-018",
+      "TX-020",
+      "TX-025",
+      "TX-026"
+    ],
+    "responsibility": "Task grants, replies and effects keep the task namespace and delegated authority. Nested operations still require the current Store proof.",
+    "owners": [
+      "tasks/lifecycle#change",
+      "tasks/claims#execute",
+      "tasks/storage#save",
+      "tasks/grants/bindings#register",
+      "operations/mod#execute_in_task"
+    ],
+    "readers": [
+      "tasks/storage#load",
+      "tasks/storage#saved",
+      "tasks/replies#list"
+    ],
+    "tables": [
+      "task_bindings",
+      "task_claims",
+      "task_effect_authority",
+      "task_effect_links",
+      "task_effects",
+      "task_events",
+      "task_grants",
+      "task_replies",
+      "task_requests",
+      "tasks",
+      "vapi_session_setups"
+    ]
+  },
+  "WR-017": {
+    "title": "Operation ledger and worker obligations",
+    "storage": "Store SQL",
+    "transactions": [
+      "TX-005",
+      "TX-006",
+      "TX-018",
+      "TX-020",
+      "TX-027"
+    ],
+    "responsibility": "Residual transition operations, resource bindings, control receipts and effect evidence still use Store SQL. The protected admission and reconciliation surface must be reviewed per adapter.",
+    "owners": [
+      "operations/mod#execute_context",
+      "operations/receipts#save",
+      "transitions/mod#admit_transition_inner",
+      "transitions/effects#record_transition_evidence",
+      "transitions/workers#recover_one",
+      "external_effects#settle"
+    ],
+    "readers": [
+      "transitions/rows#by_record",
+      "transitions/rows#operation_notice",
+      "operations/reads#read",
+      "external_effects#exists"
+    ],
+    "tables": [
+      "external_effects",
+      "operation_connections",
+      "operation_control_receipts",
+      "operation_decisions",
+      "operation_effects",
+      "operation_endpoints",
+      "operation_evidence",
+      "operation_members",
+      "operation_observations",
+      "operation_resources",
+      "operations"
+    ]
+  },
+  "WR-018": {
+    "title": "Connections and stream negotiation",
+    "storage": "Store SQL",
+    "transactions": [
+      "TX-004",
+      "TX-005",
+      "TX-006",
+      "TX-007",
+      "TX-008",
+      "TX-019",
+      "TX-024"
+    ],
+    "responsibility": "Store paths remain for offer, transport, ICE and stream metadata. Rust roster and controller checks still gate media use.",
+    "owners": [
+      "connection_control#apply",
+      "transitions/native_offers#accept_native_offer_with_peer",
+      "transitions/native_offers/observations#complete_native_offer_with_peer",
+      "transitions/native_streams#accept_native_stream_with_peer",
+      "media_end#record"
+    ],
+    "readers": [
+      "transitions/native_streams#native_stream_record_at",
+      "runtime_membership/adapters#roster",
+      "transitions/rows#by_record"
+    ],
+    "tables": [
+      "connection_offers",
+      "connections",
+      "media_end_intents",
+      "media_start_admissions",
+      "native_connection_flow_facts",
+      "native_connection_lifetimes",
+      "native_media_credential_bindings",
+      "native_offer_operations",
+      "native_offer_rejections",
+      "native_offer_runtime_admissions",
+      "native_stream_operations",
+      "native_stream_snapshots",
+      "native_webrtc_ice_operations",
+      "native_webrtc_ice_state"
+    ]
+  },
+  "WR-019": {
+    "title": "Data, legacy signals and observations",
+    "storage": "Store SQL",
+    "transactions": [
+      "TX-007",
+      "TX-019",
+      "TX-020",
+      "TX-022"
+    ],
+    "responsibility": "Legacy received-tone recovery can still update a stored outcome. The native DTMF tables have no remaining direct writer in the serving code. Follow WR-032 for new native and received signal admissions.",
+    "owners": [
+      "transitions/native_streams/data#accept",
+      "peer_authority/connection_media/data_writes#finish",
+      "transitions/received_dtmf#finish",
+      "events/observations/work#contract"
+    ],
+    "readers": [
+      "transitions/received_dtmf#aggregate",
+      "events/observations#session_observations",
+      "events/observations#session_observations_held"
+    ],
+    "tables": [
+      "agent_observation_contracts",
+      "native_data_messages",
+      "native_data_recipients",
+      "native_data_writes",
+      "native_dtmf_established_gateways",
+      "native_dtmf_gateways",
+      "native_dtmf_recipients",
+      "native_dtmf_sources",
+      "received_dtmf_recipients",
+      "received_dtmf_sources"
+    ]
+  },
+  "WR-020": {
+    "title": "Store handoff and replacement paths",
+    "storage": "Store SQL",
+    "transactions": [
+      "TX-009",
+      "TX-011",
+      "TX-018",
+      "TX-027"
+    ],
+    "responsibility": "Track retained ownership, published handoff, activation and video resources. SQL metadata paths remain alongside native movement facts. Confirm the exact successor before releasing the previous owner.",
+    "owners": [
+      "transitions/native_handoffs/owned_journal#reserve",
+      "transitions/native_handoffs#record_native_handoff_applied",
+      "transitions/native_handoffs#complete_native_handoff",
+      "transitions/native_replacements#record_native_replacement_prepared",
+      "transitions/native_replacements/allocation/start/commit#project_replacement_metadata_in"
+    ],
+    "readers": [
+      "transitions/handoff_model#incarnation",
+      "transitions/native_replacements#prepared_recording_state",
+      "runtime_membership/adapters#movement"
+    ],
+    "tables": [
+      "native_handoffs",
+      "native_replacement_audiences",
+      "native_replacement_candidates",
+      "native_replacement_lifetimes",
+      "native_replacement_media_steps",
+      "native_replacement_public_video_bridge",
+      "native_replacement_public_video_phases",
+      "native_replacement_public_video_reservations",
+      "native_replacement_public_video_terminals",
+      "native_replacement_steps",
+      "native_replacements"
+    ]
+  },
+  "WR-021": {
+    "title": "Consultation and return",
+    "storage": "Store SQL",
+    "transactions": [
+      "TX-010",
+      "TX-011",
+      "TX-025"
+    ],
+    "responsibility": "Hold the private audience, leg and return evidence separately from the public Conversation.",
+    "owners": [
+      "transitions/native_consultations#begin_native_consultation",
+      "transitions/native_consultations#complete_native_consultation",
+      "transitions/native_returns/custody#complete_native_consultation_return",
+      "transitions/consultation_source/join#join_configured_native_consultant",
+      "transitions/native_returns#admitted",
+      "connection_control/sip_consultation#reserve_sip_consultation_leg"
+    ],
+    "readers": [
+      "transitions/native_returns#recovery_disposition",
+      "transitions/rows#by_record"
+    ],
+    "tables": [
+      "native_consultation_attempts",
+      "native_consultation_joins",
+      "native_consultation_legs",
+      "native_consultation_returns",
+      "native_private_lifetimes",
+      "sip_consultation_reservations"
+    ]
+  },
+  "WR-022": {
+    "title": "Telephone and voice",
+    "storage": "Store SQL",
+    "transactions": [
+      "TX-004",
+      "TX-005",
+      "TX-009",
+      "TX-019",
+      "TX-025",
+      "TX-027"
+    ],
+    "responsibility": "Keep telephone answer evidence, publication and cleanup separate from native setup. Validate the established endpoint and current route before exposing a telephone projection.",
+    "owners": [
+      "transitions/initial_telephone#prepare_initial_telephone",
+      "transitions/native_replacements/telephone/runtime/media/lifetime#prepare_telephone_publication",
+      "sip_legs#end",
+      "voice#finish_voice_job"
+    ],
+    "readers": [
+      "transitions/native_replacements/telephone/runtime/media/lifetime#telephone_route_projection",
+      "transitions/native_replacements/telephone/runtime/media/lifetime#try_telephone_media_read",
+      "sip_legs#get",
+      "voice#get"
+    ],
+    "tables": [
+      "initial_telephone_answers",
+      "initial_telephone_operations",
+      "initial_telephone_private_acceptances",
+      "initial_telephone_receive_projections",
+      "sip_legs",
+      "telephone_connection_lifetimes",
+      "telephone_replacement_commits",
+      "telephone_replacement_phases",
+      "telephone_replacement_resources",
+      "telephone_route_publications",
+      "voice_calls",
+      "voice_ingress",
+      "voice_routes"
+    ]
+  },
+  "WR-023": {
+    "title": "Contacts and SMS policy",
+    "storage": "Store SQL",
+    "transactions": [
+      "TX-014",
+      "TX-023",
+      "TX-024",
+      "TX-025"
+    ],
+    "responsibility": "Pairing, contact decisions and SMS authority can change delivery permissions. Enforce each current route and grant on retry.",
+    "owners": [
+      "contacts#complete",
+      "contacts#revoke",
+      "incoming_contacts#capture",
+      "sms_eligibility#refresh_sms_grants",
+      "sms_eligibility#receive_sms_control"
+    ],
+    "readers": [
+      "contacts#state",
+      "incoming_contacts#incoming_contact",
+      "sms_eligibility#eligible"
+    ],
+    "tables": [
+      "contact_pairings",
+      "incoming_contact_audit",
+      "incoming_contact_deliveries",
+      "incoming_contact_holds",
+      "incoming_contact_receipts",
+      "incoming_contact_rejections",
+      "incoming_contact_resources",
+      "sms_authorities",
+      "sms_control_events",
+      "sms_controls",
+      "sms_grants"
+    ]
+  },
+  "WR-024": {
+    "title": "Connector and provider jobs",
+    "storage": "Store SQL",
+    "transactions": [
+      "TX-014",
+      "TX-018",
+      "TX-025",
+      "TX-027"
+    ],
+    "responsibility": "Bind dispatch, observations, quarantine decisions and reconciliation to the registered provider and immutable source. Local acceptance cannot prove remote delivery.",
+    "owners": [
+      "connector_registry#register_connector_manifest",
+      "connector_observations#apply_connector_receipt_tx",
+      "providers#finish_provider_job",
+      "provider_dispatch#recover_provider_batch",
+      "provider_context#append_session_observation",
+      "transitions/provider_sessions/lifecycle#touch"
+    ],
+    "readers": [
+      "connector_registry#connector",
+      "provider_dispatch#recovery_rows",
+      "recipient_receipts#provider_fact",
+      "voice#voice_ingresses"
+    ],
+    "tables": [
+      "connector_incoming",
+      "connector_manifests",
+      "connector_observations",
+      "connector_receipt_events",
+      "connector_routes",
+      "connector_voice_observations",
+      "context_deliveries",
+      "provider_context",
+      "provider_dispatch",
+      "provider_events",
+      "provider_jobs",
+      "provider_message_endpoints",
+      "provider_session_voice",
+      "provider_voice_ingress",
+      "provider_voice_quarantine_resolutions"
+    ]
+  },
+  "WR-025": {
+    "title": "Assistant and private provider context",
+    "storage": "Store SQL",
+    "transactions": [
+      "TX-003",
+      "TX-020",
+      "TX-025"
+    ],
+    "responsibility": "Pin assistant initialization and update authority to current membership. Revalidate private provider context and the exact writer before disclosure.",
+    "owners": [
+      "peer_authority/connection_media/assistant/provider#prepare_native_assistant_provider_timed",
+      "peer_authority/connection_media/assistant/provider/updates#begin_native_assistant_update",
+      "private_provider/mod#prepare_private_provider_context",
+      "runtime_membership/assistant#withdraw_assistant",
+      "peer_authority/connection_media/assistant/provider/observations#recover_native_assistant_providers"
+    ],
+    "readers": [
+      "peer_authority/connection_media/assistant/provider/updates#try_native_assistant_update_read",
+      "runtime_membership/assistant#assistant_join",
+      "media_authorization/assistant_reads#watch_assistant",
+      "S/assistant_context#AssistantProviderContextRead::changed"
+    ],
+    "tables": [
+      "native_assistant_context_updates",
+      "native_assistant_initializations",
+      "native_assistant_providers",
+      "private_content_sources",
+      "private_provider_contexts"
+    ]
+  },
+  "WR-026": {
+    "title": "Durable installation and key allocation",
+    "storage": "Durable SQL",
+    "transactions": [
+      "TX-023",
+      "TX-024",
+      "TX-027"
+    ],
+    "responsibility": "The durable crate owns its schema, key blocks and principal mapping. These tables share a file with Store but have independent migration and ownership checks.",
+    "owners": [
+      "D/schema#migrate",
+      "D/blocks#reserve_block",
+      "D/provisioning#provision_principal"
+    ],
+    "readers": [
+      "D/schema#version",
+      "D/provisioning#principal_by_id",
+      "D/provisioning#tenant_by_id"
+    ],
+    "tables": [
+      "durable_schema",
+      "durable_key_blocks",
+      "durable_tenants",
+      "durable_principals"
+    ]
+  },
+  "WR-027": {
+    "title": "Durable library membership",
+    "storage": "Durable SQL",
+    "transactions": [
+      "TX-001",
+      "TX-002",
+      "TX-003",
+      "TX-012",
+      "TX-013",
+      "TX-027"
+    ],
+    "responsibility": "The library still exposes SQL membership operations. The installed Session owner is tracked separately under its own immutable subject.",
+    "owners": [
+      "D/membership#new_conversation",
+      "D/membership#member_admit",
+      "D/membership#new_session",
+      "D/session_invitees#write"
+    ],
+    "readers": [
+      "D/membership#session_roster",
+      "D/session_invitees#lookup"
+    ],
+    "tables": [
+      "durable_sessions",
+      "durable_session_invitees",
+      "durable_conversations",
+      "durable_members",
+      "durable_invitations"
+    ]
+  },
+  "WR-028": {
+    "title": "Durable operation, call and effect records",
+    "storage": "Durable SQL",
+    "transactions": [
+      "TX-004",
+      "TX-005",
+      "TX-009",
+      "TX-018",
+      "TX-020",
+      "TX-025",
+      "TX-027"
+    ],
+    "responsibility": "Retained legacy result, call and effect operations still have mutable SQL paths. Unknown effects block cleanup. Distinguish them from journal-only native movement.",
+    "owners": [
+      "D/operations#accept",
+      "D/operations#finish",
+      "D/external_effects#begin_effect",
+      "D/call_records#call_ended"
+    ],
+    "readers": [
+      "D/operations#operation",
+      "D/external_effects#unfinished_effects",
+      "D/call_records#Reads<'_>::call"
+    ],
+    "tables": [
+      "durable_operations",
+      "durable_operation_outcomes",
+      "durable_external_effects",
+      "durable_call_answers",
+      "durable_call_ends"
+    ]
+  },
+  "WR-029": {
+    "title": "Durable period journal",
+    "storage": "Durable journal",
+    "transactions": [
+      "TX-001",
+      "TX-002",
+      "TX-021",
+      "TX-022",
+      "TX-027"
+    ],
+    "responsibility": "The library period writer owns event and delivery partitions. Rotation and retention update the period catalog and totals. The installed Session sequence has its own ordering.",
+    "owners": [
+      "D/session_invitation_turn#apply_invitation",
+      "D/journal#append",
+      "D/journal#State::close_period",
+      "D/journal#State::drop_period"
+    ],
+    "readers": [
+      "D/session_invitation_turn#Reads<'_>::session_invitation",
+      "D/journal#journal_after",
+      "D/journal#crate::Durable::periods"
+    ],
+    "tables": [
+      "durable_journal_periods",
+      "durable_tenant_period_totals",
+      "durable_journal_events_p*",
+      "durable_journal_deliveries_p*"
+    ]
+  },
+  "WR-030": {
+    "title": "Device offers, controls and retirement",
+    "storage": "Rust and facts",
+    "transactions": [
+      "TX-004",
+      "TX-005",
+      "TX-006",
+      "TX-020",
+      "TX-022",
+      "TX-027"
+    ],
+    "responsibility": "Persist exact device intent, registration and retirement under the device subject. Recovery folds the original scope. Project only the addressed recipient.",
+    "owners": [
+      "S/session_runtime/offer_journal#Admission::reserve",
+      "runtime_journal/device#project",
+      "D/movement_ledger/device/write#accept_device_with_source",
+      "D/movement_ledger/device/write#flush_admissions",
+      "D/movement_ledger/device/write#device_public",
+      "D/movement_ledger/device/write#record_device_registration",
+      "D/movement_ledger/device/write#retire_device",
+      "session_control/ending/budget#Limits::reserve_offer",
+      "session_control/ending/budget#Limits::committed",
+      "session_control/ending/budget#Limits::rolled_back"
+    ],
+    "readers": [
+      "D/movement_ledger/device/apply#apply_device",
+      "D/movement_ledger/device#projection",
+      "events/device_inbox#project"
+    ],
+    "tables": [],
+    "subject": "SUBJECT_DEVICE"
+  },
+  "WR-031": {
+    "title": "Closed-period journal retirement",
+    "storage": "Rust and facts",
+    "transactions": [
+      "TX-004",
+      "TX-005",
+      "TX-006",
+      "TX-009",
+      "TX-018",
+      "TX-020",
+      "TX-021",
+      "TX-027"
+    ],
+    "responsibility": "The Rust owner tests the closed operation range, terminal outcome, cutoff, active registration and decision pins. It groups eligible originals by principal and appends sealed retirement evidence. Rollback restores outcomes. Recovery retains the digest, authorization scope and original key. Retirement does not erase earlier immutable journal facts.",
+    "owners": [
+      "D/operations#purge_operations",
+      "D/operations#purge_operation_range",
+      "D/movement_ledger/retention#Retention::observe",
+      "D/movement_ledger/retention#retire_journal_range",
+      "D/movement_ledger/retention#Ledger::retirement"
+    ],
+    "readers": [
+      "D/movement_ledger/retention#Ledger::eligible",
+      "D/movement_ledger/device/apply#State::can_expire",
+      "D/movement_ledger/retention#Ledger::restore_retired",
+      "D/movement_ledger/fold#restore",
+      "S/session_runtime/durable_lookup#expired",
+      "S/session_runtime/durable_lookup#retired_device"
+    ],
+    "tables": [],
+    "subject": "SUBJECT_RETENTION"
+  },
+  "WR-032": {
+    "title": "Native and telephone signal custody",
+    "storage": "Rust and facts",
+    "transactions": [
+      "TX-018",
+      "TX-019",
+      "TX-020",
+      "TX-025",
+      "TX-027"
+    ],
+    "responsibility": "Reserve the original operation in the installed Rust index. Append private, authenticated admission, attempt, cancellation and outcome facts. No public delivery rows or raw signal payloads belong to this subject. Recovery can settle a known observation without retransmission. Local submission does not prove remote delivery.",
+    "owners": [
+      "transitions/native_streams/dtmf#prepare_native_mixed_dtmf_with_peer",
+      "transitions/received_dtmf#prepare_received_dtmf_waiting",
+      "session_signal#Index::admit",
+      "session_signal#Receipt::start",
+      "session_signal/cancel#Receipt::cancel",
+      "session_signal#Receipt::outcome",
+      "session_signal/evidence#Address::append",
+      "session_signal#Store::signal_writer_restored"
+    ],
+    "readers": [
+      "session_signal/read#Receipt::authorize",
+      "session_signal/read#Receipt::record",
+      "session_signal/read#Store::signal_claim",
+      "session_signal/read#Store::signal_get",
+      "session_signal/evidence#Index::recover",
+      "session_signal/evidence#replay"
+    ],
+    "tables": [],
+    "subject": "SUBJECT_SIGNAL"
+  },
+  "WR-033": {
+    "title": "Private library operation receipts",
+    "storage": "Rust and facts",
+    "transactions": [
+      "TX-018",
+      "TX-020",
+      "TX-027"
+    ],
+    "responsibility": "Resolve each binary original under its tenant and principal in Rust. Keep admission, attempts, uncertain observations and final results private. Emit no delivery. Retire eligible answers by owner under WR-031. Historical scoped SQL rows remain separate.",
+    "owners": [
+      "D/movement_ledger/receipt/write#accept_receipt",
+      "D/movement_ledger/receipt/write#receipt_event",
+      "D/movement_ledger/receipt/write#begin_receipt",
+      "D/movement_ledger/receipt/write#settle_receipt",
+      "D/movement_ledger/receipt/write#answer_receipt"
+    ],
+    "readers": [
+      "D/movement_ledger/receipt#apply_receipt",
+      "D/movement_ledger/receipt#receipt_sequence",
+      "D/operations#operation_by_key"
+    ],
+    "tables": [],
+    "subject": "SUBJECT_RECEIPT"
+  }
+}

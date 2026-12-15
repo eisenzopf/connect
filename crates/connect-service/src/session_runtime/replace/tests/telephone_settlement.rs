@@ -151,15 +151,16 @@ async fn settlement_before_cleanup_keeps_the_ticket_and_capacity_through_writer_
     );
     assert!(r.carriers.telephone_done(&stamp, Physical::Gone));
     assert!(!r.carriers.telephone_done(&stamp, Physical::Uncertain));
-    eventually("writer failed twice", || {
-        r.sink.finish_calls.load(Ordering::Acquire) >= 2
-    })
-    .await;
+    r.sink.refusal(&r.sink.finish_failed).await;
+    r.sink.progress.signal_commit_for_test();
+    r.sink.refusal(&r.sink.finish_failed).await;
+    assert_eq!(r.sink.finish_calls.load(Ordering::Acquire), 2);
     assert!(pending());
     assert_eq!(r.sink.writes().finishes, 0);
     assert_ne!(r.carriers.held(&tenant), Units::default());
     assert!(finished(&r, "phone-1").is_none());
     r.sink.failing_finishes.store(0, Ordering::Release);
+    r.sink.progress.signal_commit_for_test();
     eventually("writer recovered", || {
         finished(&r, "phone-1").is_some() && !pending()
     })

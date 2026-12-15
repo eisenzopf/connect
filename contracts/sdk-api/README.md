@@ -40,6 +40,30 @@ Recovery reconstructs the original Operation and queries status without another
 mutation. Session, topology, conversation, and stream revisions are distinct.
 Trusted provisioning is a separate administrative capability.
 
+## Rust binding checks for ALIGN-045
+
+The [shared consumer](rust/participant_surface.rs) compiles against both the
+[Rust declaration](rust/contract.rs) and the public `connect_client::sdk`
+surface in the [SDK contract test](../../crates/connect-client/tests/sdk_contract.rs).
+It covers [Conversation refresh](../../docs/developer/validation/sdk.html#SDK-003),
+[Session rejection](../../docs/developer/validation/sdk.html#SDK-009) and
+[invitation cancellation](../../docs/developer/validation/sdk.html#SDK-010).
+
+| Shared requirement | Rust binding |
+| --- | --- |
+| A Session offer may be absent. Only an object can advertise capabilities. | `Option<Json>` maps to `Option<serde_json::Value>`. The decoder preserves empty and populated objects, maps absent and null offers to `None`, and refuses scalar and array offers. |
+| Each invitation decision carries its Session, state, topology revision, reason code and reason. | Both commands require `TopologyRevision`. Each has its own operation descriptor and returns a typed `SessionDecision` with a `u16` reason code. |
+| Capabilities and validated raw requests use bounded request options and current authority. | The Rust handles are owned, `Send`, `Sync` and independent of the borrow of `Client`. Local feature availability grants no permission. |
+| A Conversation snapshot exposes ID, revision, participants and closed state. | The native Rust snapshot also exposes `cursor`. The native check covers this field and `ValidatedEnvelope::kind` and `to_json` separately. Portable code can rely on the shared fields. |
+
+After dependency preparation, run
+`cargo test --locked --offline -p connect-client --test sdk_contract`.
+The test executes Session snapshot conversion and type-checks the calls without
+opening a connection. Transport authorization, operation delivery and media
+remain separate behavior checks.
+
+## Declaration checks
+
 Run `bash scripts/prepare-dependencies.sh` first. Then, using a verification
 Python with `mypy==2.4.0` installed:
 

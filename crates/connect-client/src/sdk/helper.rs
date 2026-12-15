@@ -77,7 +77,10 @@ pub enum Action {
         attachment: media::Attachment,
     },
     MediaDetach {},
-    EventsPoll {
+    // Existing profile 4 tags. A request now waits for an observation or
+    // its actual deadline. An empty successful reply is never a wait signal.
+    #[serde(rename = "events_poll")]
+    EventsWait {
         reader_id: OperationId,
         conversation_id: ConversationId,
         after: Option<Cursor>,
@@ -88,7 +91,8 @@ pub enum Action {
         reader_id: OperationId,
         conversation_id: ConversationId,
     },
-    IncomingPoll {
+    #[serde(rename = "incoming_poll")]
+    IncomingWait {
         reader_id: OperationId,
         acknowledged: Option<OperationId>,
     },
@@ -258,9 +262,9 @@ pub async fn execute(client: &Client, request: Request) -> Result<Value> {
     match request.action {
         Action::MediaAttach { .. }
         | Action::MediaDetach {}
-        | Action::IncomingPoll { .. }
+        | Action::IncomingWait { .. }
         | Action::IncomingClose { .. }
-        | Action::EventsPoll { .. }
+        | Action::EventsWait { .. }
         | Action::EventsClose { .. } => Err(Error::request(ErrorKind::Unsupported, None, false)),
         Action::RawRequest { envelope } => {
             let raw = client.raw();

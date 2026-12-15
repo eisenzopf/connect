@@ -93,23 +93,19 @@ fn selected_initial_sip_pair_keeps_its_packet_epoch_when_its_receive_revision_is
         streams: vec!["telephone-audio".into()],
     });
     let store = Arc::new(f.store);
+    use event_listener::Listener;
+    // Registration is intentionally nonblocking. Enroll before the watcher
+    // takes its first registry lock, then observe its first publication.
+    let pair = store
+        .try_register_initial_telephone_media_snapshot(phone.clone(), Some(native.clone()))
+        .unwrap();
+    let published = pair.changes();
     let mut watcher = store.start_media_authorization_watcher().unwrap();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let pair = store
-            .try_register_initial_telephone_media_snapshot(phone.clone(), Some(native.clone()))
-            .unwrap();
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        let packet = loop {
-            match pair.admit() {
-                Ok(packet) => break packet,
-                Err(error)
-                    if error.code == "authority-busy" && std::time::Instant::now() < until =>
-                {
-                    std::thread::sleep(std::time::Duration::from_millis(1));
-                }
-                Err(error) => panic!("selected SIP/native pair enrollment: {error:?}"),
-            }
-        };
+        assert!(published
+            .wait_timeout(std::time::Duration::from_secs(2))
+            .is_some());
+        let packet = pair.admit().unwrap();
         assert_eq!(
             packet.native().unwrap().target().runtime_connection_id,
             native.runtime_connection_id()
@@ -166,11 +162,9 @@ fn sip_native_media_pair_uses_observers_and_keeps_both_current_identity_fences()
         );
     }
     // Returned pair custody contains no SQL observer or command mutex.
-    let observers: Vec<_> = f
-        .store
-        .packet_connections
-        .iter()
-        .map(|c| c.try_lock().unwrap())
+    let observation = f.store.packet_connections.observe().unwrap();
+    let observers: Vec<_> = (0..crate::packet_observation::OBSERVERS)
+        .map(|_| f.store.try_packet_connection(&observation).unwrap())
         .collect();
     assert_eq!(observers.len(), crate::packet_observation::OBSERVERS);
     drop(observers);
@@ -186,11 +180,9 @@ fn sip_native_media_pair_uses_observers_and_keeps_both_current_identity_fences()
 #[test]
 fn sip_native_media_pair_refuses_observer_exhaustion_and_rechecks_withdrawal() {
     let (f, native, phone) = fixture();
-    let observers: Vec<_> = f
-        .store
-        .packet_connections
-        .iter()
-        .map(|c| c.try_lock().unwrap())
+    let observation = f.store.packet_connections.observe().unwrap();
+    let observers: Vec<_> = (0..crate::packet_observation::OBSERVERS)
+        .map(|_| f.store.try_packet_connection(&observation).unwrap())
         .collect();
     assert_eq!(
         f.store

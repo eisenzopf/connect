@@ -125,8 +125,29 @@ impl<S: Lookup, M: ReplaceMedia> Replacer<S, M> {
         key: &OperationKey,
         command: &connect_protocol::transitions::TransitionCommand,
     ) -> Result<Option<ReplacementObservation>> {
-        let Some(observation) = self.observe_operation(key)? else {
-            return Ok(None);
+        let observation = match self.observe_operation(key) {
+            Ok(Some(observation)) => observation,
+            Ok(None) => return Ok(None),
+            Err(error) => {
+                // Signed and HTTP callers check current replacement rights
+                // before classification. Without the original acknowledgment
+                // we cannot authorize a reply. An exact duplicate may wake
+                // the lane that retains the original commit guard and job.
+                if error.code == "authority-busy" && key.operation == command.operation_id {
+                    let id = key.replacement_id().ok_or_else(Error::forbidden)?;
+                    let digest = crate::session_runtime::replace_submit::digest(command)?;
+                    let live = self.carriers.lock();
+                    if let Some(entry) = live.get(&id).filter(|entry| {
+                        !entry.accept_settled
+                            && entry.reservation.is_some()
+                            && &entry.record.key == key
+                            && entry.record.digest == digest
+                    }) {
+                        self.owner.wake_reservation(entry.slot, &id);
+                    }
+                }
+                return Err(error);
+            }
         };
         let ReplaySource::Stored(record) = &observation.source else {
             return Ok(Some(observation));
@@ -166,7 +187,25 @@ impl<S: Lookup, M: ReplaceMedia> Replacer<S, M> {
         if replay.digest != submit::digest(command)? {
             return Err(submit::refusal(ReplaceRefusal::Conflict));
         }
-        self.observed_record(replay, key, permitted, false)
+        let result = self.observed_record(replay, key, permitted, false)?;
+        // Only an authorized replay of the same command can wake an
+        // outstanding finish in an otherwise idle installation. A status
+        // query, a stale admission or a changed digest cannot do so.
+        if let ReplaySource::Live(slot, id, _, revision) = &replay.source {
+            let mut live = self.carriers.lock();
+            if let Some(entry) = live.get_mut(id).filter(|entry| {
+                entry.slot == *slot
+                    && entry.record.digest == replay.digest
+                    && entry.accepted.as_ref().is_some_and(|accepted| {
+                        accepted.key == *key
+                            && accepted.record_id == permitted
+                            && accepted.accepted_revision == *revision
+                    })
+            }) {
+                entry.resume_finish();
+            }
+        }
+        Ok(result)
     }
 
     /// Stage the request without changing a live Session. The publication

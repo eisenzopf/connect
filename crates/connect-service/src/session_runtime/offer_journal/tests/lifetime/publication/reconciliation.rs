@@ -260,7 +260,7 @@ async fn only_the_current_answer_advances_the_original_visible_child() {
         drop((source, child, held));
         assert!(gate.answered(id, 2).is_err());
         let cold = registry
-            .after_read(&key, saved.record_id.clone(), row, db.ids())
+            .after_read(&key, saved.record_id.clone(), row, &db)
             .unwrap();
         signed.command = PeerCommand::Operation(get.clone());
         let proof = store

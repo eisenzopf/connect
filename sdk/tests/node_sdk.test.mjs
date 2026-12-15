@@ -308,3 +308,29 @@ for(const mode of ['changed-message','changed-participant','changed-epoch','chan
    await assert.rejects(client.operations.recover(op.reference).wait(opts),error('protocol','read-only'));
   }else await assert.rejects(pending,error('protocol','uncertain'));
  }));
+
+test('an abandoned operation wait lets control proceed and its late reply stays separate',async()=>{
+ for(const observe of ['wait','waitUntilReady'])await fixture({mode:'operation-held'},async(client,dir)=>{
+  const operation=client.operations.restore(saved(),client.operationKinds.message_send);
+  const stop=new AbortController();
+  const pending=operation[observe]({...opts,signal:stop.signal});
+  const refusal=assert.rejects(pending,error('cancelled','read-only'));
+  await client.capabilities.refresh(opts);
+  stop.abort();await refusal;
+  assert.equal((await operation.status(opts)).recordId,'record-original');
+  const actions=(await calls(dir)).map(r=>r.request.action);
+  assert.deepEqual(actions.map(a=>a.type),['operation','capabilities_refresh','operation']);
+  assert.equal(actions[0].action.type,observe==='wait'?'wait':'wait_until_ready');
+  assert.equal(actions[2].action.type,'status');
+ });
+});
+
+test('operation waits enforce the native deadline before joining the reader lane',()=>fixture({},async(client,dir)=>{
+ const operation=client.operations.restore(saved(),client.operationKinds.message_send);
+ for(const observe of ['wait','waitUntilReady']){
+  for(const timeoutMs of [60_001,90_000,120_000])
+   assert.throws(()=>operation[observe]({timeoutMs}),error('validation','read-only'));
+  await operation[observe]({timeoutMs:60_000});
+ }
+ assert.deepEqual((await calls(dir)).map(r=>r.request.action.action.type),['wait','wait_until_ready']);
+}));

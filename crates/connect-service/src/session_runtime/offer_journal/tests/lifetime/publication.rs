@@ -10,7 +10,7 @@ use connect_protocol::{
 use connect_store::PeerOperationClaim;
 use tokio_util::sync::CancellationToken;
 
-async fn activate(
+pub(super) async fn activate(
     world: &TestStore,
     db: &Arc<durable::Durable>,
 ) -> (connect_store::SessionOfferLease, PeerAuthorityRequest) {
@@ -193,20 +193,20 @@ async fn a_held_observation_sees_success_only_after_the_stream_or_quality_receip
             .unwrap()
             .value;
         let id = db.ids().encode(open.op());
-        let historical = Observation::stored(&key, id.clone(), row.clone()).unwrap();
+        let historical = Observation::stored(&key, id.clone(), row.clone(), &db).unwrap();
         assert_ne!(
             historical.respond(&query).unwrap().state,
             OperationState::Committing
         );
         let racing = registry
-            .after_read(&key, id.clone(), row.clone(), db.ids())
+            .after_read(&key, id.clone(), row.clone(), &db)
             .unwrap();
         assert_eq!(
             racing.respond(&query).unwrap().state,
             OperationState::Committing
         );
         assert!(registry
-            .after_read(&key, "other".into(), row.clone(), db.ids())
+            .after_read(&key, "other".into(), row.clone(), &db)
             .is_err());
         for field in 0..4 {
             let mut changed = row.clone();
@@ -216,9 +216,7 @@ async fn a_held_observation_sees_success_only_after_the_stream_or_quality_receip
                 2 => changed.owner_epoch += 1,
                 _ => changed.command = durable::Command::ConnectionEnd,
             }
-            assert!(registry
-                .after_read(&key, id.clone(), changed, db.ids())
-                .is_err());
+            assert!(registry.after_read(&key, id.clone(), changed, &db).is_err());
         }
         assert_eq!(
             held.respond(&query).unwrap().state,
@@ -293,7 +291,7 @@ async fn a_held_observation_sees_success_only_after_the_stream_or_quality_receip
         drop(proof);
         let replay = admission.reserve(&db, store.clone()).await.unwrap().value;
         assert!(matches!(replay,Reservation::Replay(ref prior) if prior==&row));
-        let cold = registry.after_read(&key, id, row, db.ids()).unwrap();
+        let cold = registry.after_read(&key, id, row, &db).unwrap();
         let historical = store
             .admit_session_control_peer(&signed, &wait(), Some(&cold.scope))
             .unwrap()
@@ -315,4 +313,116 @@ async fn a_held_observation_sees_success_only_after_the_stream_or_quality_receip
             assert!(store.prepare_session_control(&denial).is_err());
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn purge_vetoes_held_live_and_cold_answers_under_current_http_and_signed_grants() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = TestStore::create(&dir.path().join("held-result.sqlite"));
+    let store = world.store.clone();
+    let db = Arc::new(durable_open::open_for_store(&store, true).unwrap());
+    store.bind_session_writer(&db).unwrap();
+    crate::session_runtime::durable_keys::provision(&store, &db, &world.owner)
+        .await
+        .unwrap();
+    let (lease, mut signed) = activate(&world, &db).await;
+    let wait = || AuthorityWait::new(std::time::Duration::from_secs(2));
+    signed.command = PeerCommand::NativeStream(Intent {
+        command: Command::Update,
+        operation_id: "retained-quality".into(),
+        conversation_id: world.conversation.clone(),
+        session_id: "session".into(),
+        connection_id: lease.origin().connection_id().into(),
+        by_participant: None,
+        expected_revision: Some(2),
+        payload: json!({"action":"quality","quality_interval_ms":900}),
+    });
+    let proof = store
+        .admit_session_control_peer(&signed, &wait(), None)
+        .unwrap()
+        .unwrap();
+    let plan = store.prepare_session_control(&proof).unwrap();
+    let key = OperationKey {
+        tenant: plan.tenant().into(),
+        owner: plan.owner().into(),
+        operation: "retained-quality".into(),
+        keys: DurableKeys {
+            tenant: plan.keys().0,
+            principal: plan.keys().1,
+        },
+    };
+    let query = PeerOperationClaim {
+        action: OperationAction::Get {
+            operation_id: key.operation.clone(),
+        },
+        conversation_id: Some(world.conversation.clone()),
+        session_id: Some("session".into()),
+        connection_id: Some(lease.origin().connection_id().into()),
+    };
+    let Reservation::New(open) = Admission::control(&plan)
+        .unwrap()
+        .reserve(&db, store.clone())
+        .await
+        .unwrap()
+        .value
+    else {
+        panic!("expected new control")
+    };
+    drop(proof);
+    let registry = Operations::default();
+    let active = registry
+        .register(key.clone(), &open, CancellationToken::new())
+        .unwrap();
+    let held = registry.observe(&key).unwrap().unwrap();
+    // A pre-dispatch cancellation is terminal and has no outstanding effect.
+    // The parent offer remains live and must not be retired by this sweep.
+    let row = open
+        .finish(&db, store.clone(), finish::Answer::Cancelled)
+        .await
+        .unwrap()
+        .value;
+    active.publish(row.clone()).unwrap();
+    drop(active);
+    let cold = registry
+        .after_read(&key, db.ids().encode(row.op), row, &db)
+        .unwrap();
+    let http = store
+        .admit_runtime_offer_operation(
+            &world.key,
+            chrono::Utc::now().timestamp() + 60,
+            &query,
+            &held.scope,
+            &wait(),
+        )
+        .unwrap();
+    let replay = store
+        .admit_session_control_peer(&signed, &wait(), Some(&cold.scope))
+        .unwrap()
+        .unwrap();
+    assert_eq!(http.offer_record(), Some(held.scope.record.as_str()));
+    assert_eq!(replay.offer_record(), http.offer_record());
+    for prior in [&held, &cold] {
+        assert_eq!(
+            prior.respond(&query).unwrap().state,
+            OperationState::Cancelled
+        );
+    }
+    db.close_period().await.unwrap();
+    let before = db.counters().live_operations;
+    assert_eq!(db.purge_operations(i64::MAX, 32).await.unwrap().removed, 1);
+    assert!(http.current() && replay.current());
+    for prior in [&held, &cold] {
+        let mut crossed = query.clone();
+        crossed.connection_id = Some("other".into());
+        assert_eq!(prior.respond(&crossed).unwrap_err().code, "forbidden");
+        assert_eq!(prior.respond(&query).unwrap_err().code, "gone");
+        let mut late = query.clone();
+        late.action = OperationAction::Cancel {
+            operation_id: "too-late".into(),
+            target_operation_id: key.operation.clone(),
+            reason: None,
+        };
+        assert!(matches!(prior.prepare_cancel(&late), Err(e) if e.code == "gone"));
+    }
+    assert_eq!(db.counters().live_operations, before - 1);
 }

@@ -2,7 +2,7 @@
 //! first turn's returned effects. All writer calls use the production lane.
 use super::*;
 
-async fn next_session_barrier(r: &Rig) {
+pub(super) async fn next_session_barrier(r: &Rig) {
     let mut other = grant();
     other.session.session = SessionId::new("marker").unwrap();
     let slot = r
@@ -81,6 +81,10 @@ async fn settlement_routed_before_the_original_intent_stays_with_the_record() {
             r.sink.memory.fail_next(error);
         }
         connect_session_runtime::route(&owner.lanes, r.slot, effects);
+        if failure == Some(DurableError::Unknown) {
+            // The retained cancellation is itself the only recovery event.
+            r.sink.refusal(&r.sink.reservation_failed).await;
+        }
         eventually("delayed accept received", || {
             r.carriers.lock()[&original].accept_settled
         })
@@ -126,4 +130,62 @@ async fn settlement_routed_before_the_original_intent_stays_with_the_record() {
         }
         r.stop.cancel();
     }
+}
+
+#[tokio::test]
+async fn an_exact_replay_wakes_the_parked_finish_without_repeating_the_cut() {
+    let r = rig();
+    let request = submit("parked", 60_000);
+    r.replacer
+        .submit(r.slot, &grant(), request.clone())
+        .unwrap();
+    prepared(&r, "parked").await;
+    let plan = ready_and_cut(&r, "parked").await;
+    let accepted = r.sink.memory.record(&request.key).unwrap().accepted;
+    r.sink.failing_finishes.store(1, Ordering::Release);
+    publish_observation(&r, &plan.attempt);
+    r.sink.refusal(&r.sink.finish_failed).await;
+    // Prove the ordered lane has parked the finish without receiving
+    // a writer recovery signal. A read or unrelated callback cannot retry.
+    next_session_barrier(&r).await;
+    let id = o("parked");
+    assert!(r.replacer.owner().settlement_pending(r.slot, &id));
+    assert_eq!(r.replacer.status(r.slot, &id), ReplaceStatus::Committing);
+    let mut changed = request.clone();
+    changed.digest.push('x');
+    assert_eq!(
+        r.replacer.submit(r.slot, &grant(), changed),
+        Err(ReplaceRefusal::Conflict)
+    );
+    assert_eq!(
+        r.carriers.finish(&id, Finish::Cancelled),
+        DurableOutcome::Deferred
+    );
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(3)).await;
+    tokio::time::resume();
+    assert_eq!(r.sink.finish_calls.load(Ordering::Acquire), 1);
+    assert_eq!(r.sink.writes().finishes, 0);
+    let (send, mut notices) = tokio::sync::mpsc::channel(4);
+    *r.sink.notices.lock().unwrap() = Some(send);
+    r.replacer.submit(r.slot, &grant(), request).unwrap();
+    let received = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let (receipt, state) = notices.recv().await.unwrap();
+            if receipt == accepted {
+                return state;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        received,
+        connect_protocol::transitions::OperationState::Completed
+    );
+    assert_eq!(r.sink.finish_calls.load(Ordering::Acquire), 2);
+    assert_eq!(r.sink.writes().finishes, 1);
+    assert_eq!(r.media.cuts.lock().unwrap().len(), 1);
+    assert!(!r.replacer.owner().settlement_pending(r.slot, &id));
+    r.stop.cancel();
 }

@@ -56,6 +56,7 @@ impl Store {
                 digest,
                 RuntimeConnectionCommand::Reconcile(digest),
                 origin,
+                &selector.membership,
             ),
             wire,
         };

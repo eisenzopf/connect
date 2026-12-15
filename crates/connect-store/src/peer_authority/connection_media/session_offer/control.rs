@@ -94,7 +94,7 @@ impl NativeMediaOrigin {
             || active.phase.load(Ordering::Acquire) != READY
             || !supported
             || !active.control_audience()?.matches_principal(meta)
-            || self.credential_epoch != 0
+            || !self.credential_matches()
             || self.rtp_credential_projection.is_some()
             || meta.actor.credential_id != active.actor.credential_id
             || request.credentials.last() != self.binding.credentials.last()
@@ -122,7 +122,7 @@ impl NativeMediaOrigin {
     ) -> Result<(Vec<AuthorityScope>, i64, Option<Generation>)> {
         let owner = current_owner(store, self)?;
         let active = self.control_source(meta, request)?;
-        let generation = owner.memberships.connection(
+        let generation = owner.memberships.connection_control(
             &meta.actor,
             ConnectionScope {
                 tenant: &meta.tenant_id,
@@ -140,6 +140,7 @@ impl NativeMediaOrigin {
                     None
                 },
             },
+            intent(request)?.command == Command::End,
         )?;
         let mut scopes = active.scopes.to_vec();
         scopes.push(AuthorityScope::connection(
@@ -241,6 +242,7 @@ impl Store {
                 digest,
                 command,
                 &origin,
+                proof.membership.as_ref().ok_or_else(Error::forbidden)?,
             ),
             wire: wire.clone(),
             until: proof

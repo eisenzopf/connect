@@ -85,6 +85,23 @@ class TypedPythonSdk(PythonSdkFixture):
         self.assertEqual((await operation.wait(OPTIONS)).value.operation.operation_id,'original')
         with self.assertRaises(TypeError):options.extensions['vendor']['private']='changed'
 
+    async def test_abandoned_operation_wait_allows_control_and_discards_late_reply(self):
+        for observe in ('wait', 'wait_until_ready'):
+            with self.subTest(observe=observe):
+                client=self.client({'mode':'operation-held'})
+                operation=client.operations.restore(saved(),client.operation_kinds.message_send)
+                pending=asyncio.create_task(getattr(operation,observe)(OPTIONS))
+                await self.sent()
+                await client.capabilities.refresh(OPTIONS)
+                pending.cancel()
+                with self.assertRaises(SdkCancelledError) as observed:
+                    await pending
+                self.assertEqual((observed.exception.kind,observed.exception.certainty),('cancelled','read-only'))
+                self.assertEqual((await operation.status(OPTIONS)).record_id,'record-original')
+                actions=[r['request']['action'] for r in self.calls()]
+                self.assertEqual([a['type'] for a in actions],['operation','capabilities_refresh','operation'])
+                self.assertEqual([actions[i]['action']['type'] for i in (0,2)],[observe,'status'])
+
     async def test_cancel_and_reconcile_keep_distinct_decision_identity_and_original_target(self):
         client=self.client();operation=client.operations.restore(saved(),client.operation_kinds.message_send)
         cancel=await operation.cancel(mutation('decision'))

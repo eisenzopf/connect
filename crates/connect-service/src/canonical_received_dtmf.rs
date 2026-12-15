@@ -12,8 +12,12 @@ use connect_protocol::{
 use connect_store::{
     NativeDtmfRecipient, ReceivedDtmfPreparation, ReceivedDtmfRead, ReceivedDtmfTarget,
 };
-use rvoip_core::staged_streams::MediaActivation;
-use rvoip_core::{dtmf::*, ids::ConnectionId, staged_streams::MediaOwner};
+use rvoip_core::{
+    dtmf::*,
+    ids::ConnectionId,
+    orchestrator::participant_control::ParticipantControlError,
+    staged_streams::{metadata_release, MediaActivation, MediaOwner, StreamControlError},
+};
 use rvoip_uctp::v2::{Envelope, Scope};
 use std::{
     collections::BTreeMap,
@@ -24,6 +28,39 @@ use std::{
     time::Duration,
 };
 use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
+
+/// Only look up metadata for the already sealed observation. Core reports
+/// both lost readiness and a contended try-lock as NotReady. Only the
+/// latter records the exact release event that permits another lookup.
+/// The physical route, attempt append and write are outside this loop.
+async fn metadata<T>(
+    stop: &CancellationToken,
+    physical: &CancellationToken,
+    deadline: Instant,
+    mut lookup: impl FnMut() -> std::result::Result<T, DtmfWriteError>,
+) -> std::result::Result<T, DtmfWriteError> {
+    loop {
+        if stop.is_cancelled() || physical.is_cancelled() {
+            return Err(DtmfWriteError::Refused);
+        }
+        if Instant::now() >= deadline {
+            return Err(DtmfWriteError::DeadlineBeforeWrite);
+        }
+        let (result, refused) = metadata_release::recording(&mut lookup);
+        if !matches!(result, Err(DtmfWriteError::NotReady)) || refused.is_empty() {
+            return result;
+        }
+        tokio::select! {
+            biased;
+            _ = stop.cancelled() => return Err(DtmfWriteError::Refused),
+            _ = physical.cancelled() => return Err(DtmfWriteError::Refused),
+            _ = tokio::time::sleep_until(deadline) => return Err(DtmfWriteError::DeadlineBeforeWrite),
+            _ = refused.released() => {}
+        }
+    }
+}
+
 fn observation(observed: &ReceivedDtmfObservation) -> Result<SourceObservation> {
     let input = observed.input();
     let kind = match input.kind() {
@@ -123,13 +160,18 @@ impl Runtime {
                     registration_id: v.id.clone(),
                 })
                 .collect();
-            let mut wake = connect_store::NativeRecoveryWait::default();
-            match self.media.store.prepare_received_dtmf_waiting(
-                source.clone(),
-                facts.clone(),
-                candidates,
-                &mut wake,
-            ) {
+            let store = self.media.store.clone();
+            let input = facts.clone();
+            let phone = source.clone();
+            let (result, mut wake) = tokio::task::spawn_blocking(move || {
+                let mut wake = connect_store::NativeRecoveryWait::default();
+                let result =
+                    store.prepare_received_dtmf_waiting(phone, input, candidates, &mut wake);
+                (result, wake)
+            })
+            .await
+            .map_err(|_| Error::storage())?;
+            match result {
                 Ok(ReceivedDtmfPreparation::New(batch)) => break batch,
                 Ok(ReceivedDtmfPreparation::NoAudience | ReceivedDtmfPreparation::Replay(_)) => {
                     return Ok(())
@@ -205,12 +247,18 @@ impl Runtime {
                 SourceKind::SipInfo => DtmfMethod::Info,
                 SourceKind::SipRfc4733 => DtmfMethod::Rfc4733,
             };
-            let route = observed.prepare_route(
-                &self.core,
-                ConnectionId::from_string(target.origin().runtime_connection_id()),
-                target.operation_id().into(),
-                method,
-            )?;
+            let route = metadata(&cancel, &policy.listener.physical, deadline, || {
+                if policy.stopped(&self) {
+                    return Err(DtmfWriteError::Refused);
+                }
+                observed.prepare_route(
+                    &self.core,
+                    ConnectionId::from_string(target.origin().runtime_connection_id()),
+                    target.operation_id().into(),
+                    method,
+                )
+            })
+            .await?;
             self.core
                 .route_dtmf(&route, policy.clone(), cancel.clone(), deadline)
                 .await
@@ -225,13 +273,12 @@ impl Runtime {
             Err(_) if policy.touched.load(Ordering::Acquire) => D::OutcomeUnknown,
             Err(_) => D::NotStarted,
         };
-        wait::record(&self.stop, target.expires_at(), |wake| {
+        crate::canonical_native_dtmf::settle(move |wake| {
             self.media
                 .store
                 .try_record_received_dtmf_outcome_waiting(&target, disposition, wake)
         })
         .await
-        .is_ok()
     }
 }
 struct Policy {
@@ -337,10 +384,26 @@ impl Policy {
                 return Err(DtmfWriteError::Refused);
             }
             let disclosure = self.observed.disclosure().ok_or(DtmfWriteError::Refused)?;
-            let fence = runtime
-                .core
-                .received_native_dtmf_audience_fence(disclosure, actual)
-                .map_err(|_| DtmfWriteError::Refused)?;
+            let fence = metadata(
+                &runtime.stop,
+                &self.listener.physical,
+                self.deadline,
+                || {
+                    if self.stopped(&runtime) {
+                        return Err(DtmfWriteError::Refused);
+                    }
+                    runtime
+                        .core
+                        .received_native_dtmf_audience_fence(disclosure, actual)
+                        .map_err(|error| match error {
+                            ParticipantControlError::Media(
+                                StreamControlError::NotReady | StreamControlError::MetadataBusy,
+                            ) => DtmfWriteError::NotReady,
+                            _ => DtmfWriteError::Refused,
+                        })
+                },
+            )
+            .await?;
             loop {
                 if self.stopped(&runtime) {
                     return Err(DtmfWriteError::Refused);
@@ -385,25 +448,18 @@ impl Policy {
                     - chrono::Utc::now())
                 .to_std()
                 .map_err(|_| DtmfWriteError::Refused)?;
-                let reserved = {
-                    let mut flight = self
-                        .flight
-                        .state
-                        .lock()
-                        .map_err(|_| DtmfWriteError::Refused)?;
-                    if flight.0 || !read.current() {
-                        return Err(DtmfWriteError::Refused);
-                    }
-                    let r = runtime.media.store.try_start_received_dtmf_write_waiting(
-                        &read,
-                        frame.id(),
-                        &mut wake,
-                    );
-                    if r.is_ok() {
-                        flight.1 += 1;
-                    }
-                    r
-                };
+                if !read.current() {
+                    return Err(DtmfWriteError::Refused);
+                }
+                let reservation = read.clone();
+                let store = runtime.media.store.clone();
+                let frame_id = frame.id().to_owned();
+                let reserved = self
+                    .flight
+                    .reserve(&mut wake, move |wake| {
+                        store.try_start_received_dtmf_write_waiting(&reservation, &frame_id, wake)
+                    })
+                    .await?;
                 match reserved {
                     Ok(()) => (),
                     Err(e) if e.code == "authority-busy" => {
@@ -448,5 +504,105 @@ impl DtmfRoutePolicy for Policy {
         native: &DtmfNativeWriteScope<'_>,
     ) -> std::result::Result<DtmfWriteLease, DtmfWriteError> {
         self.acquire_native_body(route, native).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use metadata_release::ReleaseMutex;
+    use std::{
+        cell::Cell,
+        future::Future,
+        task::{Context, Waker},
+    };
+
+    #[tokio::test(start_paused = true)]
+    async fn received_metadata_resumes_the_original_only_after_its_lock_releases() {
+        let source = ReleaseMutex::new(());
+        let unrelated = ReleaseMutex::new(());
+        let stop = CancellationToken::new();
+        let physical = CancellationToken::new();
+        let held = source.lock().unwrap();
+        let start = Instant::now();
+        let attempts = Cell::new(0);
+        let ready = metadata(&stop, &physical, start + Duration::from_secs(2), || {
+            attempts.set(attempts.get() + 1);
+            let _guard = source.try_lock().map_err(|_| DtmfWriteError::NotReady)?;
+            Ok("original")
+        });
+        tokio::pin!(ready);
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(ready.as_mut().poll(&mut cx).is_pending());
+        drop(unrelated.lock().unwrap());
+        assert!(ready.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(attempts.get(), 1);
+        drop(held);
+        assert_eq!(ready.await, Ok("original"));
+        assert_eq!(attempts.get(), 2);
+        assert_eq!(Instant::now(), start);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn received_metadata_cannot_turn_refusal_or_uncertainty_into_a_retry() {
+        let source = ReleaseMutex::new(());
+        let stop = CancellationToken::new();
+        let physical = CancellationToken::new();
+        let start = Instant::now();
+        let until = start + Duration::from_secs(2);
+        for error in [
+            DtmfWriteError::Refused,
+            DtmfWriteError::OutcomeUnknown,
+            DtmfWriteError::NotReady,
+        ] {
+            let held = source.lock().unwrap();
+            let mut calls = 0;
+            let answer = metadata(&stop, &physical, until, || {
+                calls += 1;
+                if error != DtmfWriteError::NotReady {
+                    assert!(source.try_lock().is_err());
+                }
+                Err::<(), _>(error)
+            })
+            .await;
+            drop(held);
+            assert_eq!(answer, Err(error));
+            assert_eq!(calls, 1);
+            assert_eq!(Instant::now(), start);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn received_metadata_respects_retirement_and_the_original_deadline() {
+        for expire in [false, true] {
+            let source = ReleaseMutex::new(());
+            let held = source.lock().unwrap();
+            let stop = CancellationToken::new();
+            let physical = CancellationToken::new();
+            let until = Instant::now() + Duration::from_secs(2);
+            let calls = Cell::new(0);
+            let ready = metadata(&stop, &physical, until, || {
+                calls.set(calls.get() + 1);
+                source
+                    .try_lock()
+                    .map(drop)
+                    .map_err(|_| DtmfWriteError::NotReady)
+            });
+            tokio::pin!(ready);
+            assert!(ready
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending());
+            if expire {
+                assert_eq!(ready.await, Err(DtmfWriteError::DeadlineBeforeWrite));
+                assert!(Instant::now() >= until);
+            } else {
+                physical.cancel();
+                drop(held);
+                assert_eq!(ready.await, Err(DtmfWriteError::Refused));
+                assert!(Instant::now() < until);
+            }
+            assert_eq!(calls.get(), 1);
+        }
     }
 }

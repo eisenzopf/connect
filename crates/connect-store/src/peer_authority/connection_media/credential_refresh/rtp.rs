@@ -44,6 +44,18 @@ impl NativeCredentialRefreshAttempt {
         plan: &NativeCredentialRefreshPlan,
         proof: &PeerAuthorityGuard,
     ) -> Result<()> {
+        self.validate_credential_stage(store, Some(c), plan, proof)
+    }
+
+    // A private Session projection requires its still-reserved rotation
+    // token and original writer. No projected origin grants a public read.
+    pub(in crate::peer_authority::connection_media) fn validate_credential_stage(
+        &self,
+        store: &Store,
+        c: Option<&Connection>,
+        plan: &NativeCredentialRefreshPlan,
+        proof: &PeerAuthorityGuard,
+    ) -> Result<()> {
         let actual = owner(store, &self.owner, &self.runtime)?;
         if !plan.current()
             || !proof.current()
@@ -58,6 +70,10 @@ impl NativeCredentialRefreshAttempt {
         {
             return Err(Error::forbidden());
         }
+        if let Some(session) = &self.session {
+            return session.prepared(plan);
+        }
+        let c = c.ok_or_else(Error::forbidden)?;
         for row in &self.rows {
             let (state, started) = exact(c, self, row)?;
             if state != "prepared" || started {

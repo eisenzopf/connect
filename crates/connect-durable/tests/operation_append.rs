@@ -136,7 +136,11 @@ async fn a_purged_tail_stays_reserved_across_duplicate_rollback_and_reopen() {
         let next = accept(&d, fx, "dense-again").await;
         assert_eq!(restored.op().get(), high + 1);
         assert_eq!(next.op().get(), high + 2);
-        assert_eq!(count(&path, "durable_operations"), 3);
+        assert_eq!(count(&path, "durable_operations"), 0);
+        assert_eq!(d.counters().live_operations, 3);
+        // Four admissions, one result and one retirement. Rollback and
+        // replay must leave no extra fact.
+        assert_eq!(count(&path, "durable_journal_facts"), 6);
         assert!(d
             .read(move |r| r.operation(fx.owner, b"purged"))
             .await
@@ -241,7 +245,7 @@ async fn only_committed_namespace_misses_skip_sql_after_rollback_purge_and_reope
         .await
         .unwrap();
     assert_eq!(held.value.unwrap().op, handle.op());
-    assert_eq!(held.cost.data_statements(), 1);
+    assert_eq!(held.cost.data_statements(), 0);
     d.write(move |tx| tx.finish(handle, Outcome::Cancelled(None)))
         .await
         .unwrap();
@@ -259,4 +263,131 @@ async fn only_committed_namespace_misses_skip_sql_after_rollback_purge_and_reope
         d.write(move |tx| tx.accept(intent(fx, b"command"))).await,
         Err(Error::Gone)
     ));
+}
+
+/// The general journal cannot acquire a private admission's final slot, even
+/// when all the numeric actor and conversation keys agree.
+#[tokio::test]
+async fn only_the_private_owner_can_advance_a_standalone_receipt() {
+    use session_journal::{Fact, Phase, SUBJECT_RECEIPT};
+
+    let path = db("private-parent");
+    let durable = open(&path);
+    let fx = fixture(&durable).await;
+    let handle = accept(&durable, fx, "sealed").await;
+    let page = durable
+        .read(|read| read.session_recovery(0, 8))
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(page.len(), 1);
+    let admission = &page[0];
+    assert_eq!(admission.fact.subject_kind, SUBJECT_RECEIPT);
+    let original_seq = admission.seq;
+    for phase in [
+        Phase::Observation { original_seq },
+        Phase::Attempt { original_seq },
+        Phase::Final { original_seq },
+    ] {
+        let forged = Fact {
+            subject_kind: 1,
+            revision: Some(2),
+            phase,
+            body: b"irrelevant".to_vec(),
+            ..admission.fact.clone()
+        };
+        let rejected = durable
+            .write(move |tx| tx.append_session_facts(&[forged]))
+            .await;
+        assert!(matches!(
+            rejected,
+            Err(Error::Invalid(_) | Error::Conflict(_))
+        ));
+        assert_eq!(count(&path, "durable_journal_facts"), 1);
+    }
+    let result = durable
+        .write(move |tx| tx.finish(handle, Outcome::Succeeded(Some(b"original"))))
+        .await
+        .unwrap()
+        .value;
+    durable.close();
+    let recovered = open(&path);
+    let row = recovered
+        .read(move |r| r.operation(fx.owner, b"sealed"))
+        .await
+        .unwrap();
+    assert_eq!(row.value, Some(result));
+    assert_eq!(row.cost.data_statements(), 0);
+    assert_eq!(count(&path, "durable_journal_deliveries"), 0);
+    recovered.close();
+
+    // A bypassed writer must also fail closed at recovery. An observation
+    // has no terminal uniqueness constraint, so the DB alone allows this.
+    let db = rusqlite::Connection::open(&path).unwrap();
+    assert_eq!(db.execute(
+        "INSERT INTO durable_journal_facts
+        (seq,tenant_k,actor_k,subject_kind,subject_k,revision,kind,format_version,occurred_ms,original_seq,terminal,body)
+        SELECT (SELECT max(seq)+1 FROM durable_journal_facts),tenant_k,actor_k,1,subject_k,3,7,format_version,occurred_ms,seq,0,x'01'
+        FROM durable_journal_facts WHERE seq=?1",
+        [original_seq]
+    ).unwrap(),1);
+    drop(db);
+    assert!(Durable::open(&path, metered()).is_err());
+}
+
+#[tokio::test]
+async fn private_payload_is_restored_on_rollback_and_tampered_retirement_is_refused() {
+    let path = db("private-retirement");
+    let durable = open(&path);
+    let fx = fixture(&durable).await;
+    let id = [0xff, 0, 1, 2, 3];
+    let handle = durable
+        .write(move |tx| tx.accept(intent(fx, &id)).map(accepted))
+        .await
+        .unwrap()
+        .value;
+    let key = handle.op();
+    let result = durable
+        .write(move |tx| tx.finish(handle, Outcome::Succeeded(Some(b"retained"))))
+        .await
+        .unwrap()
+        .value;
+    durable.close_period().await.unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TRIGGER fail_retirement BEFORE INSERT ON durable_journal_facts WHEN new.subject_kind=14 BEGIN SELECT RAISE(ABORT,'fail retirement'); END;").unwrap();
+    assert!(durable
+        .purge_operation_range(key.get(), key.get(), i64::MAX)
+        .await
+        .is_err());
+    db.execute_batch("DROP TRIGGER fail_retirement").unwrap();
+    let replay = durable
+        .write(move |tx| tx.accept(intent(fx, &id)))
+        .await
+        .unwrap();
+    assert_eq!(replay.cost.data_statements(), 0);
+    assert!(matches!(replay.value,Accept::Replay(row) if row == result));
+    assert_eq!(durable.counters().live_operations, 1);
+    let purged = durable
+        .purge_operation_range(key.get(), key.get(), i64::MAX)
+        .await
+        .unwrap();
+    assert_eq!((purged.removed, purged.cost.data_statements()), (1, 1));
+    durable.close();
+    let recovered = open(&path);
+    assert!(matches!(
+        recovered.write(move |tx| tx.accept(intent(fx, &id))).await,
+        Err(Error::Gone)
+    ));
+    assert_eq!(recovered.counters().live_operations, 0);
+    recovered.close();
+    assert_eq!(
+        db.execute(
+            "UPDATE durable_journal_facts SET digest=zeroblob(32) WHERE subject_kind=14",
+            []
+        )
+        .unwrap(),
+        1
+    );
+    drop(db);
+    assert!(Durable::open(&path, metered()).is_err());
 }

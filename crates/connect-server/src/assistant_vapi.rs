@@ -310,19 +310,29 @@ async fn blocking<T: Send + 'static>(
         .await
         .map_err(|_| Error::storage())?
 }
-async fn retry<T, F, Fut>(mut work: F) -> Result<T>
+/// Retry only an admission that failed before performing the operation.
+/// A storage error may already have committed. Never resubmit it here.
+async fn retry<T, Work>(mut prepare: impl FnMut() -> Work) -> Result<T>
 where
-    F: FnMut() -> Fut,
-    Fut: Future<Output = Result<T>>,
+    Work: FnOnce() -> Result<T> + Send + 'static,
+    T: Send + 'static,
 {
     let until = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
-        match work().await {
-            Err(e)
-                if matches!(e.code.as_str(), "storage-unavailable" | "authority-busy")
-                    && tokio::time::Instant::now() < until =>
-            {
-                tokio::time::sleep(Duration::from_millis(20)).await
+        let work = prepare();
+        let (result, mut wake) =
+            tokio::task::spawn_blocking(move || connect_store::Store::assistant_attempt(work))
+                .await
+                .map_err(|_| Error::storage())?;
+        match result {
+            Err(e) if e.code == "authority-busy" && wake.blocked() => {
+                if tokio::time::timeout_at(until, wake.released())
+                    .await
+                    .is_err()
+                    || tokio::time::Instant::now() >= until
+                {
+                    return Err(e);
+                }
             }
             result => return result,
         }
@@ -342,15 +352,24 @@ async fn current_io<T>(
     let deadline = tokio::time::sleep(remaining);
     tokio::pin!(deadline);
     tokio::pin!(io);
-    let mut tick = tokio::time::interval(Duration::from_millis(20));
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    loop {
-        tokio::select! {biased;
-            _=&mut deadline=>return Err(problem_error("provider-context-timeout")),
-            _=tick.tick()=>if !read.current(){return Err(Error::forbidden());},
-            value=&mut io=>return value,
-        }
+    tokio::select! {biased;
+        _=&mut deadline=>Err(problem_error("provider-context-timeout")),
+        _=read.invalidated()=>Err(Error::forbidden()),
+        value=&mut io=>value,
     }
+}
+async fn memory_read(
+    service: &Arc<Service>,
+    context: &AssistantProviderContext,
+    applied: &Arc<AssistantProviderApplied>,
+) -> Result<AssistantProviderContextRead> {
+    retry(|| {
+        let s = service.clone();
+        let c = context.clone();
+        let p = applied.clone();
+        move || s.try_assistant_memory_read(&c, &p)
+    })
+    .await
 }
 async fn read(
     service: &Arc<Service>,
@@ -359,7 +378,7 @@ async fn read(
     retry(|| {
         let s = service.clone();
         let c = context.clone();
-        blocking(move || s.try_assistant_provider_read(&c))
+        move || s.try_assistant_provider_read(&c)
     })
     .await
 }
@@ -433,7 +452,7 @@ async fn run(
         retry(|| {
             let s = service.store.clone();
             let p = receipt.clone();
-            blocking(move || s.record_native_assistant_rejected(&p))
+            move || s.record_native_assistant_rejected(&p)
         })
         .await?;
         provider_closed.store(true, Ordering::Release);
@@ -461,7 +480,7 @@ async fn run(
             retry(|| {
                 let s = service.store.clone();
                 let p = receipt.clone();
-                blocking(move || s.record_native_assistant_rejected(&p))
+                move || s.record_native_assistant_rejected(&p)
             })
             .await?;
             provider_closed.store(true, Ordering::Release);
@@ -472,7 +491,7 @@ async fn run(
             retry(|| {
                 let s = service.store.clone();
                 let p = receipt.clone();
-                blocking(move || s.native_assistant_creation_uncertain(&p))
+                move || s.native_assistant_creation_uncertain(&p)
             })
             .await?;
             return Err(e);
@@ -485,7 +504,7 @@ async fn run(
             retry(|| {
                 let s = service.store.clone();
                 let p = receipt.clone();
-                blocking(move || s.native_assistant_creation_uncertain(&p))
+                move || s.native_assistant_creation_uncertain(&p)
             })
             .await?;
             return Err(e);
@@ -494,7 +513,7 @@ async fn run(
     let captured = retry(|| {
         let s = service.store.clone();
         let p = created.clone();
-        blocking(move || s.record_native_assistant_provider_created(&p))
+        move || s.record_native_assistant_provider_created(&p)
     })
     .await;
     if let Err(e) = captured {
@@ -504,7 +523,7 @@ async fn run(
         retry(|| {
             let s = service.store.clone();
             let p = receipt.clone();
-            blocking(move || s.native_assistant_creation_uncertain(&p))
+            move || s.native_assistant_creation_uncertain(&p)
         })
         .await?;
         return Err(e);
@@ -537,6 +556,12 @@ async fn run(
                     &applied,
                 )
                 .await?;
+                if stop.is_cancelled() {
+                    if let Some(capture) = capture {
+                        capture.finish().await;
+                    }
+                    return Ok(false);
+                }
                 status.send_replace(AssistantVapiStatus::ContextReady);
                 let socket = ws.as_mut().ok_or_else(Error::storage)?;
                 let result = if let Some(audio) = audio {
@@ -584,7 +609,7 @@ async fn run(
                 retry(|| {
                     let s = service.store.clone();
                     let p = receipt.clone();
-                    blocking(move || s.record_native_assistant_rejected(&p))
+                    move || s.record_native_assistant_rejected(&p)
                 })
                 .await?;
             }
@@ -599,7 +624,7 @@ async fn run(
     let end = retry(|| {
         let s = service.store.clone();
         let p = created.clone();
-        blocking(move || s.begin_native_assistant_end(&p))
+        move || s.begin_native_assistant_end(&p)
     })
     .await?;
     if ws.is_none() && allowed {
@@ -621,7 +646,7 @@ async fn run(
         retry(|| {
             let s = service.store.clone();
             let p = receipt.clone();
-            blocking(move || s.record_native_assistant_closed(&p))
+            move || s.record_native_assistant_closed(&p)
         })
         .await?;
         provider_closed.store(true, Ordering::Release);
@@ -630,7 +655,7 @@ async fn run(
         retry(|| {
             let s = service.store.clone();
             let p = receipt.clone();
-            blocking(move || s.native_assistant_end_uncertain(&p))
+            move || s.native_assistant_end_uncertain(&p)
         })
         .await?;
     }
@@ -650,13 +675,22 @@ async fn monitor(
     ended: &mut bool,
     capture: &mut Option<crate::agent_observations::Capture>,
 ) -> Result<bool> {
-    let mut tick = tokio::time::interval(Duration::from_millis(100));
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut guard = memory_read(service, context, applied).await?;
     loop {
         tokio::select! {biased;
             _=stop.cancelled()=>return Ok(false),
-            request=updates.recv()=>match request {Some(request)=>updates::process(service,context,applied,socket,stop,status,ended,capture,request).await?,None=>return Ok(false)},
-            _=tick.tick()=>{let s=service.clone();let c=context.clone();let p=applied.clone();let current=retry(||{let s=s.clone();let c=c.clone();let p=p.clone();blocking(move||s.try_assistant_memory_read(&c,&p).map(|read|read.current()))}).await?;if !current{return Err(Error::forbidden());}},
+            _=guard.changed()=>{
+                drop(guard);
+                guard=memory_read(service,context,applied).await?;
+            },
+            request=updates.recv()=>match request {
+                Some(request)=>{
+                    drop(guard);
+                    updates::process(service,context,applied,socket,stop,status,ended,capture,request).await?;
+                    guard=memory_read(service,context,applied).await?;
+                },
+                None=>return Ok(false)
+            },
             frame=socket.next()=>match frame {
                 Some(Ok(Message::Text(text)))=>{let decoded=rvoip_vapi::decode_agent_event(&text,applied.provider_ref()).map_err(|_|problem_error("provider-event-invalid"))?;if let Some(capture)=capture.as_mut(){capture.observe(&decoded);}if decoded.is_terminal() {return Ok(true);}},
                 Some(Ok(Message::Close(_)))|None=>return Err(problem_error("provider-transport-ended")),Some(Err(_))=>return Err(problem_error("provider-transport-ended")),_=>{}

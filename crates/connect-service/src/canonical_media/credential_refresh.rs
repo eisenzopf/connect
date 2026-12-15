@@ -280,6 +280,21 @@ impl Policy {
         });
         Ok(next)
     }
+    /// Core can already have selected the successor while the original
+    /// service entry is still visible. This is a custody hint only. It
+    /// never permits a packet or command under the prior credential.
+    pub(crate) fn credential_install_pending(
+        &self,
+        id: &ConnectionId,
+        previous: &Arc<Connection>,
+    ) -> bool {
+        self.credential_rtp.snapshot().is_ok_and(|owners| {
+            owners.get(id).is_some_and(|owner| {
+                Arc::ptr_eq(previous, &owner.previous) && owner.successor_current()
+            })
+        })
+    }
+
     /// Swap only the checked original incarnations. Old Arcs retain old origins;
     /// queued work never acquires successor credentials by registry lookup.
     pub(crate) fn install_successors(

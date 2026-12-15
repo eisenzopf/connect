@@ -1,6 +1,6 @@
 //! Exact signed connection controls depend on the original audience and
 //! current roles. A first-flow journal updates the public view independently.
-//! The broad Session generation still fences original offers, moves and End.
+//! The broad Session generation still fences original offers, moves and Session End.
 use super::*;
 
 impl Index {
@@ -25,6 +25,9 @@ impl Index {
 
 impl Session {
     pub(super) fn withdraw_controls(&self, retired: &mut Withdrawals) {
+        if let Some(grant) = self.connection_ends.get() {
+            retired.invalidate(grant);
+        }
         if let Some(grant) = self.controls.get() {
             retired.invalidate(grant);
         }
@@ -36,13 +39,34 @@ impl Session {
         refresh: Refresh,
         retired: &mut Withdrawals,
     ) {
+        // A final connection.end waits for its own journaled departure.
+        // Arming reconnect grace republishes the same roster before the
+        // reply. Preserve only that connection's termination permission
+        // across a deadline-only refresh. A role or membership change,
+        // explicit withdrawal or new Session revision still fences it.
+        if let Some(grant) = self.connection_ends.get() {
+            let preserved = grant.current()
+                && next.is_some_and(|new| {
+                    self.reconnect_deadline != new.reconnect_deadline
+                        && self.view.session == new.view.session
+                        && self.counterpart == new.counterpart
+                        && self.same_access(new)
+                        && new.connection_ends.set(grant.clone()).is_ok()
+                });
+            if !preserved {
+                retired.invalidate(grant);
+            }
+        }
         let Some(grant) = self.controls.get() else {
             return;
         };
         if refresh == Refresh::Observation
             && grant.current()
-            && next
-                .is_some_and(|new| self.same_access(new) && new.controls.set(grant.clone()).is_ok())
+            && next.is_some_and(|new| {
+                self.reconnect_deadline == new.reconnect_deadline
+                    && self.same_access(new)
+                    && new.controls.set(grant.clone()).is_ok()
+            })
         {
             return;
         }
@@ -65,7 +89,6 @@ impl Session {
             && self.view.initiator_identity == next.view.initiator_identity
             && self.tenant == next.tenant
             && self.source == next.source
-            && self.reconnect_deadline == next.reconnect_deadline
             && a.topology_revision == b.topology_revision
             && a.media == b.media
             && a.intent == b.intent
@@ -81,6 +104,9 @@ impl Session {
                     m.identity == n.identity
                         && m.epoch == n.epoch
                         && m.active == n.active
+                        && m.session_role == n.session_role
+                        && m.left == n.left
+                        && m.invited == n.invited
                         && m.enrolled == n.enrolled
                         && m.present_role == n.present_role
                         && m.kind == n.kind

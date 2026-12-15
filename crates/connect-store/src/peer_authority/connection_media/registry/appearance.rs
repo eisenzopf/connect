@@ -26,6 +26,9 @@ impl Appearance {
 }
 
 pub(super) struct Route {
+    // Only the opening physical lease can retire this entry, including
+    // after a credential successor was dropped by the service registry.
+    pub(super) lease: Weak<NativeMediaOrigin>,
     pub(super) origin: Weak<NativeMediaOrigin>,
     pub(super) appearance: Arc<Appearance>,
 }
@@ -49,6 +52,7 @@ impl Session {
             appearance.committed();
         }
         Route {
+            lease: Arc::downgrade(origin),
             origin: Arc::downgrade(origin),
             appearance,
         }

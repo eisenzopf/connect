@@ -14,6 +14,7 @@ pub(crate) struct SessionWriter {
     pub(crate) sdp: Arc<crate::protected_sdp::Vault>,
     pub(crate) durable: std::sync::Weak<connect_durable::Durable>,
     pub(crate) previous: i64,
+    pub(crate) signals: Arc<crate::session_signal::Index>,
     admission: std::sync::OnceLock<Box<SessionAdmission>>,
 }
 
@@ -108,9 +109,23 @@ impl Store {
             Some(bound) => bound,
             None => {
                 let c = self.connection()?;
-                let previous = crate::events::high_watermark(&c)?;
+                // Device observations are ordered on the Session journal.
+                // Only a prior incarnation's ready fact proves lost custody.
+                let previous = c
+                    .query_row(
+                        "SELECT coalesce(max(seq),0) FROM durable_journal_facts",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .map_err(|_| Error::storage())?;
                 let sdp = crate::protected_sdp::Vault::activate(self, writer.ids(), &c)?;
+                let signals = crate::session_signal::Index::recover(
+                    &c,
+                    writer.ids(),
+                    self.limits().operation_receipts,
+                )?;
                 owner.session_writer.get_or_init(|| SessionWriter {
+                    signals,
                     sdp,
                     durable: Arc::downgrade(writer),
                     previous,

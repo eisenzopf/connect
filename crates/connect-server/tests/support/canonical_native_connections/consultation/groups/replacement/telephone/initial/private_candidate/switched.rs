@@ -378,9 +378,11 @@ pub(super) async fn exercise(
         .await;
     }
     let before_replay: u64 = db
-        .query_row("SELECT count(*) FROM received_dtmf_sources", [], |r| {
-            r.get(0)
-        })
+        .query_row(
+            signal_evidence!("SELECT count(*) FROM received_signals"),
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     let (packet, address) = original_info.unwrap();
     peer.socket
@@ -396,9 +398,12 @@ pub(super) async fn exercise(
         );
     }
     assert_eq!(
-        db.query_row("SELECT count(*) FROM received_dtmf_sources", [], |r| r
-            .get::<_, u64>(0))
-            .unwrap(),
+        db.query_row(
+            signal_evidence!("SELECT count(*) FROM received_signals"),
+            [],
+            |r| r.get::<_, u64>(0)
+        )
+        .unwrap(),
         before_replay,
         "old private input escaped into restored public audience"
     );
@@ -448,9 +453,11 @@ pub(super) async fn exercise(
         restored_frames.push(frame.original().clone());
     }
     let source_count: u64 = db
-        .query_row("SELECT count(*) FROM received_dtmf_sources", [], |r| {
-            r.get(0)
-        })
+        .query_row(
+            signal_evidence!("SELECT count(*) FROM received_signals"),
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(
         source_count, 5,

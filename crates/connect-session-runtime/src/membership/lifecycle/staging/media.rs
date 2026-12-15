@@ -3,6 +3,36 @@
 use super::*;
 
 impl Session {
+    /// Fold the confirmed lifecycle receipt in source order on publication
+    /// and recovery. A disconnected participant can still reconnect under
+    /// its original grant until a fresh invitation actually commits.
+    pub fn confirm_member_appearance(
+        &mut self,
+        participant: &ParticipantId,
+        epoch: u64,
+        change: AppearanceChange,
+    ) -> Result<(), Refusal> {
+        self.with_membership(|owner, _| {
+            owner.current()?;
+            let presence = owner
+                .live
+                .presence
+                .get_mut(participant)
+                .ok_or(Refusal::UnknownParticipant)?;
+            if presence.epoch != epoch {
+                return Err(Refusal::StaleEpoch);
+            }
+            if presence.state != PresenceState::Accepted
+                || (presence.appearance == Some(AppearanceChange::Joined))
+                    != (change == AppearanceChange::Left)
+            {
+                return Err(Refusal::WrongState);
+            }
+            presence.appearance = Some(change);
+            Ok(())
+        })
+    }
+
     pub fn has_membership_owner(&self) -> bool {
         self.roster.is_some()
     }
@@ -126,6 +156,13 @@ impl Session {
         participant: &ParticipantId,
     ) -> Result<u64, MoveError> {
         self.with_membership(|owner, s| {
+            // An exact reissue has reserved this disconnected appearance.
+            // A second device cannot race in before publication or rollback.
+            if owner.pending.as_ref().is_some_and(|proposal| {
+                proposal.roster.state_of(participant) == Some(PresenceState::Invited)
+            }) {
+                return Err(Refusal::WrongState);
+            }
             let identity = owner
                 .current()?
                 .presence(participant)

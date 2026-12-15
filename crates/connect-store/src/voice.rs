@@ -223,7 +223,7 @@ impl Store {
         let actor = actor_from_connection(&tx, operator)?;
         actor.require("admin")?;
         let allowed:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM conversations c JOIN participants p ON p.conversation_id=c.id WHERE c.id=?1 AND c.closed=0 AND p.identity_id=?2)",params![value.conversation_id,value.identity_id],|r|r.get(0)).map_err(|_|Error::storage())?;
-        if !allowed {
+        if !allowed || crate::session_media::fenced(&tx, &value.conversation_id)? {
             return Err(Error::forbidden());
         }
         let members = {
@@ -770,7 +770,10 @@ fn ingress_authority(c: &Connection, actor: &Actor, r: &VoiceRoute) -> Result<()
         .map_err(|_| Error::storage())?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(|_| Error::storage())?;
-    if !open || members.iter().any(|m| !actor.permits_recipient(m)) {
+    if !open
+        || crate::session_media::fenced(c, &r.conversation_id)?
+        || members.iter().any(|m| !actor.permits_recipient(m))
+    {
         return Err(Error::forbidden());
     }
     Ok(())

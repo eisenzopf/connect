@@ -567,8 +567,7 @@ impl Drop for Process {
 }
 
 #[test]
-fn external_administration_refuses_live_write_and_local_revoke_waits_for_delivery(
-) {
+fn external_administration_refuses_live_write_and_local_revoke_waits_for_delivery() {
     let f = Fixture::new();
     let Outcome::Conversation(conversation) = f
         .store
@@ -1020,7 +1019,9 @@ fn cross_process_scope_invalidation(check_disjoint: bool) {
     drop(lease);
     child.line("FENCE WRITER HELD");
     child.finish();
-    f.store.revoke(&f.store.revalidate(&f.admin).unwrap(), &f.user).unwrap();
+    f.store
+        .revoke(&f.store.revalidate(&f.admin).unwrap(), &f.user)
+        .unwrap();
     let rejected_revoked_credential = f.store.revalidate(&f.user).is_err();
     let rejected_old_work = handle.admit_original(queued).is_err();
     let disjoint_never_rederived = other_refreshes.load(Ordering::Relaxed) == other_before;
@@ -1033,4 +1034,47 @@ fn cross_process_scope_invalidation(check_disjoint: bool) {
         disjoint_stays_current && disjoint_after_commit && disjoint_never_rederived,
         "unrelated snapshot revoked/rederived for another Identity writer"
     );
+}
+
+#[test]
+fn idle_admission_resumes_from_exact_metadata_and_kernel_unlocks_without_other_commits() {
+    let f = Fixture::new();
+    let manager = &f.store.authority;
+    let writer = f.scope(AuthorityMode::Write);
+    let mut pending = None;
+    let metadata = manager.file_identities.write().unwrap();
+    assert_eq!(
+        manager
+            .try_idle_writer(std::slice::from_ref(&writer), &mut pending)
+            .unwrap_err()
+            .code,
+        "authority-busy"
+    );
+    drop(metadata);
+    manager.wait_idle_writer(pending.take().unwrap()).unwrap();
+    let name = manager.name(&(writer.kind, writer.id.clone())).unwrap();
+    for suffix in ["admission", "resource"] {
+        // A raw description releases without publishing a Manager signal.
+        let file = manager.file(&format!("{name}.{suffix}")).unwrap();
+        FileExt::lock_shared(&file).unwrap();
+        assert_eq!(
+            manager
+                .try_idle_writer(std::slice::from_ref(&writer), &mut pending)
+                .unwrap_err()
+                .code,
+            "authority-busy"
+        );
+        let scope = pending.take().unwrap();
+        assert_eq!(scope, writer);
+        let reader = manager.clone();
+        let resume = std::thread::spawn(move || reader.wait_idle_writer(scope));
+        FileExt::unlock(&file).unwrap();
+        resume.join().unwrap().unwrap();
+        drop(
+            manager
+                .try_idle_writer(std::slice::from_ref(&writer), &mut pending)
+                .unwrap(),
+        );
+        assert!(pending.is_none());
+    }
 }

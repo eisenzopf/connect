@@ -87,7 +87,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         let original = submit.key.replacement_id().ok_or(ReplaceRefusal::Invalid)?;
         {
             let mut live = self.carriers.lock();
-            if let Some(existing) = live.get(&original) {
+            if let Some(existing) = live.get_mut(&original) {
                 if existing.record.digest != submit.digest
                     || existing.record.key != submit.key
                     || existing.slot != slot
@@ -97,6 +97,12 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                 if let Some(refusal) = existing.accept_refused {
                     return Err(refusal);
                 }
+                // A duplicate can wake a stalled journal write. Only the
+                // original lane has custody of its exact reservation.
+                if !existing.accept_settled {
+                    self.owner.wake_reservation(slot, &original);
+                }
+                existing.resume_finish();
                 // Only the submitter that inserted the reservation may
                 // enter admission. Concurrent retries await the same accept.
                 drop(live);
@@ -182,7 +188,8 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                         media_effects: Vec::new(),
                         finishing: false,
                         owed: None,
-                        retrying: false,
+                        finish_hint: None,
+                        settlement_ticket: None,
                         slot,
                         participant: submit.participant.clone(),
                         old: submit.old.clone(),

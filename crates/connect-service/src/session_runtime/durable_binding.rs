@@ -175,7 +175,7 @@ impl DurableBinding {
         *self.spent.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    fn charge<R>(&self, done: durable::Done<R>) -> R {
+    pub(crate) fn charge<R>(&self, done: durable::Done<R>) -> R {
         let mut spent = self.spent.lock().unwrap_or_else(|p| p.into_inner());
         spent.statements += done.cost.statements;
         spent.control_statements += done.cost.control_statements;
@@ -215,8 +215,8 @@ impl DurableBinding {
         accepted: &AcceptedRef,
         outcome: &Finish,
     ) -> Result<DurableRecord, DurableError> {
-        let row = self
-            .read_operation(&accepted.key)?
+        let (row, pending_setup) = self
+            .read_with_setup(&accepted.key)?
             .ok_or(DurableError::NotOpen)?;
         // The first send advances the row exactly once. Further attempts
         // leave it Committing. An additional reconciliation revision is
@@ -227,7 +227,16 @@ impl DurableBinding {
             _ => return Err(DurableError::NotOpen),
         };
         let stored = record_of(&row, &accepted.key, &self.record_id(row.op)).map_err(error)?;
-        let normalized = mapping::terminal_override(outcome, begun);
+        // A committed setup attempt with no confirmation precedes the
+        // device cut. Its journal owner converts a negative answer to
+        // Unknown without advancing through Committing. Only this exact
+        // original's pending attempt can supply that proof.
+        let normalized = if pending_setup && !begun && !matches!(outcome, Finish::Completed { .. })
+        {
+            Some(Finish::Unknown)
+        } else {
+            mapping::terminal_override(outcome, begun)
+        };
         if stored.accepted != *accepted
             || !stored.state.is_final()
             || stored.outcome.as_ref() != Some(normalized.as_ref().unwrap_or(outcome))
@@ -243,12 +252,23 @@ impl DurableBinding {
         &self,
         key: &OperationKey,
     ) -> Result<Option<durable::OperationRecord>, DurableError> {
+        self.read_with_setup(key)
+            .map(|found| found.map(|(row, _)| row))
+    }
+
+    fn read_with_setup(
+        &self,
+        key: &OperationKey,
+    ) -> Result<Option<(durable::OperationRecord, bool)>, DurableError> {
         let (owner, operation) = (owner_key(key), key.operation.clone());
         self.runtime
-            .block_on(
-                self.durable
-                    .read(move |r| r.operation(owner, operation.as_bytes())),
-            )
+            .block_on(self.durable.read(move |r| {
+                Ok(r.operation(owner, operation.as_bytes())?.map(|row| {
+                    let pending = row.state == durable::OperationState::Unknown
+                        && r.movement_setup_pending(row.op);
+                    (row, pending)
+                }))
+            }))
             .map(|done| self.charge(done))
             .map_err(error)
     }
@@ -270,6 +290,10 @@ pub(crate) use mapping::{digest_bytes, replacement_source};
 
 mod finish;
 impl DurableSink for DurableBinding {
+    fn progress(&self) -> Option<Arc<durable::WriteProgress>> {
+        Some(self.durable.write_progress())
+    }
+
     fn announce_replacement(&self, original: &AcceptedRef, state: OperationState) {
         self.journal.announce(
             &original.key.owner,

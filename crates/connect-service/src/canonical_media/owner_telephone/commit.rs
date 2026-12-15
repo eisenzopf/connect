@@ -123,6 +123,9 @@ impl Commit {
             && permit.leg.membership.current()
             && permit.leg.account.witness.current()
             && root.controller.current()
+            // Conversation close fences a new cut before Session teardown
+            // invalidates the generation. This is an in-memory witness.
+            && root.membership.current()
             && !root.source.physical_retirement.peer_ended()
             && !root.retained.physical_retirement.peer_ended()
             && root.edges.remote_current()

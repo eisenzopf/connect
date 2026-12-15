@@ -57,7 +57,7 @@ pub struct DeviceAcceptance {
     pub expires_at: i64,
     claimed: AtomicBool,
     closed: AtomicBool,
-    result: std::sync::Mutex<Option<Box<crate::OperationRecord>>>,
+    result: std::sync::Mutex<Option<Box<CommittedOffer>>>,
     confirmed: AtomicBool,
 }
 
@@ -156,16 +156,25 @@ impl Durable {
 /// The writer fills this one-use receipt only after both terminal writes
 /// committed in one job. Never authorize activation from a mutable row alone.
 pub struct OfferPublication(Arc<DeviceAcceptance>);
+#[derive(Debug)]
+struct CommittedOffer {
+    row: crate::OperationRecord,
+    ready_sequence: Option<i64>,
+}
 impl OfferPublication {
     pub fn consume(&self, observed: &crate::OperationRecord) -> bool {
-        let Ok(mut guard) = self.0.result.lock() else {
-            return false;
-        };
-        if guard.as_deref() != Some(observed) {
-            return false;
+        self.consume_with_ready(observed).is_ok()
+    }
+
+    /// Consume the one-use publication and carry its exact addressed Ready
+    /// sequence, if any. Neither an accepted record nor an unrelated replay
+    /// supplies this proof.
+    pub fn consume_with_ready(&self, observed: &crate::OperationRecord) -> Result<Option<i64>> {
+        let mut guard = self.0.result.lock().map_err(|_| Error::Storage)?;
+        if guard.as_ref().is_none_or(|entry| &entry.row != observed) {
+            return Err(Error::Conflict("unconfirmed offer publication"));
         }
-        guard.take();
-        true
+        Ok(guard.take().ok_or(Error::Storage)?.ready_sequence)
     }
 }
 
@@ -268,7 +277,12 @@ impl Signals {
         }
     }
     /// Include begin and settlement in the same transaction or group.
-    pub(crate) fn publish(&mut self, changes: &[Change], finished: &[crate::OperationRecord]) {
+    pub(crate) fn publish(
+        &mut self,
+        changes: &[Change],
+        finished: &[crate::OperationRecord],
+        moves: &crate::movement_ledger::Ledger,
+    ) {
         for change in changes {
             if let Change::Begin(op, key, original) = change {
                 if let Some((_, prior)) = self.0.insert(*op, (*key, Arc::downgrade(&original.0))) {
@@ -302,7 +316,10 @@ impl Signals {
                 if facts.confirmed.load(Ordering::Relaxed) && facts.claimed.load(Ordering::Acquire)
                 {
                     *facts.result.lock().unwrap_or_else(|e| e.into_inner()) =
-                        Some(Box::new(row.clone()));
+                        Some(Box::new(CommittedOffer {
+                            row: row.clone(),
+                            ready_sequence: moves.ready_sequence(row),
+                        }));
                 }
             }
         }

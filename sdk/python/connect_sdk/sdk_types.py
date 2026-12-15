@@ -81,6 +81,7 @@ class OperationKey:
 
 class CancellationSignal(Protocol):
     def cancel(self) -> None: ...
+    async def wait_cancelled(self) -> None: ...
     @property
     def is_cancelled(self) -> bool: ...
 
@@ -89,9 +90,36 @@ class Cancellation:
     """Thread-safe explicit cancellation; it never cancels another owner."""
     def __init__(self):
         self._event = threading.Event()
+        self._lock = threading.Lock()
+        self._waiters: set[asyncio.Future[None]] = set()
 
     def cancel(self) -> None:
-        self._event.set()
+        with self._lock:
+            self._event.set()
+            waiters, self._waiters = self._waiters, set()
+        for waiter in waiters:
+            try:
+                waiter.get_loop().call_soon_threadsafe(self._wake, waiter)
+            except RuntimeError:
+                # A synchronous facade can have already joined this loop.
+                pass
+
+    @staticmethod
+    def _wake(waiter: asyncio.Future[None]) -> None:
+        if not waiter.done():
+            waiter.set_result(None)
+
+    async def wait_cancelled(self) -> None:
+        waiter = asyncio.get_running_loop().create_future()
+        with self._lock:
+            if self._event.is_set():
+                return
+            self._waiters.add(waiter)
+        try:
+            await waiter
+        finally:
+            with self._lock:
+                self._waiters.discard(waiter)
 
     @property
     def is_cancelled(self) -> bool:
@@ -112,7 +140,7 @@ class RequestOptions:
         if type(self.timeout_ms) is not int or not 1 <= self.timeout_ms <= 60_000:
             raise SdkError("validation", "read-only")
         try:
-            if self.signal is not None and (type(self.signal.is_cancelled) is not bool or not callable(self.signal.cancel)):
+            if self.signal is not None and (type(self.signal.is_cancelled) is not bool or not callable(self.signal.cancel) or not callable(self.signal.wait_cancelled)):
                 raise ValueError()
         except Exception:
             raise SdkError("validation", "read-only") from None

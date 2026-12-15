@@ -1,8 +1,9 @@
 //! Trusted installed receive custody, immutable recipients and one physical attempt.
 use super::{native_streams::witness, *};
+use crate::session_signal::{Origin, Receipt, Recipient, Source as Signal};
 use crate::{
     AuthorityScope, NativeDtmfRecipient, NativeMediaOrigin, SipNativeSignalRead, SipSignalOrigin,
-    SipSignalRead, TelephoneSignalDirection::FromTelephone,
+    TelephoneSignalDirection::FromTelephone,
 };
 use connect_protocol::{
     native_dtmf::SubmissionDisposition as Disposition, received_dtmf::SourceObservation,
@@ -11,19 +12,15 @@ use connect_session_runtime::{
     connection::{SignalEffect, SignalFacts, SignalIntent},
     RuntimeModel,
 };
-use std::{collections::BTreeSet, sync::Weak};
+use std::collections::BTreeSet;
 struct Source {
     record: String,
     operation: String,
-    effect: String,
-    runtime: String,
+    receipt: Arc<Receipt>,
     expires: i64,
     phone: SipSignalOrigin,
     observation: SourceObservation,
-    recorded: String,
-    witness: String,
     snapshot: serde_json::Value,
-    owner: Weak<crate::InstallationOwnership>,
 }
 pub struct ReceivedDtmfBatch {
     source: Arc<Source>,
@@ -39,6 +36,7 @@ pub struct ReceivedDtmfTarget {
 pub struct ReceivedDtmfRead {
     pair: SipNativeSignalRead,
     target: ReceivedDtmfTarget,
+    _readers: Arc<crate::session_signal::Readers>,
 }
 pub enum ReceivedDtmfPreparation {
     /// An authorized observation with no eligible destination. Nothing was
@@ -96,7 +94,9 @@ impl ReceivedDtmfRead {
         &self.pair
     }
     pub fn current(&self) -> bool {
-        self.pair.current() && crate::now() < self.target.source.expires
+        self.target.source.receipt.permits_io()
+            && self.pair.current()
+            && crate::now() < self.target.source.expires
     }
     pub fn expires_at(&self) -> i64 {
         self.pair.expires_at().min(self.target.source.expires)
@@ -111,42 +111,17 @@ fn logical_id(phone: &SipSignalOrigin, observation: &witness::Observation) -> St
     h.update(&observation.observation_id);
     format!("dtmfr_{:x}", h.finalize())
 }
-fn historical(c: &Connection, store: &Store, source: &Source) -> Result<rows::Saved> {
-    let owner = store.require_runtime_owner()?;
-    if source.runtime != store.runtime_epoch()
-        || !owner.current()
-        || !source
-            .owner
-            .upgrade()
-            .is_some_and(|o| Arc::ptr_eq(&o, &owner))
-    {
-        return Err(Error::forbidden());
-    }
-    let row = rows::by_record(c, &source.record)?;
-    let exact:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM received_dtmf_sources s JOIN operation_effects e ON e.operation_record_id=s.operation_record_id WHERE s.operation_record_id=?1 AND s.parent_record_id=?2 AND s.runtime_epoch=?3 AND s.observation_json=?4 AND s.source_json=?5 AND s.sealed=1 AND e.id=?6 AND e.provider='received-dtmf' AND s.parent_kind=?7)",params![source.record,source.phone.record_id(),source.runtime,source.recorded,source.snapshot.to_string(),source.effect,source.phone.kind()],|r|r.get(0)).map_err(|_|Error::storage())?;
-    if !exact
-        || row.record.command_type != "dtmf.send"
-        || row.digest != source.witness
-        || row.owner != source.phone.identity_id()
-        || row.record.operation_id != source.operation
-        || row.record.expires_at != Some(source.expires)
-    {
-        return Err(Error::forbidden());
-    }
-    Ok(row)
-}
 fn current(
     c: &Connection,
     store: &Store,
     target: &ReceivedDtmfTarget,
     read: &SipNativeSignalRead,
 ) -> Result<()> {
-    let row = historical(c, store, &target.source)?;
-    let exact:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM received_dtmf_sources s JOIN received_dtmf_recipients r ON r.operation_record_id=s.operation_record_id WHERE s.operation_record_id=?1 AND s.closed=0 AND r.target_record_id=?2 AND r.registration_id=?3 AND r.target_json=?4 AND r.disposition IS NULL)",params![target.source.record,target.origin.offer_record_id(),target.registration,target.snapshot.to_string()],|r|r.get(0)).map_err(|_|Error::storage())?;
-    if !exact
-        || row.record.state != OperationState::Preparing
-        || row.record.cancel_requested
-        || crate::now() >= target.source.expires
+    target
+        .source
+        .receipt
+        .require_target(store, target.origin.offer_record_id())?;
+    if crate::now() >= target.source.expires
         || !read.current()
         || !read.matches(&target.source.phone, FromTelephone)
         || read.snapshot() != target.source.snapshot
@@ -169,34 +144,6 @@ pub(super) fn projection_scopes(c: &Connection, row: &rows::Saved) -> Result<Vec
         )?);
     }
     AuthorityScope::merged(&scopes)
-}
-// Installed receive replay uses the call's current signal credential. Its
-// logical operation owner is the actual participant, not an independent route
-// account. Original recipient ceilings are rechecked without rescheduling IO.
-fn require_source_replay(
-    c: &Connection,
-    read: &SipSignalRead,
-    row: &rows::Saved,
-    original_source: &str,
-) -> Result<serde_json::Value> {
-    let source: serde_json::Value =
-        serde_json::from_str(original_source).map_err(|_| Error::storage())?;
-    if !read.current() || row.owner != read.member().identity_id || source != read.snapshot() {
-        return Err(Error::forbidden());
-    }
-    let mut q=c.prepare("SELECT DISTINCT json_extract(target_json,'$.identity_id') FROM received_dtmf_recipients WHERE operation_record_id=?1").map_err(|_|Error::storage())?;
-    for id in q
-        .query_map([&row.record.record_id], |r| r.get::<_, String>(0))
-        .map_err(|_| Error::storage())?
-    {
-        let id = id.map_err(|_| Error::storage())?;
-        if !read.permission_actor().permits_recipient(&id)
-            || !read.route_actor().permits_recipient(&id)
-        {
-            return Err(Error::forbidden());
-        }
-    }
-    Ok(source)
 }
 pub(super) fn read(c: &Connection, actor: &Actor, row: &rows::Saved) -> Result<()> {
     actor.require("dtmf.send")?;
@@ -468,26 +415,6 @@ fn reservation_scopes(
     AuthorityScope::merged(&required)
 }
 impl Store {
-    fn received_dtmf_history_sql<'a>(
-        &'a self,
-        source: &Source,
-        wake: &mut crate::NativeRecoveryWait,
-    ) -> Result<(
-        Arc<crate::AuthorityGuardSet>,
-        crate::installation_ownership::ConnectionGuard<'a>,
-    )> {
-        // Immutable original IDs route admission, never grant a new delivery.
-        // Historical metadata is checked again in the transaction below.
-        let scopes = admission::scopes(
-            source.phone.identity_id(),
-            Some(source.phone.conversation_id()),
-        )?;
-        let held = wake.signal_authority(self, &scopes)?;
-        // Never park the acquired Writer behind the primary SQL mutex.
-        let c = wake.signal_sql(self)?;
-        c.bind_available_mutation_authority(self, &held)?;
-        Ok((held, c))
-    }
     /// Trusted actual source composition only. Only an outbound schedule
     /// freezes the exact recipients. No reader or IO grant is queued.
     pub fn prepare_received_dtmf(
@@ -531,11 +458,7 @@ impl Store {
         // No incoming IO Read survives this short state-change reservation.
         // The same source owner retries busy before any batch is returned.
         let interval = wake.signal_authority(self, &required)?;
-        let mut c = wake.signal_sql(self)?;
-        c.bind_available_mutation_authority(self, &interval)?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = wake.signal_sql(self)?;
         if !self.authority_covers(
             &interval,
             &reservation_scopes(self, &tx, &phone, &candidates)?,
@@ -557,38 +480,24 @@ impl Store {
         let read = phone.read_in(self, &tx, FromTelephone, interval.clone(), until)?;
         let actor = read.permission_actor();
         let tenant = authority::tenant(&tx, actor)?;
-        if let Some(row) = rows::find(&tx, &tenant, &read.member().identity_id, &operation)? {
-            let (old, parent, kind, source): (String, String, String, String) = tx
-                .query_row(
-                    "SELECT observation_json,parent_record_id,parent_kind,source_json
-                     FROM received_dtmf_sources WHERE operation_record_id=?1",
-                    [&row.record.record_id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-                )
-                .map_err(|_| conflict())?;
-            let verified = require_source_replay(&tx, &read, &row, &source)?;
-            let old: witness::Observation =
-                serde_json::from_str(&old).map_err(|_| Error::storage())?;
-            // Retransmission can carry a new arrival time only. Use the first
-            // recorded timestamp to recompute the exact original witness.
+        let index = self.signals()?;
+        if let Some(receipt) = index.find(&tenant, &read.member().identity_id, &operation)? {
             let mut retry = observation;
-            retry.received_at = old.received_at;
-            if parent != phone.record_id()
-                || kind != phone.kind()
-                || old != witness::Observation::capture(&retry, metadata.observation_id)
-                || row.digest
-                    != witness::received(
-                        writer.ids(),
-                        &tenant,
-                        &row.owner,
-                        &operation,
-                        &verified,
-                        &retry,
-                    )?
-            {
-                return Err(conflict());
+            receipt.telephone_replay(phone.record_id(), &mut retry, &read)?;
+            receipt.require_digest(&witness::received(
+                writer.ids(),
+                &tenant,
+                &read.member().identity_id,
+                &operation,
+                &read.snapshot(),
+                &retry,
+            )?)?;
+            drop(tx);
+            let record = receipt.record()?;
+            if !read.current() {
+                return Err(Error::forbidden());
             }
-            return Ok(ReceivedDtmfPreparation::Replay(row.record));
+            return Ok(ReceivedDtmfPreparation::Replay(record));
         }
         // The FromTelephone read already verified this exact installed leg,
         // route and named endpoint permission. Gate attribution before any
@@ -643,14 +552,7 @@ impl Store {
             }
             return Ok(ReceivedDtmfPreparation::NoAudience);
         }
-        if !crate::conversations::capacity(&tx, frozen.len() as u64 + 3, 0, self)? {
-            return Err(Error::new(
-                "capacity-exceeded",
-                "Received signal outcome capacity exhausted",
-            ));
-        }
         let record = format!("opr_{}", uuid::Uuid::new_v4());
-        let effect = format!("rde_{}", uuid::Uuid::new_v4().simple());
         let hash = witness::received(
             writer.ids(),
             &tenant,
@@ -659,51 +561,48 @@ impl Store {
             &source_snapshot,
             &observation,
         )?;
-        let recorded = metadata.encode()?;
-        crate::operations::namespace::insert!(
-            tx,
-            "digest,command_type,conversation_id,session_id,connection_id,intent_json,state,created_at,updated_at,expires_at,ledger_version,worker_runtime",
-            "?5,'dtmf.send',?6,?7,?8,?9,'accepted',?10,?10,?11,0,?12",
-            params![record,tenant,read.member().identity_id,operation,hash,phone.conversation_id(),phone.session_id(),phone.connection_id(),witness::RECEIVED,crate::now(),expires,self.runtime_epoch()],
-        )?;
-        tx.execute("INSERT INTO received_dtmf_sources(operation_record_id,parent_record_id,runtime_epoch,observation_id,source_kind,observation_json,source_json,parent_kind) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",params![record,phone.record_id(),self.runtime_epoch(),metadata.observation_id,metadata.kind.as_str(),recorded,source_snapshot.to_string(),phone.kind()]).map_err(|_|Error::storage())?;
-        tx.execute(
-            "INSERT INTO operation_members VALUES(?1,?2,?3,?4)",
-            params![
-                record,
-                read.member().participant_id,
-                read.member().identity_id,
-                read.member().membership_epoch
-            ],
-        )
-        .map_err(|_| Error::storage())?;
+        let mut audience = std::collections::BTreeMap::new();
         for (target, snapshot) in &frozen {
-            tx.execute("INSERT INTO received_dtmf_recipients(operation_record_id,target_record_id,registration_id,target_json) VALUES(?1,?2,?3,?4)",params![record,target.origin.offer_record_id(),target.registration_id,snapshot.to_string()]).map_err(|_|Error::storage())?;
+            audience.insert(
+                target.origin.offer_record_id().into(),
+                Recipient::capture(snapshot, "native", Some(&target.registration_id))?,
+            );
         }
-        tx.execute(
-            "UPDATE received_dtmf_sources SET sealed=1 WHERE operation_record_id=?1",
-            [&record],
-        )
-        .map_err(|_| Error::storage())?;
-        tx.execute("INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state,attempt,submission_generation) VALUES(?1,?2,'received-dtmf',?3,'none','submitting',1,1)",params![effect,record,metadata.observation_id]).map_err(|_|Error::storage())?;
-        let row = rows::by_record(&tx, &record)?;
-        rows::change(&tx, &row, OperationState::Preparing, None, self)?;
+        drop(tx);
         if !read.current() {
             return Err(Error::forbidden());
         }
-        tx.commit().map_err(|_| Error::storage())?;
+        self.require_open_session_turn(phone.session_id())?;
+        let receipt = index.admit(
+            self,
+            Signal {
+                record: record.clone(),
+                operation: operation.clone(),
+                tenant,
+                owner: read.member().identity_id.clone(),
+                route_owner: Some(read.route_actor().identity_id.clone()),
+                binding: Some(Recipient::capture(&source_snapshot, phone.kind(), None)?),
+                conversation: phone.conversation_id().into(),
+                session: phone.session_id().into(),
+                connection: phone.connection_id().into(),
+                participant: read.member().participant_id.clone(),
+                epoch: read.member().membership_epoch,
+                parent: phone.record_id().into(),
+                expected: None,
+                expires,
+                observation: Origin::Telephone(metadata),
+                targets: audience,
+            },
+            &hash,
+        )?;
         let source = Arc::new(Source {
             record,
             operation,
-            effect,
-            runtime: self.runtime_epoch().into(),
+            receipt,
             expires,
             phone,
             observation,
-            recorded,
-            witness: hash,
             snapshot: source_snapshot,
-            owner: Arc::downgrade(&self.require_runtime_owner()?),
         });
         let targets = frozen
             .into_iter()
@@ -737,6 +636,10 @@ impl Store {
         let c = wake.signal_sql(self)?;
         current(&c, self, target, &pair)?;
         Ok(ReceivedDtmfRead {
+            _readers: target
+                .source
+                .receipt
+                .reader(target.origin.offer_record_id())?,
             pair,
             target: target.clone(),
         })
@@ -760,24 +663,18 @@ impl Store {
         wake: &mut crate::NativeRecoveryWait,
     ) -> Result<()> {
         id(frame)?;
-        let mut c = wake.signal_sql(self)?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
-        current(&tx, self, &read.target, &read.pair)?;
+        let c = wake.signal_sql(self)?;
+        current(&c, self, &read.target, &read.pair)?;
+        drop(c);
         let target = &read.target;
-        let old:Option<String>=tx.query_row("SELECT frame_id FROM received_dtmf_recipients WHERE operation_record_id=?1 AND target_record_id=?2",params![target.source.record,target.origin.offer_record_id()],|r|r.get(0)).map_err(|_|Error::storage())?;
-        if let Some(old) = old {
-            if old != frame {
-                return Err(conflict());
-            }
-        } else {
-            tx.execute("UPDATE received_dtmf_recipients SET attempted=1,frame_id=?3 WHERE operation_record_id=?1 AND target_record_id=?2 AND disposition IS NULL AND attempted=0",params![target.source.record,target.origin.offer_record_id(),frame]).map_err(|_|Error::storage())?;
-        }
+        target
+            .source
+            .receipt
+            .start(self, target.origin.offer_record_id(), frame, "native")?;
         if !read.current() {
             return Err(Error::forbidden());
         }
-        tx.commit().map_err(|_| Error::storage())
+        Ok(())
     }
     pub fn try_record_received_dtmf_outcome(
         &self,
@@ -797,23 +694,10 @@ impl Store {
         disposition: Disposition,
         wake: &mut crate::NativeRecoveryWait,
     ) -> Result<()> {
-        let (held, mut c) = self.received_dtmf_history_sql(&target.source, wake)?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
-        let row = historical(&tx, self, &target.source)?;
-        if !self.authority_covers(&held, &admission::mutation_row_scopes(&row)?) {
-            return Err(Error::forbidden());
-        }
-        outcome(
-            &tx,
-            self,
-            &target.source.record,
-            target.origin.offer_record_id(),
-            disposition,
-            false,
-        )?;
-        tx.commit().map_err(|_| Error::storage())
+        target
+            .source
+            .receipt
+            .outcome(self, target.origin.offer_record_id(), disposition, wake)
     }
     pub fn finish_received_dtmf(&self, batch: &ReceivedDtmfBatch) -> Result<OperationRecord> {
         self.finish_received_dtmf_waiting(batch, &mut crate::NativeRecoveryWait::default())
@@ -822,64 +706,11 @@ impl Store {
     pub fn finish_received_dtmf_waiting(
         &self,
         batch: &ReceivedDtmfBatch,
-        wake: &mut crate::NativeRecoveryWait,
+        _wake: &mut crate::NativeRecoveryWait,
     ) -> Result<OperationRecord> {
-        let (held, mut c) = self.received_dtmf_history_sql(&batch.source, wake)?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
-        let row = historical(&tx, self, &batch.source)?;
-        if !self.authority_covers(&held, &admission::mutation_row_scopes(&row)?) {
-            return Err(Error::forbidden());
-        }
-        let result = finish(&tx, self, &batch.source.record)?;
-        tx.commit().map_err(|_| Error::storage())?;
-        Ok(result)
+        batch.source.receipt.finished()
     }
     pub fn recover_received_dtmf(&self, limit: u32) -> Result<u32> {
-        if !(1..=256).contains(&limit) {
-            return Err(invalid());
-        }
-        let owner = self.require_runtime_owner()?;
-        let records = {
-            let c = self.connection()?;
-            let mut q=c.prepare("SELECT operation_record_id FROM received_dtmf_sources s JOIN operations o ON o.record_id=s.operation_record_id WHERE s.closed=0 AND (s.runtime_epoch!=?1 OR o.expires_at<=?2) ORDER BY operation_record_id LIMIT ?3").map_err(|_|Error::storage())?;
-            let out = q
-                .query_map(params![self.runtime_epoch(), crate::now(), limit], |r| {
-                    r.get::<_, String>(0)
-                })
-                .map_err(|_| Error::storage())?
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .map_err(|_| Error::storage())?;
-            out
-        };
-        let mut changed = 0;
-        for record in records {
-            // Do not settle an expired attempt while a physical writer still
-            // owns its pair read. Wait without holding the SQL connection.
-            let authority = self.stable_authority(
-                &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
-                || {
-                    let c = self.connection()?;
-                    admission::mutation_row_scopes(&rows::by_record(&c, &record)?)
-                },
-            )?;
-            let mut c = self.connection_with_authority(&authority)?;
-            let tx = c
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(|_| Error::storage())?;
-            let row = rows::by_record(&tx, &record)?;
-            if !self.authority_covers(&authority, &admission::mutation_row_scopes(&row)?) {
-                return Err(Error::forbidden());
-            }
-            if recover_one(&tx, &row, self)? {
-                changed += 1;
-            }
-            if !owner.current() {
-                return Err(Error::forbidden());
-            }
-            tx.commit().map_err(|_| Error::storage())?;
-        }
-        Ok(changed)
+        self.signals()?.recovered(true, limit)
     }
 }

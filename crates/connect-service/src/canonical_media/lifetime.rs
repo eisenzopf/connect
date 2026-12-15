@@ -83,7 +83,10 @@ impl Connection {
         Option<impl std::future::Future<Output = ()> + Send + 'static>,
     ) {
         let registry = self.lifetime.snapshot().ok().and_then(|published| {
-            published.as_ref().as_ref().map(connect_store::NativeConnectionLifetimeSnapshot::changes)
+            published
+                .as_ref()
+                .as_ref()
+                .map(connect_store::NativeConnectionLifetimeSnapshot::changes)
         });
         let signed = self.origin.session_offer_lifetime();
         let until = signed.as_ref().map(|(until, _)| until.saturating_mul(1000));
@@ -133,7 +136,25 @@ impl Policy {
         original: &NativeMediaOrigin,
         physical: Option<&ConnectionBinding>,
     ) -> connect_protocol::Result<bool> {
-        if let Some(live) = original.session_offer_live().or_else(||original.runtime_successor_current()) {
+        self.check_lifetime(original, physical, original.session_offer_live())
+    }
+
+    /// A narrowed listener can stay physically connected. It cannot authorize
+    /// a move, a resource offer, or the admission of a single media packet.
+    pub(crate) fn connection_custody_current(
+        &self,
+        original: &NativeMediaOrigin,
+    ) -> connect_protocol::Result<bool> {
+        self.check_lifetime(original, None, original.session_offer_custody())
+    }
+
+    fn check_lifetime(
+        &self,
+        original: &NativeMediaOrigin,
+        physical: Option<&ConnectionBinding>,
+        session: Option<bool>,
+    ) -> connect_protocol::Result<bool> {
+        if let Some(live) = session.or_else(|| original.runtime_successor_current()) {
             let entry = self
                 .entry(&ConnectionId::from_string(original.runtime_connection_id()))
                 .map_err(|_| connect_protocol::Error::forbidden())?;

@@ -66,8 +66,13 @@ fn observe(value: serde_json::Value) {
 }
 pub(super) async fn route_permissions(f: &Fixture, route: &str, operations: serde_json::Value) {
     let identity = f.server.store.revalidate(route).unwrap().identity_id;
-    set_credential_operations(f, &identity, route, serde_json::from_value(operations).unwrap())
-        .await;
+    set_credential_operations(
+        f,
+        &identity,
+        route,
+        serde_json::from_value(operations).unwrap(),
+    )
+    .await;
 }
 pub(super) async fn exercise(
     f: &Fixture,
@@ -111,7 +116,7 @@ pub(super) async fn exercise(
         refused.state,
         rvoip_uctp::v2::payloads::OperationState::Failed
     );
-    assert_eq!(db.query_row("SELECT count(*) FROM native_dtmf_established_gateways g JOIN operations o ON o.record_id=g.operation_record_id WHERE o.operation_id='moved-sip-missing-receive'",[],|r|r.get::<_,u64>(0)).unwrap(),0);
+    assert_eq!(db.query_row(signal_evidence!("SELECT count(*) FROM sent_established g JOIN signals o ON o.record_id=g.operation_record_id WHERE o.operation_id='moved-sip-missing-receive'"),[],|r|r.get::<_,u64>(0)).unwrap(),0);
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(phone.info.lock().unwrap().is_empty());
     assert_eq!(
@@ -197,11 +202,11 @@ pub(super) async fn exercise(
         assert_eq!(result["recipients"][0]["connection_id"], logical);
         assert_eq!(result["recipients"][0]["generation"], 2);
         assert_eq!(result["recipients"][0]["disposition"], "local_submitted");
-        let (kind,target):(String,String)=db.query_row("SELECT d.target_kind,d.target_json FROM native_dtmf_deliveries d JOIN operations o ON o.record_id=d.operation_record_id WHERE o.operation_id=?1",[&operation],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+        let (kind,target):(String,String)=db.query_row(signal_evidence!("SELECT d.target_kind,d.target_json FROM sent_targets d JOIN signals o ON o.record_id=d.operation_record_id WHERE o.operation_id=?1"),[&operation],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
         assert_eq!(kind, "sip-established");
         let target: serde_json::Value = serde_json::from_str(&target).unwrap();
-        assert_eq!(target["sip_call_id"], call);
-        assert_eq!(target["route_credential_id"], route);
+        assert_eq!(target["call_tag"], signal_binding_tag!(call));
+        assert_eq!(target["route_tag"], signal_binding_tag!(route));
         assert!(target.get("endpoint_credential_id").is_none());
         assert!(target.get("key_id").is_none());
         observe(

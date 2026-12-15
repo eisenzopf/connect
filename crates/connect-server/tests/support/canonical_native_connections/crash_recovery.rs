@@ -359,9 +359,12 @@ async fn native_crash(algorithm: &str, phase: Phase) {
         "a fresh control peer must not execute an old media Connection"
     );
     assert_eq!(
-        db.query_row("SELECT count(*) FROM native_dtmf_sources", [], |r| r
-            .get::<_, u64>(0))
-            .unwrap(),
+        db.query_row(
+            signal_evidence!("SELECT count(*) FROM sent_signals"),
+            [],
+            |r| r.get::<_, u64>(0)
+        )
+        .unwrap(),
         0
     );
     let mut input = connect_client::conversations::CreateRequest::persistent(vec![]);

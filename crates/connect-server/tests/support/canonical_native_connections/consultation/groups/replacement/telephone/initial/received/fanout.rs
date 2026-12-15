@@ -124,7 +124,7 @@ pub(in super::super) async fn exercise(
         tokio::time::timeout(Duration::from_secs(5), signal(&mut sibling[0].client))
     );
     let left = left.unwrap();
-    let right = right.unwrap_or_else(|error| panic!("sibling delivery missing: {error:?}; durable sources={:?}", db.query_row("SELECT group_concat(o.state||':'||COALESCE(o.problem_json,'')) FROM operations o JOIN received_dtmf_sources s ON s.operation_record_id=o.record_id",[],|r|r.get::<_,Option<String>>(0)).unwrap()));
+    let right = right.unwrap_or_else(|error| panic!("sibling delivery missing: {error:?}; durable sources={:?}", db.query_row(signal_evidence!("SELECT group_concat(o.state||':'||o.operation_id) FROM signals o JOIN received_signals s ON s.operation_record_id=o.record_id"),[],|r|r.get::<_,Option<String>>(0)).unwrap()));
     assert_ne!(left.id(), right.id());
     assert_eq!(left.scope(WireScope::Connection), Some("initial-native"));
     assert_eq!(right.scope(WireScope::Connection), Some("received-sibling"));
@@ -240,16 +240,20 @@ pub(in super::super) async fn exercise(
         serde_json::to_value(&completed).unwrap()
     );
     assert_eq!(
-        db.query_row("SELECT count(*) FROM received_dtmf_sources", [], |r| r
-            .get::<_, u64>(0))
-            .unwrap(),
+        db.query_row(
+            signal_evidence!("SELECT count(*) FROM received_signals"),
+            [],
+            |r| r.get::<_, u64>(0)
+        )
+        .unwrap(),
         2
     );
     assert_eq!(
-        db.query_row("SELECT count(*) FROM received_dtmf_recipients", [], |r| r
-            .get::<_, u64>(
-            0
-        ))
+        db.query_row(
+            signal_evidence!("SELECT count(*) FROM received_targets"),
+            [],
+            |r| r.get::<_, u64>(0)
+        )
         .unwrap(),
         3
     );

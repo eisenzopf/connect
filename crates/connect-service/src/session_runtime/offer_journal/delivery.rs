@@ -82,11 +82,22 @@ impl Open {
             let done = writer
                 .write_retained(move |tx| {
                     let original = committed.get().ok_or(durable::Error::Storage)?;
-                    tx.retiring_offer(original, entries.len())?;
-                    journal.append_in(tx, &entries)?;
+                    // The original, generation, public revision and exact
+                    // audience must all match. A replay consumes no reservation
+                    // and publishes no additional event, even after a lost ACK.
+                    match tx.retire_device(original, release.0, release.1, entries.len())? {
+                        durable::device_ledger::Retirement::Append => {
+                            journal.append_in(tx, &entries)?;
+                        }
+                        durable::device_ledger::Retirement::Replay => {}
+                    }
                     Ok(guard)
                 })
                 .await?;
+            #[cfg(test)]
+            if attempt.lose_retirement.swap(false, Ordering::AcqRel) {
+                return Err(durable::Error::Storage);
+            }
             attempt.retired.store(true, Ordering::Release);
             Ok(durable::Done {
                 value: (),

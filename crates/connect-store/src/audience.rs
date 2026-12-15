@@ -218,8 +218,8 @@ pub(crate) fn session_issuer(
     session: &str,
 ) -> Result<(MemberView, Option<String>)> {
     let issuer = member(c, &actor.identity_id, conversation, true)?;
-    let open: bool = c
-        .query_row(
+    let open: bool = !crate::session_media::fenced(c, conversation)?
+        && c.query_row(
             "SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1 AND closed=0)",
             [conversation],
             |row| row.get(0),

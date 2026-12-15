@@ -168,7 +168,7 @@ impl Store {
         read: &NativeAssistantContextRead,
         allow: Option<&str>,
     ) -> Result<Option<String>> {
-        let c = self.try_connection()?;
+        let c = self.assistant_connection()?;
         if !read.current() {
             return Err(Error::forbidden());
         }
@@ -319,7 +319,7 @@ impl Store {
         update: &AssistantProviderUpdate,
     ) -> Result<AssistantProviderUpdateStatus> {
         original_runtime(self, &update.context)?;
-        let c = self.try_connection()?;
+        let c = self.assistant_connection()?;
         bind(&c, update)?;
         c.query_row("SELECT d.state,u.export_started FROM native_assistant_context_updates u JOIN context_deliveries d ON d.id=u.delivery_id WHERE u.delivery_id=?1",[&update.delivery],|r|Ok(AssistantProviderUpdateStatus{state:r.get(0)?,export_started:r.get(1)?})).map_err(|_|Error::storage())
     }
@@ -335,7 +335,7 @@ impl Store {
             return Err(Error::forbidden());
         }
         {
-            let c = self.try_connection()?;
+            let c = self.assistant_connection()?;
             bind(&c, update)?;
             let fresh:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_assistant_context_updates u JOIN context_deliveries d ON d.id=u.delivery_id WHERE u.delivery_id=?1 AND u.export_started=0 AND u.rejected_at IS NULL AND u.uncertain=0 AND d.state='pending')",[&update.delivery],|r|r.get(0)).map_err(|_|Error::storage())?;
             if !fresh {
@@ -397,7 +397,7 @@ impl Store {
             derive(&c)?
         };
         let held = self.acquire_authority(&scopes, &wait)?;
-        let mut c = self.try_connection()?;
+        let mut c = self.assistant_connection()?;
         let scopes = derive(&c)?;
         if !self.authority_covers(&held, &scopes) {
             return Err(Error::new(
@@ -406,9 +406,7 @@ impl Store {
             ));
         }
         c.bind_available_mutation_authority(self, &held)?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = self.assistant_recording_transaction(&mut c)?;
         bind(&tx, update)?;
         let facts = resolve(
             self,
@@ -468,7 +466,7 @@ impl Store {
             Some(&update.reference),
             Some(&update.delivery),
         )?;
-        let c = self.try_connection()?;
+        let c = self.assistant_connection()?;
         bind(&c, update)?;
         let exact: bool = c.query_row(
             "SELECT EXISTS(SELECT 1 FROM native_assistant_context_updates u JOIN context_deliveries d ON d.id=u.delivery_id WHERE u.delivery_id=?1 AND u.export_started=1 AND u.export_expires_at=?2 AND u.delivered_at IS NULL AND u.rejected_at IS NULL AND u.uncertain=0 AND d.state='pending' AND d.selection_json=?3)",
@@ -499,9 +497,7 @@ impl Store {
         let update = &applied.update;
         original_runtime(self, &update.context)?;
         let (_held, mut c) = self.try_assistant_recording_connection(&update.context)?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = self.assistant_recording_transaction(&mut c)?;
         bind(&tx, update)?;
         let delivered:Option<i64>=tx.query_row("SELECT delivered_at FROM native_assistant_context_updates WHERE delivery_id=?1 AND export_started=1 AND rejected_at IS NULL",[&update.delivery],|r|r.get(0)).map_err(|_|Error::forbidden())?;
         if delivered.is_some() {
@@ -523,9 +519,7 @@ impl Store {
         let update = &rejected.update;
         original_runtime(self, &update.context)?;
         let (_held, mut c) = self.try_assistant_recording_connection(&update.context)?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = self.assistant_recording_transaction(&mut c)?;
         bind(&tx, update)?;
         let (at,problem):(Option<i64>,Option<String>)=tx.query_row("SELECT rejected_at,problem FROM native_assistant_context_updates WHERE delivery_id=?1 AND export_started=?2 AND delivered_at IS NULL",params![update.delivery,rejected.export],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|Error::forbidden())?;
         if at.is_some() {
@@ -560,9 +554,7 @@ impl Store {
         let update = &export.update;
         original_runtime(self, &update.context)?;
         let (_held, mut c) = self.try_assistant_recording_connection(&update.context)?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = self.assistant_recording_transaction(&mut c)?;
         bind(&tx, update)?;
         let before:bool=tx.query_row("SELECT uncertain FROM native_assistant_context_updates WHERE delivery_id=?1 AND export_started=1 AND delivered_at IS NULL AND rejected_at IS NULL",[&update.delivery],|r|r.get(0)).map_err(|_|Error::forbidden())?;
         if before {

@@ -4,6 +4,8 @@
 mod admission;
 #[path = "owner_candidate.rs"]
 mod candidate;
+#[path = "owner_setup.rs"]
+mod setup;
 use super::*;
 use crate::canonical_runtime::Runtime;
 use crate::session_runtime::replace_submit::Admission;
@@ -45,6 +47,7 @@ pub(crate) struct NativeMove {
     pub(crate) candidate: ConnectionId,
     pub(crate) deadline: Instant,
     pub(crate) cancel: CancellationToken,
+    setup_admission: OnceLock<(String, u64)>,
     pub(crate) prepared: OnceLock<Arc<DeviceReplacementPreparation>>,
     pub(super) allocated: OnceLock<super::owner_allocation::Allocation>,
     pub(super) started: OnceLock<Arc<super::owner_start::Started>>,
@@ -172,6 +175,7 @@ impl NativeMove {
             candidate: ConnectionId::from_string(submit.new.as_str()),
             deadline,
             cancel: runtime.stop.child_token(),
+            setup_admission: OnceLock::new(),
             prepared: OnceLock::new(),
             allocated: OnceLock::new(),
             started: OnceLock::new(),

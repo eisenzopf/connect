@@ -140,6 +140,9 @@ impl<'a> Current<'a> {
             && tokio::time::Instant::now() < root.deadline
             && root.credential.actor.expires_at > now.timestamp()
             && root.controller.current()
+            // Conversation close fences a new cut before Session teardown
+            // invalidates the generation. This is an in-memory witness.
+            && root.membership.current()
             && !root.endpoint.withdrawn()
             && root.edges.remote_current()
             && root.edges.local_current()

@@ -39,6 +39,14 @@ impl<S: DurableSink, M: ReplaceMedia> RoutedCarriers<S, M> {
 }
 
 impl<S: DurableSink, M: ReplaceMedia> Carriers for RoutedCarriers<S, M> {
+    fn resume_finish(&self, original: OriginalId, accepted: super::durable_sink::AcceptedRef) {
+        Carriers::resume_finish(self.replace.as_ref(), original, accepted);
+    }
+
+    fn progress(&self) -> Option<Arc<connect_durable::WriteProgress>> {
+        self.replace.progress()
+    }
+
     fn media(&self, slot: SlotRef, effect: Effect) {
         match self.routed(&effect) {
             Some(true) => self.replace.media(slot, effect),

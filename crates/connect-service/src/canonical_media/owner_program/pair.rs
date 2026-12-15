@@ -29,7 +29,7 @@ impl Pair {
         let root = &held.root;
         let allocation = root.allocated.get().ok_or_else(denied)?;
         let successor = Successor::Native {
-            physical: allocation.physical.clone(),
+            physical: allocation.physical.clone().into(),
             origin: successor.clone(),
         };
         Self::stage_pair(
@@ -68,7 +68,7 @@ impl Pair {
         Self::stage_pair(
             &bound.root,
             attempt,
-            Successor::Telephone(Arc::downgrade(&bound.audio.line)),
+            Successor::Telephone(Arc::downgrade(&bound.audio.line).into()),
             bound.principal(&bound.root.candidate)?,
             &bound.audio.line.routes,
             edges,
@@ -155,7 +155,7 @@ impl Pair {
                     granted: OnceLock::new(),
                     source_role: source_role.clone(),
                     telephone_role: None,
-                    retained: Arc::downgrade(&root.retained),
+                    retained: Arc::downgrade(&root.retained).into(),
                     successor: successor.clone(),
                     expires,
                 });

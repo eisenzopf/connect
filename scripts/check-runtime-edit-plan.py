@@ -213,6 +213,16 @@ def check_changes(index, changes, changed=None):
         'CHANGE-30': 'OPS-001 OPS-002 OPS-003 OPS-004 OPS-005 OPS-006 OPS-007 OPS-010',
         'CHANGE-31': 'OPS-001 OPS-002 OPS-003 OPS-006 OPS-007',
         'CHANGE-32': 'OPS-001 OPS-003 OPS-006 OPS-007',
+        'CHANGE-33': 'OPS-001 OPS-002 OPS-003 OPS-004 OPS-005 OPS-006 OPS-007 OPS-010',
+        'CHANGE-34': 'OPS-001 OPS-002 OPS-003 OPS-004 OPS-005 OPS-006 OPS-007 OPS-010',
+        'CHANGE-35': 'OPS-001 OPS-003 OPS-004 OPS-005 OPS-006 OPS-007 OPS-010',
+        'CHANGE-36': 'OPS-001 OPS-002 OPS-003 OPS-007 OPS-009',
+        'CHANGE-37': 'OPS-001 OPS-002 OPS-003 OPS-004 OPS-005 OPS-006 OPS-007 OPS-008 OPS-009 OPS-010',
+        'CHANGE-38': 'OPS-001 OPS-002 OPS-003 OPS-004 OPS-006 OPS-007 OPS-009',
+        'CHANGE-39': 'OPS-001 OPS-006',
+        'CHANGE-40': 'OPS-001 OPS-003 OPS-006 OPS-010',
+        'CHANGE-41': 'OPS-001 OPS-003 OPS-004 OPS-005 OPS-006 OPS-007 OPS-010',
+        'CHANGE-42': 'OPS-001 OPS-002 OPS-003 OPS-004 OPS-005 OPS-006 OPS-007 OPS-008 OPS-009 OPS-010',
     }.items():
         require(changes['reviews'].get(group, {}).get('obligations') == selected.split(),
                 group + ' review selected runtime obligations')
@@ -224,11 +234,34 @@ def check_changes(index, changes, changed=None):
                 for function in index[variant]['links']['Variant implementations']
             }, 'Check both Session invitation entry points and their admission receipts')
     for number, tests in [(9, (16, 298, 300)), (13, (272, 273)), (15, (289, 290, 291)), (16, (292, 293, 294)),
-                          (22, (102, 297)), (27, (287, 288)), (28, (299,)), (32, (*range(274, 287), 295, 296))]:
+                          (22, (102, 297)), (27, (287, 288)), (28, (299,)), (32, (*range(274, 287), 295, 296)),
+                          (33, (101, 149, 182, *range(303, 312), 317)),
+                          (34, (7, 187, 312, 313, 318, 319, 320, 321)),
+                          (35, (102, 292, 293, 294, 314, 315)), (36, (42, 272, 273, 316)),
+                          (37, (148, *range(322, 326), 363, 364)),
+                          (38, (*range(326, 330), 359)), (39, (330, 331)),
+                          (40, (*range(332, 348), 366)), (41, range(348, 359)),
+                          (42, (19, 291, 360, 361, 362, 365))]:
         group = f'CHANGE-{number:02}'
         require({f'RTEST-{i:03}' for i in tests} <=
                 set(index[group]['links'].get('Regression references', [])),
                 f'{group} dropped an expiry, public server or SDK check')
+    # A reviewer needs both the public entry point and the writing and
+    # recovery ends. A writer-only trace cannot qualify the server route.
+    for group, anchors in {
+        'CHANGE-33': (919, 937, 938, 939, 940, 941, 942, 943, 944, 945, 946, 950, 955, 956, 957),
+        'CHANGE-34': (65, 73, 920, 921, 922, 923, 924, 925, 926, 934, 958, 959),
+        'CHANGE-35': (927, 928, 929, 930, 931, 932, 933),
+        'CHANGE-36': (596, 597, 696),
+        'CHANGE-37': (185, 960, 973, 974, 978, 981, 982, 985, 986, 987, 1024, 1025, 1026),
+        'CHANGE-38': (968, 969, 990, 1009, 1012, 1013, 1027),
+        'CHANGE-39': (30, 126, 130, 478, 513, 963, 964),
+        'CHANGE-40': (336, 337, 667, 1017, 1018),
+        'CHANGE-41': (322, 346, 915, 916, 998, 1005, 1021, 1022),
+        'CHANGE-42': (256, 260, 665, 992, 993, 994, 995, 996, 1029, 1030, 1031),
+    }.items():
+        require({f'RS-{n:03}' for n in anchors} <= set(changes['reviews'][group]['functions']),
+                f'{group} lost a required runtime or journal function')
     switch = changes['reviews']['CHANGE-21']
     guards = {'CO-R040', 'CO-R041', 'CO-R042', 'CO-R043', 'CO-R044', 'CO-R045', 'CO-R046'}
     require(switch['transactions'] == ['TX-009', 'TX-011']
@@ -535,6 +568,14 @@ def render(index, edits, review, audit, gaps, journal, ids, changes):
     baseline = changes['baseline']
     counts = Counter(index[key]['status'] for key in codes(index, 'Regression reference'))
     result = f'{counts["Passed"]} passed · {counts["Failed"]} failed · {counts["Unrun"]} unrun'
+    def batch_progress(group):
+        tests = index[group]['links']['Regression references']
+        outcomes = Counter(index[key]['status'] for key in tests)
+        failures = refs(key for key in tests if index[key]['status'] == 'Failed')
+        return (f'<div class="line">{link(group)} · {outcomes["Passed"]} passed · '
+                f'{outcomes["Failed"]} failed · {outcomes["Unrun"]} awaiting a current run {failures}</div>')
+
+    batch = {f'checks{n}': batch_progress(f'CHANGE-{n}') for n in range(33,43)}
     coverage = f'{len(reviews)} change groups · {len(changes["sha256"])} changed files since {baseline[:9]} · {len(changes.get("unchanged_inputs", {}))} unchanged dependencies'
     common = codes(index, 'Requirement').difference(*(index[code]['links']['Requirement'] for code in tx.values()))
     shared = details('Shared requirements for cross-cutting review', requirements(common))
@@ -568,6 +609,10 @@ def render(index, edits, review, audit, gaps, journal, ids, changes):
             pending = [t for t in tests if index[t]['status'] != 'Passed']
             if pending:
                 evidence += details('Failed or unrun references', refs(pending))
+        if c == 'ALIGN-033':
+            evidence = ('<a href="connect-writer-inventory.html">Current writer and reader inventory</a>'
+                        '<p>Structural check · <code>check-runtime-writer-inventory.py --self-test</code>. '
+                        'Behavior checks belong to each transaction.</p>')
         scope_key = 'original' if c in ORIGINAL else 'added'
         lane = f'P{g["priority"]}' if c in active else 'corrected'
         gap_rows.append(row(ref(c) + f'<small class="{tag}">{esc(index[c]["status"])}</small>'
@@ -660,7 +705,7 @@ def render(index, edits, review, audit, gaps, journal, ids, changes):
               f'{len(gaps) - len(active)} have source corrections. '
               f'{sum(v["status"] == "Unbound" for v in index.values() if v["kind"] in ("Positive", "Counterexample"))}'
               ' verification cases still lack bindings.')
-    fields = dict(status=status, results=result, changes='\n'.join(reviews), coverage=coverage, map=table(['Transaction', 'Stage', 'Command only', 'Work to remove or reduce'], rows),
+    fields = dict(**batch, status=status, results=result, changes='\n'.join(reviews), coverage=coverage, map=table(['Transaction', 'Stage', 'Command only', 'Work to remove or reduce'], rows),
                   common=shared, steps='\n'.join(stages), waits=waiting,
                   tracker=''.join(summaries), priority=priority,
                   gaps=table(['Finding', 'Current work and acceptance', 'Transactions', 'Linked change tests'], gap_rows),
@@ -717,6 +762,23 @@ def self_test(data):
             require(log_result(run, key, tests[key], valid.replace(old, new)) == 'Unrun',
                     f'Accepted a namesake for {key}')
     print('Rejected five matching test names from other modules, classes or targets.')
+    run = data['changes']['runs']['journal']
+    key = 'RTEST-001'
+    name = tests[key][1]
+    split = (f'Running tests/decision_journal.rs (decision_journal-abcdef)\ntest {name} ... \n'
+             f'running 1 test\nInitialized local installation: /tmp/test\nok\n\nsuccesses:\n    {name}\n')
+    for log, expected in (
+        (split, 'Passed'),
+        (split.replace('ok\n', 'FAILED\n').replace('successes:', 'failures:'), 'Failed'),
+        (split.replace('successes:', 'failures:'), 'Unrun'),
+        (split.split('successes:')[0], 'Unrun'),
+        (split + split, 'Unrun'),
+        (split.replace('ok\n', f'test {name} ... ok\n'), 'Unrun'),
+        (split + f'failures:\n    {name}\n', 'Unrun'),
+        (split.replace('decision_journal-', 'other-'), 'Unrun'),
+    ):
+        require(log_result(run, key, tests[key], log) == expected, 'Ambiguous nested Cargo result')
+    print('Checked split parent results, conflicting lists, duplicate and nested child output.')
     browser = data['changes']['runs']['codec_node']
     key = next(k for k in browser['cases'] if '${path}' in tests[k][1])
     def variant(transport, mark='✔'):
@@ -744,6 +806,11 @@ def self_test(data):
         lambda d: d['index']['ALIGN-001'].update(status='Verified'),
         lambda d: d['gaps'][0].update(observation=''),
         lambda d: d['changes']['reviews']['CHANGE-32']['functions'].remove('PY-028'),
+        lambda d: d['changes']['reviews']['CHANGE-33']['functions'].remove('RS-941'),
+        lambda d: d['index']['CHANGE-33']['links']['Regression references'].remove('RTEST-149'),
+        lambda d: d['changes']['reviews']['CHANGE-34']['functions'].remove('RS-958'),
+        lambda d: d['index']['CHANGE-35']['links']['Regression references'].remove('RTEST-314'),
+        lambda d: d['index']['CHANGE-36']['links']['Regression references'].remove('RTEST-042'),
         lambda d: d['changes']['reviews']['CHANGE-21']['requirements'].remove('CO-R040'),
         lambda d: d['index']['TX-009']['links']['YAML v3'].remove('YAML-057'),
         lambda d: d['index']['TX-011']['links']['YAML v3'].remove('YAML-199'),

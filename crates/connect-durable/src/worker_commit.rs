@@ -115,6 +115,9 @@ impl State {
         let mut jobs = jobs.into_iter().peekable();
         while jobs.peek().is_some() {
             let db = guarded.unwrap_or(&self.connection);
+            // Guard every exit, including failed admission, rollback, and a
+            // lost commit acknowledgment. This is separate from commit progress.
+            let turn = self.published.writes.begin_turn();
             let begin_at = meter::snapshot();
             if self.fenced || Self::execute(db, "BEGIN IMMEDIATE").is_err() {
                 for run in jobs {
@@ -154,6 +157,7 @@ impl State {
                 }
                 let job_bounds = (self.keys, self.tally);
                 let mut tx = Tx {
+                    movement: Default::default(),
                     issuance: None,
                     charges: Default::default(),
                     offer_changes: Vec::new(),
@@ -177,6 +181,15 @@ impl State {
                 let Some(ran) = run(Some(&mut tx)) else {
                     continue;
                 };
+                // A job can lose the transaction while it still owns staged
+                // facts. Never let a deferred INSERT commit by itself after
+                // SQLite rolled back the group. The check below also catches
+                // a rollback during the flush.
+                if ran.error.is_none() && tx.poisoned.is_none() && !db.is_autocommit() {
+                    if let Err(e) = tx.flush_moves() {
+                        tx.poisoned = Some(e);
+                    }
+                }
                 let Tx {
                     session_guard,
                     charges,
@@ -317,6 +330,7 @@ impl State {
                     .is_ok();
             if !committed {
                 let rolled_back = Self::rollback_proven(db, attempted);
+                drop(turn);
                 if rolled_back {
                     crate::offer_dispatch::Signals::rollback(suspended);
                     (self.keys, self.tally) = bounds;
@@ -357,6 +371,7 @@ impl State {
                 continue;
             }
             let commit_cost = meter::since(commit_at);
+            drop(turn);
             if retiring {
                 self.live.originals.retired.committed(&undo_all);
             }
@@ -364,9 +379,13 @@ impl State {
                 if let Some(journal) = &self.transition {
                     job.charges.committed(journal, &job.finished);
                 }
-                self.signals.publish(&job.offer_changes, &job.finished);
+                self.signals
+                    .publish(&job.offer_changes, &job.finished, &self.live.moves);
             }
             self.publish();
+            if !ready.is_empty() {
+                self.published.writes.committed();
+            }
             self.commits += 1;
             if self.checkpoint_every > 0 && self.commits.is_multiple_of(self.checkpoint_every) {
                 if let Some(signal) = &self.checkpointer {

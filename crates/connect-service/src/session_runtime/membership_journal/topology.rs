@@ -149,6 +149,20 @@ impl Writer {
         })
     }
 
+    #[cfg(test)]
+    pub(super) fn test_movement(
+        &self,
+        directory: &Arc<Directory>,
+        change: ConfirmedTopology,
+    ) -> connect_protocol::Result<connect_store::MovementPublication> {
+        let permit = directory
+            .receipts
+            .clone()
+            .try_read_owned()
+            .map_err(|_| Error::forbidden())?;
+        self.stage_movement(directory.clone(), change, permit, || true)
+    }
+
     fn stage_movement(
         &self,
         dir: Arc<Directory>,
@@ -165,7 +179,10 @@ impl Writer {
                 && pinned.generation.load(MemoryOrder::Acquire) == generation
                 && current()
         };
-        if !authorized() {
+        // The shared receipt permit excludes a fresh close through commit.
+        // A restored fence belongs to the installation, even if the current
+        // provisioning generation has a different owner from the archive.
+        if !authorized() || self.host.closure(dir.conversation.as_str())?.is_some() {
             return Err(Error::forbidden());
         }
         let issuer = dir.member(&effect.issuer).map_err(host::refused)?.clone();
@@ -380,6 +397,16 @@ mod movement_tests {
                 digest: "close-room".into(),
             },
         };
+        w.host.closes.write().unwrap().insert(
+            "room".into(),
+            close_journal::Record {
+                scope: scope.clone(),
+                status: connect_store::RuntimeConversationClose::Closing,
+                finalize: None,
+            },
+        );
+        assert!(matches!(stage(&w, &d, || true), Err(e) if e.code == "forbidden"));
+        w.host.closes.write().unwrap().clear();
         let child = close::Child {
             session: SessionId::new("call").unwrap(),
             generation: 101,

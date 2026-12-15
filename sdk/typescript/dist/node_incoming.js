@@ -1,4 +1,4 @@
-import { readerOptions, readerWait } from "./node_readers.js";
+import { discardReaderReply, readerBudget, readerOptions, readerWait } from "./node_readers.js";
 import { randomUUID } from "node:crypto";
 import { NodeSdkError, object } from "./sdk_helper.js";
 import { identifier } from "./uctp_wire.js";
@@ -98,45 +98,30 @@ export function createIncoming(helper, session, options) {
             busy = true;
             const expires = performance.now() + options.timeoutMs;
             try {
-                // A reply abandoned by an earlier wait remains unacknowledged
-                // in Rust. Re-poll that retained delivery under current health;
-                // never return a Node-cached hint after revocation/overflow.
                 const abandoned = flight;
                 if (abandoned) {
-                    await readerWait(abandoned, expires, signal, stopped.signal);
+                    await discardReaderReply(abandoned, expires, signal, stopped.signal);
                     if (flight === abandoned)
                         flight = undefined;
                 }
-                while (true) {
-                    if (performance.now() >= expires)
-                        throw new NodeSdkError("deadline", "read-only");
-                    if (!flight) {
-                        started = true;
-                        // Caller cancellation detaches this wait only. The bounded
-                        // original poll and retained reply remain owned for next().
-                        flight = helper.request({
-                            type: "incoming_poll",
-                            reader_id: reader,
-                            acknowledged,
-                        }, { timeoutMs: 2000 }, decode);
-                        const original = flight;
-                        void original.catch(() => {
-                            if (flight === original)
-                                flight = undefined;
-                        });
-                    }
-                    const original = flight, value = await readerWait(original, expires, signal, stopped.signal);
-                    if (signal?.aborted || closed)
-                        throw new NodeSdkError("cancelled", "read-only");
+                started = true;
+                const original = helper.request({ type: "incoming_poll", reader_id: reader, acknowledged }, readerBudget(expires), decode);
+                flight = original;
+                void original.catch(() => {
                     if (flight === original)
                         flight = undefined;
-                    if (value) {
-                        acknowledged = value.id;
-                        return value.hint;
-                    }
-                    // Prevent a fast synthetic/idle helper from a busy loop.
-                    await readerWait(new Promise((resolve) => setTimeout(resolve, 5)), expires, signal, stopped.signal);
+                });
+                const value = await readerWait(original, expires, signal, stopped.signal);
+                if (signal?.aborted || closed)
+                    throw new NodeSdkError("cancelled", "read-only");
+                if (flight === original)
+                    flight = undefined;
+                if (!value) {
+                    helper.fence("protocol");
+                    return bad();
                 }
+                acknowledged = value.id;
+                return value.hint;
             }
             finally {
                 busy = false;

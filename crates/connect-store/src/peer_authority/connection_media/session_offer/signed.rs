@@ -7,25 +7,43 @@ use crate::peer_authority::connection_projection::{DirectSignature, Issuer};
 pub(super) struct Live {
     signature: DirectSignature,
     metadata: RuntimeCredentialWitness,
+    pub(super) physical: Option<RuntimeCredentialWitness>,
 }
 
 impl Live {
     pub(super) fn capture(
         issuer: &Issuer,
         proof: &PeerAuthorityGuard,
+        credentials: &RuntimeCredentialWitness,
     ) -> Result<Option<Box<Self>>> {
         let Some(signature) = &issuer.direct else {
             return Ok(None);
         };
+        Self::pin(
+            signature.clone(),
+            &issuer.actor,
+            &proof._owner,
+            proof.expires_at(),
+            credentials,
+        )
+        .map(Some)
+    }
+
+    pub(super) fn pin(
+        signature: DirectSignature,
+        actor: &Actor,
+        owner: &Arc<InstallationOwnership>,
+        expires: i64,
+        credentials: &RuntimeCredentialWitness,
+    ) -> Result<Box<Self>> {
         let mut sources = credential_witness::Sources::default();
-        sources.exact_metadata(&issuer.actor);
-        let metadata = sources
-            .pin(&proof._owner, proof.expires_at())?
-            .ok_or_else(Error::forbidden)?;
-        Ok(Some(Box::new(Self {
-            signature: signature.clone(),
+        sources.exact_metadata(actor);
+        let metadata = sources.pin(owner, expires)?.ok_or_else(Error::forbidden)?;
+        Ok(Box::new(Self {
+            signature,
             metadata,
-        })))
+            physical: credentials.native_physical(owner, actor)?,
+        }))
     }
 
     fn current(&self, store: &Store) -> bool {
@@ -52,7 +70,7 @@ impl NativeMediaOrigin {
             || request.key_id != self.binding.key_id
             || request.algorithm != self.binding.algorithm
             || request.device != self.binding.device
-            || self.credential_epoch != 0
+            || !self.credential_matches()
             || self.rtp_credential_projection.is_some()
             || active.phase.load(Ordering::Acquire) != READY
             || !active.current()

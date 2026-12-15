@@ -19,7 +19,9 @@ use ring::signature::{Ed25519KeyPair, KeyPair};
 use serde_json::json;
 mod pending;
 mod publication;
+mod recovery;
 mod registration;
+mod withdrawal;
 
 async fn planned(
     world: &TestStore,
@@ -110,6 +112,13 @@ async fn planned(
             ]}),
         }),
     };
+    // The fixture stopped its Session lanes before enrolling the endpoint.
+    // Hold the live provisioning directory as the installed room owner does.
+    *world.offer_directory.lock().unwrap() = Some(
+        store
+            .runtime_session_directory(&world.conversation)
+            .unwrap(),
+    );
     let start = world.cursor();
     let proof = store
         .admit_session_offer_peer(
@@ -238,20 +247,47 @@ async fn exercise(registered: bool, outcome: OfferOutcome) {
         stale.membership_epoch += 1;
         assert!(open.retire(journal.clone(), &stale).is_err());
         assert!(matches!(
-            open.retire(failed, &fact).unwrap().wait().await,
+            open.retire(failed.clone(), &fact).unwrap().wait().await,
             Err(durable::Error::Storage)
         ));
         assert_eq!(events(), expected);
-        open.retire(journal.clone(), &fact)
-            .unwrap()
-            .wait()
-            .await
-            .unwrap();
+        open.attempt
+            .lose_retirement
+            .store(true, std::sync::atomic::Ordering::Release);
+        assert!(matches!(
+            open.retire(journal.clone(), &fact).unwrap().wait().await,
+            Err(durable::Error::Storage)
+        ));
         expected.push(("connection_retired".into(), 2));
+        assert_eq!(events(), expected);
+        let before = db.read(|r| r.session_recovery(0, 32)).await.unwrap().value;
+        assert!(before.len() < 32);
+        // This writer refuses every actual append. A successful retry must
+        // resolve the existing retirement without writing either table.
+        open.retire(failed, &fact).unwrap().wait().await.unwrap();
+        assert_eq!(
+            db.read(|r| r.session_recovery(0, 32)).await.unwrap().value,
+            before
+        );
     }
     assert!(open.retire(journal.clone(), &fact).is_err());
     assert_eq!(events(), expected);
     let op = open.op();
+    let tenant = row.owner.tenant().get();
+    let facts = db
+        .read(move |r| {
+            r.session_subject(
+                tenant,
+                durable::session_journal::SUBJECT_DEVICE,
+                op.get(),
+                0,
+                8,
+            )
+        })
+        .await
+        .unwrap()
+        .value;
+    verify_cut(&facts, &open, registered, outcome);
     assert_eq!(
         db.read(move |r| r.operation_by_key(op))
             .await
@@ -269,4 +305,86 @@ async fn only_a_registered_offer_can_retire_a_connection_and_observations_commit
     exercise(true, OfferOutcome::Cancelled).await;
     exercise(true, OfferOutcome::Unknown).await;
     exercise(true, OfferOutcome::Completed).await;
+}
+
+/// Owner and public observations need distinct sequence numbers. A ready
+/// operation is settled while the connection still awaits physical release.
+fn verify_cut(
+    rows: &[durable::session_journal::Entry],
+    open: &Open,
+    registered: bool,
+    outcome: OfferOutcome,
+) {
+    use durable::session_journal::Phase;
+    let [admission, issue, settled, public @ ..] = rows else {
+        panic!("missing signed offer checkpoints")
+    };
+    let owner = open.request.owner.get();
+    let epoch = open.request.source.offer().unwrap().actor_epoch as i64;
+    for entry in rows {
+        assert_eq!(entry.fact.actor_k, owner);
+        assert_eq!(entry.fact.conversation_k, Some(open.request.conversation));
+    }
+    for entry in [admission, settled] {
+        let [delivery] = &entry.fact.deliveries[..] else {
+            panic!("an operation must have exactly one owner")
+        };
+        assert_eq!(delivery.recipient_k, owner);
+        assert_eq!(delivery.membership_epoch, Some(epoch));
+    }
+    let original_seq = admission.seq;
+    assert_eq!(
+        admission.fact.phase,
+        Phase::Admission {
+            mutation_id: open.request.operation.clone(),
+            digest: open.request.record_digest().unwrap(),
+        }
+    );
+    assert_eq!(issue.fact.phase, Phase::Attempt { original_seq });
+    assert!(issue.fact.deliveries.is_empty());
+    let attempt_seq = issue.seq;
+    let observed = Phase::Observation { original_seq };
+    let released = Phase::Final { original_seq };
+    let expected = match outcome {
+        OfferOutcome::Unknown => {
+            assert_eq!(
+                settled.fact.phase,
+                Phase::Unknown {
+                    original_seq,
+                    attempt_seq
+                }
+            );
+            vec![observed]
+        }
+        _ => {
+            assert_eq!(
+                settled.fact.phase,
+                Phase::Settlement {
+                    original_seq,
+                    attempt_seq,
+                    terminal: !registered,
+                }
+            );
+            if !registered {
+                Vec::new()
+            } else if outcome == OfferOutcome::Completed {
+                vec![observed, released]
+            } else {
+                vec![released]
+            }
+        }
+    };
+    assert_eq!(public.len(), expected.len());
+    if registered && outcome != OfferOutcome::Unknown {
+        assert_eq!(public[0].seq, settled.seq + 1);
+    }
+    for (entry, phase) in public.iter().zip(expected) {
+        assert_eq!(entry.fact.phase, phase);
+        assert_eq!(entry.fact.deliveries.len(), open.request.subjects.len());
+        assert!(entry
+            .fact
+            .deliveries
+            .iter()
+            .any(|d| { d.recipient_k == owner && d.membership_epoch == Some(epoch) }));
+    }
 }

@@ -37,10 +37,29 @@ export function readerWait(promise, expires, signal, closed) {
         closed.addEventListener("abort", cancelled, { once: true });
         promise.then((value) => {
             cleanup();
-            resolve(value);
+            if (signal?.aborted || closed.aborted)
+                reject(new NodeSdkError("cancelled", "read-only"));
+            else if (performance.now() >= expires)
+                reject(new NodeSdkError("deadline", "read-only"));
+            else
+                resolve(value);
         }, (error) => {
             cleanup();
             reject(error);
         });
     });
+}
+// An abandoned response is never delivered from Node memory. A completed
+// helper deadline belongs to the old wait, not to the new caller's budget.
+export async function discardReaderReply(original, expires, signal, closed) {
+    await readerWait(original.catch((error) => {
+        if (!(error instanceof NodeSdkError) || error.kind !== "deadline")
+            throw error;
+    }), expires, signal, closed);
+}
+export function readerBudget(expires) {
+    const remaining = expires - performance.now();
+    if (remaining <= 0)
+        throw new NodeSdkError("deadline", "read-only");
+    return { timeoutMs: Math.max(1, Math.floor(remaining)) };
 }

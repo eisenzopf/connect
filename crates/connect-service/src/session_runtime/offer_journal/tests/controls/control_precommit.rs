@@ -14,8 +14,12 @@ impl JournalWriter for Journal {
         self.0.fetch_add(1, Ordering::Relaxed);
         Ok(None)
     }
-    fn append_in(&self, _: &mut durable::Tx<'_>, _: &[RuntimeJournalEntry]) -> durable::Result<()> {
-        Ok(())
+    fn append_in(
+        &self,
+        tx: &mut durable::Tx<'_>,
+        rows: &[RuntimeJournalEntry],
+    ) -> durable::Result<()> {
+        tx.append_transition_journal(rows)
     }
     fn conversation_in(&self, _: &mut durable::Tx<'_>, _: i64) -> durable::Result<Option<String>> {
         unreachable!()

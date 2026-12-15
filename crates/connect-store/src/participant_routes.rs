@@ -276,7 +276,7 @@ pub(crate) fn resolve(
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .map_err(|_| Error::storage())?;
-    if closed {
+    if closed || crate::session_media::fenced(c, &request.conversation_id)? {
         return Err(Error::new("conversation-closed", "Conversation is closed"));
     }
     let mut st=c.prepare("SELECT e.id,e.device_id,e.transport,e.address,e.capabilities_json,e.verification_state,e.revision,e.secret_ref FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.tenant_id=e.tenant_id AND d.revoked=0 WHERE e.identity_id=?1 AND e.verification_state!='revoked' ORDER BY e.id LIMIT ?2").map_err(|_|Error::storage())?;

@@ -81,21 +81,16 @@ fn plan(
     } else {
         (0, high, (now() + 30).min(actor.expires_at))
     };
-    let mut st=c.prepare("SELECT x.sequence,x.id,x.conversation_id,x.inviter_id FROM membership_invitations x JOIN identities target ON target.id=x.identity_id AND target.tenant_id=x.tenant_id JOIN identities issuer ON issuer.id=x.inviter_id AND issuer.tenant_id=x.tenant_id JOIN conversations v ON v.id=x.conversation_id AND v.tenant_id=x.tenant_id WHERE x.identity_id=?1 AND x.tenant_id=?2 AND x.state='pending' AND x.expires_at>?3 AND x.sequence>?4 AND x.sequence<=?5 AND target.revoked=0 AND issuer.revoked=0 AND v.closed=0 ORDER BY x.sequence LIMIT ?6").map_err(|_|Error::storage())?;
+    let mut st=c.prepare("SELECT x.sequence,x.id,x.conversation_id,x.inviter_id FROM membership_invitations x JOIN identities target ON target.id=x.identity_id AND target.tenant_id=x.tenant_id JOIN identities issuer ON issuer.id=x.inviter_id AND issuer.tenant_id=x.tenant_id JOIN conversations v ON v.id=x.conversation_id AND v.tenant_id=x.tenant_id WHERE x.identity_id=?1 AND x.tenant_id=?2 AND x.state='pending' AND x.expires_at>?3 AND x.sequence>?4 AND x.sequence<=?5 AND target.revoked=0 AND issuer.revoked=0 AND v.closed=0 ORDER BY x.sequence").map_err(|_|Error::storage())?;
     let rows = st
-        .query_map(
-            params![actor.identity_id, tenant, now(), last, high, limit + 1],
-            |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                ))
-            },
-        )
-        .map_err(|_| Error::storage())?
-        .collect::<rusqlite::Result<Vec<_>>>()
+        .query_map(params![actor.identity_id, tenant, now(), last, high], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })
         .map_err(|_| Error::storage())?;
     let mut scopes = vec![AuthorityScope::identity(
         &actor.identity_id,
@@ -105,7 +100,12 @@ fn plan(
     let mut position = last;
     let mut bytes = 0;
     let mut more = false;
-    for (sequence, id, cid, issuer) in rows {
+    for row in rows {
+        let (sequence, id, cid, issuer) = row.map_err(|_| Error::storage())?;
+        if crate::session_media::fenced(c, &cid)? {
+            position = sequence;
+            continue;
+        }
         let value = invitation(c, &id, &cid)?;
         let size = serde_json::to_vec(&value)
             .map_err(|_| Error::storage())?

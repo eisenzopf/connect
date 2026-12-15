@@ -195,7 +195,7 @@ impl PeerSip {
                             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
                         )
                         .unwrap();
-                        let admitted: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM native_dtmf_deliveries g JOIN operations o ON o.record_id=g.operation_record_id WHERE g.target_kind IN ('sip-initial','sip-established') AND json_extract(g.target_json,'$.sip_call_id')=?1 AND g.attempted=1 AND g.frame_id IS NOT NULL AND g.disposition IS NULL AND o.state='preparing' AND o.command_type='dtmf.send' AND json_extract(o.intent_json,'$.payload.method')='info')",[&established.call_id],|r|r.get(0)).unwrap();
+                        let admitted: bool = db.query_row(signal_evidence!("SELECT EXISTS(SELECT 1 FROM sent_targets g JOIN signals o ON o.record_id=g.operation_record_id WHERE g.target_kind IN ('sip-initial','sip-established') AND json_extract(g.target_json,'$.call_tag')=?1 AND g.attempted=1 AND g.frame_id IS NOT NULL AND g.disposition IS NULL AND o.state='preparing' AND g.channel='sip-info')"),[signal_binding_tag!(established.call_id)],|r|r.get(0)).unwrap();
                         assert!(admitted, "SIP INFO preceded exact durable signal admission");
                         info_seen.lock().unwrap().push(data[..n].to_vec());
                         rvoip_sip_dialog::transaction::utils::response_builders::create_response(

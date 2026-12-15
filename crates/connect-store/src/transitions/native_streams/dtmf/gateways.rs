@@ -31,13 +31,16 @@ pub struct NativeDtmfGatewayRead {
     pair: SipNativeSignalRead,
     target: NativeDtmfGatewayTarget,
     expires: i64,
+    _readers: Arc<crate::session_signal::Readers>,
 }
 impl NativeDtmfGatewayRead {
     pub fn phone_member(&self) -> &connect_protocol::membership::MemberView {
         self.pair.member()
     }
     pub fn current(&self) -> bool {
-        self.pair.current() && crate::now() < self.expires
+        self.target.source.receipt.permits_io()
+            && self.pair.current()
+            && crate::now() < self.expires
     }
     pub fn expires_at(&self) -> i64 {
         self.expires
@@ -58,23 +61,17 @@ fn current(
     target: &NativeDtmfGatewayTarget,
     read: &SipNativeSignalRead,
 ) -> Result<()> {
-    let row = historical(c, store, &target.source)?;
+    target
+        .source
+        .receipt
+        .require_target(store, target.origin.record_id())?;
     let scopes = target.origin.pair_scopes(store, c, &target.source.origin)?;
-    if row.record.state != OperationState::Preparing
-        || row.record.cancel_requested
-        || crate::now() >= target.source.expires
+    if crate::now() >= target.source.expires
         || !read.current()
         || !read.matches(&target.origin, ToTelephone)
         || read.snapshot() != target.snapshot
         || !store.authority_covers(read.interval(), &scopes)
     {
-        return Err(Error::forbidden());
-    }
-    let exact: bool = c.query_row(
-        &format!("SELECT EXISTS(SELECT 1 FROM {} r JOIN native_stream_operations n ON n.operation_record_id=r.operation_record_id JOIN operation_effects e ON e.id=n.effect_id WHERE r.operation_record_id=?1 AND r.target_record_id=?2 AND r.registration_id=?3 AND r.target_json=?4 AND r.disposition IS NULL AND n.closed=0 AND e.state='submitting')", target.origin.gateway_table()),
-        params![target.source.record,target.origin.record_id(),target.registration,target.snapshot.to_string()], |r|r.get(0),
-    ).map_err(|_|Error::storage())?;
-    if !exact {
         return Err(Error::forbidden());
     }
     Ok(())
@@ -179,6 +176,7 @@ impl Store {
         current(&c, self, target, &pair)?;
         let expires = pair.expires_at().min(target.source.expires);
         Ok(NativeDtmfGatewayRead {
+            _readers: target.source.receipt.reader(target.origin.record_id())?,
             pair,
             target: target.clone(),
             expires,
@@ -209,33 +207,23 @@ impl Store {
         if !read.current() {
             return Err(Error::forbidden());
         }
-        let mut c = wake.signal_sql(self)?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
-        current(&tx, self, &read.target, &read.pair)?;
+        let c = wake.signal_sql(self)?;
+        current(&c, self, &read.target, &read.pair)?;
+        drop(c);
         let target = &read.target;
-        let old: Option<String> = tx
-            .query_row(
-                &format!(
-                    "SELECT frame_id FROM {} WHERE operation_record_id=?1 AND target_record_id=?2",
-                    target.origin.gateway_table()
-                ),
-                params![target.source.record, target.origin.record_id()],
-                |r| r.get(0),
-            )
-            .map_err(|_| Error::storage())?;
-        if let Some(old) = old {
-            if old != attempt {
-                return Err(conflict());
-            }
-        } else {
-            tx.execute(&format!("UPDATE {} SET attempted=1,frame_id=?3 WHERE operation_record_id=?1 AND target_record_id=?2 AND attempted=0 AND disposition IS NULL",target.origin.gateway_table()),params![target.source.record,target.origin.record_id(),attempt]).map_err(|_|Error::storage())?;
-        }
+        let channel = match target.intent().payload["method"].as_str() {
+            Some("info") => "sip-info",
+            Some("rfc4733") => "sip-rfc4733",
+            _ => return Err(Error::forbidden()),
+        };
+        target
+            .source
+            .receipt
+            .start(self, target.origin.record_id(), attempt, channel)?;
         if !read.current() {
             return Err(Error::forbidden());
         }
-        tx.commit().map_err(|_| Error::storage())
+        Ok(())
     }
     pub fn try_record_native_dtmf_gateway_outcome(
         &self,
@@ -255,22 +243,9 @@ impl Store {
         disposition: Disposition,
         wake: &mut crate::NativeRecoveryWait,
     ) -> Result<()> {
-        let (held, mut c) = self.native_dtmf_history_sql(&target.source, wake)?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
-        let row = historical(&tx, self, &target.source)?;
-        if !self.authority_covers(&held, &admission::mutation_row_scopes(&row)?) {
-            return Err(Error::forbidden());
-        }
-        outcome(
-            &tx,
-            self,
-            &target.source.record,
-            target.origin.record_id(),
-            disposition,
-            false,
-        )?;
-        tx.commit().map_err(|_| Error::storage())
+        target
+            .source
+            .receipt
+            .outcome(self, target.origin.record_id(), disposition, wake)
     }
 }

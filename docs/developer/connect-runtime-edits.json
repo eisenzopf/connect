@@ -150,23 +150,23 @@
       "sources": [
         "crates/connect-service/src/canonical_native.rs:355",
         "crates/connect-service/src/canonical_native_lifecycle.rs:191",
-        "crates/connect-service/src/canonical_native_dtmf.rs:197",
-        "crates/connect-service/src/canonical_native_dtmf.rs:605"
+        "crates/connect-service/src/canonical_native_dtmf.rs:196",
+        "crates/connect-service/src/canonical_native_dtmf.rs:608"
       ],
       "edit": "Replace 5 and 10 ms retries with affected-grant, route-ready and writer-available signals. Bind the physical generation and retire on cancellation. A captured tone outcome may retry recording on recovery, never physical execution."
     },
     {
       "area": "Assistant adapter",
       "sources": [
-        "crates/connect-server/src/assistant_vapi.rs:345"
+        "crates/connect-server/src/assistant_vapi.rs:355"
       ],
       "edit": "Replace the 20 ms current-context loop with a generation-scoped revocation listener armed before I/O. Race completion against withdrawal and actual expiry. Check disclosure authority before returning."
     },
     {
       "area": "Managed Rust reader",
       "sources": [
-        "crates/connect-client/src/sdk/helper/managed/events.rs:93",
-        "crates/connect-client/src/sdk/helper/managed.rs:117"
+        "crates/connect-client/src/sdk/helper/managed/events.rs:98",
+        "crates/connect-client/src/sdk/helper/managed.rs:144"
       ],
       "edit": "Stop returning empty 25 ms replies. Take a reader handle, release the map lock and await a peek, revocation, closure or deadline. Preserve unacknowledged results on cancellation. Ensure the control channel can cancel a blocked wait."
     },
@@ -183,16 +183,16 @@
     {
       "area": "Node readers",
       "sources": [
-        "sdk/typescript/src/node_events.ts:432",
-        "sdk/typescript/src/node_incoming.ts:193"
+        "sdk/typescript/src/node_events.ts:398",
+        "sdk/typescript/src/node_incoming.ts:163"
       ],
       "edit": "Replace 5 ms retries with one owned helper request, abort notification, reader closure and a genuine request deadline."
     },
     {
       "area": "Python readers",
       "sources": [
-        "sdk/python/connect_sdk/_sdk_readers.py:69",
-        "sdk/python/connect_sdk/_sdk_readers.py:119"
+        "sdk/python/connect_sdk/_sdk_readers.py:77",
+        "sdk/python/connect_sdk/_sdk_readers.py:133"
       ],
       "edit": "Use a thread-safe event to race the owned helper reply with cancellation, close or expiry. Eliminate flag checks and retry sleeps. An abandoned reply never advances the cursor."
     },
@@ -217,17 +217,17 @@
     {
       "area": "Managed incoming and cancellation",
       "sources": [
-        "crates/connect-client/src/sdk/helper/managed.rs:164",
-        "sdk/typescript/src/sdk_helper.ts:261",
-        "sdk/python/connect_sdk/_sdk_helper.py:175"
+        "crates/connect-client/src/sdk/helper/managed.rs:211",
+        "sdk/typescript/src/sdk_helper.ts:293",
+        "sdk/python/connect_sdk/_sdk_helper.py:188"
       ],
       "edit": "Replace IncomingPoll and its repeated capability refresh with one owned wait. Multiplex reader events and cancellation by request ID over a bounded control channel. Eliminate the Python 10 ms cancellation loop. Leave the command queue available to close, submit and revoke while a reader is parked."
     },
     {
       "area": "Idle conversation",
       "sources": [
-        "crates/connect-service/src/idle_policy.rs:200",
-        "crates/connect-service/src/idle_policy.rs:224"
+        "crates/connect-service/src/idle_policy.rs:243",
+        "crates/connect-service/src/idle_policy.rs:265"
       ],
       "edit": "Replace blocked 60 second rechecks, authority-busy retries and the capped wake with activity, child release, writer availability and clock-change notifications. Use the actual earliest eligible expiry. Admission still requires an empty conversation for idle closure."
     },

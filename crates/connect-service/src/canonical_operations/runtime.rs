@@ -120,30 +120,43 @@ impl Service {
             }
             (Some(RuntimeObservation::Offer(original)), Some(Permission::Offer(id))) => {
                 authorize_offer(caller, claim, id, original)?;
-                let owner = self
-                    .canonical_runtime
-                    .get()
-                    .and_then(|r| r.replacer.get())
-                    .ok_or_else(Error::forbidden)?;
-                if let Some(saved) = owner.recorded_decision(caller, claim, id)? {
-                    response(saved)
-                } else if matches!(claim.action, OperationAction::Cancel { .. }) {
-                    let (target, signal) = original.prepare_cancel(claim)?;
-                    if target.record_id != id {
-                        return Err(Error::forbidden());
+                // A held observation may have expired during admission. Both
+                // the answer and the fact of expiry require a current grant.
+                let answer = async {
+                    if original.is_retired() {
+                        original.scope.operation(claim)?;
+                        return Err(Error::new("gone", "The original operation result expired"));
                     }
-                    response(
-                        owner
-                            .decide(caller, claim, target, fence()?, signal)
-                            .await?,
-                    )
-                } else {
+                    let owner = self
+                        .canonical_runtime
+                        .get()
+                        .and_then(|r| r.replacer.get())
+                        .ok_or_else(Error::forbidden)?;
+                    if let Some(saved) = owner.recorded_decision(caller, claim, id)? {
+                        return Ok(response(saved));
+                    }
+                    if matches!(claim.action, OperationAction::Cancel { .. }) {
+                        let (target, signal) = original.prepare_cancel(claim)?;
+                        if target.record_id != id {
+                            return Err(Error::forbidden());
+                        }
+                        return Ok(response(
+                            owner
+                                .decide(caller, claim, target, fence()?, signal)
+                                .await?,
+                        ));
+                    }
                     let record = original.respond(claim)?;
                     if record.record_id != id {
                         return Err(Error::forbidden());
                     }
-                    response(record)
+                    Ok(response(record))
                 }
+                .await;
+                if !current() {
+                    return Err(Error::forbidden());
+                }
+                return answer.map(Some);
             }
             _ => return Err(Error::forbidden()),
         };

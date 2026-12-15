@@ -710,8 +710,12 @@ impl Store {
         install: impl FnOnce(&NativeEstablishedMediaFacts<'_>) -> Result<T>,
     ) -> Result<Option<NativeEstablishedMedia<T>>> {
         let owner = self.require_runtime_owner()?;
-        let c = self.try_connection()?;
-        attempt.validate_rtp_preparation(self, &c, plan, proof)?;
+        // Ordinary Session edges are authorized entirely by the prepared
+        // rotation and the two live Session grants. Specialized incumbents
+        // retain their own continuation checks below.
+        let session = incumbent.is_none() && Seal::session_pair(target, source.map(Arc::as_ref));
+        let c = (!session).then(|| self.try_connection()).transpose()?;
+        attempt.validate_credential_stage(self, c.as_deref(), plan, proof)?;
         let target = attempt.rtp_origin(plan, target)?;
         let source = source
             .map(|origin| attempt.rtp_origin(plan, origin))
@@ -744,7 +748,15 @@ impl Store {
             }
             incumbent.selected(footprint)?;
         }
-        let target_actor = subscription_actor(&c, &target)?;
+        let actor = |origin: &NativeMediaOrigin| match c.as_deref() {
+            Some(c) => subscription_actor(c, origin),
+            None => origin
+                .session_active()
+                .filter(|active| active.current())
+                .map(|active| active.actor().clone())
+                .ok_or_else(Error::forbidden),
+        };
+        let target_actor = actor(&target)?;
         if target.rtp_credential_projection.is_some()
             && (!target_actor.permits("connection.offer")
                 || (source.is_some() && !target_actor.permits("stream.subscribe")))
@@ -752,7 +764,7 @@ impl Store {
             return Ok(None);
         }
         if let Some(source) = &source {
-            let source_actor = subscription_actor(&c, source)?;
+            let source_actor = actor(source)?;
             if (target.rtp_credential_projection.is_some()
                 && !target_actor.permits_recipient(&source_actor.identity_id))
                 || (source.rtp_credential_projection.is_some()
@@ -766,16 +778,24 @@ impl Store {
             let mut seal = incumbent.clone();
             seal.target = target;
             seal.source = source;
-            seal.refresh_private_dependencies(self, &c, plan, attempt, dependencies)?;
-            let facts = seal.checked_facts(self, &c, &owner)?;
+            let c = c.as_deref().ok_or_else(Error::forbidden)?;
+            seal.refresh_private_dependencies(self, c, plan, attempt, dependencies)?;
+            let facts = seal.checked_facts(self, c, &owner)?;
             (seal, facts)
         } else {
-            let handoff = handoff_cut::HandoffSeal::settled(self, &c, &target, &owner)?;
-            let facts = match &handoff {
-                Some(handoff) => {
-                    handoff.checked_route(self, &c, &target, source.as_ref(), &owner)?
-                }
-                None => Capture::checked(self, &c, &target, source.as_ref(), &owner)?,
+            let (handoff, facts) = if let Some(c) = c.as_deref() {
+                let handoff = handoff_cut::HandoffSeal::settled(self, c, &target, &owner)?;
+                let facts = match &handoff {
+                    Some(handoff) => {
+                        handoff.checked_route(self, c, &target, source.as_ref(), &owner)?
+                    }
+                    None => Capture::checked(self, c, &target, source.as_ref(), &owner)?,
+                };
+                (handoff, facts)
+            } else {
+                // A projected successor can only be staged here. Ordinary
+                // current-pair reads reject it until Core confirms rotation.
+                (None, Capture::session(&target, source.as_ref(), &owner)?)
             };
             let seal = Seal {
                 captured: facts.captured.clone(),
@@ -803,9 +823,11 @@ impl Store {
         if !plan.current() || !proof.current() {
             return Err(Error::forbidden());
         }
-        // The process-owned SQL interval excludes a committed permission
-        // change between checking unrotated peers and indexing this grant.
         let route = self.build_established_route(seal.clone(), &owner)?;
+        if session && !seal.session_current() {
+            route.epoch.revoke();
+            return Err(Error::forbidden());
+        }
         drop(c);
         Ok(Some(NativeEstablishedMedia::new(
             route, seal, payload, expires_at,

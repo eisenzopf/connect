@@ -90,6 +90,7 @@ impl SignedRole {
         };
         let active = Arc::new(Active {
             record: record.into(),
+            ready_sequence: Default::default(),
             actor: self.actor.clone(),
             signed: None,
             view,
@@ -99,8 +100,10 @@ impl SignedRole {
             generation: member.presence.life.clone(),
             presence: member.presence,
             scopes: self.scopes.clone(),
-            phase: AtomicU8::new(PENDING),
-            phase_changed: event_listener::Event::new(),
+            phase: Arc::new(AtomicU8::new(PENDING)),
+            phase_changed: Arc::new(event_listener::Event::new()),
+            credential_epoch: 0,
+            credential_phase: AtomicU8::new(READY),
             admission: member.generation,
             stream_revision: Default::default(),
             catalog: Default::default(),

@@ -118,7 +118,7 @@ pub(super) async fn exercise(
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
         )
         .unwrap();
-        assert_eq!(db.query_row("SELECT count(*) FROM native_dtmf_gateways g JOIN operations o ON o.record_id=g.operation_record_id WHERE o.operation_id=?1",[&operation],|r|r.get::<_,u64>(0)).unwrap(),0);
+        assert_eq!(db.query_row(signal_evidence!("SELECT count(*) FROM sent_initial g JOIN signals o ON o.record_id=g.operation_record_id WHERE o.operation_id=?1"),[&operation],|r|r.get::<_,u64>(0)).unwrap(),0);
         assert_eq!(peer.info.lock().unwrap().len(), 0);
         assert_eq!(
             client
@@ -247,7 +247,7 @@ pub(super) async fn exercise(
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .unwrap();
-    assert_eq!(db.query_row("SELECT count(*) FROM native_dtmf_gateways g JOIN operations o ON o.record_id=g.operation_record_id WHERE o.operation_id=?1 AND g.attempted=1 AND g.disposition='local_submitted'",[&operation],|r|r.get::<_,u64>(0)).unwrap(),1);
+    assert_eq!(db.query_row(signal_evidence!("SELECT count(*) FROM sent_initial g JOIN signals o ON o.record_id=g.operation_record_id WHERE o.operation_id=?1 AND g.attempted=1 AND g.disposition='local_submitted'"),[&operation],|r|r.get::<_,u64>(0)).unwrap(),1);
     let before = peer.info.lock().unwrap().len();
     if wire_method == "info" {
         let packets = peer.info.lock().unwrap().clone();
@@ -382,7 +382,7 @@ async fn info_refusal(
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .unwrap();
-    assert_eq!(db.query_row("SELECT count(*) FROM native_dtmf_gateways g JOIN operations o ON o.record_id=g.operation_record_id WHERE o.operation_id=?1 AND g.attempted=1 AND g.disposition='outcome_unknown'",[operation],|r|r.get::<_,u64>(0)).unwrap(),1);
+    assert_eq!(db.query_row(signal_evidence!("SELECT count(*) FROM sent_initial g JOIN signals o ON o.record_id=g.operation_record_id WHERE o.operation_id=?1 AND g.attempted=1 AND g.disposition='outcome_unknown'"),[operation],|r|r.get::<_,u64>(0)).unwrap(),1);
     let replay = client
         .send_native_dtmf(scope, "58#", 100, "info")
         .await

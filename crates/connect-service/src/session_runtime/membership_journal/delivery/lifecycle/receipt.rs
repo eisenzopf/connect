@@ -5,6 +5,41 @@ use super::*;
 use connect_durable::{session_journal::Entry, Reads};
 
 impl Published {
+    /// Apply only observations admitted by fold(), at the same position
+    /// relative to membership commands during normal publication and replay.
+    /// Explicit leave, removal and transfer already changed the roster.
+    fn confirm_appearance(
+        &self,
+        runtime: &Runtime,
+        slot: SlotRef,
+        now: u64,
+    ) -> Result<(), Refusal> {
+        use connect_orchestration::typed::presence::AppearanceChange;
+        let (id, epoch, change) = match &self.data {
+            JournalData::SessionParticipantJoined(v) => (
+                &v.participant.participant_id,
+                v.membership_epoch,
+                AppearanceChange::Joined,
+            ),
+            JournalData::SessionParticipantLeft(v)
+                if matches!(v.reason.as_str(), "all-connections-ended" | "disconnected") =>
+            {
+                (
+                    &v.participant_id,
+                    v.membership_epoch,
+                    AppearanceChange::Left,
+                )
+            }
+            _ => return Ok(()),
+        };
+        let participant = ParticipantId::new(id).map_err(|_| Refusal::Conflict)?;
+        runtime
+            .turn(slot, now, |s| {
+                s.confirm_member_appearance(&participant, epoch, change)
+            })
+            .map_err(|_| Refusal::Unavailable)?
+    }
+
     /// Check the lifecycle envelope before it can retire a main or remove a
     /// Session from the historical close roster. Replay also checks each
     /// appearance and drives the corresponding owner transitions.
@@ -342,6 +377,7 @@ impl Writer {
                         .get_mut(&sid)
                         .ok_or(Refusal::Unavailable)?,
                 )?;
+                event.confirm_appearance(&self.runtime, slot, tick(self.clock))?;
                 match &event.data {
                     JournalData::SessionStarted(v) => {
                         committed_start(confirmed)?;
@@ -586,6 +622,8 @@ impl Replay {
             if event.terminal {
                 session.close();
             }
+            drop(index);
+            event.confirm_appearance(scratch, slot, 0)?;
         }
     }
 }

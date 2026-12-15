@@ -370,16 +370,6 @@ impl Runtime {
                 break;
             }
         }
-        loop {
-            if store.recover_native_dtmf(256)? < 256 {
-                break;
-            }
-        }
-        loop {
-            if store.recover_received_dtmf(256)? < 256 {
-                break;
-            }
-        }
         let stop = tokio_util::sync::CancellationToken::new();
         let retirement: Arc<dyn connect_store::RuntimeRetirementSignal> = Arc::new(Retirement {
             stop: stop.clone(),
@@ -388,6 +378,8 @@ impl Runtime {
         store.register_runtime_retirement(&retirement)?;
         let media_authorization_watcher = store.start_media_authorization_watcher()?;
         store.load_runtime_memberships()?;
+        // Binding recovers both signed and telephone DTMF receipts from the
+        // journal before publishing the runtime, including lost custody.
         store.bind_session_writer(&durable)?;
         let control_polls = Arc::new(control_work::Polls::default());
         let runtime = Arc::new(Self {

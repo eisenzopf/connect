@@ -7,11 +7,56 @@ use rvoip_core::stream_lifecycle::{StreamDirection, StreamGateAction};
 use rvoip_uctp::v2::auth_dispatch::ResourceActivationAuthority;
 use tokio::time::Instant;
 
+// Initial planning can initialize a dormant candidate only. Muted
+// activation requires the fresh proof sealed to this exact exchange.
+#[derive(Clone)]
+pub(super) enum Proof {
+    Admission,
+    Activation(Arc<ResourceActivationAuthority>),
+}
+
+impl Proof {
+    fn permits(
+        &self,
+        intent: &MediaControlIntent<'_>,
+        selected: &[rvoip_core::stream_lifecycle::NegotiatedStream],
+    ) -> bool {
+        match intent {
+            MediaControlIntent::Initialize => matches!(self, Proof::Admission),
+            MediaControlIntent::Change {
+                expected,
+                desired,
+                replace,
+            } => {
+                *expected == 0
+                    && replace.is_empty()
+                    && desired.iter().eq(selected.iter().map(|s| &s.requested))
+            }
+            MediaControlIntent::Gate {
+                expected,
+                streams,
+                action,
+            } => {
+                matches!(self, Proof::Activation(_))
+                    && *expected == 1
+                    && *action == StreamGateAction::Mute
+                    && **streams
+                        == selected
+                            .iter()
+                            .filter(|s| s.requested.direction != StreamDirection::Send)
+                            .map(|s| s.requested.logical_id.clone())
+                            .collect()
+            }
+            _ => false,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Invocation {
     pub(super) start: Arc<Start>,
     pub(super) command: Arc<AuthorizedEnvelope>,
-    pub(super) proof: Arc<ResourceActivationAuthority>,
+    pub(super) proof: Proof,
     pub(super) physical: Arc<Physical>,
     pub(super) deadline: Instant,
 }
@@ -19,14 +64,17 @@ pub(super) struct Invocation {
 impl Invocation {
     pub(super) fn current(&self) -> ControlResult<()> {
         let deny = || StreamControlError::Authority;
-        if Instant::now() >= self.deadline || !self.command.resource_activation_current(&self.proof)
-        {
+        if Instant::now() >= self.deadline {
             return Err(deny());
         }
-        let authority = self
-            .proof
-            .authority::<StoreInvocationAuthority>()
-            .ok_or_else(deny)?;
+        let authority = match &self.proof {
+            Proof::Admission => self.command.authority::<StoreInvocationAuthority>(),
+            Proof::Activation(fresh) if self.command.resource_activation_current(fresh) => {
+                fresh.authority::<StoreInvocationAuthority>()
+            }
+            Proof::Activation(_) => None,
+        }
+        .ok_or_else(deny)?;
         let plan = self.start.root.upgrade().ok_or_else(deny)?;
         let allocation = plan.allocated.get().ok_or_else(deny)?;
         allocation
@@ -72,38 +120,7 @@ impl Invocation {
         {
             return Err(StreamControlError::Authority);
         }
-        let allowed = match intent {
-            MediaControlIntent::Initialize => true,
-            MediaControlIntent::Change {
-                expected,
-                desired,
-                replace,
-            } => {
-                *expected == 0
-                    && replace.is_empty()
-                    && desired
-                        .iter()
-                        .eq(start.plan.selected().iter().map(|s| &s.requested))
-            }
-            MediaControlIntent::Gate {
-                expected,
-                streams,
-                action,
-            } => {
-                *expected == 1
-                    && *action == StreamGateAction::Mute
-                    && **streams
-                        == start
-                            .plan
-                            .selected()
-                            .iter()
-                            .filter(|s| s.requested.direction != StreamDirection::Send)
-                            .map(|s| s.requested.logical_id.clone())
-                            .collect()
-            }
-            _ => false,
-        };
-        if !allowed {
+        if !self.proof.permits(intent, start.plan.selected()) {
             return Err(StreamControlError::Authority);
         }
         let (owner, _) = self.owners()?;
@@ -148,6 +165,9 @@ impl MediaAuthorityLease for Held {
         prepared: &Arc<PreparedMediaObservation>,
     ) -> ControlResult<Box<MediaOwner>> {
         let start = &self.invocation.start;
+        if !matches!(&self.invocation.proof, Proof::Activation(_)) {
+            return Err(StreamControlError::Authority);
+        }
         let (owner, old) = self.invocation.owners()?;
         start
             .activation
@@ -155,5 +175,57 @@ impl MediaAuthorityLease for Held {
             .ok_or(StreamControlError::NotReady)?
             .prepare_replacement(prepared, owner, &old, &start.pending)
             .map(Box::new)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rvoip_core::{
+        ids::StreamId,
+        stream_lifecycle::{DesiredStream, MediaFormat, NegotiatedStream},
+    };
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn target_admission_can_stage_exact_streams_but_cannot_activate_the_muted_gate() {
+        let proof = Proof::Admission;
+        let voice = DesiredStream {
+            logical_id: StreamId::from_string("voice"),
+            medium: Medium::Audio,
+            direction: StreamDirection::Both,
+        };
+        let selected = [NegotiatedStream {
+            requested: voice.clone(),
+            format: MediaFormat::Encoded {
+                name: "pcmu".into(),
+                clock_rate_hz: 8000,
+                channels: 1,
+                fmtp: None,
+            },
+        }];
+        let stage = |stream: &DesiredStream| {
+            proof.permits(
+                &MediaControlIntent::Change {
+                    expected: 0,
+                    desired: std::slice::from_ref(stream),
+                    replace: &BTreeSet::new(),
+                },
+                &selected,
+            )
+        };
+        assert!(proof.permits(&MediaControlIntent::Initialize, &selected));
+        assert!(stage(&voice));
+        let mut other = voice.clone();
+        other.logical_id = StreamId::from_string("other");
+        assert!(!stage(&other));
+        assert!(!proof.permits(
+            &MediaControlIntent::Gate {
+                expected: 1,
+                streams: &BTreeSet::from([voice.logical_id]),
+                action: StreamGateAction::Mute,
+            },
+            &selected
+        ));
     }
 }

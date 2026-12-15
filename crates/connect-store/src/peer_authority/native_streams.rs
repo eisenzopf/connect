@@ -46,6 +46,22 @@ pub(super) fn project_validated(
     {
         return Err(Error::forbidden());
     }
+    if signal {
+        let origin = store
+            .session_origins(&intent.conversation_id, &intent.session_id)?
+            .into_iter()
+            .find(|origin| origin.connection_id() == intent.connection_id)
+            .ok_or_else(Error::forbidden)?;
+        if origin.participant_id() != member.participant_id
+            || origin.membership_epoch() != member.membership_epoch
+        {
+            return Err(Error::forbidden());
+        }
+        return Ok((
+            origin.session_signal_projection(store, actor, device, key)?,
+            vec![],
+        ));
+    }
     struct Parent {
         record: String,
         operation: String,
@@ -155,6 +171,23 @@ fn retained_scopes_for_admission(
     intent: &Intent,
     recover_due: bool,
 ) -> Result<Option<Vec<AuthorityScope>>> {
+    if intent.command == connect_protocol::native_streams::Command::Dtmf {
+        intent.validate()?;
+        let tenant = crate::transitions::authority::tenant(c, actor)?;
+        let index = store.signals()?;
+        let Some(receipt) = index.find(&tenant, &actor.identity_id, &intent.operation_id)? else {
+            return Ok(None);
+        };
+        let scopes = receipt.authorize(c, actor)?;
+        let writer = crate::transitions::native_streams::witness::writer(store)?;
+        receipt.require_digest(&crate::transitions::native_streams::witness::signed(
+            writer.ids(),
+            &tenant,
+            &actor.identity_id,
+            intent,
+        )?)?;
+        return Ok(Some(scopes));
+    }
     if let Some(mut retained) = crate::transitions::retained_native_stream_scopes(
         recover_due.then_some(store),
         c,
@@ -201,13 +234,21 @@ pub(super) fn projected_scopes(
         &intent.conversation_id,
         AuthorityMode::Read,
     )?;
-    scopes.extend(connection_dependencies(
-        c,
-        intent,
-        store.limits.connections,
-    )?);
     if intent.command == connect_protocol::native_streams::Command::Dtmf {
+        let origins = store.session_origins(&intent.conversation_id, &intent.session_id)?;
+        if origins.len() > store.limits.connections {
+            return Err(Error::forbidden());
+        }
+        for origin in origins {
+            scopes.extend(store.native_signal_facts_at(c, &origin)?.1);
+        }
         scopes.extend(dtmf_scene_scopes(store, c, intent)?);
+    } else {
+        scopes.extend(connection_dependencies(
+            c,
+            intent,
+            store.limits.connections,
+        )?);
     }
     scopes.push(AuthorityScope::identity(
         &actor.identity_id,
@@ -375,6 +416,15 @@ impl Store {
         let PeerCommand::NativeStream(intent) = &proof.request.command else {
             return Err(Error::forbidden());
         };
+        if intent.command == connect_protocol::native_streams::Command::Dtmf {
+            self.require_peer_origin(proof, credential)?;
+            let origin = proof
+                ._owner
+                .session_offers
+                .lookup(&intent.session_id, &intent.connection_id)?
+                .ok_or_else(Error::forbidden)?;
+            return origin.held_signal_projection(self, proof, intent);
+        }
         let c = self.connection()?;
         self.require_peer_source(&c, proof, credential)?;
         let actor = crate::identity::actor_from_connection(&c, credential)?;
@@ -476,5 +526,25 @@ impl Store {
             // by the current issuer. UserAuthorization is descriptive only.
             meta.actor.expires_at.min(key.expires_at),
         ))
+    }
+}
+
+impl Store {
+    pub(crate) fn signal_issuer(
+        &self,
+        c: &Connection,
+        proof: &PeerAuthorityGuard,
+        credential: &str,
+    ) -> Result<CredentialMetadata> {
+        let current = self.require_peer_binding(c, proof, credential)?;
+        if current.actor.credential_id != proof.metadata.actor.credential_id
+            || current.actor.identity_id != proof.metadata.actor.identity_id
+            || current.tenant_id != proof.metadata.tenant_id
+            || current.durable_keys != proof.metadata.durable_keys
+        {
+            return Err(Error::forbidden());
+        }
+        current.actor.require("dtmf.send")?;
+        Ok(current)
     }
 }

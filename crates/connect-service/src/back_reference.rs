@@ -48,6 +48,12 @@ impl<T: Any + Send + Sync> From<Weak<T>> for BackRef<T> {
     }
 }
 
+impl<T: Any + Send + Sync> Default for BackRef<T> {
+    fn default() -> Self {
+        Weak::<T>::new().into()
+    }
+}
+
 impl<T> Clone for BackRef<T> {
     fn clone(&self) -> Self {
         Self {
@@ -90,6 +96,13 @@ mod tests {
         assert!(Arc::ptr_eq(&back.clone().upgrade().unwrap(), &owner));
         assert_eq!(Arc::strong_count(&owner), 1);
         drop(owner);
+        assert!(back.upgrade().is_none());
+    }
+
+    #[test]
+    fn a_default_reference_has_no_owner() {
+        let back = BackRef::<u32>::default();
+        assert_eq!(back.strong_count(), 0);
         assert!(back.upgrade().is_none());
     }
 

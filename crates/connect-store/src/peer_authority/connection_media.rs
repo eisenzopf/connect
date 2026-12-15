@@ -22,6 +22,7 @@ pub use credential_refresh::{
     NativeCredentialRefreshTarget,
 };
 mod assistant;
+pub(crate) use assistant::register_assistant_ready;
 pub use assistant::{
     AssistantContextFailure, AssistantProviderApplied, AssistantProviderAttempt,
     AssistantProviderClosed, AssistantProviderContext, AssistantProviderCreated,
@@ -318,11 +319,14 @@ impl NativeMediaRead {
         self.source.as_ref()
     }
     pub fn current(&self) -> bool {
-        self.target.session_lifetime.current()
+        self.current_with(SessionLifetime::current)
+    }
+    fn current_with(&self, live: fn(&SessionLifetime) -> bool) -> bool {
+        live(&self.target.session_lifetime)
             && self
                 .source
                 .as_ref()
-                .is_none_or(|view| view.session_lifetime.current())
+                .is_none_or(|view| live(&view.session_lifetime))
             && self.owner.current()
             && crate::now() < self.expires_at
             && self
@@ -565,7 +569,7 @@ impl NativeSignalRead {
         self.0.source()
     }
     pub fn current(&self) -> bool {
-        self.0.current()
+        self.0.current_with(SessionLifetime::signal_current)
     }
     pub(crate) fn interval(&self) -> &Arc<AuthorityGuardSet> {
         self.0.interval()
@@ -604,8 +608,29 @@ fn check_original_runtime(
     origin: &NativeMediaOrigin,
     owner: &Arc<InstallationOwnership>,
 ) -> Result<()> {
-    if !origin.session_offer_current()
-        || origin.runtime_successor_current() == Some(false)
+    if !origin.session_offer_current() {
+        return Err(Error::forbidden());
+    }
+    check_installation(origin, owner)
+}
+
+fn signal_owner(store: &Store, origin: &NativeMediaOrigin) -> Result<Arc<InstallationOwnership>> {
+    if !matches!(origin.attempt, NativeMediaAdmission::Session(_)) {
+        return current_owner(store, origin);
+    }
+    let owner = store.require_runtime_owner()?;
+    if origin.rtp_credential_projection.is_some() || origin.session_offer_custody() != Some(true) {
+        return Err(Error::forbidden());
+    }
+    check_installation(origin, &owner)?;
+    Ok(owner)
+}
+
+fn check_installation(
+    origin: &NativeMediaOrigin,
+    owner: &Arc<InstallationOwnership>,
+) -> Result<()> {
+    if origin.runtime_successor_current() == Some(false)
         || !origin
             .owner
             .upgrade()
@@ -699,7 +724,7 @@ fn facts_for_without_connection_dependency_in(
     .map_err(|e| native_view_error("owner", e))?;
     if let NativeMediaAdmission::Session(active) = &origin.attempt {
         crate::authority_facts::used_process_state();
-        if origin.credential_epoch != 0 || own_unpublished_handoff.is_some() {
+        if !origin.credential_matches() || own_unpublished_handoff.is_some() {
             return Err(Error::forbidden());
         }
         return active.facts();
@@ -913,6 +938,20 @@ fn require_current_pair(
     view: &PeerConnectionProjection,
     source_view: &PeerConnectionProjection,
 ) -> Result<()> {
+    if let (Some(to), Some(from)) = (target.session_active(), source.session_active()) {
+        if !to.current()
+            || !from.current()
+            || !target.credential_matches()
+            || !source.credential_matches()
+            || target.rtp_credential_projection.is_some()
+            || source.rtp_credential_projection.is_some()
+            || view.handoff_preparation
+            || source_view.handoff_preparation
+        {
+            return Err(Error::forbidden());
+        }
+        return require_pair_recipient_ceilings(to.actor(), from.actor(), view, source_view);
+    }
     require_current_pair_domain(store, c, target, source, view, source_view)?;
     let target_actor = crate::identity::actor_from_connection(
         c,
@@ -994,6 +1033,18 @@ impl Store {
         c: &Connection,
         origin: &NativeMediaOrigin,
     ) -> Result<(PeerConnectionProjection, Vec<AuthorityScope>, i64)> {
+        if let NativeMediaAdmission::Session(active) = &origin.attempt {
+            if !active.current() {
+                crate::authority_facts::used_process_state();
+                signal_owner(self, origin)?;
+                let (projection, mut scopes, expiry) = active.signal_facts()?;
+                scopes.push(AuthorityScope::connection(
+                    origin.connection_id(),
+                    AuthorityMode::Read,
+                )?);
+                return Ok((projection, AuthorityScope::merged(&scopes)?, expiry));
+            }
+        }
         facts_for(self, c, origin, ReadPurpose::Signal)
     }
     pub(crate) fn native_signal_read_in(
@@ -1015,7 +1066,7 @@ impl Store {
             target,
             source: None,
             _scopes: interval,
-            owner: current_owner(self, origin)?,
+            owner: signal_owner(self, origin)?,
             expires_at,
             may_subscribe: false,
         }))
@@ -1099,7 +1150,6 @@ impl Store {
         }
         let projected = self.validate_native_stream_attempt(credential, proof, lease)?;
         let c = self.try_connection()?;
-        self.require_peer_source(&c, proof, credential)?;
         self.native_media_route_actor(&c, target)?
             .require("dtmf.send")?;
         let (view, _, scopes, expiry) = views_for(self, &c, target, None, ReadPurpose::Signal)?;
@@ -1119,16 +1169,62 @@ impl Store {
         c: &Connection,
         origin: &NativeMediaOrigin,
     ) -> Result<serde_json::Value> {
-        let actor = self.native_media_route_actor(c, origin)?;
+        // This records immutable participant/credential IDs only. The named
+        // direction is checked independently under the held identity reader.
+        let actor = if let NativeMediaAdmission::Session(active) = &origin.attempt {
+            signal_owner(self, origin)?;
+            active.actor().clone()
+        } else {
+            self.native_media_route_actor(c, origin)?
+        };
         Ok(
             serde_json::json!({"connection_id":origin.connection_id(),"runtime_connection_id":origin.runtime_connection_id(),"participant_id":origin.participant_id(),"membership_epoch":origin.membership_epoch(),"generation":origin.generation(),"credential_epoch":origin.credential_epoch,"credential_id":actor.credential_id,"identity_id":actor.identity_id,"endpoint_id":origin.endpoint_id,"device_id":origin.binding.device.id,"key_id":origin.binding.key_id}),
         )
     }
+    /// Only named SIP signals use this boundary, after acquiring the identity
+    /// interval. An operations edit cannot grant a new direction to an old port.
+    pub(crate) fn native_signal_actor(
+        &self,
+        c: &Connection,
+        origin: &NativeMediaOrigin,
+    ) -> Result<crate::Actor> {
+        if let NativeMediaAdmission::Session(active) = &origin.attempt {
+            if !active.current() {
+                signal_owner(self, origin)?;
+                let original = active.actor();
+                let mut actor = crate::identity::actor_from_connection(c, &original.credential_id)?;
+                if actor.credential_id != original.credential_id
+                    || actor.identity_id != original.identity_id
+                    || actor.scope.recipients != original.scope.recipients
+                {
+                    return Err(Error::forbidden());
+                }
+                actor.scope.operations = ["dtmf.send", "dtmf.receive"]
+                    .into_iter()
+                    .filter(|op| original.permits(op) && actor.permits(op))
+                    .map(str::to_owned)
+                    .collect();
+                return Ok(actor);
+            }
+        }
+        self.native_media_route_actor(c, origin)
+    }
+
     pub(crate) fn native_media_route_actor(
         &self,
         c: &Connection,
         origin: &NativeMediaOrigin,
     ) -> Result<crate::Actor> {
+        if let Some(active) = origin.session_active() {
+            current_owner(self, origin)?;
+            if !origin.credential_matches()
+                || origin.rtp_credential_projection.is_some()
+                || !active.current()
+            {
+                return Err(Error::forbidden());
+            }
+            return Ok(active.actor().clone());
+        }
         credential_refresh::require_epoch(self, c, origin)?;
         crate::identity::actor_from_connection(
             c,

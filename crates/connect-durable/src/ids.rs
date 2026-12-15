@@ -37,6 +37,29 @@ impl std::fmt::Debug for IdCodec {
 }
 
 impl IdCodec {
+    pub(crate) fn movement_mac(
+        &self,
+        installation: &[u8; 16],
+        header: &[u8],
+        body: &[u8],
+    ) -> Hmac<Sha256> {
+        let mut mac = self.mac.clone();
+        mac.update(b"connect:movement:fact:v1\0");
+        mac.update(installation);
+        mac.update(&(header.len() as u64).to_be_bytes());
+        mac.update(header);
+        mac.update(body);
+        mac
+    }
+
+    pub(crate) fn retention_witness(&self, installation: &[u8; 16], canonical: &[u8]) -> [u8; 32] {
+        let mut mac = self.mac.clone();
+        mac.update(b"connect:journal:retention:v1\0");
+        mac.update(installation);
+        mac.update(canonical);
+        mac.finalize().into_bytes().into()
+    }
+
     /// Domain-separated material for the installation's protected SDP
     /// objects. Neither the root secret nor an object key enters SQLite.
     pub fn sdp_material(&self, purpose: &[u8]) -> [u8; 32] {

@@ -78,7 +78,7 @@ pub(super) async fn deliver(
             retry(|| {
                 let s = service.clone();
                 let c = context.clone();
-                blocking(move || s.try_assistant_initialization_read(&c))
+                move || s.try_assistant_initialization_read(&c)
             })
             .await?
         } else {
@@ -107,7 +107,7 @@ pub(super) async fn deliver(
                 retry(|| {
                     let s = service.store.clone();
                     let p = proof.clone();
-                    blocking(move || s.native_assistant_export_uncertain(&p))
+                    move || s.native_assistant_export_uncertain(&p)
                 })
                 .await?;
             }
@@ -133,7 +133,7 @@ pub(super) async fn deliver(
             retry(|| {
                 let s = service.store.clone();
                 let p = applied.clone();
-                blocking(move || s.record_native_assistant_delivered(&p))
+                move || s.record_native_assistant_delivered(&p)
             })
             .await?;
             Ok(applied)
@@ -144,7 +144,7 @@ pub(super) async fn deliver(
                 retry(|| {
                     let s = service.store.clone();
                     let p = rejected.clone();
-                    blocking(move || s.record_native_assistant_rejected(&p))
+                    move || s.record_native_assistant_rejected(&p)
                 })
                 .await?;
             } else if *ended {
@@ -152,7 +152,7 @@ pub(super) async fn deliver(
                 retry(|| {
                     let s = service.store.clone();
                     let p = proof.clone();
-                    blocking(move || s.native_assistant_export_incomplete(&p))
+                    move || s.native_assistant_export_incomplete(&p)
                 })
                 .await?;
             } else {
@@ -160,7 +160,7 @@ pub(super) async fn deliver(
                 retry(|| {
                     let s = service.store.clone();
                     let p = proof.clone();
-                    blocking(move || s.native_assistant_export_uncertain(&p))
+                    move || s.native_assistant_export_uncertain(&p)
                 })
                 .await?;
             }

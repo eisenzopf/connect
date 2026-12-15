@@ -151,12 +151,12 @@ def normalize(owner,name):
 def supplemental():
     return {
        'Conversation.receipts':('receipt',[(SDK+'application_reads.rs:76','OwnedReads::receipts'),
-           (SERVICE+'lib.rs:1186','Service::execute'),(STORE+'operations/reads.rs:17','Operation::MessageReceipts'),
+           (SERVICE+'lib.rs:1187','Service::execute'),(STORE+'operations/reads.rs:17','Operation::MessageReceipts'),
            (STORE+'recipient_receipts.rs:138','recipient_receipts::page')]),
        'AdministrativeClient.provision':('identity',[(CLIENT+'application/administration.rs:15','provision_with_cancel'),
            (SERVICE+'provisioning.rs:7','Service::execute_provisioning'),(STORE+'provisioning.rs:177','execute_provisioning_with_authority')]),
        'RawCanonical.request':('transport',[(SDK+'raw.rs:88','raw::intent'),(SDK+'worker.rs:694','request')]),
-       'Client.incoming_invitations':('notice',[(SDK+'invitations.rs:160','frame'),(SDK+'invitations.rs:320','InvitationStream::next')]),
+       'Client.incoming_invitations':('notice',[(SDK+'invitations.rs:160','frame'),(SDK+'invitations.rs:319','InvitationStream::next')]),
        'InvitationStream.next':('notice',[(SDK+'invitations.rs:262','receive')]),
        'Client.close':('transport',[(SDK+'worker.rs:788','close')]),
        'Stream.send_rtp':('notice',[(SDK+'worker.rs:536','send_media')]),
@@ -226,6 +226,8 @@ def graph():
         by_flow[wires[row['canonical_type']]['flow']].append(key)
     inventory={r['path']:r for r in previous['artifacts']}
     files=sorted(contract_paths())
+    inventory['contracts/sdk-api/rust/participant_surface.rs']={
+        'kind':'SDK contract test', 'target_owner':'Shared and native Rust SDK consumers, ALIGN-045'}
     require(set(files)==inventory.keys(),'Review new or retired contract files')
     rows={}
     pinned=set(files)|{SUPERSEDED}
@@ -281,16 +283,16 @@ def graph():
         if key=='session.invite':
             bridge.append(SDK+'helper/session.rs:169')
         if key=='events':
-            bridge.extend([SDK+'helper/managed.rs:110',SDK+'helper/managed.rs:130'])
+            bridge.extend([SDK+'helper/managed.rs:137',SDK+'helper/managed.rs:157'])
         add('Bridge/'+key,'Managed wrapper',key,route['managed'],[key],[flow],'Source',
             'Default Node and Python route through sdk-stdio. Browser uses its own peer. See separate runtime boundaries.',bridge)
         for i,x in enumerate(route['chain'],1):
             add(f'{key}/{i:02d}','Call · '+x['layer'],x['fn'],x['ref'],[key],[flow],
                 'Source',x['note'],[x['ref']])
     for label,refs in [
-        ('Node managed',['sdk/typescript/src/node_sdk.ts:952','sdk/typescript/src/sdk_helper.ts:102']),
-        ('Python managed',['sdk/python/connect_sdk/client.py:636','sdk/python/connect_sdk/_sdk_helper.py:131']),
-        ('Managed IPC',['crates/connect-server/src/cli/sdk_stdio.rs:96',SDK+'helper/managed.rs:67',SDK+'helper/managed.rs:242',SDK+'helper.rs:256']),
+        ('Node managed',['sdk/typescript/src/node_sdk.ts:952','sdk/typescript/src/sdk_helper.ts:110']),
+        ('Python managed',['sdk/python/connect_sdk/client.py:636','sdk/python/connect_sdk/_sdk_helper.py:143']),
+        ('Managed IPC',['crates/connect-server/src/cli/sdk_stdio.rs:137',SDK+'helper/managed.rs:82',SDK+'helper/managed.rs:311',SDK+'helper.rs:260']),
         ('Browser peer',['sdk/typescript/src/browser_sdk.ts:2214','sdk/typescript/src/browser_sdk.ts:2239','sdk/typescript/src/browser_sdk.ts:1235']),
         ('Local wait and transport close',['sdk/python/connect_sdk/client.py:673','sdk/typescript/src/browser_sdk.ts:3833']),
         ('Explicit Python HTTP',['sdk/python/connect_sdk/sdk_http.py:103'])]:
@@ -439,6 +441,9 @@ def graph():
         elif owner=='Cancellation':
             note='CancellationToken is re-exported by the Rust crate. Cancelling a local wait cannot cancel a durable operation.'
             refs=[CLIENT+'sdk.rs:119']
+            if name=='wait_cancelled':
+                refs.append('sdk/python/connect_sdk/sdk_types.py:112')
+                note='An asynchronous local cancellation signal wakes current and late waiters without cancelling the durable operation.'
             bound,flows,state=[],[],'Local'
         elif name=='__aenter__':
             note='Python context-manager entry has no independent wire command.'
@@ -672,13 +677,13 @@ def graph():
                         record(filename+':'+str(pos+1),item['methods'])
                 break
     for t,ref,targets in [
-        ('durable_journal_facts',DURABLE+'session_journal.rs:624',['invite','reply','change','handoff','consult','decision']),
-        ('durable_journal_deliveries',DURABLE+'session_journal.rs:662',['invite','reply','change','handoff','consult']),
-        ('durable_operations',DURABLE+'operations.rs:578',['offer','control','select','replace']),
-        ('durable_operation_outcomes',DURABLE+'operations.rs:305',['offer','control','select','replace']),
-        ('durable_external_effects',DURABLE+'external_effects.rs:216',['offer','control','select','replace']),
+        ('durable_journal_facts',DURABLE+'session_journal.rs:777',['invite','reply','change','handoff','consult','decision']),
+        ('durable_journal_deliveries',DURABLE+'session_journal.rs:833',['invite','reply','change','handoff','consult']),
+        ('durable_operations',DURABLE+'operations.rs:659',['offer','control','select','replace']),
+        ('durable_operation_outcomes',DURABLE+'operations.rs:321',['offer','control','select','replace']),
+        ('durable_external_effects',DURABLE+'external_effects.rs:231',['offer','control','select','replace']),
         ('journal',STORE+'journal_append.rs:73',['member','room','message','handoff','consult','offer','control','select','replace']),
-        ('journal',STORE+'transitions/rows.rs:543',['decision'])]:
+        ('journal',STORE+'transitions/rows.rs:591',['decision'])]:
         require(t in location(ref),'Lost SQL binding '+ref)
         record(ref,related(targets)+(['session.end'] if t.startswith('durable_journal_') else
                                      ['connection.end'] if t=='journal' and 'append.rs' in ref else []))
@@ -692,7 +697,7 @@ def graph():
             '. Candidate SQL sites only. A branch or shared helper can mention unrelated tables. Absence cannot prove disuse.',sorted(sites))
     findings=DOC/'connect-contract-gaps.json'
     gaps=read(findings)
-    require({g['id'] for g in gaps if g.get('source_corrected')}=={'ALIGN-001','ALIGN-003','ALIGN-005','ALIGN-006','ALIGN-007','ALIGN-009','ALIGN-010','ALIGN-014','ALIGN-031','ALIGN-032','ALIGN-038','ALIGN-039','ALIGN-040','ALIGN-042','ALIGN-043','ALIGN-044','ALIGN-047','ALIGN-048','ALIGN-053'},
+    require({g['id'] for g in gaps if g.get('source_corrected')}=={'ALIGN-001','ALIGN-002','ALIGN-003','ALIGN-005','ALIGN-006','ALIGN-007','ALIGN-009','ALIGN-010','ALIGN-014','ALIGN-016','ALIGN-017','ALIGN-031','ALIGN-032','ALIGN-033','ALIGN-038','ALIGN-039','ALIGN-040','ALIGN-042','ALIGN-043','ALIGN-044','ALIGN-045','ALIGN-046','ALIGN-047','ALIGN-048','ALIGN-053'},
             'Review finding dispositions and their evidence')
     for n,g in enumerate(gaps):
         require(g['id']==f'ALIGN-{n+1:03d}', 'Keep finding IDs stable')
@@ -789,9 +794,9 @@ def verify(rows):
                 token=token.replace('~1','/').replace('~0','~')
                 node=node[int(token)] if isinstance(node,list) else node[token]
     counts=Counter(q['kind'] for q in rows.values())
-    for kind,n in {'SDK declaration':294,'SDK method':28,'SDK type':284,'Wire':70,'SQL table':168,
-                   'Rust SDK':142,'Action':21,'Requirement':63,'YAML v3':230,'Historical rule':19,'Artifact':168,
-                   'UCTP clause':207,'HTTP variant':100,'Transaction':27,'Contract section':164}.items():
+    for kind,n in {'SDK declaration':295,'SDK method':28,'SDK type':284,'Wire':70,'SQL table':168,
+                   'Rust SDK':142,'Action':21,'Requirement':63,'YAML v3':230,'Historical rule':19,'Artifact':169,
+                   'UCTP clause':207,'HTTP variant':100,'Transaction':27,'Contract section':166}.items():
         require(counts[kind]==n,f'Review {kind} count {counts[kind]} vs {n}')
     return counts
 
@@ -1040,6 +1045,8 @@ def journal_costs(source, audit, paths):
             # The examples use a single chain of attempts. A partial route can start on an existing original.
             valid={'','local','repair','accept final','dispatch complete','dispatch observe complete',
                    'dispatch unknown complete','dispatch settle issue complete','accept issue observe complete'}
+            if name == 'change/aggregate':
+                require(sequence == 'accept final' and branch['scope'] == 'command', 'Codec admission belongs in the policy batch')
             if sequence.startswith('issue '):
                 require(branch['scope']=='segment', 'Missing original '+name)
                 valid.update({'issue complete','issue settle final','issue settle issue settle'})
@@ -1056,7 +1063,8 @@ def journal_costs(source, audit, paths):
     # Critical counterexamples to over-batching or reintroducing per-phase writes.
     checks={'offer/signed':[2,2], 'offer/queued':[2,1,2], 'replace/reserved':[1,1,2],
             'replace/ready':[1,2], 'repair/restart':[1,1,2], 'end/teardown':[1,2],
-            'external/unknown':[1,1,2], 'external/private-result':[1,1], 'history/page':[]}
+            'external/unknown':[1,1,2], 'external/private-result':[1,1], 'history/page':[], 'signal/send':[1,1,1],
+            'change/policy':[2], 'change/aggregate':[2,1]}
     found={v['id']:[p['writes'] for p in v['checkpoints']] for g in result.values() for v in g['variants']}
     require(len(found)==65 and all(found.get(k)==v for k,v in checks.items()), 'Checkpoint scenarios changed')
     return result
@@ -1072,6 +1080,8 @@ def journal_controls(source,audit):
                    lambda x:case(x,'read').extend(case(x,'invite')),
                    lambda x:case(x,'control').pop(0),
                    lambda x:case(x,'offer')[0].update(addressed=False),
+                   lambda x:x['flows']['change']['variants'][1]['checkpoints'][1].update(addressed=True),
+                   lambda x:x['flows']['change']['variants'][1]['checkpoints'][0].update(phase='dispatch'),
                    lambda x:x['flows']['repair']['variants'][1]['checkpoints'].pop(1)]:
         altered=json.loads(json.dumps(source))
         mutate(altered)
@@ -1080,7 +1090,7 @@ def journal_controls(source,audit):
         except ValueError:
             continue
         raise ValueError('Invalid checkpoint map accepted')
-    print('Eight checkpoint controls caught scope, table, ceiling, extra SQL, read, attempt, delivery and custody errors.')
+    print('Ten checkpoint controls caught scope, table, ceiling, extra SQL, read, attempt, delivery, codec and custody errors.')
 
 
 def journal_csv(review,rows):
@@ -1168,6 +1178,11 @@ def verify_actions(expected, rows, mapping, journal, paths):
         resolved=(DOC/ref).resolve().relative_to(ROOT).as_posix()
         if re.fullmatch(r'L\d+',anchor):
             location(resolved+':'+anchor[1:])
+        elif ref=='validation/storage.html' and re.fullmatch(r'JRN-[0-9]{3,}',anchor):
+            keys=read('docs/developer/connect-validation-ids.json')['JRN']
+            pos=int(anchor[4:])-1
+            known={'Journal/'+key+'/'+v['id'] for key,g in journal['flows'].items() for v in g['variants']}
+            require(0<=pos<len(keys) and keys[pos] in known, 'Unknown checkpoint '+anchor)
         elif ref=='validation/sdk.html' and re.fullmatch(r'(SDK|VAR)-[0-9]{3,}',anchor):
             prefix,number=anchor.split('-')
             keys=read('docs/developer/connect-validation-ids.json')[prefix]

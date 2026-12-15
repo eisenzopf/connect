@@ -12,9 +12,12 @@ use connect_store::{
     TelephoneMediaOrigin, TelephoneReplacementCommitUncertain, TelephoneReplacementCommitted,
 };
 use rvoip_core::{
-    adapter::EndReason, ids::{ConnectionId, ParticipantId, SessionId}, participant_transitions::EndpointConfirmationPolicy,
+    adapter::EndReason,
+    ids::{ConnectionId, ParticipantId, SessionId},
+    participant_transitions::EndpointConfirmationPolicy,
 };
-type MovementWork<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>>;
+type MovementWork<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>>;
 #[derive(Clone)]
 pub(crate) enum Capture {
     Known(Arc<KnownCut>),
@@ -35,17 +38,22 @@ impl KnownCut {
         // The preparation watcher checks this same receipt. Only the cold
         // writer future is boxed; the common already-durable path allocates nothing.
         let write: MovementWork<'_> = Box::pin(async {
-            self.recorded.get_or_try_init(|| async {
-                retry_metadata(&runtime.stop, || {
-                    let store = runtime.media.store.clone();
-                    let capture = self.captured.clone();
-                    let programme = self.programme.clone();
-                    store_call(move || {
-                        let programme = programme.upgrade().ok_or_else(Error::forbidden)?;
-                        store.record_telephone_programme_committed(&capture, &programme)
+            self.recorded
+                .get_or_try_init(|| async {
+                    retry_metadata(&runtime.stop, || {
+                        let store = runtime.media.store.clone();
+                        let capture = self.captured.clone();
+                        let programme = self.programme.clone();
+                        store_call(move || {
+                            let programme = programme.upgrade().ok_or_else(Error::forbidden)?;
+                            store.record_telephone_programme_committed(&capture, &programme)
+                        })
                     })
-                }).await.map(|_| ())
-            }).await.copied()
+                    .await
+                    .map(|_| ())
+                })
+                .await
+                .copied()
         });
         write.await
     }
@@ -63,9 +71,11 @@ impl Runtime {
             // A single movement owns this latch from final preparation through
             // durable projection or observed termination of this exact SIP route.
             let _incumbent_projection = started.policy.incumbent_projection.clone().drop_guard();
-            let run: MovementWork<'_> = Box::pin(self.complete_telephone_movement(root, leg, started));
+            let run: MovementWork<'_> =
+                Box::pin(self.complete_telephone_movement(root, leg, started));
             let result = run.await;
-            if result.is_err() && root.handle.is_committed()
+            if result.is_err()
+                && root.handle.is_committed()
                 && !started.policy.incumbent_projection.is_cancelled()
             {
                 self.retire_unprojected_telephone_cut(root, leg).await;
@@ -89,12 +99,16 @@ impl Runtime {
             let live = crate::runtime_retention::spawn_blocking(
                 crate::runtime_retention::Kind::NativeRetirement,
                 move || adapter.is_connection_live(&id),
-            ).await;
+            )
+            .await;
             if matches!(live, Ok(false)) {
                 break;
             }
             if matches!(live, Ok(true)) {
-                let _ = self.core.end_connection(candidate.clone(), EndReason::Normal).await;
+                let _ = self
+                    .core
+                    .end_connection(candidate.clone(), EndReason::Normal)
+                    .await;
             }
             tokio::select! {
                 _ = self.stop.cancelled() => break,
@@ -122,6 +136,7 @@ impl Runtime {
                 let capture = Arc::new(attempt.uncertain());
                 *started.commit.lock().map_err(|_| Error::storage())? =
                     Some(Capture::Unknown(capture.clone()));
+                root.observation_changed();
                 retry_metadata(&self.stop, || {
                     let store = self.media.store.clone();
                     let capture = capture.clone();
@@ -150,6 +165,7 @@ impl Runtime {
                 let capture = Arc::new(attempt.uncertain());
                 *started.commit.lock().map_err(|_| Error::storage())? =
                     Some(Capture::Unknown(capture.clone()));
+                root.observation_changed();
                 retry_metadata(&self.stop, || {
                     let store = self.media.store.clone();
                     let capture = capture.clone();
@@ -192,20 +208,31 @@ impl Runtime {
             stream_revision,
             revisions,
         )?);
-        let prepared_routes = started.policy.programme.load_full()
-            .ok_or_else(Error::forbidden)?.preparation().clone();
+        let prepared_routes = started
+            .policy
+            .programme
+            .load_full()
+            .ok_or_else(Error::forbidden)?
+            .preparation()
+            .clone();
         let known = Arc::new(KnownCut {
             captured: capture.clone(),
             programme: Arc::downgrade(&prepared_routes),
             recorded: tokio::sync::OnceCell::new(),
         });
         *started.commit.lock().map_err(|_| Error::storage())? = Some(Capture::Known(known.clone()));
+        root.observation_changed();
         observed.recorded();
         loop {
             match known.record(self).await {
                 Ok(()) => break,
-                Err(error) if matches!(error.code.as_str(), "authority-busy" | "storage-unavailable")
-                    && !self.stop.is_cancelled() && started.policy.physical_current() => {
+                Err(error)
+                    if matches!(
+                        error.code.as_str(),
+                        "authority-busy" | "storage-unavailable"
+                    ) && !self.stop.is_cancelled()
+                        && started.policy.physical_current() =>
+                {
                     tokio::select! {
                         _ = self.stop.cancelled() => {},
                         _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {},
@@ -220,11 +247,19 @@ impl Runtime {
             let store = self.media.store.clone();
             let original = capture.clone();
             let programme = prepared_routes.clone();
-            let result = store_call(move || store.prepare_telephone_programme_publication(&original, &programme)).await;
+            let result = store_call(move || {
+                store.prepare_telephone_programme_publication(&original, &programme)
+            })
+            .await;
             match result {
                 Ok(origin) => break origin,
-                Err(error) if matches!(error.code.as_str(), "authority-busy" | "storage-unavailable")
-                    && !self.stop.is_cancelled() && started.policy.physical_current() => {
+                Err(error)
+                    if matches!(
+                        error.code.as_str(),
+                        "authority-busy" | "storage-unavailable"
+                    ) && !self.stop.is_cancelled()
+                        && started.policy.physical_current() =>
+                {
                     tokio::select! {
                         _ = self.stop.cancelled() => {},
                         _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {},
@@ -289,7 +324,8 @@ impl Runtime {
                 }
                 // Revalidate the original physical owners and selected packet
                 // epochs after a failed acknowledgement, even on stable topology.
-                let enrollment = crate::canonical_media::route_enrollment::EnrollmentGeneration::default();
+                let enrollment =
+                    crate::canonical_media::route_enrollment::EnrollmentGeneration::default();
                 self.try_enroll_selected_media_routes(&session, &id, &enrollment)?;
                 // All selected long-lived grants now have real current epochs.
                 // An in-flight old packet retains its exact, revocable lease.
@@ -297,11 +333,17 @@ impl Runtime {
                 let store = self.media.store.clone();
                 let original = origin.clone();
                 store_call(move || store.complete_telephone_route_publication(&original)).await
-            }).await;
+            })
+            .await;
             match publication {
                 Ok(()) => break,
-                Err(error) if !self.stop.is_cancelled()
-                    && matches!(error.code.as_str(), "authority-busy" | "storage-unavailable") => {
+                Err(error)
+                    if !self.stop.is_cancelled()
+                        && matches!(
+                            error.code.as_str(),
+                            "authority-busy" | "storage-unavailable"
+                        ) =>
+                {
                     // The physical cut is irreversible. An unavailable journal
                     // cannot withdraw an established route or authorize redial.
                     tracing::debug!(target:"connect_service::telephone_replacement",code=%error.code,"Original SIP route acknowledgment is pending");
@@ -347,11 +389,15 @@ impl Runtime {
                 // Existing RTP and each named signal direction are independent.
                 // All reads are released before metadata waits or queued inputs.
                 let role = match started.policy.control_role_or(|| {
-                    self.media.store.try_telephone_media_read(origin.clone())
+                    self.media
+                        .store
+                        .try_telephone_media_read(origin.clone())
                         .map(|read| read.current().then(|| read.role().to_owned()))
                 }) {
                     Ok(role) => role,
-                    Err(error) if matches!(error.code.as_str(), "forbidden" | "unauthorized") => None,
+                    Err(error) if matches!(error.code.as_str(), "forbidden" | "unauthorized") => {
+                        None
+                    }
                     Err(_) => {
                         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
                         continue;

@@ -1,6 +1,7 @@
 // Pure test rendezvous inside the genuine authorized snapshot transaction.
 // No callback or extra work exists in ordinary builds.
 thread_local! {
+    static DISCOVERED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = Default::default();
     static PROBE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = Default::default();
     static BEFORE_VALIDATION: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = Default::default();
 }
@@ -80,4 +81,14 @@ pub(crate) fn with_cache_inserted<T>(
     });
     let _reset = Reset;
     body()
+}
+
+pub(crate) fn discovered() {
+    if let Some(probe) = DISCOVERED.take() {
+        probe();
+    }
+}
+
+pub(crate) fn with_discovery<T>(probe: impl FnOnce() + 'static, body: impl FnOnce() -> T) -> T {
+    run_with(&DISCOVERED, probe, body)
 }

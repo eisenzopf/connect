@@ -295,6 +295,16 @@ impl Owner {
             .as_ref()
             .ok_or(Refusal::Unavailable)?
             .clone();
+        // The isolated preview has no physical claims. Never replace an
+        // appearance retained by a pending device or transport handoff.
+        if let Fact::ParticipantsInvited { invited } = &intent.fact {
+            if invited
+                .iter()
+                .any(|(id, _)| session.has_public_appearance(id))
+            {
+                return Err(Refusal::WrongState);
+            }
+        }
         let stamp = MembershipStamp(Arc::new(Ticket {
             approval: Default::default(),
             confirmed: Default::default(),

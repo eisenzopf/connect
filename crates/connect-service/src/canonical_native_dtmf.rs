@@ -9,7 +9,6 @@ use crate::{
 };
 use connect_protocol::{
     native_dtmf::{SourceObservation, SubmissionDisposition},
-    transitions::OperationState,
     Error, Result,
 };
 use connect_session_runtime::connection::{SignalEffect, SignalFacts, SignalIntent};
@@ -303,8 +302,8 @@ impl Runtime {
             }
         };
         let store = &self.media.store;
-        match proof(&a).and_then(|p| store.native_stream_record_with_peer(&credential, p)) {
-            Ok(Some(record)) if record.state != OperationState::Accepted => {
+        match proof(&a).and_then(|p| store.session_signal_record(&credential, p)) {
+            Ok(Some(record)) => {
                 let _ = tx.send(Ok(reply(record)));
                 return;
             }
@@ -360,34 +359,13 @@ impl Runtime {
                 return;
             }
         };
-        match proof(&a).and_then(|p| store.accept_native_stream_with_peer(&credential, p)) {
-            Ok(record) if record.state == OperationState::Accepted => (),
-            Ok(record) => {
-                let _ = tx.send(Ok(reply(record)));
+        let lease = match proof(&a).and_then(|p| store.prepare_session_signal(&credential, p)) {
+            Ok(lease) => lease,
+            Err(error) => {
+                let _ = tx.send(Err(error));
                 return;
             }
-            Err(e) => {
-                let _ = tx.send(Err(e));
-                return;
-            }
-        }
-        let (lease, started) =
-            match proof(&a).and_then(|p| store.begin_native_stream_with_peer(&credential, p)) {
-                Ok(Some(v)) => v,
-                Ok(None) => {
-                    let _ = tx.send(
-                        proof(&a)
-                            .and_then(|p| store.native_stream_record_with_peer(&credential, p))
-                            .and_then(|v| v.ok_or_else(Error::forbidden))
-                            .map(reply),
-                    );
-                    return;
-                }
-                Err(e) => {
-                    let _ = tx.send(Err(e));
-                    return;
-                }
-            };
+        };
         let signal_expires_at = lease.expires_at();
         let preparation_deadline =
             wait::expiry(signal_expires_at).min(Instant::now() + Duration::from_secs(2));
@@ -476,7 +454,13 @@ impl Runtime {
             let (listeners, candidates, gateway_legs, gateways) = match capture {
                 Ok(v) => v,
                 Err(e) => {
-                    break 'prepared Err(lease.without_effect(e));
+                    if e.code == "not-recipient" {
+                        let refused = proof(&a)
+                            .and_then(|p| store.refuse_session_signal(&lease, &source.origin, p));
+                        let _ = tx.send(refused.map(reply));
+                        return;
+                    }
+                    break 'prepared Err(e);
                 }
             };
             let capture = Capture {
@@ -489,30 +473,46 @@ impl Runtime {
                 gateways,
                 batch: Mutex::new(None),
             };
-            let observed = match self.dtmf_preflight(&a, preparation_deadline, || {
-                native
-                    .receive_managed_native_dtmf(&self.core, &id, &a, &capture, &capture)
-                    .map_err(|error| {
-                        tracing::debug!(
-                            ?error,
-                            stage = "source-capture",
-                            "Native DTMF source capture refused"
-                        );
-                        match error {
-                            rvoip_uctp::v2::native_negotiation::NativeOfferError::NotReady
-                            | rvoip_uctp::v2::native_negotiation::NativeOfferError::Dispatch(
-                                DispatchError::StorageUnavailable,
-                            ) => {
-                                Error::new("authority-busy", "Native signal source capture is busy")
+            let runtime = self.clone();
+            let original = a.clone();
+            let accepted = tokio::task::spawn_blocking(move || {
+                let observed = runtime.dtmf_preflight(&original, preparation_deadline, || {
+                    native
+                        .receive_managed_native_dtmf(
+                            &runtime.core,
+                            &id,
+                            &original,
+                            &capture,
+                            &capture,
+                        )
+                        .map_err(|error| {
+                            tracing::debug!(
+                                ?error,
+                                stage = "source-capture",
+                                "Native DTMF source capture refused"
+                            );
+                            match error {
+                                rvoip_uctp::v2::native_negotiation::NativeOfferError::NotReady
+                                | rvoip_uctp::v2::native_negotiation::NativeOfferError::Dispatch(
+                                    DispatchError::StorageUnavailable,
+                                ) => Error::new(
+                                    "authority-busy",
+                                    "Native signal source capture is busy",
+                                ),
+                                _ => Error::forbidden(),
                             }
-                            _ => Error::forbidden(),
-                        }
-                    })
-            }) {
+                        })
+                })?;
+                Ok((observed, capture))
+            })
+            .await
+            .map_err(|_| Error::storage())
+            .and_then(|r: Result<_>| r);
+            let (observed, capture) = match accepted {
                 Ok(v) => v,
                 Err(e) => {
                     tracing::debug!(code=%e.code, "Native DTMF source capture refused");
-                    break 'prepared Err(capture.lease.without_effect(e));
+                    break 'prepared Err(e);
                 }
             };
             let Some(batch) = capture.batch.lock().ok().and_then(|mut b| b.take()) else {
@@ -525,26 +525,29 @@ impl Runtime {
         };
         let (listeners, gateway_legs, observed, batch) = match prepared {
             Ok(value) => value,
-            Err(receipt) => {
-                let _ = tx.send(Ok(reply(started)));
-                drop(a);
-                drop(physical);
-                drop(credential);
-                if let Err(error) = wait::record(&self.stop, signal_expires_at, |wake| {
-                    store.record_native_stream_without_effect_waiting(&receipt, wake)
-                })
-                .await
-                {
-                    tracing::debug!(code=%error.code, "Native DTMF refusal awaits recovery");
-                }
+            Err(error) => {
+                let _ = tx.send(Err(error));
                 return;
             }
         };
+        let started = match batch.record() {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = tx.send(Err(e));
+                return;
+            }
+        };
+        // The caller can expire during capture. Withhold its reply while
+        // retaining responsibility for every already committed destination.
+        let response = proof(&a).and_then(|p| {
+            if !p.current() || a.invocation_cancellation().is_cancelled() {
+                return Err(Error::forbidden());
+            }
+            Ok(reply(started))
+        });
+        let _ = tx.send(response);
         drop(a);
         drop(credential);
-        // Release the handler's original invocation before downstream work.
-        // The first reply is durable preparation, not a local/remote delivery.
-        let _ = tx.send(Ok(reply(started)));
         // Only frozen metadata is queued. Each worker obtains fresh short-lived
         // source/recipient permission at actual IO and owns its physical cleanup.
         // Match Core's bounded scheduler; the approved 50-recipient profile fits
@@ -669,19 +672,91 @@ impl Runtime {
             }
             Err(_) => SubmissionDisposition::NotStarted,
         };
-        wait::record(&self.stop, signal_expires_at, |wake| {
-            store.try_record_native_dtmf_outcome_waiting(target, disposition, wake)
+        let store = store.clone();
+        settle(move |wake| {
+            store.try_record_native_dtmf_outcome_waiting(&batch.targets()[index], disposition, wake)
         })
         .await
-        .is_ok()
     }
 }
+/// Final IO lease destruction may race a callback's temporary reference.
+/// Wait only on that exact receipt and destination. A failed append remains
+/// with the writer recovery owner and never causes another physical write.
+pub(crate) async fn settle(
+    mut record: impl Fn(&mut connect_store::NativeRecoveryWait) -> Result<()> + Send + 'static,
+) -> bool {
+    loop {
+        let Ok((result, mut wake, retained)) = tokio::task::spawn_blocking(move || {
+            let mut wake = connect_store::NativeRecoveryWait::default();
+            let result = record(&mut wake);
+            (result, wake, record)
+        })
+        .await
+        else {
+            return false;
+        };
+        match result {
+            Ok(()) => return true,
+            Err(e) if e.code == "authority-busy" && wake.blocked() => {
+                wake.released().await;
+                record = retained;
+            }
+            Err(_) => return false,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Flight {
     pub(crate) state: Mutex<(bool, usize)>,
     pub(crate) changed: tokio::sync::Notify,
 }
+struct PendingFlight(Option<Arc<Flight>>);
+
+impl Drop for PendingFlight {
+    fn drop(&mut self) {
+        if let Some(flight) = self.0.take() {
+            flight.state.lock().unwrap_or_else(|e| e.into_inner()).1 -= 1;
+            flight.changed.notify_waiters();
+        }
+    }
+}
+
 impl Flight {
+    /// Count the reservation before dispatch. Even a dropped future must
+    /// keep shutdown waiting for the real ordered commit. No flight lock
+    /// survives the enqueue, IO wait or authority release.
+    pub(crate) async fn reserve(
+        self: &Arc<Self>,
+        wake: &mut connect_store::NativeRecoveryWait,
+        action: impl FnOnce(&mut connect_store::NativeRecoveryWait) -> Result<()> + Send + 'static,
+    ) -> std::result::Result<Result<()>, DtmfWriteError> {
+        {
+            let mut state = self.state.lock().map_err(|_| DtmfWriteError::Refused)?;
+            if state.0 {
+                return Err(DtmfWriteError::Refused);
+            }
+            state.1 += 1;
+        }
+        let ticket = PendingFlight(Some(self.clone()));
+        let mut waiter = std::mem::take(wake);
+        let (mut ticket, waiter, result) = tokio::task::spawn_blocking(move || {
+            let result = action(&mut waiter);
+            (ticket, waiter, result)
+        })
+        .await
+        .map_err(|_| DtmfWriteError::Refused)?;
+        *wake = waiter;
+        if result.is_ok() {
+            if self.state.lock().map_err(|_| DtmfWriteError::Refused)?.0 {
+                return Err(DtmfWriteError::Refused);
+            }
+            // The caller transfers the count directly to its IO lease
+            // without another suspension point.
+            ticket.0 = None;
+        }
+        Ok(result)
+    }
     pub(crate) fn close(&self) {
         self.state.lock().unwrap_or_else(|p| p.into_inner()).0 = true;
     }
@@ -921,25 +996,18 @@ impl Policy {
                 let current = Arc::downgrade(&read);
                 let stop = runtime.stop.clone();
                 let physical = self.target.physical.clone();
-                let reserved = {
-                    let mut flight = self
-                        .flight
-                        .state
-                        .lock()
-                        .map_err(|_| DtmfWriteError::Refused)?;
-                    if flight.0 || !read.current() {
-                        return Err(DtmfWriteError::Refused);
-                    }
-                    let result = runtime.media.store.try_start_native_dtmf_write_waiting(
-                        &read,
-                        frame.id(),
-                        &mut wake,
-                    );
-                    if result.is_ok() {
-                        flight.1 += 1;
-                    }
-                    result
-                };
+                if !read.current() {
+                    return Err(DtmfWriteError::Refused);
+                }
+                let reservation = read.clone();
+                let store = runtime.media.store.clone();
+                let frame_id = frame.id().to_owned();
+                let reserved = self
+                    .flight
+                    .reserve(&mut wake, move |wake| {
+                        store.try_start_native_dtmf_write_waiting(&reservation, &frame_id, wake)
+                    })
+                    .await?;
                 match reserved {
                     Ok(()) => (),
                     Err(error) if error.code == "authority-busy" => {

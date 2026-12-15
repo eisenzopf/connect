@@ -4,11 +4,124 @@
 
 The six [VoIP 3 scopes](connect-voip3-uctp-design.html#verbs) and 21 actions are unchanged. The approved [production runtime](connect-voip3-uctp-design.html#VC-D05) owns live state in Rust. The ephemeral test profile has no restart guarantee. The [operations contract](../../contracts/connect-operations.md#L172), [YAML v3](../../orchestration/connect.yaml) and [SDK revision 7](../../contracts/sdk-gate-6-api.json#L69) now carry the decisions below.
 
-**Current verification.** All 28 SDK methods have Rust, Node, browser and Python source links. The 225 review stages link 1,187 source sites. The 249 chart rows include 230 current selectors and 19 historical rules. 19 of 53 findings have source corrections. 34 remain open, including 7 P1s. Read the [service results](#service-verification) before treating any implementation as qualified. Production work still includes explicit close with active children, signed event replay through restart and removing live SQL dependencies.
+**Current verification.** All 28 SDK methods have Rust, Node, browser and Python source links. The 225 review stages link 1,187 source sites. The 249 chart rows include 230 current selectors and 19 historical rules. 25 of 53 findings have source corrections. 28 remain open, including 5 P1s. Read the [current results](#dec15-batch) and [earlier service results](#service-verification) before treating any implementation as qualified. Production work still includes explicit close with active children, signed event replay through restart and removing live SQL dependencies.
 
 **Storage decision.** Rust owns live state, grants, capacity, indexes, receipts and in-flight work. SQLite persists one immutable fact batch and, only for addressed events, one batch of recipient rows. No additional writes to domain, operation, outcome, effect, quota or lookup tables. Recovery and history may read the journal. Protected bytes and secrets have their own custody and IO costs. A direct reply alone does not require a delivery row.
 
 **Review order.** Work from the public promise to the contract, YAML v3, server and SDK. Each finding below appears at its earliest review point. Resolve that decision before accepting changes downstream. A reference is evidence of scope. Qualification requires the selected rule, actual handler, durable facts, reconstructed state and observed client behavior on the same case.
+
+<a id="dec15-batch"></a>
+## December 15 batch after 7aea77d0c
+
+**Implemented paths.** Subject 12 records device movement, 13 records device operations and lifetime, 14 retires immutable answers, 15 records private Session signals and 16 records standalone Rust operation receipts. A public journal command cannot complete an admission reserved for subjects 12, 13 or 16. The same actor, audience and tenant checks run before a write and during recovery. Rebuild addressed delivery counts and outstanding reservations from journal order. Check refusal rollback, duplicate command replay, interruption, shutdown and current authorization before crediting any new results. Each measurement below identifies its scope.
+
+The [current writer inventory](connect-writer-inventory.html) links all 27 transactions to current schema owners. Follow [the change groups](connect-runtime-edit-plan.html#changes) for source and regression identifiers. The installation verifies a keyed digest over movement facts, including the sequence, addressed delivery set, operation, attempt and complete typed body. A historical projection never grants IO.
+
+| Boundary | Rust decision | Maximum data writes per append |
+|---|---|---|
+| Offer or control admission | Verify issuer, affected identities, current epochs and the original digest. Freeze the endpoint and device for a public lifetime. | Two for the original and issuer delivery |
+| Device issue | Bind the committed admission to one device attempt before dispatch. | One private fact |
+| Result and registered lifetime | Correlate the effect with the observation. A Ready or registered refusal has two fact sequences, with an issuer event and the frozen public audience. | Two across both sequences and all recipients |
+| Later retirement | Require the original registered generation and current release evidence. An exact repeat spends no capacity. | Two when observed, zero on replay |
+| Grouped retirement | Protect unknown outcomes, decision targets and active devices. Retire eligible scopes in bounded groups while preserving the mutation digest. | One private INSERT per batch |
+| Admission denial or exact replay | Discard uncommitted work and keep current disclosure checks. | Zero committed changes. Count attempted statements separately. |
+
+The per-append probe records total changed rows, including trigger work and work later rolled back. It separates the append from commit controls and end-to-end elapsed time. The measurements below use the December 15 local batch.
+
+[Latest change summary](connect-runtime-edit-plan.html#dec15-batch) · Local Mac arm64, D2 storage. The durable suite passed 232 with four ignored. Seven Store integration cases passed. A separate test copy omitted obsolete modules for the isolated Store selection. The full Store library last reported 297 compile errors across 40 test files. Earlier client checks passed 444 Rust client cases, two shared Rust SDK checks, 413 Node and browser cases and 92 Python cases. The Session runtime passed 373 with one ignored. Each regression reference in the tracker requires a matching source digest.
+
+| Work under review | Evidence | Still open |
+| --- | --- | --- |
+| Device offer | [One Session, one recipient](../../crates/connect-durable/tests/device_trace.rs) took 2.444 ms and 508 VM steps. Admission, issue and completion used 132, 99 and 277 steps. They used two, one and two INSERTs respectively, changed two, one and four rows, and used six transaction controls. No reads, triggers or trigger bodies. | Physical setup, authority outside the worker and later retirement are separate. |
+| Signal | [TX-019](connect-runtime-edit-plan.html#TX-019) and [JRN-049](validation/storage.html#JRN-049) now count admission, issuance and disposition separately for one target. For N independent, issued targets, the writer uses 1 + 2N private appends. An unissued target has no attempt. Each immutable attempt precedes physical IO. The owner wake does not create a delivery row. | Verify production recovery after an injected storage failure and late revocation. |
+| Device move | [Isolated writer trace](../../crates/connect-durable/tests/movement_trace.rs) for one replacement in one Session took 4.225 ms. Admission used 106 VM steps. Prepare, allocate and start each recorded issuance and confirmation, using 612 steps together. The cut attempt used 99 and settlement used 136. Total 953 VM steps, 10 journal INSERTs, 18 transaction controls, zero reads, triggers or trigger bodies. Nine checkpoints each used one INSERT except the last with two. | The fixture omits physical network work, Store admission, prior offer retirement and the HTTP or signed envelope. Measure them together on the installed server. |
+| Joined close | The installed owner takes a roster cut, retains completed child evidence and requires joined outcomes before one terminal receipt. | Confirm signed and bearer paths, current disclosure rights, independent provider release and restart recovery. |
+| Credential changes and movement inbox | Including queue release and withdrawal during cancellation, 182 passed in the isolated Store selection, 44 filtered. The test copy omitted unrelated legacy modules. New cases cover uncertain credentials, grace, current grants, cursor identity and revocation with a retained signed envelope. | Verify decoded audio, presence and live codec changes with a signed client. |
+| Purge | [Full sweep trace](../../crates/connect-durable/tests/purge_trace.rs) for 64 operations in two batches of 32 used 212 VM steps with or without result blobs, 1.599 and 1.547 ms. Both runs used two INSERTs, four controls, zero reads, no DELETEs and no triggers. Scoped [journal retirement](../../crates/connect-durable/tests/device_ledger.rs) took 214 steps and 1.722 ms, also two INSERTs. The old 13,213-step run exceeded the unchanged 4,889 limit. | Verify retention policy and all remaining callers before unattended deployment. |
+
+<a id="installed-trace"></a>
+### Installed offer through retirement
+
+The [signed server trace](../../crates/connect-server/tests/runtime_offer_cost.rs) covers one Session through retirement on macOS arm64. It used 280 SQL statements including 223 Store reads, 1 durable read and 12 journal INSERTs in 7 appends, comprising 7 fact batches and 5 delivery batches. The earlier run used 429 statements and 368 Store reads. The idle window includes the intentional 200 ms observation interval. VM progress counts are SQLite callbacks during a phase. They include preparation and differ from the statement VM steps in the isolated writer tests.
+
+| Phase | SQL | Store SELECTs | Durable reads | INSERTs | Store VM progress | Durable VM progress | Elapsed ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Answer | 14 | 4 | 1 | 3 | 10,806 | 736 | 20.263 |
+| Completed | 11 | 5 | 0 | 2 | 9,262 | 334 | 14.828 |
+| Ready | 61 | 57 | 0 | 0 | 3,945 | 0 | 6.460 |
+| Idle | 24 | 12 | 0 | 0 | 1,158 | 0 | 203.307 |
+| End | 79 | 59 | 0 | 7 | 5,784 | 753 | 17.065 |
+| Retired | 91 | 86 | 0 | 0 | 6,269 | 0 | 11.661 |
+| **Total** | **280** | **223** | **1** | **12** | **37,224** | **1,823** | **273.584** |
+
+### Installed replacement
+
+The [HTTP controller and signed native target](../../crates/connect-server/tests/runtime_replace_cost.rs) moved one attachment in one Session. The run used 96 SQL statements including 43 Store reads, 1 durable read and 12 journal INSERTs in 10 appends, comprising 10 fact batches and 2 delivery batches. The reply arrived after 149.514 ms. The measured audio interval contained 10 frames and the largest gap was 34.830 ms. The last row includes the separate 200 ms post-reply trace.
+
+| Phase | SQL | Store SELECTs | Durable reads | INSERTs | Store VM progress | Durable VM progress | Elapsed ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Submit | 14 | 5 | 1 | 2 | 319 | 676 | 6.968 |
+| Preparing | 9 | 4 | 0 | 1 | 242 | 152 | 4.950 |
+| Allocated | 13 | 5 | 0 | 2 | 536 | 298 | 11.297 |
+| Media | 10 | 5 | 0 | 1 | 484 | 146 | 12.538 |
+| Decoded | 16 | 9 | 0 | 1 | 726 | 152 | 82.500 |
+| Ready | 7 | 5 | 0 | 0 | 484 | 0 | 8.479 |
+| Result | 20 | 5 | 0 | 5 | 5,837 | 535 | 22.782 |
+| Tail | 7 | 5 | 0 | 0 | 4,153 | 0 | 203.012 |
+| **Total** | **96** | **43** | **1** | **12** | **12,781** | **1,959** | **352.526** |
+
+Neither installed trace observed an append above two INSERTs, a trigger, Store DML or an extra durable write. The SQL work still includes Store reads, authority checks, transaction controls and pragmas. The measured reduction covers this fixture only. Carrier-scale concurrency and durable throughput remain unmeasured.
+
+The earlier move check expected a terminal incumbent before the move. The registered offer instead has an immutable operation settlement and a still-live Ready generation. The current proof checks the exact subject 13 admission, signal, settlement and Ready audience, the separate subject 12 takeover and the Final on the original lifetime when observed. The counterexamples reject unrelated, unaddressed, premature and wrong-epoch retirements.
+
+<a id="combined-local-verification"></a>
+### Combined local verification
+
+The December 15 service selection passed 233 cases with 542 filtered. The installed server selection passed 61 with 652 filtered. This includes all nine selected assistant cases, the interrupted replacement and 26 selected Gate 6 runtime cases. After a committed departure the same assistant can receive a fresh invitation. The tests check the original media resumes and the signed departure is observable. Lost setup replies stay uncertain. A confirmed cancellation before the cut cannot replace the incumbent.
+
+The server and service builds used the same production code on D2. The service and Session runtime copy includes four later test-only fixture corrections. All 3,026 crate Rust files, SQL scripts and manifests in that copy matched the checkout. Raw logs stay local. [Regression references](connect-runtime-edit-plan.html#changes) identify the individual checks and source digests. Filtered cases and ignored benchmarks remain unqualified. Gates 1 through 5 still need affected behavior requalified. The full Gate 6 matrix, provider runs, Linux ARM64 and carrier-scale testing were outside this selection.
+
+### Independent source review
+
+Two reviewers checked the corrections against the master index. Both confirmed that [ALIGN-002](connect-runtime-edit-plan.html#ALIGN-002) now has an [aggregate operation](../../crates/connect-service/src/canonical_session_codecs/aggregate/coordinator.rs#L123), [recovered child outcomes](../../crates/connect-service/src/canonical_session_codecs/aggregate/journal.rs#L203) and [authorized status and cancellation](../../crates/connect-service/src/canonical_sessions.rs#L214). [CHANGE-16](connect-runtime-edit-plan.html#CHANGE-16) links the SDKs and regression tests. The combined server selection passed all three codec cases. Verification still requires a signed SDK case that combines withdrawal, mixed physical outcomes, cancellation and restart under one reference.
+
+[JRN-005](validation/storage.html#JRN-005) covers a policy change without live reconciliation. [JRN-006](validation/storage.html#JRN-006) includes the addressed policy decision and private aggregate admission in one batch, then one private Final. The branches are alternatives. Charge each changed device admission, attempt and outcome to the [control path](validation/storage.html#JRN-014). An unissued target has no attempt. A lost response records a private observation in place of Final and leaves the result unknown. This follows the [live codec contract](../../contracts/native-codec-profile.md#L65) and [append rule](../../contracts/connect-operations.md#L186). A status reply adds no delivery.
+
+Both reviewers also supported [ALIGN-016](connect-runtime-edit-plan.html#ALIGN-016) for SDK operation and event waits, [ALIGN-017](connect-runtime-edit-plan.html#ALIGN-017) for the idle scheduler and [ALIGN-046](connect-runtime-edit-plan.html#ALIGN-046) for explicit purge. These corrections do not retire the older idle close writer, remove all snapshot waits or enable background maintenance. [ALIGN-004](connect-runtime-edit-plan.html#ALIGN-004) remains open because missing release evidence can leave a conversation closing after restart. Assistant cleanup still needs a joined outcome. [ALIGN-050](connect-runtime-edit-plan.html#ALIGN-050) remains open because a shared permit miss still reads SQL capacity counters.
+
+<a id="remaining-periodic-checks"></a>
+### Remaining periodic checks
+
+The Session reservation and settlement queues now wait for a command, a committed writer change or cancellation. No elapsed interval permits a second media dispatch. The following paths still need work before the no-polling requirement can close.
+
+| Current path | Required event and failure case |
+| --- | --- |
+| [Initial telephone monitor](../../crates/connect-service/src/initial_telephone.rs#L879) wakes every 25 ms. | Subscribe to retirement of this exact dialog and to controller and input availability before inspecting state. Cover remote BYE, a lost mapping and a closed DTMF source with no further Store events. An event for a replacement call cannot retire the initial leg. |
+| [SIP INFO dispatch](../../patches/rvoip/gate6-dtmf-info-route.patch#L113) and [DTMF routing](../../patches/rvoip/gate6-dtmf-routing.patch#L483) probe at 1 and 5 ms. | Signal route readiness or retirement, keep the original deadline, check the exact generation on wake and permit at most one send. Preserve the upstream patch and source-lock digests together. |
+| [Rust snapshot](../../crates/connect-client/src/sdk/snapshot.rs#L77) retries a signed temporary metadata refusal after 125 ms. | Expose an authenticated readiness event or return the refusal. Keep the same page and budget. A denial, cancellation or uncertain IO must never cause a retry. |
+
+**Record integrity.** The [change tracker](connect-runtime-edit-plan.html#changes) reconciled 468 passing regression references across 42 groups. These references overlap the suites above. The master index passed structural checks, including ten checkpoint counterexamples. Strict qualification still has 121 unbound cases, 27 transaction groups and 19 wire claims. The repository formatting check reports differences in 106 files outside this batch.
+
+### Store test migration
+
+The last full Store library build stopped at compilation. The isolated Store results omit obsolete test modules. The replacement fixtures must exercise current ownership through the same public effects. Retain the failure and recovery assertions and run the normal unfiltered suite before crediting the full library.
+
+| Original fixture area | Where to exercise the contract now |
+| --- | --- |
+| Codec queue and settlement | Keep current target eligibility and credential tests in Store. Exercise scheduled attempts, refusal, unknown and restart in the [aggregate](../../crates/connect-service/src/canonical_session_codecs/aggregate.rs) and [membership journal](../../crates/connect-service/src/session_runtime/membership_journal/tests.rs#L903). |
+| Invitation creation, recipients and peer replies | Verify the current credential at Store admission. Exercise original identity, recipient slots, resolution, withdrawal and relay with the [Session writer](../../crates/connect-service/src/session_runtime/membership_journal.rs) and [invitation entry points](../../crates/connect-service/src/canonical_invitations.rs). |
+| Startup and end | Bind fixtures to the runtime journal. Recover joined outcomes from committed evidence, exercise metadata loss and assert that a cold installation has no live sockets. The [operation namespace tests](../../crates/connect-store/src/transitions/tests/operation_namespace.rs) demonstrate registration. |
+
+### Review findings and counterexamples
+
+| Scope | Failure to prevent | Change and validation |
+| --- | --- | --- |
+| [CHANGE-33](connect-runtime-edit-plan.html#CHANGE-33) | A generic fact claimed an installed writer’s terminal slot. | Reject foreign phases at append and replay. Test a legitimate owner completing after three rejected writes. Refuse malformed links on live reads and before startup. |
+| [CHANGE-37](connect-runtime-edit-plan.html#CHANGE-37) | A valid numeric key could name a principal from another tenant. | Use the Rust provisioning directory for the issuer, frozen recipients and actual delivery. Inject a mismatched tenant before admission and at restart. |
+| [CHANGE-33](connect-runtime-edit-plan.html#CHANGE-33) | A cancellation, writer commit or explicit retry could precede waiter registration. | Preserve one ordered ticket. Cover both arrival orders, deep duplicate queues, shutdown, rolled-back attempts and lost acknowledgments. Only a confirmed successor may retire the incumbent. |
+| [CHANGE-35](connect-runtime-edit-plan.html#CHANGE-35) | Redundant authorization and competing codec activation. | Transfer one scoped admission reader into staging and release before external IO. Keep one fresh activation read, the original deadline and independent revocation checks. |
+
+These checks address the selected paths. Assistant provider writes, remaining Store projections and a complete Gate 6 qualification remain open.
 
 ## 1. Model and public surface
 
@@ -143,10 +256,12 @@ These 10 groups complete the 27-group review. Each link leads to its own sources
 
 | Findings | Exit condition |
 | --- | --- |
-| ALIGN-031, ALIGN-032, ALIGN-033 | The SDK source verifier now follows the Rust owner. Conversation, membership and event generators now preserve the family overlay. Update writer inventories. Preserve original assertions and historical scope. |
+| ALIGN-031, ALIGN-032, ALIGN-033 | The SDK source verifier now follows the Rust owner. Conversation, membership and event generators now preserve the family overlay. The [current writer inventory](connect-writer-inventory.html) covers the Rust owners and SQL callbacks. Validate every regeneration with the source index. Preserve original assertions and historical scope. |
 | ALIGN-034, ALIGN-037 | Bind each positive and counterexample case to a real test. Show actual v3 rule selection, SDK result or refusal, Rust state and journal trace in both directions. Compare before and after restart. Obtain two independent reviews for critical changes. Preserve original gate and failure IDs. |
 
 ### Service verification
+
+The [December 15 batch](#dec15-batch) supersedes these historical counts where the same checks ran again.
 
 **December 14 · P1 changes after `acfc236c0`.** The first local checkpoint is `70bfe8a57`. The subsequent changes include mixed-transport projection, HTTP client expiry and per-append measurement. Use the [completion tracker](connect-runtime-edit-plan.html#gaps) to filter the original 50 findings and the three additions by priority and test result. Follow the [current review groups](connect-runtime-edit-plan.html#changes) and [two-way validation index](connect-top-down-validation.html). Keep the source review, the executed selection and the release evidence separate. The native signal profile governs signed submission and receipt. The frozen chart rows remain unchanged.
 
@@ -258,8 +373,8 @@ read paths and two places where the fixture could obscure the result.
 | [Sibling presence](connect-runtime-edit-plan.html#CHANGE-22) | Ending a sibling returned forbidden. Callback acceptance could precede publication. | Arm a scoped event listener before the authenticated read. Wait only for the original to settle before using a sibling. Recheck actual presence and end authority. |
 | [Codec changes](connect-runtime-edit-plan.html#CHANGE-16) | One test timed out awaiting decoded PCMA. Another was denied during credential rotation. The bad-confirmation case passed. | Check the exact current generation, exclude competing controls and publish the credential successor atomically. Prove decoded media and the aggregate result separately. |
 
-**December 15 · Evidence across 32 review groups.** The [change manifest](connect-runtime-change-review.json)
-links 302 distinct regression references. The classified selection has 291 passes,
+**Earlier checkpoint at 7aea77d0c · 32 review groups.** The manifest at that checkpoint
+linked 302 distinct regression references. That selection had 291 passes,
 11 failures and no missing runs. Each reference counts once across groups.
 A failure in either the combined run or the critical repeat takes precedence.
 The two audio timing unit cases in the cost binary are outside this count.
@@ -268,7 +383,7 @@ corrections separate from execution results. The 121 orchestration cases without
 bindings, all 27 transaction qualifications and 19 wire qualifications remain
 open in strict mode. Production qualification also requires the frozen SDK evidence.
 
-**December 15 · Consolidated results.** The final general server selection passed
+**Earlier checkpoint at 7aea77d0c · Consolidated results.** The general server selection passed
 7 of 12 tests. All three offer cases passed, including replay and its authenticated
 read after the signed completion notice. The sibling correlation counter-test
 passed. Ending the second physical connection still returned 403 after its

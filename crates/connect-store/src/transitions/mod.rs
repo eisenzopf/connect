@@ -477,6 +477,8 @@ pub(crate) fn reject_reserved_id(c: &Connection, actor: &Actor, id: &str) -> Res
     Ok(())
 }
 
+pub(crate) use rows::snapshot_source;
+
 /// Same source policy for snapshots and event delivery, without opening another transaction.
 pub(crate) fn snapshot_record(
     c: &Connection,

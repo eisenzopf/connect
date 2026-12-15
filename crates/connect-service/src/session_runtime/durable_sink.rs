@@ -247,6 +247,14 @@ pub(crate) type Finished = (DurableRecord, Option<connect_durable::SuccessorPubl
 /// The narrow durable boundary. Every method runs on the ordered durable
 /// worker's blocking thread, never inside an owner turn or on a media path.
 pub(crate) trait DurableSink: Send + Sync + 'static {
+    /// Sample before queuing a write. Progress only authorizes checking the
+    /// original again. It never attests that a particular job committed.
+    #[cfg(not(test))]
+    fn progress(&self) -> Option<std::sync::Arc<connect_durable::WriteProgress>>;
+    #[cfg(test)]
+    fn progress(&self) -> Option<std::sync::Arc<connect_durable::WriteProgress>> {
+        None
+    }
     /// Called only after the corresponding live replacement view is visible.
     #[cfg(not(test))]
     fn announce_replacement(

@@ -248,8 +248,8 @@ async fn exercise(algorithm: &str, partial: bool) {
             vec!["local_submitted", "local_submitted"]
         }
     );
-    assert_eq!(db.query_row("SELECT count(*) FROM native_dtmf_gateways g JOIN operations o ON o.record_id=g.operation_record_id WHERE o.operation_id=?1 AND g.attempted=1 AND g.frame_id IS NOT NULL AND g.disposition IS NOT NULL",[operation],|r|r.get::<_,u64>(0)).unwrap(),2);
-    assert_eq!(db.query_row("SELECT count(DISTINCT g.frame_id) FROM native_dtmf_gateways g JOIN operations o ON o.record_id=g.operation_record_id WHERE o.operation_id=?1",[operation],|r|r.get::<_,u64>(0)).unwrap(),2);
+    assert_eq!(db.query_row(signal_evidence!("SELECT count(*) FROM sent_initial g JOIN signals o ON o.record_id=g.operation_record_id WHERE o.operation_id=?1 AND g.attempted=1 AND g.frame_id IS NOT NULL AND g.disposition IS NOT NULL"),[operation],|r|r.get::<_,u64>(0)).unwrap(),2);
+    assert_eq!(db.query_row(signal_evidence!("SELECT count(DISTINCT g.frame_id) FROM sent_initial g JOIN signals o ON o.record_id=g.operation_record_id WHERE o.operation_id=?1"),[operation],|r|r.get::<_,u64>(0)).unwrap(),2);
     if partial {
         assert_info(&first, &["5"]);
         assert_info(&second, &["5", "8"]);

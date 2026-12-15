@@ -183,7 +183,7 @@ async fn signed_device_move_counts_store_and_durable_statements_through_terminal
             |r| r.get(0),
         )
         .unwrap();
-    let ((shapes, appends), done, during) = audio::while_moving(
+    let ((shapes, appends, verified), done, during) = audio::while_moving(
         &mut call.remote,
         &mut call.old,
         &mut target,
@@ -192,6 +192,7 @@ async fn signed_device_move_counts_store_and_durable_statements_through_terminal
             // interval, while continuously receiving it across the cut.
             let _ = probe.take();
             let _ = probe.take_appends();
+            probe.take_samples();
             window.durable_base = probe.vm_progress();
             pilot.reset_after_calibration();
             let root = controller.http.transition(command.clone()).await.unwrap();
@@ -227,7 +228,25 @@ async fn signed_device_move_counts_store_and_durable_statements_through_terminal
             tokio::time::sleep_until(terminal + std::time::Duration::from_millis(200)).await;
             window.checkpoint("tail");
             let appends = probe.take_appends();
-            ((pilot.report().all_shapes, appends), done)
+            let samples = probe.take_samples();
+            let shapes = pilot.report().all_shapes;
+            // Match committed facts to this 200 ms trace. The independent
+            // audio tail can outlive a late drain by another second.
+            let evidence = reserved_move(&db, floor, &command.operation_id);
+            println!("journal append details {samples:?}");
+            assert_eq!(
+                samples.len() as u64,
+                appends.observed + appends.without_writes
+            );
+            assert!(samples.iter().all(|s| s.sql.writes <= 2
+                && s.changed_rows.is_some()
+                && s.sql.triggers == 0
+                && s.sql.bodies == 0));
+            assert_eq!(
+                samples.iter().map(|s| s.sql.writes).sum::<u64>(),
+                appends.writes
+            );
+            ((shapes, appends, evidence), done)
         },
     )
     .await;
@@ -254,9 +273,6 @@ async fn signed_device_move_counts_store_and_durable_statements_through_terminal
         "unmeasured or refused journal append"
     );
     assert_eq!(appends.writes, tail.durable.journal_writes);
-    // Check committed rows before later observation and cleanup. A trace
-    // alone includes attempted statements and cannot establish commit.
-    let verified = reserved_move(&db, floor, &command.operation_id);
     drop(db);
     assert_eq!(state_of(&done), "completed");
     assert!(during.heard >= 10 && during.max_gap <= MAX_PRE_CUT_GAP);
@@ -353,12 +369,11 @@ async fn signed_device_move_counts_store_and_durable_statements_through_terminal
     assert_eq!(appends.writes, 4 + setup_batches + 2 * retirement);
 }
 
-// This fixture has one old offer and one move. Never allow an extra
-// checkpoint on the strength of its count alone. Check the linked original,
-// attempt, settlement and exact old offer in the same snapshot. A drain
-// is a new addressed event on the retired subject (JRN-027). No phase
-// may attach to a terminal original. This SQL verifies the envelope only,
-// not the typed reason or generation encoded by the publication owner.
+// Inspect the committed envelopes outside the measured command. JRN-027
+// closes the old device lifetime. Its operation already has a definitive
+// result, but the lifetime remains open from Ready to Final. The move and
+// its own terminal receipt are separate. The production fold also verifies
+// the sealed generation and the typed Ready and retirement projections.
 fn reserved_move(db: &rusqlite::Connection, floor: i64, operation: &str) -> Option<(u64, u64)> {
     let (total, linked, setup, retirements): (u64, u64, u64, u64) = db.query_row(
         "WITH recent AS (
@@ -368,19 +383,39 @@ fn reserved_move(db: &rusqlite::Connection, floor: i64, operation: &str) -> Opti
                           WHERE d.seq=f.seq AND d.recipient_k=f.actor_k
                             AND d.membership_epoch>0) AS to_owner
             FROM durable_journal_facts f WHERE f.seq>?1
+         ), incumbents AS (
+            SELECT old.*, ready.seq AS ready_seq,ready.revision AS ready_rev
+            FROM durable_journal_facts old
+            JOIN durable_journal_facts signal ON signal.original_seq=old.seq AND signal.seq>old.seq
+            JOIN durable_journal_facts result ON result.original_seq=old.seq
+                 AND result.attempt_seq=signal.seq AND result.seq>signal.seq
+            JOIN durable_journal_facts ready ON ready.original_seq=old.seq AND ready.seq=result.seq+1
+            JOIN durable_journal_deliveries outcome ON outcome.seq=result.seq
+                 AND outcome.recipient_k=old.actor_k AND outcome.projection=1 AND outcome.membership_epoch>0
+            JOIN durable_journal_deliveries live ON live.seq=ready.seq AND live.recipient_k=old.actor_k
+                 AND live.projection=2 AND live.membership_epoch=outcome.membership_epoch
+            WHERE old.mutation_id='replace-old-offer' AND length(old.digest)=32 AND old.subject_kind=13
+              AND old.kind=2 AND old.original_seq=old.seq AND old.attempt_seq IS NULL
+              AND signal.kind=4 AND signal.attempt_seq=signal.seq AND result.kind=5
+              AND ready.kind=7 AND ready.attempt_seq IS NULL AND ready.seq<=?1
+              AND ready.revision=result.revision
+              AND NOT EXISTS (SELECT 1 FROM durable_journal_facts t
+                              WHERE t.original_seq=old.seq AND t.terminal=1 AND t.seq<=?1)
+              AND NOT EXISTS (SELECT 1 FROM durable_journal_facts t
+                              WHERE t.original_seq=old.seq AND t.seq<=?1
+                                AND (t.format_version<>1 OR
+                                  (t.tenant_k,t.actor_k,t.conversation_k,t.session_k,t.subject_kind,t.subject_k)
+                                   IS NOT (old.tenant_k,old.actor_k,old.conversation_k,old.session_k,13,old.subject_k)))
          ), moves AS (
-            SELECT a.tenant_k,a.actor_k,a.conversation_k,a.session_k,s.seq,a.seq AS root,i.seq AS cut
+            SELECT a.tenant_k,a.actor_k,a.conversation_k,a.session_k,a.subject_k,s.seq,a.seq AS root,i.seq AS cut,
+                   old.seq AS offer,old.subject_k AS device,old.ready_seq,old.ready_rev
             FROM recent a
             JOIN recent i ON i.original_seq=a.seq AND i.seq>a.seq
             JOIN recent s ON s.original_seq=a.seq AND s.attempt_seq=i.seq AND s.seq>i.seq
-            WHERE a.mutation_id=?2 AND length(a.digest)=32
-              AND EXISTS (SELECT 1 FROM durable_journal_facts old
-                 WHERE old.seq<=?1 AND old.mutation_id='replace-old-offer'
-                   AND old.original_seq=old.seq AND old.kind IN (1,2)
-                   AND (old.tenant_k,old.actor_k,old.conversation_k,old.session_k)
-                     = (a.tenant_k,a.actor_k,a.conversation_k,a.session_k)
-                   AND EXISTS (SELECT 1 FROM durable_journal_facts t
-                               WHERE t.original_seq=old.seq AND t.terminal=1 AND t.seq<=?1))
+            JOIN incumbents old ON (old.tenant_k,old.actor_k,old.conversation_k,old.session_k)
+                                  = (a.tenant_k,a.actor_k,a.conversation_k,a.session_k)
+            WHERE a.mutation_id=?2 AND length(a.digest)=32 AND a.subject_kind=12
+              AND a.subject_k<>old.subject_k
               AND a.format_version=1 AND i.format_version=1 AND s.format_version=1
               AND i.mutation_id IS NULL AND i.digest IS NULL
               AND s.mutation_id IS NULL AND s.digest IS NULL
@@ -388,6 +423,8 @@ fn reserved_move(db: &rusqlite::Connection, floor: i64, operation: &str) -> Opti
               AND a.terminal=0 AND a.addressed=0 AND a.attempt_seq IS NULL
               AND i.kind=4 AND i.attempt_seq=i.seq AND i.terminal=0 AND i.addressed=0
               AND s.kind=5 AND s.terminal=1 AND s.to_owner=1
+              AND EXISTS (SELECT 1 FROM durable_journal_deliveries d
+                          WHERE d.seq=s.seq AND d.recipient_k=s.actor_k AND d.projection=1)
               AND (a.tenant_k,a.actor_k,a.conversation_k,a.session_k,a.subject_kind,a.subject_k)
                 = (i.tenant_k,i.actor_k,i.conversation_k,i.session_k,i.subject_kind,i.subject_k)
               AND (a.tenant_k,a.actor_k,a.conversation_k,a.session_k,a.subject_kind,a.subject_k)
@@ -396,6 +433,7 @@ fn reserved_move(db: &rusqlite::Connection, floor: i64, operation: &str) -> Opti
          SELECT (SELECT count(*) FROM recent), (SELECT count(*) FROM moves),
                 (SELECT count(*) FROM recent x JOIN moves m ON x.original_seq=m.root
                   WHERE x.seq>m.root AND x.seq<m.cut AND x.terminal=0 AND x.addressed=0
+                    AND x.subject_kind=12 AND x.subject_k=m.subject_k
                     AND x.format_version=1 AND x.mutation_id IS NULL AND x.digest IS NULL
                     AND (x.tenant_k,x.actor_k,x.conversation_k,x.session_k)
                       = (m.tenant_k,m.actor_k,m.conversation_k,m.session_k)
@@ -406,19 +444,20 @@ fn reserved_move(db: &rusqlite::Connection, floor: i64, operation: &str) -> Opti
                           AND done.seq<m.cut AND x.seq IN (issue.seq,done.seq)
                           AND (issue.subject_kind,issue.subject_k)=(done.subject_kind,done.subject_k))),
                 (SELECT count(*) FROM recent r
-                 JOIN durable_journal_facts old ON old.seq=old.original_seq
-                 JOIN moves m ON r.seq>m.seq AND (r.tenant_k,r.actor_k,r.conversation_k,r.session_k)
-                       = (m.tenant_k,m.actor_k,m.conversation_k,m.session_k)
-                 WHERE old.seq<=?1 AND old.mutation_id='replace-old-offer'
-                   AND (r.tenant_k,r.actor_k,r.conversation_k,r.session_k,r.subject_kind,r.subject_k)
-                     = (old.tenant_k,old.actor_k,old.conversation_k,old.session_k,old.subject_kind,old.subject_k)
-                   AND EXISTS (SELECT 1 FROM durable_journal_facts t
-                               WHERE t.original_seq=old.seq AND t.terminal=1 AND t.seq<=?1)
-                   AND r.kind=1 AND r.terminal=1 AND r.to_owner=1 AND r.original_seq=r.seq
+                 JOIN moves m ON r.seq>m.seq AND r.original_seq=m.offer
+                  AND (r.tenant_k,r.actor_k,r.conversation_k,r.session_k,r.subject_kind,r.subject_k)
+                    = (m.tenant_k,m.actor_k,m.conversation_k,m.session_k,13,m.device)
+                 WHERE r.kind=3 AND r.terminal=1 AND r.to_owner=1 AND r.revision=m.ready_rev
                    AND r.attempt_seq IS NULL AND r.format_version=1
-                   AND length(r.mutation_id)>0 AND length(r.digest)=32
-                   AND r.revision>(SELECT t.revision FROM durable_journal_facts t
-                                   WHERE t.original_seq=old.seq AND t.terminal=1))",
+                   AND r.mutation_id IS NULL AND r.digest IS NULL
+                   AND NOT EXISTS (SELECT recipient_k,membership_epoch,projection
+                                   FROM durable_journal_deliveries WHERE seq=m.ready_seq
+                                   EXCEPT SELECT recipient_k,membership_epoch,projection
+                                   FROM durable_journal_deliveries WHERE seq=r.seq)
+                   AND NOT EXISTS (SELECT recipient_k,membership_epoch,projection
+                                   FROM durable_journal_deliveries WHERE seq=r.seq
+                                   EXCEPT SELECT recipient_k,membership_epoch,projection
+                                   FROM durable_journal_deliveries WHERE seq=m.ready_seq))",
         rusqlite::params![floor, operation],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
     ).unwrap();
@@ -435,46 +474,51 @@ fn reserved_move_rejects_an_unrelated_or_unaddressed_checkpoint() {
     .unwrap();
     db.execute_batch(
         "INSERT INTO durable_journal_facts VALUES
-         (1,1,2,3,4,5,1,1,1,1,9,'replace-old-offer',zeroblob(32),1,NULL,1,x'01'),
-         (2,1,2,3,4,6,1,2,1,2,9,'move',zeroblob(32),2,NULL,0,x'01'),
-         (3,1,2,3,4,6,2,4,1,3,9,NULL,NULL,2,3,0,x'01'),
-         (4,1,2,3,4,6,3,5,1,4,9,NULL,NULL,2,3,1,x'01');",
+         (1,1,2,3,13,5,1,2,1,1,9,'replace-old-offer',zeroblob(32),1,NULL,0,x'01'),
+         (2,1,2,3,13,5,2,4,1,2,9,NULL,NULL,1,2,0,x'01'),
+         (3,1,2,3,13,5,3,5,1,3,9,NULL,NULL,1,2,0,x'01'),
+         (4,1,2,3,13,5,3,7,1,4,9,NULL,NULL,1,NULL,0,x'01'),
+         (5,1,2,3,12,6,1,2,1,5,9,'move',zeroblob(32),5,NULL,0,x'01'),
+         (6,1,2,3,12,6,2,4,1,6,9,NULL,NULL,5,6,0,x'01'),
+         (7,1,2,3,12,6,3,5,1,7,9,NULL,NULL,5,6,1,x'01');
+         INSERT INTO durable_journal_deliveries VALUES (1,9,1,1),(3,9,1,1),(4,9,1,2),(4,10,2,2);",
     )
     .unwrap();
-    assert_eq!(reserved_move(&db, 1, "move"), None);
-    db.execute_batch("INSERT INTO durable_journal_deliveries VALUES (4,9,1,1);")
+    let verify = || reserved_move(&db, 4, "move");
+    assert_eq!(verify(), None);
+    db.execute_batch("INSERT INTO durable_journal_deliveries VALUES (7,9,1,1);")
         .unwrap();
-    assert_eq!(reserved_move(&db, 1, "move"), Some((0, 0)));
-    assert_eq!(reserved_move(&db, 1, "different"), None);
-    db.execute_batch("UPDATE durable_journal_deliveries SET recipient_k=999 WHERE seq=4;")
-        .unwrap();
-    assert_eq!(reserved_move(&db, 1, "move"), None);
-    db.execute_batch(
-        "UPDATE durable_journal_deliveries SET recipient_k=9 WHERE seq=4;
-                     UPDATE durable_journal_facts SET tenant_k=99 WHERE seq>1;",
-    )
-    .unwrap();
-    assert_eq!(reserved_move(&db, 1, "move"), None);
-    db.execute_batch("UPDATE durable_journal_facts SET tenant_k=1 WHERE seq>1;")
-        .unwrap();
+    assert_eq!(verify(), Some((0, 0)));
+    assert_eq!(reserved_move(&db, 4, "different"), None);
     db.execute_batch(
         "INSERT INTO durable_journal_facts VALUES
-        (5,1,2,3,4,5,2,7,1,5,9,NULL,NULL,1,NULL,0,x'01');",
+        (8,1,2,3,13,5,3,3,1,8,9,NULL,NULL,1,NULL,1,x'01');",
     )
     .unwrap();
-    assert_eq!(reserved_move(&db, 1, "move"), None);
-    db.execute_batch("INSERT INTO durable_journal_deliveries VALUES (5,9,1,1);")
+    assert_eq!(verify(), None);
+    db.execute_batch("INSERT INTO durable_journal_deliveries VALUES (8,9,1,2);")
         .unwrap();
-    // An observation after a terminal result would rewrite its history.
-    assert_eq!(reserved_move(&db, 1, "move"), None);
-    db.execute_batch(
-        "DELETE FROM durable_journal_facts WHERE seq=5;
-        INSERT INTO durable_journal_facts VALUES
-        (5,1,2,3,4,5,2,1,1,5,9,'drain',zeroblob(32),5,NULL,1,x'01');",
-    )
-    .unwrap();
-    assert_eq!(reserved_move(&db, 1, "move"), Some((0, 1)));
-    db.execute_batch("UPDATE durable_journal_facts SET actor_k=12 WHERE seq=5;")
+    assert_eq!(verify(), None, "missing the second frozen recipient");
+    db.execute_batch("INSERT INTO durable_journal_deliveries VALUES (8,10,2,2);")
         .unwrap();
-    assert_eq!(reserved_move(&db, 1, "move"), None);
+    assert_eq!(verify(), Some((0, 1)));
+    for damage in [
+        "UPDATE durable_journal_deliveries SET recipient_k=999 WHERE seq=7",
+        "UPDATE durable_journal_facts SET tenant_k=99 WHERE seq>4",
+        "UPDATE durable_journal_facts SET actor_k=12 WHERE seq=8",
+        "UPDATE durable_journal_facts SET subject_k=999 WHERE seq=8",
+        "UPDATE durable_journal_facts SET subject_k=999 WHERE seq=4",
+        "UPDATE durable_journal_facts SET kind=7,terminal=0 WHERE seq=8",
+        "UPDATE durable_journal_facts SET kind=1,original_seq=8,mutation_id='drain',digest=zeroblob(32) WHERE seq=8",
+        "UPDATE durable_journal_facts SET terminal=0 WHERE seq=8; UPDATE durable_journal_facts SET terminal=1 WHERE seq=3",
+        "UPDATE durable_journal_deliveries SET membership_epoch=3 WHERE seq=8 AND recipient_k=10",
+        "UPDATE durable_journal_deliveries SET projection=1 WHERE seq=8",
+        "DELETE FROM durable_journal_facts WHERE seq=4",
+    ] {
+        db.execute_batch("SAVEPOINT damage").unwrap();
+        db.execute_batch(damage).unwrap();
+        assert_eq!(verify(),None,"{damage}");
+        db.execute_batch("ROLLBACK TO damage; RELEASE damage").unwrap();
+    }
+    assert_eq!(verify(), Some((0, 1)));
 }

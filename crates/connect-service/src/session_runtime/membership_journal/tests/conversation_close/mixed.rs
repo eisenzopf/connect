@@ -5,6 +5,9 @@ use connect_protocol::events::{JournalData, SessionJoinedParticipant, SessionPar
 use connect_session_runtime::membership::close::Ticket;
 
 const AT: i64 = 1_765_432_100_050;
+// The installed owner derives a 63-bit Session address. This one and its
+// predecessor would alias if the journal passed either through f64.
+const SECOND: i64 = (1 << 53) + 1;
 
 fn historical(cut: Cut, directory: &Directory) -> Result<(), Refusal> {
     assert_eq!(
@@ -54,17 +57,17 @@ async fn append(w: &Writer, fact: Fact) -> i64 {
 
 async fn reopen(path: &std::path::Path) -> (Writer, Ordered) {
     let mut w = writer(path);
-    assert!(matches!(
-        Catalog::load_installed(&w.journal, 3).await,
-        Err(Storage::Invalid(
-            "Conversation close publication unavailable"
-        ))
-    ));
+    assert!(
+        Catalog::load_installed(&w.journal, 3)
+            .await
+            .unwrap()
+            .has_closes
+    );
     let (catalog, mut index) = Catalog::load_registered(&w.journal, 3).await.unwrap();
     w.catalog = Arc::new(catalog);
     w.views.seed(&w.catalog);
     let directory = room();
-    for (sid, key) in [("call", 101), ("second", 102)] {
+    for (sid, key) in [("call", 101), ("second", SECOND)] {
         index
             .recover_session(
                 &w,
@@ -83,7 +86,7 @@ async fn reserve(path: &std::path::Path) -> (Writer, Arc<Directory>, Ticket, Vec
     let w = writer(path);
     let d = room();
     let mut children = Vec::new();
-    for (sid, key) in [("call", 101), ("second", 102)] {
+    for (sid, key) in [("call", 101), ("second", SECOND)] {
         for (actor, initial, mut request) in [
             (1, true, req(&format!("open-{sid}"), None, invite(&["id2"]))),
             (2, false, req(&format!("accept-{sid}"), Some(0), accept())),
@@ -145,7 +148,10 @@ async fn startup_requires_history_even_when_the_children_are_still_active() {
     drop(w);
     let (_cold, index) = reopen(&path).await;
     let active = index.restore(historical, AT).await.unwrap().pop().unwrap();
-    assert!(matches!(active.recovery, Recovery::Reconcile(_)));
+    let Recovery::Reconcile(pending) = active.recovery else {
+        panic!("a missing join must keep the original pending");
+    };
+    assert_eq!(pending.plan().children[1].generation, SECOND as u64);
     assert!(active.directory.owner.lock().unwrap().is_fenced());
     assert!(active.finalize.is_none());
 }
@@ -195,12 +201,13 @@ async fn ordered_close_requires_two_verified_ends_and_the_original_directory() {
     assert_eq!(rows.len(), 3);
     let mut crossed = rows[0].clone();
     let mut body: serde_json::Value = serde_json::from_slice(&crossed.fact.body).unwrap();
+    assert_eq!(body["children"][1][1], json!(SECOND));
     let left = body["children"][0][1].clone();
     let right = body["children"][1][1].clone();
     assert_ne!(left, right);
     body["children"][0][1] = right;
     body["children"][1][1] = left;
-    crossed.fact.body = serde_jcs::to_vec(&body).unwrap();
+    crossed.fact.body = serde_json::to_vec(&body).unwrap();
     let original = room();
     let roster = children
         .iter()
@@ -232,11 +239,56 @@ async fn ordered_close_requires_two_verified_ends_and_the_original_directory() {
     let staged = groups.pop().unwrap();
     assert!(matches!(staged.recovery, Recovery::Finalize(_)));
     assert!(staged.directory.owner.lock().unwrap().is_fenced());
-    let final_fact = staged.finalize.unwrap();
+    let final_fact = staged.finalize.as_ref().unwrap();
     let body: serde_json::Value = serde_json::from_slice(&final_fact.body).unwrap();
     assert_eq!(body["joined"], json!(ends));
     assert_eq!(final_fact.deliveries.len(), 4);
-    let terminal = append(&cold, final_fact).await;
+    let dir = room();
+    cold.host
+        .closes
+        .write()
+        .unwrap()
+        .insert(dir.conversation.as_str().into(), staged.record().unwrap());
+    let retry = || {
+        let mut cmd = command(&dir);
+        cmd.operation = "close-two".into();
+        cmd
+    };
+    let mut unauthorized = retry();
+    unauthorized.current = Arc::new(|| false);
+    assert!(matches!(
+        cold.close_explicit(unauthorized).await,
+        Err(Refusal::Forbidden)
+    ));
+    let mut crossed = retry();
+    crossed.options.reason = Some("different".into());
+    assert!(matches!(
+        cold.close_explicit(crossed).await,
+        Err(Refusal::Conflict)
+    ));
+    let mut expired = retry();
+    let guards = AtomicUsize::new(0);
+    expired.current = Arc::new(move || guards.fetch_add(1, Ordering::SeqCst) == 0);
+    assert!(matches!(
+        cold.close_explicit(expired).await,
+        Err(Refusal::Forbidden)
+    ));
+    assert!(cold
+        .journal
+        .read(|r| r.session_recovery(8, 1))
+        .await
+        .unwrap()
+        .value
+        .is_empty());
+    let Close::Closed {
+        sequence: terminal, ..
+    } = cold.close_explicit(retry()).await.unwrap()
+    else {
+        panic!("verified release proof did not settle")
+    };
+    assert!(
+        matches!(cold.close_explicit(retry()).await,Ok(Close::Closed{sequence,..}) if sequence==terminal)
+    );
     drop(cold);
     let (_writer, index) = reopen(&path).await;
     let restored = index.restore(historical, AT).await.unwrap().pop().unwrap();
@@ -262,7 +314,7 @@ async fn startup_without_close_history_needs_no_close_reservations() {
 #[tokio::test]
 async fn registration_never_accepts_an_unrecognized_or_crossed_subject() {
     assert_eq!(SUBJECT_CONVERSATION_CLOSE, 6);
-    for kind in (-1..=12).chain([999]) {
+    for kind in (-1..=connect_durable::session_journal::SUBJECT_SIGNAL).chain([999]) {
         assert_eq!(
             Subject::register(kind).is_ok(),
             kind == SUBJECT_CONVERSATION_CLOSE
@@ -280,7 +332,23 @@ async fn registration_never_accepts_an_unrecognized_or_crossed_subject() {
         let mut forged = joined(&w);
         forged.subject_kind = kind;
         forged.deliveries.clear();
-        append(&w, forged).await;
+        if kind == SUBJECT_CONVERSATION_CLOSE {
+            // The retention writer already rejects the crossed numeric room.
+            // Prove rollback, then test a plausible address with the wrong body
+            // so the independent recovery scanner must still reject it.
+            let crossed = forged.clone();
+            assert!(matches!(
+                w.journal
+                    .write(move |tx| tx.append_session_facts(&[crossed]))
+                    .await,
+                Err(Storage::Invalid("unverified device retention"))
+            ));
+            let valid = Catalog::load_installed(&w.journal, 2).await.unwrap();
+            assert!(!valid.has_closes);
+            forged.subject_k = forged.conversation_k.unwrap();
+            forged.session_k = None;
+        }
+        assert_eq!(append(&w, forged).await, 2);
         let startup = Catalog::load_installed(&w.journal, 2).await;
         match kind {
             999 => assert!(matches!(
@@ -294,5 +362,174 @@ async fn registration_never_accepts_an_unrecognized_or_crossed_subject() {
             _ => assert!(startup.is_err()),
         }
         assert!(Catalog::load_registered(&w.journal, 2).await.is_err());
+    }
+}
+
+// The movement ledger authenticates original/attempt correlation. The Session
+// scanner must additionally reject a well-formed movement at the wrong cut.
+#[tokio::test]
+async fn native_movement_requires_prior_matching_live_session_and_allows_late_settlement() {
+    use connect_durable::{
+        session_journal::{Entry, SUBJECT_MOVEMENT},
+        OperationAuthority, OperationSource, ReplacementAuthority, ReplacementTransport,
+    };
+    use connect_session_runtime::membership::RevocationCause;
+    let tmp = tempfile::tempdir().unwrap();
+    let w = writer(&tmp.path().join("moves.sqlite"));
+    let d = room();
+    let source = OperationSource {
+        conversation_id: "room".into(),
+        session_id: "call".into(),
+        connection_id: Some("old".into()),
+        expected_revision: Some(1),
+        authority: Some(OperationAuthority::Replacement(ReplacementAuthority {
+            transport: Some(ReplacementTransport::Native),
+            actor_participant_id: "pid1".into(),
+            actor_epoch: 1,
+            initiator_identity: "id1".into(),
+            retained_identity: "id2".into(),
+            source_connection_id: "old".into(),
+            retained_connection_id: "remote".into(),
+            candidate_connection_id: None,
+            video: None,
+        })),
+    };
+    let mut entry = Entry {
+        seq: 99,
+        fact: Fact {
+            tenant_k: 9,
+            conversation_k: Some(11),
+            session_k: Some(101),
+            subject_kind: SUBJECT_MOVEMENT,
+            subject_k: 91,
+            revision: Some(1),
+            actor_k: 1,
+            occurred_ms: AT,
+            phase: Phase::Admission {
+                mutation_id: "replace".into(),
+                digest: [3; 32],
+            },
+            body: vec![],
+            deliveries: vec![],
+        },
+    };
+    let (empty, start) = Catalog::load_registered(&w.journal, 3).await.unwrap();
+    assert!(empty.check_movement(&start, &entry, &source).is_err());
+    first(&w, &d).await;
+    let (invited, offered) = Catalog::load_registered(&w.journal, 3).await.unwrap();
+    assert!(invited.check_movement(&offered, &entry, &source).is_err());
+    w.execute(
+        admission(&d, 2, false),
+        req("accept", Some(0), accept()),
+        || true,
+        |_, _| {},
+    )
+    .await
+    .unwrap();
+    let (catalog, active) = Catalog::load_registered(&w.journal, 3).await.unwrap();
+    catalog.check_movement(&active, &entry, &source).unwrap();
+    for i in 0..10 {
+        let mut crossed = entry.clone();
+        let mut wrong = source.clone();
+        let Some(OperationAuthority::Replacement(authority)) = &mut wrong.authority else {
+            unreachable!()
+        };
+        match i {
+            0 => crossed.fact.tenant_k += 1,
+            1 => crossed.fact.conversation_k = Some(12),
+            2 => crossed.fact.session_k = Some(102),
+            3 => crossed.fact.actor_k += 1,
+            4 => crossed.seq = 1,
+            5 => wrong.conversation_id = "other".into(),
+            6 => wrong.session_id = "other".into(),
+            7 => authority.actor_epoch += 1,
+            8 => authority.initiator_identity = "id2".into(),
+            _ => authority.retained_identity = "id1".into(),
+        }
+        assert!(
+            catalog.check_movement(&active, &crossed, &wrong).is_err(),
+            "crossed field {i}"
+        );
+    }
+    entry.seq = 100;
+    entry.fact.phase = Phase::Attempt { original_seq: 99 };
+    catalog.check_movement(&active, &entry, &source).unwrap();
+    w.withdraw(
+        &d,
+        &Original {
+            id: OriginalId::new("withdraw").unwrap(),
+            digest: "original".into(),
+        },
+        &IdentityId::new("id2").unwrap(),
+        RevocationCause::IdentityRevoked,
+        AT + 50,
+        |_, _| {},
+    )
+    .await
+    .unwrap();
+    let (withdrawn, loss) = Catalog::load_registered(&w.journal, 3).await.unwrap();
+    let transfer = writer(&tmp.path().join("transfer.sqlite"));
+    let room = room();
+    first(&transfer, &room).await;
+    transfer
+        .execute(
+            admission(&room, 2, false),
+            req("accept", Some(0), accept()),
+            || true,
+            |_, _| {},
+        )
+        .await
+        .unwrap();
+    let mut staged = transfer
+        .test_movement(
+            &room,
+            connect_store::ConfirmedTopology {
+                session: "call".into(),
+                conversation: "room".into(),
+                issuer: "id1".into(),
+                record: "transfer".into(),
+                base: 1,
+                handoff: Some(connect_store::ConfirmedHandoff {
+                    incoming: "pid1".into(),
+                    epoch: 1,
+                    role: "participant".into(),
+                    outgoing: "pid2".into(),
+                    prior_epoch: 1,
+                    leave: true,
+                }),
+            },
+        )
+        .unwrap();
+    staged.precommit.take().unwrap()().unwrap();
+    let seq = append(&transfer, staged.fact.clone()).await;
+    staged.finish.take().unwrap()(Ok(Some(seq))).unwrap();
+    let (transferred, departure) = Catalog::load_registered(&transfer.journal, 3)
+        .await
+        .unwrap();
+    let (closing, _, _, _) = reserve(&tmp.path().join("closing.sqlite")).await;
+    let (blocked, fence) = Catalog::load_registered(&closing.journal, 3).await.unwrap();
+    for (catalog, index) in [
+        (&withdrawn, &loss),
+        (&blocked, &fence),
+        (&transferred, &departure),
+    ] {
+        assert!(catalog.check_movement(index, &entry, &source).is_err());
+        for phase in [
+            Phase::Unknown {
+                original_seq: 99,
+                attempt_seq: 100,
+            },
+            Phase::Settlement {
+                original_seq: 99,
+                attempt_seq: 100,
+                terminal: true,
+            },
+            Phase::Final { original_seq: 99 },
+        ] {
+            let mut observed = entry.clone();
+            observed.seq = 101;
+            observed.fact.phase = phase;
+            catalog.check_movement(index, &observed, &source).unwrap();
+        }
     }
 }
