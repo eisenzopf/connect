@@ -62,11 +62,18 @@ async function scenario(run,{path='webtransport',mode}={}) {
                 retained_connection_ids:['remote'],admitted_connection_ids:['replacement_record'],retired_connection_ids:['source'],
                 session_revision:8,conversation_revision:null,readiness,physical_readiness:readiness,native_activation};
         }
+        // A durable preparation observation wakes the target. It never
+        // grants a target until the next authorized status proves prepared.
+        if (reads === 1 && value.native_replacement_prepared === false) {
+            await peer.emit('operation.updated', {
+                operation_id:'original', state:'preparing', revision:value.revision,
+            }, undefined, {cid:'room',sid:'session',operation_id:'original'});
+        }
         await peer.emit('operation.updated',value,frame.id,{...frame,connid:['foreign-scope','transient-foreign-scope'].includes(mode)?'foreign':frame.connid});
         await peer.emit('ack',{},frame.id,frame);return true;
     }});}finally{BrowserMediaPeer.prototype.beginReplacementConnection=previous;BrowserRtcConnection.beginReplacement=previousRtc;}
 }
-for(const path of ['webtransport','wss-webrtc'])test(`typed ${path} target polls current original preparation and exposes capture before completion`,()=>scenario(async f=>{
+for(const path of ['webtransport','wss-webrtc'])test(`typed ${path} target observes preparation progress and verifies the current original and exposes capture before completion`,()=>scenario(async f=>{
     const input={operation:structuredClone(reference),audio:'audio',video:{send:'out',receive:'in'}};
     const pending=f.session.connections.prepareReplacement(input,{timeoutMs:500});
     input.audio='mutated';input.video.send='mutated';input.operation.operationId='mutated';

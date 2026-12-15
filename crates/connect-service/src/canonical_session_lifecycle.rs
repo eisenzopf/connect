@@ -1,5 +1,6 @@
 //! Durable activation snapshots, bounded hints, and independent recipient IO.
 mod drain;
+pub(crate) mod interests;
 mod reconnect;
 use crate::canonical_runtime::Runtime;
 use crate::session_runtime::membership_journal::delivery::{DeliveryIndex, Hint, Visibility};
@@ -83,15 +84,17 @@ pub(crate) fn participant_hint(data: &JournalData, reply: Option<&str>) -> Resul
     Envelope::from_value(value).map_err(|_| Error::storage())
 }
 struct Changes {
+    readers: Arc<interests::Interests>,
     facts: Arc<tokio::sync::Notify>,
     operations: tokio::sync::mpsc::Sender<connect_store::OperationStateChange>,
 }
 impl connect_store::StoreChangeSignal for Changes {
     fn changed(&self, change: &connect_store::StoreChange) {
         match change {
+            connect_store::StoreChange::OperationLost(change) => self.readers.lost(change),
             connect_store::StoreChange::SessionLifecycle => self.facts.notify_one(),
-            // Only steps a client can be waiting for. A full queue drops the
-            // hint; the client's own slower status read still finds the state.
+            // No storage reads or blocking writer callbacks on congestion.
+            // Retain a wake for each affected operation already being read.
             connect_store::StoreChange::Operation(change)
                 if change.progress
                     || matches!(
@@ -99,7 +102,16 @@ impl connect_store::StoreChangeSignal for Changes {
                         "ready" | "committing" | "completed" | "failed" | "cancelled"
                     ) =>
             {
-                let _ = self.operations.try_send(change.clone());
+                self.readers.before_send(change);
+                match self.operations.try_send(change.clone()) {
+                    Ok(()) => {}
+                    Err(tokio::sync::mpsc::error::TrySendError::Full(change)) => {
+                        self.readers.retain(change)
+                    }
+                    Err(tokio::sync::mpsc::error::TrySendError::Closed(change)) => {
+                        self.readers.lost(&change)
+                    }
+                }
             }
             _ => {}
         }
@@ -120,9 +132,15 @@ pub(crate) fn operation_hint(change: &connect_store::OperationStateChange) -> Re
 async fn push_operation_state(
     routes: &rvoip_uctp::v2::reachability::ReachabilityRegistry,
     installation: &str,
-    change: connect_store::OperationStateChange,
+    change: Arc<connect_store::OperationStateChange>,
+    readers: &Arc<interests::Interests>,
+    delivery: &Arc<crate::peer_authority::operation_delivery::Registry>,
 ) {
+    let Some(targets) = readers.targets(&change) else {
+        return;
+    };
     let Ok(identity) = rvoip_uctp::v2::Identifier::try_from(change.owner_id.clone()) else {
+        let _ = targets.select(&[]);
         return;
     };
     let owner = rvoip_auth_core::PrincipalOwnershipKey {
@@ -130,19 +148,31 @@ async fn push_operation_state(
         tenant: Some(installation.to_owned()),
         subject: identity.as_str().into(),
     };
-    let (Ok(handles), Ok(frame)) = (
-        routes.routes_for(&owner, &identity),
-        operation_hint(&change),
-    ) else {
+    let Ok(handles) = routes.routes_for(&owner, &identity) else {
+        let _ = targets.select(&[]);
         return;
     };
+    let handles = targets.select(&handles);
     // One slow client must not hold back another's notification.
     let mut sends = tokio::task::JoinSet::new();
-    for handle in handles {
-        let frame = frame.clone();
+    for (handle, target, listener) in handles {
+        let delivery = delivery.clone();
+        let change = change.clone();
         sends.spawn(async move {
+            let Ok(frame) = operation_hint(&change) else {
+                target.lost();
+                return;
+            };
+            let Some(_flight) = delivery.flight(listener, &handle, &frame, &change).await else {
+                target.lost();
+                return;
+            };
             let until = tokio::time::Instant::now() + Duration::from_millis(500);
-            let _ = handle.submit(frame, until).await;
+            if handle.submit(frame, until).await.is_err() {
+                target.lost();
+            } else {
+                target.delivered(&change);
+            }
         });
     }
     while sends.join_next().await.is_some() {}
@@ -199,7 +229,10 @@ impl Runtime {
         let (announced, mut operations) = tokio::sync::mpsc::channel(256);
         let facts = Arc::new(tokio::sync::Notify::new());
         // Listen before reading the watermark, so no fact falls in between.
+        let readers = self.operation_interests.clone();
+        let operation_delivery = self.operation_delivery.clone();
         let signal: Arc<dyn connect_store::StoreChangeSignal> = Arc::new(Changes {
+            readers: readers.clone(),
             facts: facts.clone(),
             operations: announced,
         });
@@ -229,8 +262,42 @@ impl Runtime {
                 let routes = routes.clone();
                 let installation = installation.clone();
                 async move {
-                    while let Some(change) = operations.recv().await {
-                        push_operation_state(&routes, &installation, change).await;
+                    // Keep slow recipients off the normal queue. Drain a bounded
+                    // number of independent operations, sharing each operation
+                    // across its routes. A backlog is work, never a timer.
+                    let mut active = tokio::task::JoinSet::new();
+                    let mut backlog = Vec::new();
+                    loop {
+                        let space = active.len() < 16;
+                        let change = tokio::select! {
+                            _ = active.join_next(), if !active.is_empty() => continue,
+                            next = operations.recv(), if space => {
+                                let Some(change) = next else { break };
+                                Arc::new(change)
+                            }
+                            _ = readers.overflow(), if space && backlog.is_empty() => {
+                                backlog = readers.take();
+                                continue;
+                            }
+                            _ = std::future::ready(()), if space && !backlog.is_empty() => {
+                                let Some(change) = backlog.pop() else {continue};
+                                change
+                            }
+                        };
+                        let routes = routes.clone();
+                        let installation = installation.clone();
+                        let readers = readers.clone();
+                        let delivery = operation_delivery.clone();
+                        active.spawn(async move {
+                            push_operation_state(
+                                &routes,
+                                &installation,
+                                change,
+                                &readers,
+                                &delivery,
+                            )
+                            .await;
+                        });
                     }
                 }
             });

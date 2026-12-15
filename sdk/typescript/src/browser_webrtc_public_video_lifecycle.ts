@@ -267,8 +267,11 @@ export class BrowserWebRtcPublicVideoLifecycle {
                             const same=this.phaseOwner.observeBridge(status.webrtc_public_video_bridge);
                             if(pending.phase!=="negotiated-never-fed"||!same.feeding||bridgeCanonical(same.feeding)!==bridgeCanonical(feeding))throw invalid();
                             return parseWebRtcPreCutKeyframes(status.receiver_video_pre_cut_keyframes);
-                        },()=>this.moved.take());
+                        },this.moved);
                         await sendBridge();
+                        // The bridge acknowledgement may itself have changed the
+                        // phase. Re-read the original before waiting on later news.
+                        continue;
                     }
                     if(bridgeReplay&&bridgeAttempts<8&&performance.now()>=bridgeNext&&current.state==="preparing"&&phase.phase==="negotiated-never-fed")await sendBridge(current);
                     if(phase.phase==="cut-bound-post-f") {

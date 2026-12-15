@@ -261,6 +261,7 @@ async fn worker(
     proof.limit_expiry(expiry).map_err(store_error)?;
     let plan = Arc::new(plan);
     let grant = Arc::new(Grant {
+        reading: None,
         _timing: None,
         replacement: None,
         policy,

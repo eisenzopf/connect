@@ -432,6 +432,7 @@ impl Store {
             drop(held);
             return self.public_answer(capture, media, revision);
         }
+        let notices = self.authority_writer_boundary.operation_mark()?;
         tx.execute_batch("SAVEPOINT initial_answer_accept")
             .map_err(|_| Error::storage())?;
         let accepted = if private {
@@ -442,6 +443,7 @@ impl Store {
         let problem = if let Err(error) = accepted {
             tx.execute_batch("ROLLBACK TO initial_answer_accept; RELEASE initial_answer_accept")
                 .map_err(|_| Error::storage())?;
+            self.authority_writer_boundary.restore_operations(notices)?;
             if !row.record.state.terminal() && row.record.state != OperationState::Unknown {
                 rows::change(&tx, &row, OperationState::Unknown, None, self)?;
             }

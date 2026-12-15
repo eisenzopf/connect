@@ -56,11 +56,12 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
         let attempt = ExternalAttempt::takeover(&plan.attempt);
         let send = move || {
             let allowed = !fresh || authority.still_authorized(&credential);
-            let recorded = allowed
-                && accepted
-                    .as_ref()
-                    .is_some_and(|a| sink.begin_external(a, &attempt).is_ok());
-            if recorded {
+            let recorded = accepted.filter(|a| allowed && sink.begin_external(a, &attempt).is_ok());
+            if let Some(accepted) = recorded {
+                sink.announce_replacement(
+                    &accepted,
+                    connect_protocol::transitions::OperationState::Committing,
+                );
                 let effects = media.cut(slot, plan, &snapshot);
                 if let Some(me) = me.upgrade() {
                     me.take_effects(slot, Some(&original), effects);

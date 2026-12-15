@@ -1711,7 +1711,11 @@ export class BrowserMediaPeer {
                 }
                 if (performance.now() >= until)
                     throw new ConnectError("timeout", "Media operation remains uncertain");
-                await moved.next(until - performance.now());
+                await moved.waitForChange(until - performance.now(), signal);
+                if (signal?.aborted)
+                    throw new ConnectError("cancelled", "Media operation wait cancelled");
+                if (performance.now() >= until)
+                    throw new ConnectError("timeout", "Media operation remains uncertain");
             }
         }
         finally {

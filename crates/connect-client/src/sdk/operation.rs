@@ -549,40 +549,53 @@ impl<T> Operation<T> {
         options
             .validate()
             .map_err(|error| self.wait_error(error.kind))?;
-        let deadline = tokio::time::Instant::now() + options.timeout;
-        let hints = self
+        let start = tokio::time::Instant::now();
+        let authority = (self.client.shared.authority_expires - chrono::Utc::now())
+            .to_std()
+            .unwrap_or_default();
+        let deadline = start + options.timeout.min(authority);
+        let cutoff = if authority <= options.timeout {
+            ErrorKind::Authentication
+        } else {
+            ErrorKind::Deadline
+        };
+        let mut hints = self
             .client
             .shared
             .operations
-            .wait(self.reference.key.operation_id.as_str(), ready);
-        // The server says when the state moves. These reads only cover a lost
-        // notification, so they back off.
-        let mut recheck = Duration::from_millis(125);
+            .wait(self.reference.key.operation_id.as_str(), ready)
+            .map_err(|kind| self.wait_error(kind))?;
         loop {
             if options.signal.is_cancelled() {
                 return Err(self.wait_error(ErrorKind::Cancelled));
             }
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() {
-                return Err(self.wait_error(ErrorKind::Deadline));
+                return Err(self.wait_error(cutoff));
             }
-            let observed = self
-                .observe(RequestOptions {
+            hints.begin_read().map_err(|kind| self.wait_error(kind))?;
+            let observed = tokio::select! { biased;
+                _ = options.signal.cancelled() => return Err(self.wait_error(ErrorKind::Cancelled)),
+                _ = tokio::time::sleep_until(deadline) => return Err(self.wait_error(cutoff)),
+                result = self.observe(RequestOptions {
                     timeout: remaining,
                     signal: options.signal.clone(),
-                })
-                .await;
-            match observed {
-                // A signed refusal of this status read leaves the original
-                // mutation untouched. Poll it again within the same cutoff;
-                // never retry a mutation, transport uncertainty or auth refusal.
+                }) => result,
+            };
+            let refusal = match observed {
+                // A temporary refusal does not authorize a retry. Preserve it
+                // until a genuine notice or the original cutoff, without
+                // resubmitting the mutation or extending the wait.
                 Err(error)
                     if error.kind == ErrorKind::Application
                         && error.certainty == Certainty::Refused
                         && error
                             .problem
                             .as_ref()
-                            .is_some_and(|problem| problem.code == 503) => {}
+                            .is_some_and(|problem| problem.code == 503) =>
+                {
+                    error.problem
+                }
                 Err(error) => return Err(error),
                 Ok(observed) => match observed.snapshot.state {
                     OperationState::Completed => return Ok(observed),
@@ -601,11 +614,20 @@ impl<T> Operation<T> {
                         error.observation = Some(observed.snapshot);
                         return Err(error);
                     }
-                    _ => {} // Unknown/interrupted remain observations, never a new command.
+                    _ => None, // Unknown/interrupted remain observations, never a new command.
                 },
+            };
+            tokio::select! { biased;
+                _ = options.signal.cancelled() => return Err(self.wait_error(ErrorKind::Cancelled)),
+                _ = tokio::time::sleep_until(deadline) => {
+                    let mut error = self.wait_error(cutoff);
+                    if cutoff == ErrorKind::Deadline {
+                        error.problem = refusal;
+                    }
+                    return Err(error);
+                }
+                changed = hints.changed() => changed.map_err(|kind| self.wait_error(kind))?,
             }
-            tokio::select! {biased;_=options.signal.cancelled()=>return Err(self.wait_error(ErrorKind::Cancelled)),_=hints.changed.notified()=>{},_=tokio::time::sleep_until((tokio::time::Instant::now()+recheck).min(deadline))=>{}}
-            recheck = (recheck * 2).min(Duration::from_secs(2));
         }
     }
     fn wait_error(&self, kind: ErrorKind) -> Error {

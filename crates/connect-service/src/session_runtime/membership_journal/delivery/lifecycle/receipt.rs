@@ -5,6 +5,27 @@ use super::*;
 use connect_durable::{session_journal::Entry, Reads};
 
 impl Published {
+    /// Check the lifecycle envelope before it can retire a main or remove a
+    /// Session from the historical close roster. Replay also checks each
+    /// appearance and drives the corresponding owner transitions.
+    pub(in crate::session_runtime::membership_journal) fn checked(
+        fact: &Fact,
+        address: [i64; 3],
+        session: &str,
+        conversation: &str,
+    ) -> Result<Self, Refusal> {
+        let event: Self = serde_json::from_slice(&fact.body).map_err(|_| Refusal::Conflict)?;
+        let historical = event.session()?;
+        if historical.id != session
+            || historical.conversation_id != conversation
+            || event.terminal != matches!(event.data, JournalData::SessionEnded(_))
+            || event.seal(address, fact.actor_k, fact.occurred_ms)? != *fact
+        {
+            return Err(Refusal::Conflict);
+        }
+        Ok(event)
+    }
+
     pub(super) fn session(&self) -> Result<&SessionSnapshot, Refusal> {
         match &self.data {
             JournalData::SessionControl(session)
@@ -21,7 +42,12 @@ impl Published {
         }
     }
 
-    fn seal(&self, address: [i64; 3], actor_k: i64, occurred_ms: i64) -> Result<Fact, Refusal> {
+    pub(in crate::session_runtime::membership_journal) fn seal(
+        &self,
+        address: [i64; 3],
+        actor_k: i64,
+        occurred_ms: i64,
+    ) -> Result<Fact, Refusal> {
         let [tenant_k, conversation_k, session_k] = address;
         let mut deliveries = self
             .members
@@ -365,6 +391,10 @@ pub(in crate::session_runtime::membership_journal) struct Replay {
     buffered: std::collections::VecDeque<Entry>,
 }
 impl Replay {
+    pub(in crate::session_runtime::membership_journal) fn through(&self) -> i64 {
+        self.after
+    }
+
     pub(in crate::session_runtime::membership_journal) fn before(
         &mut self,
         before: i64,
@@ -395,15 +425,14 @@ impl Replay {
             }
             let row = self.buffered.pop_front().ok_or(Refusal::Conflict)?;
             let fact = row.fact;
-            let event: Published =
-                serde_json::from_slice(&fact.body).map_err(|_| Refusal::Conflict)?;
+            let event = Published::checked(
+                &fact,
+                [directory.tenant_k, directory.conversation_k, session_k],
+                key.session.as_str(),
+                directory.conversation.as_str(),
+            )?;
             let historical = event.session()?;
-            let address = [directory.tenant_k, directory.conversation_k, session_k];
             if row.seq <= self.after
-                || historical.id != key.session.as_str()
-                || historical.conversation_id != directory.conversation.as_str()
-                || event.terminal != matches!(event.data, JournalData::SessionEnded(_))
-                || event.seal(address, fact.actor_k, fact.occurred_ms)? != fact
                 || !directory
                     .members
                     .values()

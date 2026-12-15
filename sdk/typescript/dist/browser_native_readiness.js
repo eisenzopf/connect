@@ -372,7 +372,7 @@ export class BrowserNativeReadiness {
         // The decoder's own readiness is local; only the status waits for news.
         const news = async () => {
             check();
-            await moved.next(Math.max(1, Math.min(replay ? remaining(next) : Infinity, until - performance.now())));
+            await moved.waitForChange(Math.max(1, Math.min(replay ? remaining(next) : Infinity, until - performance.now())), signal);
             check();
         };
         const options = () => ({

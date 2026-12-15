@@ -257,6 +257,7 @@ fn execute_context(
     } else {
         None
     };
+    let notices = store.authority_writer_boundary.operation_mark()?;
     c.execute_batch("SAVEPOINT connect_operation")
         .map_err(|_| Error::storage())?;
     // Task invocation IDs remain in their task namespace. Do not label one as
@@ -307,6 +308,9 @@ fn execute_context(
     if result.is_err() {
         c.execute_batch("ROLLBACK TO connect_operation")
             .map_err(|_| Error::storage())?;
+        store
+            .authority_writer_boundary
+            .restore_operations(notices)?;
     }
     c.execute("DELETE FROM journal_context WHERE singleton=1", [])
         .map_err(|_| Error::storage())?;

@@ -38,6 +38,7 @@ use super::durable_sink::{
     ExternalAttempt, Finish, JournalNote, OperationKey,
 };
 use connect_durable as durable;
+use connect_protocol::transitions::OperationState;
 use connect_store::RuntimeJournalEntry;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -46,6 +47,19 @@ use std::sync::{Arc, Mutex};
 /// appends inside a durable job's transaction (the Store's file is the
 /// durable file, boundary entry 6).
 pub(crate) trait JournalWriter: Send + Sync + 'static {
+    /// A nonblocking hint after the matching authorized status is visible.
+    /// No SQL, receipt authority or effect dispatch belongs to this callback.
+    #[cfg(not(test))]
+    fn announce(
+        &self,
+        owner: &str,
+        operation: &str,
+        record: &str,
+        state: OperationState,
+        revision: u64,
+    );
+    #[cfg(test)]
+    fn announce(&self, _: &str, _: &str, _: &str, _: OperationState, _: u64) {}
     /// Append `entries` in `tx`. An error fails the job, so the finish or
     /// close-out it belongs to rolls back with it.
     fn append_in(
@@ -66,6 +80,30 @@ pub(crate) trait JournalWriter: Send + Sync + 'static {
 }
 
 impl JournalWriter for connect_store::Store {
+    fn announce(
+        &self,
+        owner: &str,
+        operation: &str,
+        record: &str,
+        state: OperationState,
+        revision: u64,
+    ) {
+        if state.terminal()
+            || matches!(
+                state,
+                OperationState::Preparing | OperationState::Ready | OperationState::Committing
+            )
+        {
+            self.announce_runtime_operation(
+                owner,
+                operation,
+                record,
+                state.as_str(),
+                revision,
+                state == OperationState::Preparing,
+            );
+        }
+    }
     fn append_in(
         &self,
         tx: &mut durable::Tx<'_>,
@@ -229,6 +267,15 @@ pub(crate) use mapping::{digest_bytes, replacement_source};
 
 mod finish;
 impl DurableSink for DurableBinding {
+    fn announce_replacement(&self, original: &AcceptedRef, state: OperationState) {
+        self.journal.announce(
+            &original.key.owner,
+            &original.key.operation,
+            &original.record_id,
+            state,
+            super::replace_submit::revision_of(state),
+        );
+    }
     #[cfg(test)]
     fn stored(&self, key: &OperationKey) -> Result<Option<DurableRecord>, DurableError> {
         self.read_operation(key)?

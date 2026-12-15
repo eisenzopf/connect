@@ -1,5 +1,3 @@
-const FIRST_MS = 40;
-const LAST_MS = 1000;
 /** Bare notice that an operation moved. Replies and journal hints are not. */
 export function operationNotice(frame) {
     return frame.type === "operation.updated" &&
@@ -10,54 +8,64 @@ export function operationNotice(frame) {
         ? frame.operation_id
         : undefined;
 }
-/** Waits for the server to say an operation moved, instead of asking again on
- * a fixed timer. A notice never carries a result: the caller reads the signed
- * status afterwards. The growing timer only covers a lost notice and progress
- * the server does not announce. */
+/** Register before reading the signed status. A notice is a retained wake,
+ * never a result. Coalescing several notices still forces an authorized read. */
 export class OperationWatch {
     release;
     wants;
     moved = false;
-    pause = FIRST_MS;
-    wake;
-    constructor(release, 
-    /** Leave out notices of states the caller does not wait for. */
-    wants = () => true) {
+    closed = false;
+    waits = new Set();
+    constructor(release, wants = () => true) {
         this.release = release;
         this.wants = wants;
     }
     notify() {
-        this.moved = true;
-        this.wake?.();
+        if (this.closed)
+            return;
+        if (!this.waits.size)
+            this.moved = true;
+        for (const wake of this.waits)
+            wake("notice");
     }
-    /** Whether a notice arrived since the last wait, for a caller that has
-     * something else to check meanwhile. Ask before reading the status. */
     take() {
         const moved = this.moved;
         this.moved = false;
         return moved;
     }
     async next(maximumMs) {
-        if (!this.moved) {
-            const wait = Math.max(0, Math.min(this.pause, maximumMs));
-            this.pause = Math.min(LAST_MS, this.pause * 2);
-            await new Promise((resolve) => {
-                const timer = setTimeout(done, wait);
-                function done() {
-                    clearTimeout(timer);
-                    resolve();
-                }
-                this.wake = done;
-            });
-            this.wake = undefined;
-        }
-        if (this.moved)
-            this.pause = FIRST_MS;
-        this.moved = false;
+        await this.waitForChange(maximumMs);
+    }
+    /** @internal A local decoder wake or cancellation is never a server hint. */
+    async waitForChange(maximumMs, signal) {
+        if (this.closed)
+            return "closed";
+        if (signal?.aborted)
+            return "cancelled";
+        if (maximumMs <= 0)
+            return "deadline";
+        if (this.take())
+            return "notice";
+        return new Promise((resolve) => {
+            const cancel = () => done("cancelled");
+            const done = (cause) => {
+                this.waits.delete(done);
+                clearTimeout(timer);
+                signal?.removeEventListener("abort", cancel);
+                resolve(cause);
+            };
+            const timer = setTimeout(() => done("deadline"), Math.ceil(maximumMs));
+            this.waits.add(done);
+            signal?.addEventListener("abort", cancel, { once: true });
+        });
     }
     close() {
+        if (this.closed)
+            return;
+        this.closed = true;
         this.release(this);
-        this.wake?.();
+        for (const wake of this.waits)
+            wake("closed");
     }
 }
 /** The next replay time, unless it already passed: then only news helps. */
@@ -79,6 +87,12 @@ export class OperationWatches {
         set.add(watch);
         return watch;
     }
+    /** Physical loss invalidates every watch on this incarnation. */
+    close() {
+        for (const set of this.watches.values())
+            for (const watch of set)
+                watch.close();
+    }
     /** True when the frame was a notice, even if nobody here waits for it. */
     accept(frame) {
         const id = operationNotice(frame);
@@ -96,40 +110,52 @@ export class OperationNews {
     connection;
     operationId;
     wants;
+    reconnect;
     from;
     watch;
-    constructor(connection, operationId, wants) {
+    epoch;
+    constructor(connection, operationId, wants, reconnect) {
         this.connection = connection;
         this.operationId = operationId;
         this.wants = wants;
+        this.reconnect = reconnect;
     }
+    /** False while disconnected. Arm the reconnect wake in that same turn. */
     follow() {
         const now = this.connection();
-        if (this.watch && now === this.from)
-            return;
+        const signal = now ? undefined : this.reconnect?.();
+        if (this.watch && now === this.from && signal === this.epoch)
+            return !!now;
         this.watch?.close();
         this.from = now;
-        // Without a connection nothing can arrive, and the timer is enough.
-        this.watch =
-            now?.watchOperation(this.operationId, this.wants) ??
-                new OperationWatch(() => { });
+        this.epoch = signal;
+        if (now) {
+            this.watch = now.watchOperation(this.operationId, this.wants);
+            return true;
+        }
+        const wake = () => watch.notify();
+        const watch = new OperationWatch(() => signal?.removeEventListener("abort", wake));
+        this.watch = watch;
+        signal?.addEventListener("abort", wake, { once: true });
+        if (signal?.aborted)
+            wake();
+        return false;
     }
-    /** Returns early when the signal aborts; the caller checks its signal. */
+    get changed() {
+        return this.connection() !== this.from || !!this.epoch?.aborted;
+    }
+    get expiresAt() {
+        return this.from?.authenticationExpiresAt;
+    }
     async next(maximumMs, signal) {
         const watch = this.watch;
-        if (!watch || signal?.aborted)
+        // The physical can change while a signed status read is in flight.
+        if (!watch || this.changed)
             return;
-        const stop = () => watch.notify();
-        signal?.addEventListener("abort", stop, { once: true });
-        try {
-            await watch.next(maximumMs);
-        }
-        finally {
-            signal?.removeEventListener("abort", stop);
-        }
+        await watch.waitForChange(maximumMs, signal);
     }
     close() {
         this.watch?.close();
-        this.watch = this.from = undefined;
+        this.watch = this.from = this.epoch = undefined;
     }
 }

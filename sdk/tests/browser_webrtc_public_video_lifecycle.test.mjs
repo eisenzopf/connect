@@ -99,7 +99,8 @@ async function scenario(run,options={}){
         ...(state==='completed'&&!options.missingRelease?{receiver_video_release:options.releaseChange?options.releaseChange(witness('connect-receiver-video-release-v1')):witness('connect-receiver-video-release-v1')}:{ }),
         ...(state==='completed'?{result:options.resultChange?.(receipt())??receipt()}:{}),
     },{cid:'room',sid:'session',connid:connection,operation_id:'move'});};
-    const client={closed:false,watchOperation(){return new OperationWatch(()=>{});},controlTransport:'websocket',deviceId:'device',onClose(fn){closeListeners.add(fn);return()=>closeListeners.delete(fn);},onEvent(fn){
+    const watches=new Set();
+    const client={closed:false,watchOperation(){const watch=new OperationWatch(()=>watches.delete(watch));watches.add(watch);return watch;},controlTransport:'websocket',deviceId:'device',onClose(fn){closeListeners.add(fn);return()=>closeListeners.delete(fn);},onEvent(fn){
             eventListeners.add(fn);
             if(options.queuedPublication&&phaseName==='negotiated-never-fed')fn(envelope('connection.ready',{receiver_video_release:witness('connect-receiver-video-release-v1')},{cid:'room',sid:'session',connid:'target',operation_id:'move'}));
             return()=>eventListeners.delete(fn);
@@ -140,7 +141,7 @@ async function scenario(run,options={}){
             async privateInput(beforePump){const element=await wait(privateSink.promise);beforePump?.();worklets[0].port.onmessage({data:{epoch:0,timestampUs:1000,samples:new Float32Array(960)}});frame(element);return element;},
             publicElement:()=>wait(publicSink.promise),
             async publicInput(){const element=await wait(publicSink.promise);publicFrames=1;frame(element);return element;},
-            keyframesPolled:()=>wait(keyframesPolled.promise),setKeyframes(value){keyframes=value;const read=deferred();keyframeReads.push(read);return read.promise;},
+            keyframesPolled:()=>wait(keyframesPolled.promise),setKeyframes(value){keyframes=value;const read=deferred();keyframeReads.push(read);for(const watch of watches)watch.notify();return read.promise;},
             bridgeSeen:()=>wait(bridgeSeen.promise),privateSeen:()=>wait(privateSeen.promise),publicAttempt:()=>wait(publicAttempt.promise),publicCaptured:()=>wait(publicCaptured.promise),decodedObserved:()=>wait(decodedObserved.promise),receiverStarted:()=>wait(receiverStarted.promise),
             releasePublicReply(){heldPublicReply.resolve();},
             publicationPayload,
@@ -150,7 +151,7 @@ async function scenario(run,options={}){
                 for(const listener of [...eventListeners])listener(frame);
                 return payload;
             },
-            advance(value){now+=value;},expire(){now=5000;},commit(){committed=true;phaseName='activated';},unknown(){statusState='unknown';},
+            advance(value){now+=value;},expire(){now=5000;},commit(){committed=true;phaseName='activated';for(const watch of watches)watch.notify();},unknown(){statusState='unknown';},
             phaseChange(fn){phaseChange=fn;},setPrivateFrames(value){privateFrames=value;},setPrivateBFrames(value){privateBFrames=value;},blockReceiver(){blockedStats=deferred();},releaseReceiver(){blockedStats?.resolve(receiverReport());blockedStats=undefined;},
             abort(){originalAbort.abort();},closeClient(){client.closed=true;for(const fn of [...closeListeners])fn();},
             canvas:{getContext(){return{drawImage(source){canvasDraws.push(source);}};}},

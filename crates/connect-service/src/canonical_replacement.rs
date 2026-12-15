@@ -645,7 +645,7 @@ impl Runtime {
         if saved.recorded.load(Ordering::Acquire) {
             return Ok(());
         }
-        retry_metadata(&self.stop, || {
+        let record = retry_metadata(&self.stop, || {
             let store = self.media.store.clone();
             let receipt = saved.receipt.clone();
             let public_video = saved.public_video.clone();
@@ -662,7 +662,20 @@ impl Runtime {
             })
         })
         .await?;
-        saved.recorded.store(true, Ordering::Release);
+        if !saved.recorded.swap(true, Ordering::AcqRel)
+            && record.state == connect_protocol::transitions::OperationState::Preparing
+            && record.record_id == saved.origin.record_id()
+            && record.operation_id == saved.operation_id()
+        {
+            self.media.store.announce_runtime_operation(
+                &saved.operator.subject,
+                &record.operation_id,
+                &record.record_id,
+                record.state.as_str(),
+                record.revision,
+                true,
+            );
+        }
         Ok(())
     }
     async fn watch_replacement(self: &Arc<Self>, record: String, saved: Arc<PreparedReplacement>) {

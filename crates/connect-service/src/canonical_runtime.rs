@@ -81,6 +81,8 @@ pub(crate) struct Runtime {
     pub(crate) native_egress: Mutex<Option<NativeMediaExecutor>>,
     pub(crate) guarded_media: guarded_media::GuardedMediaExecutor,
     pub(crate) webrtc: std::sync::OnceLock<Arc<dyn crate::canonical_webrtc::Host>>,
+    pub(crate) operation_delivery: Arc<crate::peer_authority::operation_delivery::Registry>,
+    pub(crate) operation_interests: Arc<crate::canonical_session_lifecycle::interests::Interests>,
     pub(crate) routes: std::sync::OnceLock<Arc<rvoip_uctp::v2::reachability::ReachabilityRegistry>>,
     pub(crate) invitation_jobs: Mutex<std::collections::BTreeSet<String>>,
     pub(crate) session_reconnect_worker: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -409,6 +411,8 @@ impl Runtime {
             native_egress: Mutex::new(Some(native_egress)),
             guarded_media,
             webrtc: Default::default(),
+            operation_delivery: Default::default(),
+            operation_interests: Default::default(),
             routes: Default::default(),
             invitation_jobs: Mutex::new(Default::default()),
             session_lifecycle_worker: Mutex::new(None),
@@ -472,10 +476,20 @@ pub(crate) struct Physical {
     pub(crate) dtmf_listeners:
         Mutex<std::collections::BTreeMap<String, Arc<crate::canonical_native_dtmf::Listener>>>,
     pub(crate) lifetime: tokio_util::sync::CancellationToken,
+    pub(crate) operation_reads: crate::canonical_session_lifecycle::interests::Readers,
     peer: Mutex<Option<Weak<PeerAdmission>>>,
     pub(crate) binding: Arc<NativePhysicalBinding>,
 }
 impl Physical {
+    pub(crate) fn owns_route(&self, handle: &rvoip_uctp::v2::reachability::RouteHandle) -> bool {
+        self.peer
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .is_some_and(|peer| handle.same_physical_admission(&peer))
+    }
+
     pub(crate) fn new(
         context: NativeTransportContext,
         packet_observers: connect_store::PacketObserverScope,
@@ -487,6 +501,7 @@ impl Physical {
             browser_origin: context.browser_origin().map(str::to_owned),
             lifetime: context.lifetime.clone(),
             binding: NativePhysicalBinding::new(context),
+            operation_reads: Default::default(),
             peer: Mutex::new(None),
             lifecycle: Default::default(),
             capabilities: Default::default(),

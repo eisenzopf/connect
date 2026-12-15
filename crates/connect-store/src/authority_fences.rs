@@ -368,6 +368,12 @@ impl Drop for AuthorityTiming {
     }
 }
 impl AuthorityGuardSet {
+    pub(crate) fn identity_ids(&self) -> impl Iterator<Item = &str> {
+        self.scopes
+            .keys()
+            .filter_map(|(kind, id)| (*kind == Kind::Identity).then_some(id.as_str()))
+    }
+
     pub(crate) fn conversation_ids(&self) -> impl Iterator<Item = &str> {
         self.scopes
             .keys()

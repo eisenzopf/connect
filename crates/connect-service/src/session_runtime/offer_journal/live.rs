@@ -187,6 +187,15 @@ impl Active {
         }
         state.revision = state.revision.checked_add(1).ok_or_else(Error::storage)?;
         state.state = OperationState::Committing;
+        let revision = state.revision;
+        drop(state);
+        self.open.journal.announce(
+            &self.scope.owner,
+            &self.scope.operation,
+            &self.scope.record,
+            OperationState::Committing,
+            revision,
+        );
         Ok(())
     }
 }

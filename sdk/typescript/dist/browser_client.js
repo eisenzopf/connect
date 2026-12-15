@@ -843,6 +843,7 @@ export class BrowserClient {
             reason instanceof Error
                 ? reason
                 : new ConnectError("transport", "Browser client failed");
+        this.operations.close();
         for (const p of this.pending.values())
             p.fail(this.failure);
         this.pending.clear();

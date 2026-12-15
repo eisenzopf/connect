@@ -245,6 +245,20 @@ pub(crate) type Finished = (DurableRecord, Option<connect_durable::SuccessorPubl
 /// The narrow durable boundary. Every method runs on the ordered durable
 /// worker's blocking thread, never inside an owner turn or on a media path.
 pub(crate) trait DurableSink: Send + Sync + 'static {
+    /// Called only after the corresponding live replacement view is visible.
+    #[cfg(not(test))]
+    fn announce_replacement(
+        &self,
+        original: &AcceptedRef,
+        state: connect_protocol::transitions::OperationState,
+    );
+    #[cfg(test)]
+    fn announce_replacement(
+        &self,
+        _: &AcceptedRef,
+        _: connect_protocol::transitions::OperationState,
+    ) {
+    }
     #[cfg(test)]
     fn accept(&self, record: &AcceptRecord) -> Result<Accept, DurableError> {
         self.reserve(record, &Reservation::default())

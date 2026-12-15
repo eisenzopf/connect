@@ -10,7 +10,7 @@ import { operationDecisionResult, } from "./browser_sdk_decisions.js";
 import { BrowserApplicationReads, } from "./browser_application_reads.js";
 import { identityKind, membershipRole, membershipRevision, participantView, membershipResult, } from "./browser_sdk_membership.js";
 import { messageBody, messageResult, } from "./browser_sdk_messages.js";
-import { createBrowserEvents, isBrowserCursor, } from "./browser_sdk_events.js";
+import { BrowserEventLeases, createBrowserEvents, isBrowserCursor, } from "./browser_sdk_events.js";
 export function browserCursor(value) {
     if (!isBrowserCursor(value))
         invalid();
@@ -433,8 +433,15 @@ class Budget {
         return { timeoutMs: left, signal: this.signal };
     }
     /** Until the operation moves, the signal aborts or this budget ends. */
-    async news(moved) {
-        await moved.next(this.options().timeoutMs, this.signal);
+    async news(moved, key) {
+        const expires = moved.expiresAt ?? Infinity;
+        await moved.next(Math.min(this.options().timeoutMs, expires - Date.now()), this.signal);
+        if (this.signal?.aborted)
+            throw new BrowserSdkError("cancelled", "read-only", key);
+        if (performance.now() + 1 >= this.until)
+            throw new BrowserSdkError("deadline", "read-only", key);
+        if (Date.now() >= expires && !moved.changed)
+            throw new BrowserSdkError("authentication", "read-only", key);
     }
 }
 function mutationRemainder(budget, key) {
@@ -535,6 +542,8 @@ class State {
             },
         }));
     }
+    operationReconnect = new AbortController();
+    eventLeases = new BrowserEventLeases();
     eventReaders = new Set();
     inbox = new BrowserInvitationInbox();
     invitationRead;
@@ -601,6 +610,9 @@ class State {
         this.invitationRead = undefined;
         this.invitationFailure = undefined;
         const peer = this.peer, epoch = this.owner.status.physicalEpoch;
+        const reconnect = this.operationReconnect;
+        this.operationReconnect = new AbortController();
+        reconnect.abort();
         this.stopClose = peer.onClose(() => {
             this.applicationReads.retire();
             for (const retire of this.eventReaders)
@@ -613,6 +625,7 @@ class State {
             if (this.owner.status.physicalEpoch !== epoch || peer.closed)
                 return;
             try {
+                this.eventLeases.frame(peer, frame);
                 if (this.inbox.record(frame, epoch))
                     this.wake?.();
             }
@@ -759,6 +772,8 @@ function current(client) {
 function news(client, key, wants) {
     const s = current(client);
     return new OperationNews(() => {
+        if (s.owner.status.state === "closed")
+            throw new BrowserSdkError("cancelled", "read-only", key);
         try {
             const peer = s.owner.client;
             return peer.closed ? undefined : peer;
@@ -767,7 +782,7 @@ function news(client, key, wants) {
             // Reconnecting. The status read itself decides what that means.
             return undefined;
         }
-    }, key.operationId, wants);
+    }, key.operationId, wants, () => s.operationReconnect.signal);
 }
 const settled = (state) => ["completed", "failed", "cancelled"].includes(String(state));
 const operationRetirements = new WeakMap();
@@ -887,12 +902,33 @@ export class BrowserOperation {
     async status(options) {
         return (await this.observation(options)).snapshot;
     }
+    async #waitObservation(moved, budget) {
+        for (;;) {
+            if (!moved.follow()) {
+                await budget.news(moved, this.reference);
+                continue;
+            }
+            try {
+                const observed = await this.observation(budget.options());
+                if (!moved.changed)
+                    return observed;
+            }
+            catch (error) {
+                // A retired peer may reject a read before it can send a
+                // notice. Reauthorize only on a different physical peer.
+                if (budget.signal?.aborted ||
+                    !(error instanceof BrowserSdkError) ||
+                    !["cancelled", "transport-uncertain"].includes(error.kind) ||
+                    !moved.changed)
+                    throw error;
+            }
+        }
+    }
     async wait(options) {
         const budget = new Budget(options), moved = news(this.client, this.reference, settled);
         try {
             for (;;) {
-                moved.follow();
-                const o = await this.observation(budget.options());
+                const o = await this.#waitObservation(moved, budget);
                 if (o.snapshot.state === "completed") {
                     if (o.result === undefined)
                         throw new BrowserSdkError("receipt-unavailable", "recorded", this.reference);
@@ -902,7 +938,7 @@ export class BrowserOperation {
                 }
                 if (["failed", "cancelled"].includes(o.snapshot.state))
                     throw new BrowserSdkError("application", "recorded", this.reference);
-                await budget.news(moved);
+                await budget.news(moved, this.reference);
             }
         }
         finally {
@@ -913,13 +949,12 @@ export class BrowserOperation {
         const budget = new Budget(options), moved = news(this.client, this.reference, (state) => settled(state) || state === "ready" || state === "committing");
         try {
             for (;;) {
-                moved.follow();
-                const s = await this.status(budget.options());
+                const { snapshot: s } = await this.#waitObservation(moved, budget);
                 if (["ready", "committing", "completed"].includes(s.state))
                     return s;
                 if (["failed", "cancelled"].includes(s.state))
                     throw new BrowserSdkError("application", "recorded", this.reference);
-                await budget.news(moved);
+                await budget.news(moved, this.reference);
             }
         }
         finally {
@@ -1249,6 +1284,7 @@ export class BrowserSdkClient {
         const s = current(this);
         s.retireMedia();
         s.cleanup.track(s.owner.shutdown(), true);
+        s.operationReconnect.abort();
         s.cleanup.track(s.applicationReads.retire(), true);
         for (const retire of s.eventReaders)
             retire();
@@ -1585,6 +1621,7 @@ export class BrowserConversation {
         const s = current(this.client), peer = s.peer, epoch = s.owner.status.physicalEpoch;
         return createBrowserEvents(this.id, input, options, {
             check: () => s.observe(peer, epoch),
+            arm: () => s.eventLeases.arm(peer, this.id),
             read: (after) => s.owner.recoverConversation({
                 conversationId: this.id,
                 ...(after === undefined ? {} : { cursor: after }),
@@ -1644,6 +1681,7 @@ export class BrowserSession {
             const moved = news(this.client, key);
             try {
                 for (;;) {
+                    s.observe(peer, epoch);
                     moved.follow();
                     snapshot = await operation.status(budget.options());
                     s.observe(peer, epoch);
@@ -1652,7 +1690,7 @@ export class BrowserSession {
                         break;
                     if (!["accepted", "preparing"].includes(snapshot.state))
                         throw new BrowserSdkError("conflict", "not-submitted", key);
-                    await budget.news(moved);
+                    await budget.news(moved, key);
                 }
             }
             finally {

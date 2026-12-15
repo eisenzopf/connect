@@ -25,6 +25,13 @@ impl StorePeerAuthority {
             {
                 return Err(DispatchError::Authority);
             }
+            if matches!(e.payload(), Payload::OperationUpdated(_)) {
+                let runtime = self.runtime.upgrade().ok_or(DispatchError::Closed)?;
+                return runtime
+                    .operation_delivery
+                    .authorize(self, c, i, request, e)
+                    .await;
+            }
             let cid = e
                 .scope(Scope::Conversation)
                 .ok_or(DispatchError::Authority)?

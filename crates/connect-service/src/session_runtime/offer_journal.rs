@@ -33,6 +33,7 @@ pub(crate) enum Reservation {
 #[derive(Clone)]
 pub(crate) struct Open {
     writer: std::sync::Weak<durable::Durable>,
+    journal: Arc<dyn JournalWriter>,
     handle: Arc<durable::Accepted>,
     request: Arc<Admission>,
     attempt: Arc<attempt::Attempt>,
@@ -231,6 +232,7 @@ impl Admission {
                 let reservation = match answer {
                     durable::Accept::New(handle) => Reservation::New(Open {
                         writer: issuing_writer,
+                        journal,
                         handle: Arc::new(handle),
                         request: Arc::new(self),
                         attempt: Arc::default(),

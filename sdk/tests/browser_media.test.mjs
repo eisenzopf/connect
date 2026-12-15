@@ -279,7 +279,8 @@ test('begin offer captures original scope and stream intent before asynchronous 
  }finally{p.close();}
 });
 class TypedControl extends Control {
- records=new Map();begun=[];hold=false;
+ records=new Map();begun=[];hold=false;watches=new Map();
+ watchOperation(id){const watch=new OperationWatch(()=>this.watches.delete(id));this.watches.set(id,watch);return watch;}
  begin(type,payload,scope){
   this.begun.push({type,payload,scope});
   if(type==='connection.update'){
@@ -308,7 +309,7 @@ test('typed WT queued control deadline cannot reset behind another original cont
   const connection=await peer.offerConnection(input);client.hold=true;
   const first=peer.beginControl(connection.id,'first-control','connection.update',{action:'mute',streams:['data']},1,{timeoutMs:300});await first.response;
   const queued=peer.beginControl(connection.id,'queued-control','connection.update',{action:'unmute',streams:['data']},2,{timeoutMs:15});await assert.rejects(queued.response,{code:'timeout'});await assert.rejects(queued.ready,{code:'timeout'});assert.equal(queued.submissionAttempted,false);assert.equal(client.begun.some(v=>v.scope.operation_id==='queued-control'),false);assert.equal(client.closed,false);
-  client.hold=false;await first.ready;assert.equal(connection.revision,2);
+  client.hold=false;client.watches.get('first-control').notify();await first.ready;assert.equal(connection.revision,2);
   const next=peer.beginControl(connection.id,'fresh-control','connection.update',{action:'quality',quality_interval_ms:250},2,{timeoutMs:100});await next.ready;assert.equal(connection.revision,2);assert.equal(client.begun.filter(v=>v.type==='connection.update').length,2);
  }finally{peer.close();}
 });

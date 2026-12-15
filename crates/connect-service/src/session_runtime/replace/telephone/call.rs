@@ -175,6 +175,11 @@ impl Call {
         }
         entry.prepared = true;
         entry.revision += 1;
+        drop(index);
+        self.owner.carriers.sink.announce_replacement(
+            &self.stamp.accepted,
+            connect_protocol::transitions::OperationState::Preparing,
+        );
         Ok(())
     }
 

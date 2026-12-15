@@ -1,3 +1,4 @@
+import type { OperationWatch } from "./operation_watch.js";
 import { postCutRtpEligible, type WebRtcBridgeFeeding, type WebRtcBridgeReadyMarker, type WebRtcReceiverPostCut } from "./browser_webrtc_public_video_bridge.js";
 import { BrowserDeadline } from "./browser_deadline.js";
 import type { BrowserWebRtcReplacement } from "./browser_webrtc_replacement.js";
@@ -33,7 +34,7 @@ export interface WebRtcPreparedPublicVideo {
 }
 export interface WebRtcPreCutPublicVideo extends WebRtcPreparedPublicVideo {
     assertPreCutCurrent():void;
-    bridgeReady(feeding:Readonly<WebRtcBridgeFeeding>,readKeyframes:()=>Promise<readonly number[]|undefined>,announced:()=>boolean):Promise<Readonly<WebRtcBridgeReadyMarker>>;
+    bridgeReady(feeding:Readonly<WebRtcBridgeFeeding>,readKeyframes:()=>Promise<readonly number[]|undefined>,moved:OperationWatch):Promise<Readonly<WebRtcBridgeReadyMarker>>;
     postCut(witness:Readonly<WebRtcReceiverPostCut>):Promise<WebRtcPreparedPublicVideo>;
 }
 interface PreCutAttempt {peer:WeakRef<RTCPeerConnection>;roles:WeakRef<WebRtcReceiveRoles>;signal:WeakRef<AbortSignal>;budget:BrowserDeadline;promise:Promise<WebRtcPreCutPublicVideo>;}
@@ -104,6 +105,7 @@ class OriginalVideoObservation implements WebRtcPreCutPublicVideo {
     // Numeric metadata only: retain the first callback and bounded recent B
     // callbacks. No pixels, decoder reset or public presentation is retained.
     private readonly preCutRtp:Readonly<ReceiverRtpOutput>[]=[];
+    private bridgeFrame?: AbortController;
     private bridgePromise?:Promise<Readonly<WebRtcBridgeReadyMarker>>;
     private postCutPromise?:Promise<WebRtcPreparedPublicVideo>;
     private witness?:Readonly<WebRtcReceiverPostCut>;
@@ -189,6 +191,7 @@ class OriginalVideoObservation implements WebRtcPreCutPublicVideo {
                     }
                 }
                 if (!this.marker) this.frameCount++;
+                this.bridgeFrame?.abort();
             } else if (this.presented > 0) throw new ConnectError("media", "Original B presentation counter became unavailable");
             this.callback = this.picture.requestVideoFrameCallback(this.frame);
         } catch (error) {
@@ -258,41 +261,61 @@ class OriginalVideoObservation implements WebRtcPreCutPublicVideo {
         try{await this.attach(false);return this;}catch(error){const task=this.trackTask,cleanup=this.release();if(task)void task(cleanup,true).catch(()=>{});else void cleanup.catch(()=>{});throw error;}
     }
     assertPreCutCurrent():void {if(!this.preCut||!this.picture)throw changed();this.check();}
-    bridgeReady(feeding:Readonly<WebRtcBridgeFeeding>,readKeyframes:()=>Promise<readonly number[]|undefined>,announced:()=>boolean):Promise<Readonly<WebRtcBridgeReadyMarker>> {
+    bridgeReady(feeding:Readonly<WebRtcBridgeFeeding>,readKeyframes:()=>Promise<readonly number[]|undefined>,moved:OperationWatch):Promise<Readonly<WebRtcBridgeReadyMarker>> {
         if(this.bridgePromise)return this.bridgePromise;
         let resolve!:(v:Readonly<WebRtcBridgeReadyMarker>)=>void,reject!:(e:unknown)=>void;
         const promise=new Promise<Readonly<WebRtcBridgeReadyMarker>>((yes,no)=>{resolve=yes;reject=no;});this.bridgePromise=promise;
         void(async()=>{
             if(!this.preCut||!this.owner?.acceptsBridgeFeeding(feeding))throw changed();
-            // The decoder is checked locally every 20 ms. The server announces each
-            // keyframe it records, and is asked again only then. The growing count,
-            // up to a second, covers a lost notice.
-            let retained:readonly number[]|undefined,checks=0,pause=4;
-            const match=()=>retained&&this.preCutRtp.find(value=>retained!.includes(value.rtpTimestamp));
-            for(;;){
-                this.check();if(Date.now()>=feeding.bridge_readiness.expires_at*1000)throw new ConnectError("timeout","Original B bridge challenge expired");
-                // Only the SAME verified original status reader supplies these
-                // complete-keyframe writer receipts. No counters or first delta
-                // callback may stand in for an exact authenticated coordinate.
-                if(!match()){
-                    const news=announced();
-                    if(--checks<=0||news){
-                        retained=await this.run(readKeyframes);this.check();
-                        pause=news?4:Math.min(50,pause*2);checks=pause;
+            // The physical watch was armed before the first read. A new local
+            // frame can satisfy retained evidence but never triggers a status read.
+            let retained: readonly number[] | undefined;
+            let refresh = true;
+            const expires = feeding.bridge_readiness.expires_at * 1000;
+            for (;;) {
+                this.check();
+                if (Date.now() >= expires)
+                    throw new ConnectError("timeout", "Original B bridge challenge expired");
+                if (refresh) {
+                    retained = await this.run(readKeyframes);
+                    this.check();
+                    refresh = false;
+                }
+                const decoded = this.preCutRtp.find(value => retained?.includes(value.rtpTimestamp));
+                if (decoded) {
+                    const before = this.presented;
+                    const report = await this.run(() => this.original!.receiver.getStats());
+                    this.check();
+                    const output = this.decoded(report);
+                    if (output) {
+                        if (Date.now() >= expires)
+                            throw new ConnectError("timeout", "Original B bridge challenge expired");
+                        const marker: Readonly<WebRtcBridgeReadyMarker> = Object.freeze({
+                            profile:"connect-replacement-public-video-bridge-ready-v1",
+                            operation_record_id:feeding.operation_record_id,
+                            bridge_readiness:Object.freeze({reservation_id:feeding.reservation_id,nonce:feeding.bridge_readiness.nonce,binding:feeding.binding,decoded_rtp_timestamp:decoded.rtpTimestamp,decoded_frames:output.frames,decoder_startup:"fresh-b-receiver-precut-keyframe"}),
+                        });
+                        this.owner!.expectBridgeMarker(marker);
+                        return marker;
                     }
+                    if (before !== this.presented) continue;
                 }
-                const decoded=match();
-                if (!decoded) {
-                    await this.run(() => new Promise<void>(yes => setTimeout(yes, Math.min(20, this.budget.remaining()))));
-                    continue;
+                const frame = new AbortController();
+                this.bridgeFrame = frame;
+                try {
+                    const wake = await moved.waitForChange(
+                        Math.min(this.budget.remaining(), expires - Date.now()),
+                        frame.signal,
+                    );
+                    this.check();
+                    if (wake === "closed")
+                        throw new ConnectError("closed", "Original B operation peer retired");
+                    if (wake === "deadline")
+                        throw new ConnectError("timeout", "Original B keyframe remains uncertain");
+                    refresh = wake === "notice";
+                } finally {
+                    this.bridgeFrame = undefined;
                 }
-                const report=await this.run(()=>this.original!.receiver.getStats());this.check();const output=this.decoded(report);
-                if(output) {
-                    const marker:Readonly<WebRtcBridgeReadyMarker>=Object.freeze({profile:"connect-replacement-public-video-bridge-ready-v1",operation_record_id:feeding.operation_record_id,
-                        bridge_readiness:Object.freeze({reservation_id:feeding.reservation_id,nonce:feeding.bridge_readiness.nonce,binding:feeding.binding,decoded_rtp_timestamp:decoded.rtpTimestamp,decoded_frames:output.frames,decoder_startup:"fresh-b-receiver-precut-keyframe"})});
-                    this.owner!.expectBridgeMarker(marker);return marker;
-                }
-                await this.run(()=>new Promise<void>(yes=>setTimeout(yes,Math.min(20,this.budget.remaining()))));
             }
         })().then(resolve,error=>{this.failure=error instanceof Error?error:unsupported();this.stopFromOwner();reject(error);});return promise;
     }
@@ -353,6 +376,7 @@ class OriginalVideoObservation implements WebRtcPreCutPublicVideo {
     release(): Promise<void> {
         if (this.stopped) return Promise.resolve();
         this.stopped = true;
+        this.bridgeFrame?.abort();
         this.detachOwner?.();this.detachOwner = undefined;
         this.signal?.removeEventListener("abort", this.cancel);
         const element = this.picture;this.picture = undefined;

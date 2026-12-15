@@ -16,7 +16,7 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:691",
+        "ref": "crates/connect-client/src/sdk/worker.rs:694",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
@@ -40,7 +40,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:716",
+        "ref": "crates/connect-service/src/canonical.rs:767",
         "note": "The authenticated application branch calls execute and adds a final ACK when required."
       },
       {
@@ -52,7 +52,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:343",
+        "ref": "crates/connect-service/src/canonical.rs:394",
         "note": "Parse a conversation command. On success conversation_replies sends conversation.opened and an ACK carrying the conversation."
       },
       {
@@ -88,7 +88,7 @@
       {
         "layer": "store",
         "fn": "operations::execute_context",
-        "ref": "crates/connect-store/src/operations/mod.rs:271",
+        "ref": "crates/connect-store/src/operations/mod.rs:272",
         "note": "Resolve replay before applying a fresh mutation within a savepoint. Save its receipt before commit."
       },
       {
@@ -130,7 +130,7 @@
       {
         "layer": "service",
         "fn": "canonical::conversation_replies",
-        "ref": "crates/connect-service/src/canonical.rs:894",
+        "ref": "crates/connect-service/src/canonical.rs:945",
         "note": "Return conversation.opened and the Conversation receipt in ACK details."
       }
     ],
@@ -154,7 +154,7 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:691",
+        "ref": "crates/connect-client/src/sdk/worker.rs:694",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
@@ -178,7 +178,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:716",
+        "ref": "crates/connect-service/src/canonical.rs:767",
         "note": "The authenticated application branch calls execute and adds a final ACK when required."
       },
       {
@@ -190,7 +190,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:376",
+        "ref": "crates/connect-service/src/canonical.rs:427",
         "note": "The plain Conversation route accepts reliable ordered messages and replies with ACK details."
       },
       {
@@ -214,7 +214,7 @@
       {
         "layer": "store",
         "fn": "operations::execute_context",
-        "ref": "crates/connect-store/src/operations/mod.rs:271",
+        "ref": "crates/connect-store/src/operations/mod.rs:272",
         "note": "Resolve replay before applying a fresh mutation within a savepoint. Save its receipt before commit."
       },
       {
@@ -286,7 +286,7 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:691",
+        "ref": "crates/connect-client/src/sdk/worker.rs:694",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
@@ -310,7 +310,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:716",
+        "ref": "crates/connect-service/src/canonical.rs:767",
         "note": "The authenticated application branch calls execute and adds a final ACK when required."
       },
       {
@@ -322,7 +322,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:430",
+        "ref": "crates/connect-service/src/canonical.rs:481",
         "note": "Check read scopes and return conversation.snapshot with the cursor and next page token."
       },
       {
@@ -400,7 +400,7 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:691",
+        "ref": "crates/connect-client/src/sdk/worker.rs:694",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
@@ -424,7 +424,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:716",
+        "ref": "crates/connect-service/src/canonical.rs:767",
         "note": "The authenticated application branch calls execute and adds a final ACK when required."
       },
       {
@@ -436,7 +436,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:303",
+        "ref": "crates/connect-service/src/canonical.rs:354",
         "note": "Dispatch the change and return operation.updated plus conversation.participant.changed."
       },
       {
@@ -472,7 +472,7 @@
       {
         "layer": "store",
         "fn": "operations::execute_context",
-        "ref": "crates/connect-store/src/operations/mod.rs:271",
+        "ref": "crates/connect-store/src/operations/mod.rs:272",
         "note": "Resolve replay before applying a fresh mutation within a savepoint. Save its receipt before commit."
       },
       {
@@ -562,7 +562,7 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:691",
+        "ref": "crates/connect-client/src/sdk/worker.rs:694",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
@@ -586,7 +586,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:716",
+        "ref": "crates/connect-service/src/canonical.rs:767",
         "note": "The authenticated application branch calls execute and adds a final ACK when required."
       },
       {
@@ -598,7 +598,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:303",
+        "ref": "crates/connect-service/src/canonical.rs:354",
         "note": "Dispatch the change and return operation.updated plus conversation.participant.changed."
       },
       {
@@ -634,7 +634,7 @@
       {
         "layer": "store",
         "fn": "operations::execute_context",
-        "ref": "crates/connect-store/src/operations/mod.rs:271",
+        "ref": "crates/connect-store/src/operations/mod.rs:272",
         "note": "Resolve replay before applying a fresh mutation within a savepoint. Save its receipt before commit."
       },
       {
@@ -724,7 +724,7 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:691",
+        "ref": "crates/connect-client/src/sdk/worker.rs:694",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
@@ -748,7 +748,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:716",
+        "ref": "crates/connect-service/src/canonical.rs:767",
         "note": "The authenticated application branch calls execute and adds a final ACK when required."
       },
       {
@@ -760,7 +760,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:303",
+        "ref": "crates/connect-service/src/canonical.rs:354",
         "note": "Dispatch the change and return operation.updated plus conversation.participant.changed."
       },
       {
@@ -796,7 +796,7 @@
       {
         "layer": "store",
         "fn": "operations::execute_context",
-        "ref": "crates/connect-store/src/operations/mod.rs:271",
+        "ref": "crates/connect-store/src/operations/mod.rs:272",
         "note": "Resolve replay before applying a fresh mutation within a savepoint. Save its receipt before commit."
       },
       {
@@ -904,13 +904,13 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:691",
+        "ref": "crates/connect-client/src/sdk/worker.rs:694",
         "note": "Use the ordinary command queue."
       },
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:712",
+        "ref": "crates/connect-client/src/sdk/worker.rs:715",
         "note": "Validate the envelope and enqueue the command with its deadline and reply channel."
       },
       {
@@ -940,13 +940,13 @@
       {
         "layer": "service",
         "fn": "StorePeerAuthority::admit",
-        "ref": "crates/connect-service/src/peer_authority.rs:472",
+        "ref": "crates/connect-service/src/peer_authority.rs:474",
         "note": "The signed peer authority builds an admission request for the bound identity."
       },
       {
         "layer": "service",
         "fn": "StorePeerAuthority::request",
-        "ref": "crates/connect-service/src/peer_authority.rs:341",
+        "ref": "crates/connect-service/src/peer_authority.rs:343",
         "note": "Parse the session envelope and classify it as PeerCommand::SessionControl."
       },
       {
@@ -988,13 +988,13 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies",
-        "ref": "crates/connect-service/src/canonical.rs:886",
+        "ref": "crates/connect-service/src/canonical.rs:937",
         "note": "The authenticated handler receives the authorized envelope."
       },
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:716",
+        "ref": "crates/connect-service/src/canonical.rs:767",
         "note": "Use the ordinary request path after specialized handlers."
       },
       {
@@ -1006,7 +1006,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:243",
+        "ref": "crates/connect-service/src/canonical.rs:294",
         "note": "Parse the session command and dispatch it through canonical_session_held."
       },
       {
@@ -1330,7 +1330,7 @@
       {
         "layer": "service",
         "fn": "Runtime::attach",
-        "ref": "crates/connect-service/src/canonical_runtime.rs:864",
+        "ref": "crates/connect-service/src/canonical_runtime.rs:879",
         "note": "Conditional signed branch releases a terminal or absent view or associates the peer."
       },
       {
@@ -1342,13 +1342,13 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:277",
+        "ref": "crates/connect-service/src/canonical.rs:328",
         "note": "Return operation.updated with the recorded result after queueing any installed initialization hooks."
       },
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:730",
+        "ref": "crates/connect-service/src/canonical.rs:781",
         "note": "Append the final ack for a successful command batch."
       },
       {
@@ -1420,13 +1420,13 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:691",
+        "ref": "crates/connect-client/src/sdk/worker.rs:694",
         "note": "Use the ordinary command queue."
       },
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:712",
+        "ref": "crates/connect-client/src/sdk/worker.rs:715",
         "note": "Validate the envelope and enqueue the command with its deadline and reply channel."
       },
       {
@@ -1456,13 +1456,13 @@
       {
         "layer": "service",
         "fn": "StorePeerAuthority::admit",
-        "ref": "crates/connect-service/src/peer_authority.rs:472",
+        "ref": "crates/connect-service/src/peer_authority.rs:474",
         "note": "The signed peer authority builds an admission request for the bound identity."
       },
       {
         "layer": "service",
         "fn": "StorePeerAuthority::request",
-        "ref": "crates/connect-service/src/peer_authority.rs:341",
+        "ref": "crates/connect-service/src/peer_authority.rs:343",
         "note": "Parse the session envelope and classify it as PeerCommand::SessionControl."
       },
       {
@@ -1504,13 +1504,13 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies",
-        "ref": "crates/connect-service/src/canonical.rs:886",
+        "ref": "crates/connect-service/src/canonical.rs:937",
         "note": "The authenticated handler receives the authorized envelope."
       },
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:716",
+        "ref": "crates/connect-service/src/canonical.rs:767",
         "note": "Use the ordinary request path after specialized handlers."
       },
       {
@@ -1522,7 +1522,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:243",
+        "ref": "crates/connect-service/src/canonical.rs:294",
         "note": "Parse the session command and dispatch it through canonical_session_held."
       },
       {
@@ -1852,19 +1852,19 @@
       {
         "layer": "service",
         "fn": "Runtime::attach",
-        "ref": "crates/connect-service/src/canonical_runtime.rs:864",
+        "ref": "crates/connect-service/src/canonical_runtime.rs:879",
         "note": "Conditional signed branch releases a terminal or absent view or associates the peer."
       },
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:277",
+        "ref": "crates/connect-service/src/canonical.rs:328",
         "note": "Return operation.updated with the recorded result after queueing any installed initialization hooks."
       },
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:730",
+        "ref": "crates/connect-service/src/canonical.rs:781",
         "note": "Append the final ack for a successful command batch."
       },
       {
@@ -1936,13 +1936,13 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:691",
+        "ref": "crates/connect-client/src/sdk/worker.rs:694",
         "note": "Use the ordinary command queue."
       },
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:712",
+        "ref": "crates/connect-client/src/sdk/worker.rs:715",
         "note": "Validate the envelope and enqueue the command with its deadline and reply channel."
       },
       {
@@ -1972,13 +1972,13 @@
       {
         "layer": "service",
         "fn": "StorePeerAuthority::admit",
-        "ref": "crates/connect-service/src/peer_authority.rs:472",
+        "ref": "crates/connect-service/src/peer_authority.rs:474",
         "note": "The signed peer authority builds an admission request for the bound identity."
       },
       {
         "layer": "service",
         "fn": "StorePeerAuthority::request",
-        "ref": "crates/connect-service/src/peer_authority.rs:341",
+        "ref": "crates/connect-service/src/peer_authority.rs:343",
         "note": "Parse the session envelope and classify it as PeerCommand::SessionControl."
       },
       {
@@ -2020,13 +2020,13 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies",
-        "ref": "crates/connect-service/src/canonical.rs:886",
+        "ref": "crates/connect-service/src/canonical.rs:937",
         "note": "The authenticated handler receives the authorized envelope."
       },
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:716",
+        "ref": "crates/connect-service/src/canonical.rs:767",
         "note": "Use the ordinary request path after specialized handlers."
       },
       {
@@ -2038,7 +2038,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:243",
+        "ref": "crates/connect-service/src/canonical.rs:294",
         "note": "Parse the session command and dispatch it through canonical_session_held."
       },
       {
@@ -2368,19 +2368,19 @@
       {
         "layer": "service",
         "fn": "Runtime::attach",
-        "ref": "crates/connect-service/src/canonical_runtime.rs:864",
+        "ref": "crates/connect-service/src/canonical_runtime.rs:879",
         "note": "Conditional signed branch releases a terminal or absent view or associates the peer."
       },
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:277",
+        "ref": "crates/connect-service/src/canonical.rs:328",
         "note": "Return operation.updated with the recorded result after queueing any installed initialization hooks."
       },
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:730",
+        "ref": "crates/connect-service/src/canonical.rs:781",
         "note": "Append the final ack for a successful command batch."
       },
       {
@@ -2452,13 +2452,13 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:691",
+        "ref": "crates/connect-client/src/sdk/worker.rs:694",
         "note": "Use the ordinary command queue."
       },
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:712",
+        "ref": "crates/connect-client/src/sdk/worker.rs:715",
         "note": "Validate the envelope and enqueue the command with its deadline and reply channel."
       },
       {
@@ -2488,13 +2488,13 @@
       {
         "layer": "service",
         "fn": "StorePeerAuthority::admit",
-        "ref": "crates/connect-service/src/peer_authority.rs:472",
+        "ref": "crates/connect-service/src/peer_authority.rs:474",
         "note": "The signed peer authority builds an admission request for the bound identity."
       },
       {
         "layer": "service",
         "fn": "StorePeerAuthority::request",
-        "ref": "crates/connect-service/src/peer_authority.rs:341",
+        "ref": "crates/connect-service/src/peer_authority.rs:343",
         "note": "Parse the session envelope and classify it as PeerCommand::SessionControl."
       },
       {
@@ -2536,13 +2536,13 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies",
-        "ref": "crates/connect-service/src/canonical.rs:886",
+        "ref": "crates/connect-service/src/canonical.rs:937",
         "note": "The authenticated handler receives the authorized envelope."
       },
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:716",
+        "ref": "crates/connect-service/src/canonical.rs:767",
         "note": "Use the ordinary request path after specialized handlers."
       },
       {
@@ -2554,7 +2554,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:243",
+        "ref": "crates/connect-service/src/canonical.rs:294",
         "note": "Parse the session command and dispatch it through canonical_session_held."
       },
       {
@@ -2860,19 +2860,19 @@
       {
         "layer": "service",
         "fn": "Runtime::attach",
-        "ref": "crates/connect-service/src/canonical_runtime.rs:864",
+        "ref": "crates/connect-service/src/canonical_runtime.rs:879",
         "note": "Conditional signed branch releases a terminal or absent view or associates the peer."
       },
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:277",
+        "ref": "crates/connect-service/src/canonical.rs:328",
         "note": "Return operation.updated with the recorded result after queueing any installed initialization hooks."
       },
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:730",
+        "ref": "crates/connect-service/src/canonical.rs:781",
         "note": "Append the final ack for a successful command batch."
       },
       {
@@ -2932,7 +2932,7 @@
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:766",
+        "ref": "crates/connect-client/src/sdk/worker.rs:769",
         "note": "Enqueue one command with the logical operation key."
       },
       {
@@ -2950,13 +2950,13 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:716",
+        "ref": "crates/connect-service/src/canonical.rs:767",
         "note": "Dispatch the signed command via execute under the peer grant."
       },
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:283",
+        "ref": "crates/connect-service/src/canonical.rs:334",
         "note": "Parse canonical_transitions::command and forward the retained authority."
       },
       {
@@ -3082,7 +3082,7 @@
       {
         "layer": "store",
         "fn": "transitions::rows::event",
-        "ref": "crates/connect-store/src/transitions/rows.rs:542",
+        "ref": "crates/connect-store/src/transitions/rows.rs:543",
         "note": "The operation also has its own Store events at admission and state changes. This separate branch is not part of the movement INSERT."
       },
       {
@@ -3124,7 +3124,7 @@
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:766",
+        "ref": "crates/connect-client/src/sdk/worker.rs:769",
         "note": "Enqueue one command with the logical operation key."
       },
       {
@@ -3142,13 +3142,13 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:716",
+        "ref": "crates/connect-service/src/canonical.rs:767",
         "note": "Dispatch the signed command via execute under the peer grant."
       },
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:283",
+        "ref": "crates/connect-service/src/canonical.rs:334",
         "note": "Parse canonical_transitions::command and forward the retained authority."
       },
       {
@@ -3280,7 +3280,7 @@
       {
         "layer": "store",
         "fn": "transitions::rows::event",
-        "ref": "crates/connect-store/src/transitions/rows.rs:542",
+        "ref": "crates/connect-store/src/transitions/rows.rs:543",
         "note": "The operation also has its own Store events at admission and state changes. This separate branch is not part of the movement INSERT."
       },
       {
@@ -3322,7 +3322,7 @@
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:766",
+        "ref": "crates/connect-client/src/sdk/worker.rs:769",
         "note": "Enqueue one command with the logical operation key."
       },
       {
@@ -3340,13 +3340,13 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:716",
+        "ref": "crates/connect-service/src/canonical.rs:767",
         "note": "Dispatch the signed command via execute under the peer grant."
       },
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:283",
+        "ref": "crates/connect-service/src/canonical.rs:334",
         "note": "Parse canonical_transitions::command and forward the retained authority."
       },
       {
@@ -3472,7 +3472,7 @@
       {
         "layer": "store",
         "fn": "transitions::rows::event",
-        "ref": "crates/connect-store/src/transitions/rows.rs:542",
+        "ref": "crates/connect-store/src/transitions/rows.rs:543",
         "note": "The operation also has its own Store events at admission and state changes. This separate branch is not part of the movement INSERT."
       },
       {
@@ -3526,13 +3526,13 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:691",
+        "ref": "crates/connect-client/src/sdk/worker.rs:694",
         "note": "Use the ordinary command queue."
       },
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:712",
+        "ref": "crates/connect-client/src/sdk/worker.rs:715",
         "note": "Validate the envelope and enqueue the command with its deadline and reply channel."
       },
       {
@@ -3562,13 +3562,13 @@
       {
         "layer": "service",
         "fn": "StorePeerAuthority::admit",
-        "ref": "crates/connect-service/src/peer_authority.rs:472",
+        "ref": "crates/connect-service/src/peer_authority.rs:474",
         "note": "The signed peer authority builds an admission request for the bound identity."
       },
       {
         "layer": "service",
         "fn": "StorePeerAuthority::request",
-        "ref": "crates/connect-service/src/peer_authority.rs:341",
+        "ref": "crates/connect-service/src/peer_authority.rs:343",
         "note": "Parse the session envelope and classify it as PeerCommand::SessionControl."
       },
       {
@@ -3610,13 +3610,13 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies",
-        "ref": "crates/connect-service/src/canonical.rs:886",
+        "ref": "crates/connect-service/src/canonical.rs:937",
         "note": "The authenticated handler receives the authorized envelope."
       },
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:716",
+        "ref": "crates/connect-service/src/canonical.rs:767",
         "note": "Use the ordinary request path after specialized handlers."
       },
       {
@@ -3628,7 +3628,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:243",
+        "ref": "crates/connect-service/src/canonical.rs:294",
         "note": "Parse the session command and dispatch it through canonical_session_held."
       },
       {
@@ -3976,19 +3976,19 @@
       {
         "layer": "service",
         "fn": "Runtime::attach",
-        "ref": "crates/connect-service/src/canonical_runtime.rs:864",
+        "ref": "crates/connect-service/src/canonical_runtime.rs:879",
         "note": "Conditional signed branch releases a terminal or absent view or associates the peer."
       },
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:277",
+        "ref": "crates/connect-service/src/canonical.rs:328",
         "note": "Return operation.updated with the recorded result after queueing any installed initialization hooks."
       },
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:730",
+        "ref": "crates/connect-service/src/canonical.rs:781",
         "note": "Append the final ack for a successful command batch."
       },
       {
@@ -4060,13 +4060,13 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:691",
+        "ref": "crates/connect-client/src/sdk/worker.rs:694",
         "note": "Use the ordinary command queue."
       },
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:712",
+        "ref": "crates/connect-client/src/sdk/worker.rs:715",
         "note": "Validate the envelope and enqueue the command with its deadline and reply channel."
       },
       {
@@ -4096,13 +4096,13 @@
       {
         "layer": "service",
         "fn": "StorePeerAuthority::admit",
-        "ref": "crates/connect-service/src/peer_authority.rs:472",
+        "ref": "crates/connect-service/src/peer_authority.rs:474",
         "note": "The signed peer authority builds an admission request for the bound identity."
       },
       {
         "layer": "service",
         "fn": "StorePeerAuthority::request",
-        "ref": "crates/connect-service/src/peer_authority.rs:341",
+        "ref": "crates/connect-service/src/peer_authority.rs:343",
         "note": "Parse the session envelope and classify it as PeerCommand::SessionControl."
       },
       {
@@ -4144,13 +4144,13 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies",
-        "ref": "crates/connect-service/src/canonical.rs:886",
+        "ref": "crates/connect-service/src/canonical.rs:937",
         "note": "The authenticated handler receives the authorized envelope."
       },
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:716",
+        "ref": "crates/connect-service/src/canonical.rs:767",
         "note": "Use the ordinary request path after specialized handlers."
       },
       {
@@ -4162,7 +4162,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:243",
+        "ref": "crates/connect-service/src/canonical.rs:294",
         "note": "Parse the session command and dispatch it through canonical_session_held."
       },
       {
@@ -4504,19 +4504,19 @@
       {
         "layer": "service",
         "fn": "Runtime::attach",
-        "ref": "crates/connect-service/src/canonical_runtime.rs:864",
+        "ref": "crates/connect-service/src/canonical_runtime.rs:879",
         "note": "Conditional signed branch releases a terminal or absent view or associates the peer."
       },
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:277",
+        "ref": "crates/connect-service/src/canonical.rs:328",
         "note": "Return operation.updated with the recorded result after queueing any installed initialization hooks."
       },
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:730",
+        "ref": "crates/connect-service/src/canonical.rs:781",
         "note": "Append the final ack for a successful command batch."
       },
       {
@@ -4564,13 +4564,13 @@
       {
         "layer": "client",
         "fn": "Shared::native_offer",
-        "ref": "crates/connect-client/src/sdk/worker.rs:702",
+        "ref": "crates/connect-client/src/sdk/worker.rs:705",
         "note": "Use the physical offer exchange, with native answer handling."
       },
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:766",
+        "ref": "crates/connect-client/src/sdk/worker.rs:769",
         "note": "Enqueue one command with the logical operation key."
       },
       {
@@ -4588,7 +4588,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:521",
+        "ref": "crates/connect-service/src/canonical.rs:572",
         "note": "Transfer the authenticated offer and physical connection to the adapter worker."
       },
       {
@@ -4630,7 +4630,7 @@
       {
         "layer": "service",
         "fn": "offer_journal::Admission::reserve",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:155",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:156",
         "note": "Reserve the exact original. Only a new acceptance appends the owner event."
       },
       {
@@ -4642,13 +4642,13 @@
       {
         "layer": "service",
         "fn": "offer_journal::Admission::reserve",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:229",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:230",
         "note": "Fresh original only. An acceptance event commits here, separately from the later terminal event."
       },
       {
         "layer": "service",
         "fn": "offer_journal::Open::issue",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal/attempt.rs:86",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal/attempt.rs:90",
         "note": "On a new dispatch begin the device attempt."
       },
       {
@@ -4714,7 +4714,7 @@
       {
         "layer": "service",
         "fn": "JournalWriter::append_in",
-        "ref": "crates/connect-service/src/session_runtime/durable_binding.rs:69",
+        "ref": "crates/connect-service/src/session_runtime/durable_binding.rs:107",
         "note": "The Store implementation delegates to the transition journal on this transaction."
       },
       {
@@ -4756,7 +4756,7 @@
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:766",
+        "ref": "crates/connect-client/src/sdk/worker.rs:769",
         "note": "Enqueue one command with the logical operation key."
       },
       {
@@ -4774,7 +4774,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:660",
+        "ref": "crates/connect-service/src/canonical.rs:711",
         "note": "Require the authorized physical peer and invoke native_stream."
       },
       {
@@ -4816,7 +4816,7 @@
       {
         "layer": "service",
         "fn": "offer_journal::Admission::reserve",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:155",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:156",
         "note": "Reserve the exact original. Only a new acceptance appends the owner event."
       },
       {
@@ -4828,13 +4828,13 @@
       {
         "layer": "service",
         "fn": "offer_journal::Admission::reserve",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:229",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:230",
         "note": "Fresh original only. An acceptance event commits here, separately from the later terminal event."
       },
       {
         "layer": "service",
         "fn": "offer_journal::Open::issue",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal/attempt.rs:86",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal/attempt.rs:90",
         "note": "On a new dispatch begin the device attempt."
       },
       {
@@ -4912,7 +4912,7 @@
       {
         "layer": "service",
         "fn": "JournalWriter::append_in",
-        "ref": "crates/connect-service/src/session_runtime/durable_binding.rs:69",
+        "ref": "crates/connect-service/src/session_runtime/durable_binding.rs:107",
         "note": "The Store implementation delegates to the transition journal on this transaction."
       },
       {
@@ -4960,7 +4960,7 @@
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:766",
+        "ref": "crates/connect-client/src/sdk/worker.rs:769",
         "note": "Enqueue one command with the logical operation key."
       },
       {
@@ -4978,13 +4978,13 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:716",
+        "ref": "crates/connect-service/src/canonical.rs:767",
         "note": "Dispatch the signed command via execute under the peer grant."
       },
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:283",
+        "ref": "crates/connect-service/src/canonical.rs:334",
         "note": "Parse canonical_transitions::command and forward the retained authority."
       },
       {
@@ -5014,7 +5014,7 @@
       {
         "layer": "service",
         "fn": "ReplaceCarriers::durable",
-        "ref": "crates/connect-service/src/session_runtime/replace/dispatch.rs:98",
+        "ref": "crates/connect-service/src/session_runtime/replace/dispatch.rs:99",
         "note": "RecordIntent invokes the durable sink reservation."
       },
       {
@@ -5050,7 +5050,7 @@
       {
         "layer": "service",
         "fn": "ServiceMedia::cut",
-        "ref": "crates/connect-service/src/session_runtime/replace_adapter.rs:229",
+        "ref": "crates/connect-service/src/session_runtime/replace_adapter.rs:237",
         "note": "Check telephone delivery first. A prepared native move receives dispatch_cut."
       },
       {
@@ -5116,7 +5116,7 @@
       {
         "layer": "service",
         "fn": "JournalWriter::append_in",
-        "ref": "crates/connect-service/src/session_runtime/durable_binding.rs:69",
+        "ref": "crates/connect-service/src/session_runtime/durable_binding.rs:107",
         "note": "The Store implementation delegates to the transition journal on this transaction."
       },
       {
@@ -5158,7 +5158,7 @@
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:766",
+        "ref": "crates/connect-client/src/sdk/worker.rs:769",
         "note": "Enqueue one command with the logical operation key."
       },
       {
@@ -5176,7 +5176,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:660",
+        "ref": "crates/connect-service/src/canonical.rs:711",
         "note": "Require the authorized physical peer and invoke native_stream."
       },
       {
@@ -5218,7 +5218,7 @@
       {
         "layer": "service",
         "fn": "offer_journal::Admission::reserve",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:155",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:156",
         "note": "Reserve the exact original. Only a new acceptance appends the owner event."
       },
       {
@@ -5230,13 +5230,13 @@
       {
         "layer": "service",
         "fn": "offer_journal::Admission::reserve",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:229",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:230",
         "note": "Fresh original only. An acceptance event commits here, separately from the later terminal event."
       },
       {
         "layer": "service",
         "fn": "offer_journal::Open::issue",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal/attempt.rs:86",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal/attempt.rs:90",
         "note": "On a new dispatch begin the device attempt."
       },
       {
@@ -5320,7 +5320,7 @@
       {
         "layer": "service",
         "fn": "JournalWriter::append_in",
-        "ref": "crates/connect-service/src/session_runtime/durable_binding.rs:69",
+        "ref": "crates/connect-service/src/session_runtime/durable_binding.rs:107",
         "note": "The Store implementation delegates to the transition journal on this transaction."
       },
       {
@@ -5368,7 +5368,7 @@
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:766",
+        "ref": "crates/connect-client/src/sdk/worker.rs:769",
         "note": "Enqueue one command with the logical operation key."
       },
       {
@@ -5386,7 +5386,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:558",
+        "ref": "crates/connect-service/src/canonical.rs:609",
         "note": "Transfer the original signed subscription to the physical worker."
       },
       {
@@ -5428,7 +5428,7 @@
       {
         "layer": "service",
         "fn": "offer_journal::Admission::reserve",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:155",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:156",
         "note": "Reserve the exact original. Only a new acceptance appends the owner event."
       },
       {
@@ -5440,13 +5440,13 @@
       {
         "layer": "service",
         "fn": "offer_journal::Admission::reserve",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:229",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:230",
         "note": "Fresh original only. An acceptance event commits here, separately from the later terminal event."
       },
       {
         "layer": "service",
         "fn": "offer_journal::Open::issue",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal/attempt.rs:86",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal/attempt.rs:90",
         "note": "On a new dispatch begin the device attempt."
       },
       {
@@ -5536,7 +5536,7 @@
       {
         "layer": "service",
         "fn": "JournalWriter::append_in",
-        "ref": "crates/connect-service/src/session_runtime/durable_binding.rs:69",
+        "ref": "crates/connect-service/src/session_runtime/durable_binding.rs:107",
         "note": "The Store implementation delegates to the transition journal on this transaction."
       },
       {
@@ -5584,7 +5584,7 @@
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:766",
+        "ref": "crates/connect-client/src/sdk/worker.rs:769",
         "note": "Enqueue one command with the logical operation key."
       },
       {
@@ -5602,7 +5602,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:558",
+        "ref": "crates/connect-service/src/canonical.rs:609",
         "note": "Transfer the original signed subscription to the physical worker."
       },
       {
@@ -5644,7 +5644,7 @@
       {
         "layer": "service",
         "fn": "offer_journal::Admission::reserve",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:155",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:156",
         "note": "Reserve the exact original. Only a new acceptance appends the owner event."
       },
       {
@@ -5656,13 +5656,13 @@
       {
         "layer": "service",
         "fn": "offer_journal::Admission::reserve",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:229",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:230",
         "note": "Fresh original only. An acceptance event commits here, separately from the later terminal event."
       },
       {
         "layer": "service",
         "fn": "offer_journal::Open::issue",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal/attempt.rs:86",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal/attempt.rs:90",
         "note": "On a new dispatch begin the device attempt."
       },
       {
@@ -5752,7 +5752,7 @@
       {
         "layer": "service",
         "fn": "JournalWriter::append_in",
-        "ref": "crates/connect-service/src/session_runtime/durable_binding.rs:69",
+        "ref": "crates/connect-service/src/session_runtime/durable_binding.rs:107",
         "note": "The Store implementation delegates to the transition journal on this transaction."
       },
       {
@@ -5800,7 +5800,7 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:691",
+        "ref": "crates/connect-client/src/sdk/worker.rs:694",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
@@ -5824,7 +5824,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:716",
+        "ref": "crates/connect-service/src/canonical.rs:767",
         "note": "The authenticated application branch calls execute and adds a final ACK when required."
       },
       {
@@ -5836,7 +5836,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:190",
+        "ref": "crates/connect-service/src/canonical.rs:210",
         "note": "Dispatch the parsed action and asserted scopes. Serialize the resulting record as operation.updated."
       },
       {
@@ -5938,7 +5938,7 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:691",
+        "ref": "crates/connect-client/src/sdk/worker.rs:694",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
@@ -5962,7 +5962,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:716",
+        "ref": "crates/connect-service/src/canonical.rs:767",
         "note": "The authenticated application branch calls execute and adds a final ACK when required."
       },
       {
@@ -5974,7 +5974,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:190",
+        "ref": "crates/connect-service/src/canonical.rs:210",
         "note": "Dispatch the parsed action and asserted scopes. Serialize the resulting record as operation.updated."
       },
       {
@@ -6064,7 +6064,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:235",
+        "ref": "crates/connect-service/src/canonical.rs:286",
         "note": "Response propagation copies an existing decision result without inventing additional target fields."
       },
       {
@@ -6100,7 +6100,7 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:691",
+        "ref": "crates/connect-client/src/sdk/worker.rs:694",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
@@ -6124,7 +6124,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:716",
+        "ref": "crates/connect-service/src/canonical.rs:767",
         "note": "The authenticated application branch calls execute and adds a final ACK when required."
       },
       {
@@ -6136,7 +6136,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:190",
+        "ref": "crates/connect-service/src/canonical.rs:210",
         "note": "Dispatch the parsed action and asserted scopes. Serialize the resulting record as operation.updated."
       },
       {
@@ -6214,7 +6214,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:235",
+        "ref": "crates/connect-service/src/canonical.rs:286",
         "note": "Response propagation copies an existing decision result without inventing additional target fields."
       },
       {
@@ -6268,7 +6268,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:716",
+        "ref": "crates/connect-service/src/canonical.rs:767",
         "note": "The authenticated application branch calls execute and adds a final ACK when required."
       },
       {
@@ -6280,7 +6280,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:331",
+        "ref": "crates/connect-service/src/canonical.rs:382",
         "note": "Select the signed peer subscription. HTTP uses the finite canonical_events_http route."
       },
       {
@@ -6442,7 +6442,7 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:691",
+        "ref": "crates/connect-client/src/sdk/worker.rs:694",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
@@ -6466,25 +6466,25 @@
       {
         "layer": "client",
         "fn": "BrowserConversation.close",
-        "ref": "sdk/typescript/src/browser_sdk.ts:2482",
+        "ref": "sdk/typescript/src/browser_sdk.ts:2521",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
         "layer": "client",
         "fn": "BrowserSdkClient.[submit]",
-        "ref": "sdk/typescript/src/browser_sdk.ts:2041",
+        "ref": "sdk/typescript/src/browser_sdk.ts:2080",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
         "layer": "client",
         "fn": "State.request",
-        "ref": "sdk/typescript/src/browser_sdk.ts:1173",
+        "ref": "sdk/typescript/src/browser_sdk.ts:1190",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
         "layer": "client",
         "fn": "BrowserSdkClient.[submit]",
-        "ref": "sdk/typescript/src/browser_sdk.ts:2155",
+        "ref": "sdk/typescript/src/browser_sdk.ts:2194",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
@@ -6514,7 +6514,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:455",
+        "ref": "crates/connect-service/src/canonical.rs:506",
         "note": "Common canonical dispatch with the authorized owner."
       },
       {
@@ -6532,7 +6532,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:346",
+        "ref": "crates/connect-service/src/canonical.rs:397",
         "note": "Validate envelope, authorization, scope and command before selecting the owner."
       },
       {
@@ -6574,7 +6574,7 @@
       {
         "layer": "store",
         "fn": "execute_context",
-        "ref": "crates/connect-store/src/operations/mod.rs:271",
+        "ref": "crates/connect-store/src/operations/mod.rs:272",
         "note": "Select the peer or HTTP authority once. Close after the owner has joined all child Sessions. The public Store still blocks active children. Move live decisions into the Rust owner. Follow the journal plan for any durable checkpoint."
       },
       {
@@ -6610,13 +6610,13 @@
       {
         "layer": "service",
         "fn": "conversation_replies",
-        "ref": "crates/connect-service/src/canonical.rs:894",
+        "ref": "crates/connect-service/src/canonical.rs:945",
         "note": "Check reply kind, scope and result before returning the page or operation."
       },
       {
         "layer": "service",
         "fn": "conversation_replies::closed",
-        "ref": "crates/connect-service/src/canonical.rs:907",
+        "ref": "crates/connect-service/src/canonical.rs:958",
         "note": "Check reply kind, scope and result before returning the page or operation."
       },
       {
@@ -6778,7 +6778,7 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:691",
+        "ref": "crates/connect-client/src/sdk/worker.rs:694",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
@@ -6802,19 +6802,19 @@
       {
         "layer": "client",
         "fn": "BrowserConversation.history",
-        "ref": "sdk/typescript/src/browser_sdk.ts:2499",
+        "ref": "sdk/typescript/src/browser_sdk.ts:2538",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
         "layer": "client",
         "fn": "State.request",
-        "ref": "sdk/typescript/src/browser_sdk.ts:1173",
+        "ref": "sdk/typescript/src/browser_sdk.ts:1190",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
         "layer": "client",
         "fn": "BrowserConversation.history",
-        "ref": "sdk/typescript/src/browser_sdk.ts:2519",
+        "ref": "sdk/typescript/src/browser_sdk.ts:2558",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
@@ -6844,7 +6844,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:455",
+        "ref": "crates/connect-service/src/canonical.rs:506",
         "note": "Common canonical dispatch with the authorized owner."
       },
       {
@@ -6856,13 +6856,13 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:386",
+        "ref": "crates/connect-service/src/canonical.rs:437",
         "note": "Validate envelope, authorization, scope and command before selecting the owner."
       },
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:404",
+        "ref": "crates/connect-service/src/canonical.rs:455",
         "note": "Validate envelope, authorization, scope and command before selecting the owner."
       },
       {
@@ -6892,7 +6892,7 @@
       {
         "layer": "service",
         "fn": "history_payload",
-        "ref": "crates/connect-service/src/canonical.rs:966",
+        "ref": "crates/connect-service/src/canonical.rs:1017",
         "note": "Check reply kind, scope and result before returning the page or operation."
       },
       {
@@ -6988,7 +6988,7 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:691",
+        "ref": "crates/connect-client/src/sdk/worker.rs:694",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
@@ -7012,25 +7012,25 @@
       {
         "layer": "client",
         "fn": "BrowserConversation.reportRead",
-        "ref": "sdk/typescript/src/browser_sdk.ts:2526",
+        "ref": "sdk/typescript/src/browser_sdk.ts:2565",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
         "layer": "client",
         "fn": "BrowserSdkClient.[submit]",
-        "ref": "sdk/typescript/src/browser_sdk.ts:2041",
+        "ref": "sdk/typescript/src/browser_sdk.ts:2080",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
         "layer": "client",
         "fn": "State.request",
-        "ref": "sdk/typescript/src/browser_sdk.ts:1173",
+        "ref": "sdk/typescript/src/browser_sdk.ts:1190",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
         "layer": "client",
         "fn": "BrowserSdkClient.[submit]",
-        "ref": "sdk/typescript/src/browser_sdk.ts:2155",
+        "ref": "sdk/typescript/src/browser_sdk.ts:2194",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
@@ -7060,7 +7060,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:455",
+        "ref": "crates/connect-service/src/canonical.rs:506",
         "note": "Common canonical dispatch with the authorized owner."
       },
       {
@@ -7120,7 +7120,7 @@
       {
         "layer": "store",
         "fn": "execute_context",
-        "ref": "crates/connect-store/src/operations/mod.rs:271",
+        "ref": "crates/connect-store/src/operations/mod.rs:272",
         "note": "Select the peer or HTTP authority once. Report an explicit read on behalf of the authenticated participant. The Store still writes mutable receipt state. Move live decisions into the Rust owner. Follow the journal plan for any durable checkpoint."
       },
       {

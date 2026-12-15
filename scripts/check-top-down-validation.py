@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Generate linked developer validation pages. Stable numbers are allocated only by --allocate."""
 import argparse
+from runtime_validation_receipts import validate_receipts
 import csv
 import hashlib
 import html
@@ -30,7 +31,7 @@ PAGES = {
     'sdk': ('SDK functions', 'Shared API targets, language declarations, specialized handles and implementation coverage.'),
     'storage': ('Transactions and journal', 'Live Rust owners, append boundaries, recovery and current SQL dependencies.'),
     'code': ('Implementation', 'Rust, Python and TypeScript functions, call sites, adapters and ordered SDK routes.'),
-    'proof': ('Verification', 'Acceptance items, ledger cases, historical failures and outstanding alignment work.'),
+    'proof': ('Verification', 'Acceptance items, ledger cases, change reviews, historical failures and open findings.'),
 }
 
 
@@ -111,6 +112,10 @@ class Index:
                 for dst in group:
                     require(any(src in e for e in self.links[dst].values()), 'Missing reverse '+src+' '+dst)
         for code, item in self.items.items():
+            if item['kind']=='Change review':
+                require(all(self.links[code].get('Reviewed ' + field)
+                            for field in ('transactions', 'requirements', 'obligations', 'findings', 'methods', 'functions'))
+                        and self.links[code].get('Regression references'), 'Incomplete change review ' + code)
             if item['kind']=='SDK method':
                 require({'UCTP command','Primary transaction','SDK implementation' if item['status']!='Open'
                          else 'Lower-level command'} <= self.links[code].keys(), 'SDK route '+code)
@@ -556,6 +561,26 @@ def build(numbers):
         prior = add('code','RS',file+'#'+former,former,'Former function name',graph.items[target]['source'],
                     'Follow the replacement for the current implementation.', 'Historical')
         edge(prior,target,'Replacement','Former name')
+    # A change cross-reference is not a CO-R binding or a behavior result.
+    # Keep these edges separate from the route and test ownership graphs.
+    report = 'docs/developer/connect-runtime-change-review.json'
+    manifest = read(ROOT / report)
+    for code, group in manifest['reviews'].items():
+        add('proof', None, code, group['title'], 'Change review',
+            'docs/developer/connect-runtime-edit-plan.html#' + code,
+            'Remaining verification · ' + group['remaining'], 'Review')
+        for field in ('transactions', 'requirements', 'obligations', 'findings', 'methods', 'functions'):
+            for target in group[field]:
+                edge(code, target, 'Reviewed ' + field, 'Change reviews')
+        for path, case in group['checks']:
+            key = 'Regression/' + path + '#' + case
+            if key not in names:
+                source = binding_source(dict(path=path, symbol=case), 'symbol')
+                add('proof', 'RTEST', key, case, 'Regression reference', source,
+                    'Check execution and remaining scope in the service verification notes.', 'Reference')
+            edge(code, names[key], 'Regression references', 'Change reviews')
+    for ref, (status, scope) in validate_receipts(manifest, numbers.data).items():
+        graph.items[ref].update(status=status, note=scope + '. See service verification for the limits of this run.')
     graph.verify()
     numbers.verify()
     return graph
@@ -642,7 +667,7 @@ def main():
     if args.self_test:
         self_test_ledger_and_yaml(index)
         for code,group in [('SDK-001','SDK implementation'),('VOIP-001','Noun'),('TX-001','Journal paths'),
-                           ('CO-R001','Test cases')]:
+                           ('CO-R001','Test cases'),('CHANGE-09','Regression references')]:
             removed = index.links[code].pop(group)
             try:
                 index.verify()
@@ -652,7 +677,7 @@ def main():
             else:
                 raise ValueError('Accepted broken link '+group)
             index.links[code][group] = removed
-        print('Rejected four missing function, noun, checkpoint and test relationships.')
+        print('Rejected five missing function, noun, checkpoint, test and review relationships.')
     print(f'{len(index.items)} numbered items in eight linked chapters. '+
           ', '.join(f'{counts[lang+" function"]} {lang}' for lang in ('Rust','TypeScript','Python'))+
           ' function definitions. Document integrity only.')

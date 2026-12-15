@@ -2,19 +2,87 @@
 //!
 //! TEMP triggers on the writer collect a change with the statement that made
 //! it, at no extra read. They are announced after COMMIT, when the SQL Unit
-//! ends. A hint may be spurious (a rolled-back savepoint) or dropped (the
-//! bound below); the Store stays authoritative and a receiver re-reads it.
+//! ends. Restore operation notices on savepoint rollback. Receivers recheck
+//! current authority and state. Never discard a final operation wake.
 use super::*;
 
 const OPERATION: &str = "connect_store_operation_state_v1";
 const LIFECYCLE: &str = "connect_store_session_lifecycle_v1";
 const MAX_OPERATIONS: usize = 256;
+const VIDEO_TABLES: [&str; 3] = [
+    "native_replacement_public_video_phases",
+    "native_replacement_public_video_bridge",
+    "native_replacement_public_video_terminals",
+];
+type VideoOrigin = (&'static str, i64);
+type Progress = std::collections::BTreeMap<String, VideoOrigin>;
+
+/// A rollback hook cannot distinguish a commit veto from a later rollback
+/// in the same SQL unit. Only those ambiguous candidates need confirmation.
+#[derive(Default)]
+pub(super) struct Uncertain(Vec<(OperationStateChange, Option<VideoOrigin>)>);
+
+impl Uncertain {
+    fn persisted(
+        db: &Connection,
+        op: &OperationStateChange,
+        video: Option<VideoOrigin>,
+    ) -> rusqlite::Result<bool> {
+        let matched = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM operations WHERE record_id=?1 AND owner_id=?2
+                    AND operation_id=?3 AND state=?4 AND revision=?5
+                    AND conversation_id IS ?6 AND session_id IS ?7)",
+            rusqlite::params![
+                op.record_id,
+                op.owner_id,
+                op.operation_id,
+                op.state,
+                op.revision,
+                op.conversation_id,
+                op.session_id
+            ],
+            |r| r.get::<_, bool>(0),
+        )?;
+        if let (true, Some((table, row))) = (matched, video) {
+            return db.query_row(
+                &format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE operation_record_id=?1 AND rowid=?2)"),
+                rusqlite::params![op.record_id, row], |r| r.get::<_, bool>(0),
+            );
+        }
+        Ok(matched)
+    }
+
+    pub(super) fn resolve(self, db: Option<&Connection>, changes: &mut Vec<StoreChange>) {
+        if db.is_none() {
+            // Failed transaction cleanup can also leave the final proposed
+            // change in the ordinary vector without running a rollback hook.
+            for change in changes.iter_mut() {
+                if let StoreChange::Operation(op) = change {
+                    *change = StoreChange::OperationLost(op.clone());
+                }
+            }
+        }
+        for (op, video) in self.0 {
+            match db.and_then(|db| Self::persisted(db, &op, video).ok()) {
+                Some(true) => changes.push(StoreChange::Operation(op)),
+                Some(false) => {}
+                None => changes.push(StoreChange::OperationLost(op)),
+            }
+        }
+    }
+}
+
+pub(crate) struct OperationMark {
+    operations: std::collections::BTreeMap<String, OperationStateChange>,
+    progress: Progress,
+}
 
 /// One committed operation state. Routing facts only; it grants nothing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OperationStateChange {
     pub owner_id: String,
     pub operation_id: String,
+    pub record_id: String,
     pub state: String,
     pub revision: u64,
     pub conversation_id: Option<String>,
@@ -41,6 +109,9 @@ pub enum StoreChange {
     /// A Session lifecycle fact is waiting for delivery.
     SessionLifecycle,
     Operation(OperationStateChange),
+    /// Unconfirmed candidate. Use its identity only to invalidate the exact
+    /// wait. Its state and revision must never be published to a peer.
+    OperationLost(OperationStateChange),
     /// Recheck this Session under current authority after the writer releases.
     SessionInput(String),
     /// The bounded transaction coalescer overflowed. Recover from the journal.
@@ -69,7 +140,11 @@ pub(super) struct Pending {
     idle: Vec<(String, i64)>,
     recover_idle: bool,
     lifecycle: bool,
-    operations: Vec<OperationStateChange>,
+    operations: std::collections::BTreeMap<String, OperationStateChange>,
+    progress: Progress,
+    proposed: std::ops::Range<usize>,
+    proposed_progress: Progress,
+    uncertain: Uncertain,
     sessions: BTreeSet<String>,
     recover_sessions: bool,
     pub(super) session_authority: bool,
@@ -91,9 +166,28 @@ impl Pending {
         self.recover_idle = false;
         self.lifecycle = false;
         self.operations.clear();
+        self.progress.clear();
         self.sessions.clear();
         self.recover_sessions = false;
         self.session_authority = false;
+    }
+    pub(super) fn rollback(&mut self, committed: &mut Vec<StoreChange>) {
+        self.clear();
+        let range = std::mem::take(&mut self.proposed);
+        if range.end <= committed.len() {
+            for notice in committed.drain(range) {
+                if let StoreChange::Operation(op) = notice {
+                    let evidence = self.proposed_progress.remove(&op.record_id);
+                    self.uncertain.0.push((op, evidence));
+                }
+            }
+        }
+        self.proposed_progress.clear();
+    }
+    pub(super) fn finish(&mut self) -> Uncertain {
+        self.proposed = 0..0;
+        self.proposed_progress.clear();
+        std::mem::take(&mut self.uncertain)
     }
     pub(super) fn commit(&mut self, committed: &mut Vec<StoreChange>) {
         if std::mem::take(&mut self.recover_idle) {
@@ -119,9 +213,17 @@ impl Pending {
         if std::mem::take(&mut self.lifecycle) {
             push(committed, StoreChange::SessionLifecycle);
         }
-        for change in self.operations.drain(..) {
-            push(committed, StoreChange::Operation(change));
-        }
+        // One wake per original in this transaction. The transport has its
+        // own bounded queue. Dropping a large commit here would strand
+        // readers before the transport can apply its per-reader fallback.
+        let first = committed.len();
+        committed.extend(
+            std::mem::take(&mut self.operations)
+                .into_values()
+                .map(StoreChange::Operation),
+        );
+        self.proposed = first..committed.len();
+        self.proposed_progress = std::mem::take(&mut self.progress);
         if std::mem::take(&mut self.recover_sessions) {
             self.sessions.clear();
             push(committed, StoreChange::RecoverSessions);
@@ -142,6 +244,22 @@ pub(super) fn push(committed: &mut Vec<StoreChange>, change: StoreChange) {
 }
 
 impl State {
+    /// SQLite does not run the transaction rollback hook for ROLLBACK TO.
+    pub(crate) fn operation_mark(&self) -> Result<OperationMark> {
+        let slot = self.slot.lock().map_err(|_| Error::storage())?;
+        Ok(OperationMark {
+            operations: slot.pending_changes.operations.clone(),
+            progress: slot.pending_changes.progress.clone(),
+        })
+    }
+
+    pub(crate) fn restore_operations(&self, mark: OperationMark) -> Result<()> {
+        let mut slot = self.slot.lock().map_err(|_| Error::storage())?;
+        slot.pending_changes.operations = mark.operations;
+        slot.pending_changes.progress = mark.progress;
+        Ok(())
+    }
+
     pub(crate) fn schedule_session(&self, sid: &str) -> Result<()> {
         self.slot
             .lock()
@@ -209,10 +327,11 @@ impl State {
         })
         .map_err(|_| Error::storage())?;
         let state = self.clone();
-        db.create_scalar_function(OPERATION, 8, FunctionFlags::SQLITE_UTF8, move |row| {
+        db.create_scalar_function(OPERATION, 10, FunctionFlags::SQLITE_UTF8, move |row| {
             let mut change = OperationStateChange {
                 owner_id: row.get(0)?,
                 operation_id: row.get(1)?,
+                record_id: row.get(8)?,
                 state: row.get(2)?,
                 revision: row.get(3)?,
                 conversation_id: row.get(4)?,
@@ -225,18 +344,21 @@ impl State {
                         slot.pending_changes.session(sid.clone());
                     }
                 }
+                if change.progress {
+                    let table = *VIDEO_TABLES
+                        .get(row.get::<usize>(6)?.wrapping_sub(1))
+                        .ok_or(rusqlite::Error::InvalidQuery)?;
+                    slot.pending_changes
+                        .progress
+                        .insert(change.record_id.clone(), (table, row.get(9)?));
+                }
                 let pending = &mut slot.pending_changes.operations;
                 // Several statements may move one operation in a transaction.
                 // Only its last state is worth announcing.
-                pending.retain(|old| {
-                    let other =
-                        old.owner_id != change.owner_id || old.operation_id != change.operation_id;
-                    change.progress |= !other && old.progress;
-                    other
-                });
-                if pending.len() < MAX_OPERATIONS {
-                    pending.push(change);
+                if let Some(old) = pending.get(&change.record_id) {
+                    change.progress |= old.progress;
                 }
+                pending.insert(change.record_id.clone(), change);
             }
             Ok(1_i64)
         })
@@ -266,20 +388,16 @@ pub(crate) fn install_store_change_triggers(db: &Connection) -> Result<()> {
     // receipt lane. This writer owns only the separate record-ready event.
     // A signed video phase is written once and never changed. The client reads it
     // through the operation, whose own state stays `preparing` throughout.
-    let phases = [
-        "native_replacement_public_video_phases",
-        "native_replacement_public_video_bridge",
-        "native_replacement_public_video_terminals",
-    ]
-    .map(|table| {
+    let phases = VIDEO_TABLES.iter().enumerate().map(|(index, table)| {
+        let source = index + 1;
         format!(
             "CREATE TEMP TRIGGER IF NOT EXISTS connect_change_{table}
              AFTER INSERT ON main.{table}
              BEGIN SELECT {OPERATION}(owner_id,operation_id,state,revision,conversation_id,
-                 session_id,1,0) FROM main.operations WHERE record_id=NEW.operation_record_id; END;"
+                 session_id,{source},0,record_id,NEW.rowid) FROM main.operations WHERE record_id=NEW.operation_record_id; END;"
         )
     })
-    .concat();
+    .collect::<String>();
     db.execute_batch(&format!(
         "CREATE TEMP TRIGGER IF NOT EXISTS connect_change_record_ready_facts
          AFTER INSERT ON main.record_ready_facts
@@ -291,7 +409,7 @@ pub(crate) fn install_store_change_triggers(db: &Connection) -> Result<()> {
             AND NEW.command_type IN ('connection.replace','connection.offer')
             AND (OLD.cancel_requested IS NOT NEW.cancel_requested OR OLD.expires_at IS NOT NEW.expires_at))
          BEGIN SELECT {OPERATION}(NEW.owner_id,NEW.operation_id,NEW.state,NEW.revision,
-             NEW.conversation_id,NEW.session_id,0,COALESCE(NEW.command_type IN ('connection.replace','connection.offer'),0)); END;"
+             NEW.conversation_id,NEW.session_id,0,COALESCE(NEW.command_type IN ('connection.replace','connection.offer'),0),NEW.record_id,NULL); END;"
     ))
     .map_err(|_| Error::storage())
 }
@@ -307,31 +425,37 @@ mod tests {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch(
             "CREATE TABLE native_stream_operations(id);
-                          CREATE TABLE session_codec_batches(id);
                           CREATE TABLE unrelated(id);",
         )
         .unwrap();
         state.register(&db).unwrap();
         let taken = || std::mem::take(&mut state.slot.lock().unwrap().committed_changes);
-        db.execute_batch("BEGIN; INSERT INTO session_codec_batches VALUES(1);")
+        db.execute_batch("BEGIN; INSERT INTO native_stream_operations VALUES(1);")
             .unwrap();
         assert!(taken().is_empty());
         db.execute_batch("ROLLBACK; INSERT INTO unrelated VALUES(1);")
             .unwrap();
         assert!(taken().is_empty());
-        db.execute_batch(
-            "BEGIN; INSERT INTO native_stream_operations VALUES(1),(2);
-                          INSERT INTO session_codec_batches VALUES(2); COMMIT;",
-        )
-        .unwrap();
-        assert_eq!(taken(), vec![StoreChange::NativeStreamWork]);
-        db.execute_batch(
-            "UPDATE native_stream_operations SET id=3; DELETE FROM session_codec_batches;",
-        )
-        .unwrap();
-        assert!(taken().is_empty());
-        db.execute_batch("INSERT INTO session_codec_batches VALUES(4);")
+        db.execute_batch("BEGIN; INSERT INTO native_stream_operations VALUES(1),(2); COMMIT;")
             .unwrap();
+        assert_eq!(taken(), vec![StoreChange::NativeStreamWork]);
+        db.execute_batch("UPDATE native_stream_operations SET id=3; DELETE FROM unrelated;")
+            .unwrap();
+        assert!(taken().is_empty());
+        // The retired codec queue is no longer a source of wakes. The
+        // transition writer explicitly schedules a changed lease deadline.
+        db.execute_batch("BEGIN; UPDATE native_stream_operations SET id=4;")
+            .unwrap();
+        state.schedule_native_recovery().unwrap();
+        assert!(taken().is_empty());
+        db.execute_batch("ROLLBACK; INSERT INTO unrelated VALUES(3);")
+            .unwrap();
+        assert!(taken().is_empty());
+        db.execute_batch("BEGIN; UPDATE native_stream_operations SET id=5;")
+            .unwrap();
+        state.schedule_native_recovery().unwrap();
+        state.schedule_native_recovery().unwrap();
+        db.execute_batch("COMMIT;").unwrap();
         assert_eq!(taken(), vec![StoreChange::NativeStreamWork]);
     }
 
@@ -368,10 +492,7 @@ mod tests {
         assert_eq!(taken(), vec![StoreChange::RecordWork]);
     }
 
-    #[test]
-    fn only_committed_states_and_facts_are_announced_and_each_operation_once() {
-        let registry = crate::media_authorization::Registry::new(|_| Ok(()));
-        let state = State::new(&registry);
+    fn operation_db(state: &Arc<State>) -> Connection {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch(
             "CREATE TABLE operations(record_id TEXT PRIMARY KEY,owner_id,operation_id,state,revision,conversation_id,session_id,cancel_requested,expires_at,command_type);
@@ -387,6 +508,94 @@ mod tests {
         .unwrap();
         state.register(&db).unwrap();
         install_store_change_triggers(&db).unwrap();
+        db
+    }
+
+    #[test]
+    fn veto_and_savepoint_restore_only_committed_operation_notices() {
+        let registry = crate::media_authorization::Registry::new(|_| Ok(()));
+        let state = State::new(&registry);
+        let db = operation_db(&state);
+        let take = || {
+            let mut slot = state.slot.lock().unwrap();
+            let uncertain = slot.pending_changes.finish();
+            let mut changes = std::mem::take(&mut slot.committed_changes);
+            drop(slot);
+            uncertain.resolve(Some(&db), &mut changes);
+            changes
+                .into_iter()
+                .filter_map(|c| match c {
+                    StoreChange::Operation(change) => Some(change),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        db.execute_batch("BEGIN; UPDATE operations SET state='committing',revision=2;")
+            .unwrap();
+        let mark = state.operation_mark().unwrap();
+        db.execute_batch(
+            "SAVEPOINT child;
+            UPDATE operations SET state='completed',revision=3;
+            INSERT INTO native_replacement_public_video_phases VALUES('r');
+            ROLLBACK TO child; RELEASE child;",
+        )
+        .unwrap();
+        state.restore_operations(mark).unwrap();
+        db.execute_batch("COMMIT;").unwrap();
+        let committed = take();
+        assert!(
+            matches!(&committed[..], [c] if c.state=="committing" && c.revision==2 && !c.progress)
+        );
+        let candidate = committed[0].clone();
+        let broken = Connection::open_in_memory().unwrap();
+        for connection in [None, Some(&broken)] {
+            let mut changes = vec![];
+            Uncertain(vec![(candidate.clone(), None)]).resolve(connection, &mut changes);
+            assert_eq!(changes, [StoreChange::OperationLost(candidate.clone())]);
+        }
+        let mut dirty = vec![
+            StoreChange::Operation(candidate.clone()),
+            StoreChange::RecordWork,
+        ];
+        Uncertain::default().resolve(None, &mut dirty);
+        assert_eq!(
+            dirty,
+            [
+                StoreChange::OperationLost(candidate),
+                StoreChange::RecordWork
+            ]
+        );
+
+        // A veto after promotion triggers SQLite's rollback hook. Neither a
+        // terminal update nor progress at an unchanged revision may escape.
+        let boundary = state.clone();
+        db.commit_hook(Some(move || {
+            assert!(!boundary.before_commit());
+            true
+        }));
+        for sql in [
+            "UPDATE operations SET state='completed',revision=3",
+            "INSERT INTO native_replacement_public_video_bridge VALUES('r')",
+        ] {
+            assert!(db.execute_batch(sql).is_err());
+            assert!(take().is_empty());
+        }
+        let boundary = state.clone();
+        db.commit_hook(Some(move || boundary.before_commit()));
+        // A later rollback in this same unit cannot erase an earlier commit.
+        db.execute_batch(
+            "INSERT INTO native_replacement_public_video_terminals VALUES('r');
+            BEGIN; UPDATE operations SET state='failed',revision=3; ROLLBACK;",
+        )
+        .unwrap();
+        assert!(matches!(&take()[..], [c] if c.state=="committing" && c.revision==2 && c.progress));
+    }
+
+    #[test]
+    fn only_committed_states_and_facts_are_announced_and_each_operation_once() {
+        let registry = crate::media_authorization::Registry::new(|_| Ok(()));
+        let state = State::new(&registry);
+        let db = operation_db(&state);
         let taken = || std::mem::take(&mut state.slot.lock().unwrap().committed_changes);
 
         db.execute_batch(
@@ -414,6 +623,7 @@ mod tests {
                 StoreChange::Operation(OperationStateChange {
                     owner_id: "me".into(),
                     operation_id: "op".into(),
+                    record_id: "r".into(),
                     state: "completed".into(),
                     revision: 3,
                     conversation_id: Some("c".into()),
@@ -457,5 +667,40 @@ mod tests {
         }
         pending.commit(&mut announced);
         assert_eq!(announced, [StoreChange::RecoverSessions]);
+    }
+
+    #[test]
+    fn large_operation_commits_keep_each_original_and_rollback_discards_them() {
+        let mut pending = Pending::default();
+        let mut committed = Vec::new();
+        for rollback in [true, false] {
+            for i in 0..=MAX_OPERATIONS {
+                pending.operations.insert(
+                    i.to_string(),
+                    OperationStateChange {
+                        owner_id: "me".into(),
+                        operation_id: format!("op_{i}"),
+                        record_id: i.to_string(),
+                        state: "completed".into(),
+                        revision: 2,
+                        conversation_id: None,
+                        session_id: None,
+                        progress: false,
+                    },
+                );
+            }
+            if rollback {
+                pending.clear();
+            }
+            pending.commit(&mut committed);
+            pending.commit(&mut committed);
+            if rollback {
+                assert!(committed.is_empty());
+            }
+        }
+        assert_eq!(committed.len(), MAX_OPERATIONS + 1);
+        assert!(committed.iter().any(
+            |c| matches!(c, StoreChange::Operation(o) if o.record_id == MAX_OPERATIONS.to_string())
+        ));
     }
 }

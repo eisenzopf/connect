@@ -153,15 +153,15 @@ def supplemental():
            (STORE+'recipient_receipts.rs:138','recipient_receipts::page')]),
        'AdministrativeClient.provision':('identity',[(CLIENT+'application/administration.rs:15','provision_with_cancel'),
            (SERVICE+'provisioning.rs:7','Service::execute_provisioning'),(STORE+'provisioning.rs:177','execute_provisioning_with_authority')]),
-       'RawCanonical.request':('transport',[(SDK+'raw.rs:88','raw::intent'),(SDK+'worker.rs:691','request')]),
+       'RawCanonical.request':('transport',[(SDK+'raw.rs:88','raw::intent'),(SDK+'worker.rs:694','request')]),
        'Client.incoming_invitations':('notice',[(SDK+'invitations.rs:160','frame'),(SDK+'invitations.rs:320','InvitationStream::next')]),
        'InvitationStream.next':('notice',[(SDK+'invitations.rs:262','receive')]),
-       'Client.close':('transport',[(SDK+'worker.rs:785','close')]),
-       'Stream.send_rtp':('notice',[(SDK+'worker.rs:533','send_media')]),
-       'Stream.send_clock':('notice',[(SDK+'worker.rs:533','send_media')]),
-       'Stream.request_keyframe':('notice',[(SDK+'worker.rs:550','request_keyframe')]),
-       'Stream.receive_video_feedback':('notice',[(SDK+'worker.rs:565','receive_video_feedback')]),
-       'Stream.receive_packet':('notice',[(SDK+'worker.rs:509','receive_media')]),
+       'Client.close':('transport',[(SDK+'worker.rs:788','close')]),
+       'Stream.send_rtp':('notice',[(SDK+'worker.rs:536','send_media')]),
+       'Stream.send_clock':('notice',[(SDK+'worker.rs:536','send_media')]),
+       'Stream.request_keyframe':('notice',[(SDK+'worker.rs:553','request_keyframe')]),
+       'Stream.receive_video_feedback':('notice',[(SDK+'worker.rs:568','receive_video_feedback')]),
+       'Stream.receive_packet':('notice',[(SDK+'worker.rs:512','receive_media')]),
     }
 
 
@@ -273,8 +273,8 @@ def graph():
         ('Node managed',['sdk/typescript/src/node_sdk.ts:924','sdk/typescript/src/sdk_helper.ts:102']),
         ('Python managed',['sdk/python/connect_sdk/client.py:587','sdk/python/connect_sdk/_sdk_helper.py:131']),
         ('Managed IPC',['crates/connect-server/src/cli/sdk_stdio.rs:96',SDK+'helper/managed.rs:67',SDK+'helper/managed.rs:242',SDK+'helper.rs:255']),
-        ('Browser peer',['sdk/typescript/src/browser_sdk.ts:2115','sdk/typescript/src/browser_sdk.ts:2140','sdk/typescript/src/browser_sdk.ts:1183']),
-        ('Local wait and transport close',['sdk/python/connect_sdk/client.py:624','sdk/typescript/src/browser_sdk.ts:3703']),
+        ('Browser peer',['sdk/typescript/src/browser_sdk.ts:2154','sdk/typescript/src/browser_sdk.ts:2179','sdk/typescript/src/browser_sdk.ts:1200']),
+        ('Local wait and transport close',['sdk/python/connect_sdk/client.py:624','sdk/typescript/src/browser_sdk.ts:3744']),
         ('Explicit Python HTTP',['sdk/python/connect_sdk/sdk_http.py:103'])]:
         add('Adapter/'+label,'SDK transport',label,refs[0],[],['transport'],'Boundary',
             'Check transport-specific support before using the signed native path as evidence.',refs)
@@ -400,7 +400,7 @@ def graph():
             refs=[]
             bound,flows,state=[],[],'Open'
         add('Decl/'+path+'.'+name,'SDK declaration',owner+'.'+name,ref,bound,flows,state,note,refs)
-    for name,ref in [('BrowserConnection','browser_sdk.ts:3716'),('BrowserVoiceSession','browser_voice.ts:488'),
+    for name,ref in [('BrowserConnection','browser_sdk.ts:3769'),('BrowserVoiceSession','browser_voice.ts:488'),
                      ('BrowserVideoSession','browser_video.ts:34')]:
         add('ICE/'+name,'SDK variant',name+'.restartIce',FROZEN+'#/webrtc_ice_restart',[],['repair'],'Boundary',
             'Browser adapter signals a restart. Historical result decoding in other bindings does not grant restart capability.',
@@ -443,7 +443,7 @@ def graph():
                 refs=audit['actions'][9]['refs']
             elif group=='webrtc_ice_restart':
                 flows=['repair']
-                refs=['sdk/typescript/src/browser_sdk.ts:3728']
+                refs=['sdk/typescript/src/browser_sdk.ts:3769']
             elif group in ('saved_reference','operation_states','operation_semantics','operation_scope'):
                 bound=['operation.status','operation.cancel','operation.reconcile']
                 refs=[SDK+'operation.rs:242',SDK+'operation.rs:516',SDK+'decisions.rs:56']
@@ -614,7 +614,7 @@ def graph():
         ('durable_operation_outcomes',DURABLE+'operations.rs:264',['offer','control','select','replace']),
         ('durable_external_effects',DURABLE+'external_effects.rs:212',['offer','control','select','replace']),
         ('journal',STORE+'journal_append.rs:73',['member','room','message','handoff','consult','offer','control','select','replace']),
-        ('journal',STORE+'transitions/rows.rs:542',['decision'])]:
+        ('journal',STORE+'transitions/rows.rs:543',['decision'])]:
         require(t in location(ref),'Lost SQL binding '+ref)
         record(ref,related(targets)+(['session.end'] if t.startswith('durable_journal_') else
                                      ['connection.end'] if t=='journal' and 'append.rs' in ref else []))

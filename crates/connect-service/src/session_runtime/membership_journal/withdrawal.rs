@@ -7,7 +7,7 @@ use connect_session_runtime::membership::{Answer, Intent, Revocation, Revocation
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Withdrawal {
-    terminal: bool,
+    pub(super) terminal: bool,
     pub(super) record_retention: Option<connect_protocol::record_retention::Policy>,
     original: String,
     source_digest: String,

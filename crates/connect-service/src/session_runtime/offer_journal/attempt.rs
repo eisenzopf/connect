@@ -53,6 +53,10 @@ impl Attempt {
         self.acknowledged.load(Ordering::Acquire)
     }
 
+    pub(super) fn has_status_owner(&self) -> bool {
+        self.active.get().is_some()
+    }
+
     fn current(&self) -> Option<Arc<Active>> {
         self.active.get().and_then(Weak::upgrade)
     }

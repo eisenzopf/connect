@@ -8,9 +8,11 @@ const accepted=(op,mid,cid='room')=>({kind:'accepted',data:{request_id:op,messag
 const fact=(n=1,extra={})=>({event_id:'fact-'+n,cursor:'cursor-'+n,conversation_id:'room',session_id:null,connection_id:null,operation_id:'send-'+n,participant_id:'source',kind:'message',revision:n,source:{kind:'message',correlation_id:'message-'+n},observed_at:100+n,audience:[{participant_id:'source',membership_epoch:1},{participant_id:'recipient',membership_epoch:1}],data:{kind:'message',data:{id:'message-'+n,conversation_id:'room',body:'synthetic-'+n}},...extra});
 async function scenario(run,{path='wss-webrtc',fault,algorithm='EdDSA'}={}){
  let mode=fault,gate;const records=new Map(),journal=[];
+ const sources=[],waiting=[];
+ const subscribed=()=>sources.length?Promise.resolve(sources.shift()):new Promise(resolve=>waiting.push(resolve));
  return fixture(async f=>{
   const client=await BrowserSdkClient.connect({tenantId:'tnt_default',identityId:f.options.identityId,deviceId:f.options.device.id,endpoints:{webtransport:'https://fixture.invalid/connect','wss-webrtc':'wss://fixture.invalid/connect'},preferredTransport:path,resolveEnrollment:async()=>f.options,timeoutMs:500});const room=client.conversations.byId(id('room'));
-  try{return await run({client,room,f,records,journal,setMode:v=>mode=v,setGate:v=>gate=v});}finally{await client.close({timeoutMs:500});}
+  try{return await run({client,room,f,records,journal,subscribed,setMode:v=>mode=v,setGate:v=>gate=v});}finally{await client.close({timeoutMs:500});}
  },{algorithm,wtMode:path==='webtransport'?'ok':undefined,handler:async({peer,frame})=>{
   const reply=async(type,payload,scope=frame)=>{await peer.emit(type,payload,frame.id,scope);await peer.emit('ack',{},frame.id,frame);return true;};
   if(frame.type==='message.history'){
@@ -56,6 +58,23 @@ async function scenario(run,{path='wss-webrtc',fault,algorithm='EdDSA'}={}){
   if(frame.type==='conversation.subscribe'){
    if(mode==='revoked')return peer.emit('error',{code:403,category:'auth',reason:'forbidden'},frame.id,frame).then(()=>true);
    const position=Number(frame.payload.after.split('-').at(-1));const selected=journal.find(v=>Number(v.cursor.split('-').at(-1))>position);const captured=selected?structuredClone(selected):undefined;if(gate)await gate(frame);
+   if(frame.payload.live===true){
+    assert.equal(frame.payload.limit,1);
+    assert.equal(frame.payload.lease_seconds,10);
+    if(mode==='registration-gap') {
+     await peer.emit('error',{code:409,category:'state',reason:'resync_required'},frame.id,frame);
+     return true;
+    }
+    const expires_at=Math.floor(Date.now()/1000)+(mode==='short-lease'?2:10);
+    const emit=async(event,details={},scope=frame,requestId=frame.id)=>{
+     if(event)await peer.emit('conversation.event',{event_id:event.event_id,cursor:event.cursor,kind:event.kind,revision:event.revision,data:event},requestId,{...scope,operation_id:event.operation_id});
+     await peer.emit('ack',{details:{cursor:event?.cursor??frame.payload.after,has_more:false,resync_required:false,lease:'lease-bound',live:true,expires_at,...details}},requestId,scope);
+    };
+    await emit(captured);
+    const source={peer,frame,emit};
+    if(waiting.length)waiting.shift()(source);else sources.push(source);
+    return true;
+   }
    if(mode==='resync'){await peer.emit('conversation.snapshot',{revision:1,cursor:'resync-cursor',items:[],has_more:false},frame.id,frame);await peer.emit('ack',{details:{cursor:'resync-cursor',has_more:false,resync_required:true,live:false}},frame.id,frame);return true;}
    if(captured){if(mode==='event-cid')captured.conversation_id='foreign';if(mode==='event-source')captured.source.correlation_id='';if(mode==='event-audience')captured.audience.push(captured.audience[0]);if(mode==='event-nested')captured.data.data.conversation_id='foreign';await peer.emit('conversation.event',{event_id:captured.event_id,cursor:captured.cursor,kind:captured.kind,revision:captured.revision,data:captured},frame.id,{...frame,...(captured.session_id?{sid:captured.session_id}:{}),...(captured.connection_id?{connid:captured.connection_id}:{}),...(captured.operation_id?{operation_id:captured.operation_id}:{})});}
    await peer.emit('ack',{details:{cursor:captured?'summary-'+captured.cursor:frame.payload.after,has_more:false,resync_required:false,live:false}},frame.id,frame);return true;
@@ -165,3 +184,163 @@ for(const fault of ['changed-message','changed-participant','changed-epoch','cha
   await assert.rejects(fault==='changed-epoch'?live.status(opts):live.wait(opts),{kind:'protocol',certainty:'recorded'});
   assert.equal(f.sent.filter(v=>v.type==='message.read'||v.type==='conversation.close').length,1);
  },{fault}));
+
+const subscriptions=f=>f.sent.filter(v=>v.type==='conversation.subscribe');
+for(const path of ['webtransport','wss-webrtc'])test(`signed ${path} event reader waits without empty-page polling and reauthorizes pushed hints`,()=>scenario(async({room,f,journal,subscribed})=>{
+ const reader=room.events({},{timeoutMs:1000});
+ assert.equal(await reader.ready(),'cursor-0');
+ const waiting=reader.next();
+ const source=await subscribed();
+ await new Promise(resolve=>setTimeout(resolve,115));
+ assert.deepEqual(subscriptions(f).map(v=>v.payload.live),[false,true]);
+ assert.equal(source.frame.payload.after,'cursor-0');
+ journal.push(fact());
+ // The pushed envelope alone cannot supply a body or change the cursor.
+ await source.emit(fact(9));
+ const event=(await waiting).value;
+ assert.equal(event.eventId,'fact-1');
+ assert.equal(event.cursor,'cursor-1');
+ assert.equal(event.data.data.body,'synthetic-1');
+ assert.deepEqual(subscriptions(f).map(v=>v.payload.after),['cursor-0','cursor-0','cursor-0']);
+ const next=reader.next();
+ const second=await subscribed();
+ assert.equal(second.frame.payload.after,'cursor-1');
+ await source.emit(fact(3));
+ await reader.close();
+ assert.deepEqual(await next,{done:true,value:undefined});
+ assert.equal(subscriptions(f).filter(v=>v.payload.live).length,2);
+},{path}));
+
+test('a fact between the empty finite read and registration is recovered from the live initial page',()=>scenario(async({room,journal,setGate,f})=>{
+ const reader=room.events({},opts);
+ await reader.ready();
+ let first=true;
+ setGate(frame=>{if(first&&!frame.payload.live){first=false;journal.push(fact());}});
+ assert.equal((await reader.next()).value.eventId,'fact-1');
+ assert.deepEqual(subscriptions(f).map(v=>v.payload.live),[false,true,false]);
+ await reader.close();
+}));
+
+test('one physical subscription serves concurrent readers of the same conversation',()=>scenario(async({room,journal,subscribed,f,setGate})=>{
+ const a=room.events({},opts),b=room.events({},opts);
+ await Promise.all([a.ready(),b.ready()]);
+ const first=a.next(),source=await subscribed();
+ const reading=new Promise(resolve=>setGate(()=>resolve()));
+ const second=b.next();
+ await reading;
+ await new Promise(setImmediate);
+ journal.push(fact());await source.emit(fact());
+ const delivered=await Promise.all([first,second]);
+ assert.deepEqual(delivered.map(v=>v.value.eventId),['fact-1','fact-1']);
+ assert.equal(subscriptions(f).filter(v=>v.payload.live).length,1);
+ await Promise.all([a.close(),b.close()]);
+}));
+
+test('authority loss after a push cannot disclose a queued fact or advance the delivered cursor',()=>scenario(async({room,f,journal,setMode,subscribed})=>{
+ const reader=room.events({},opts);await reader.ready();
+ const waiting=reader.next(),source=await subscribed();
+ journal.push(fact());setMode('revoked');
+ await source.emit(fact());
+ await assert.rejects(waiting,{kind:'authentication'});
+ setMode(undefined);
+ assert.equal((await reader.next()).value.eventId,'fact-1');
+ assert(subscriptions(f).every(v=>v.payload.after==='cursor-0'));
+ await reader.close();
+}));
+
+for(const [mode,kind] of [['foreign','protocol'],['resync','resync-required'],['expired','resync-required'],['lease','protocol'],['missing-event','resync-required'],['empty-push','resync-required']])
+ test(`signed live subscription rejects ${mode} without adopting its cursor`,()=>scenario(async({room,f,journal,subscribed})=>{
+ const reader=room.events({},opts);await reader.ready();
+ const waiting=reader.next(),source=await subscribed();
+ const details=mode==='resync'?{live:false,resync_required:true,cursor:'new-position'}:mode==='expired'?{expires_at:1}:mode==='lease'?{lease:''}:mode==='missing-event'?{has_more:true}:{};
+ await source.emit(undefined,details,mode==='foreign'?{cid:'other'}:source.frame);
+ await assert.rejects(waiting,{kind});
+ journal.push(fact());
+ assert.equal((await reader.next()).value.cursor,'cursor-1');
+ assert(subscriptions(f).every(v=>v.payload.after==='cursor-0'));
+ await reader.close();
+}));
+
+test('a timed-out live reader detaches and ignores retired lease events',()=>scenario(async({room,journal,subscribed,f})=>{
+ const reader=room.events({},{timeoutMs:160});await reader.ready();
+ const waiting=reader.next(),source=await subscribed();
+ await assert.rejects(waiting,{kind:'deadline'});
+ assert.equal(subscriptions(f).length,2);
+ const next=reader.next(),fresh=await subscribed();
+ await source.emit(fact(8));
+ journal.push(fact());await fresh.emit(fact());
+ assert.equal((await next).value.cursor,'cursor-1');
+ assert.deepEqual(subscriptions(f).map(v=>v.payload.live),[false,true,false,true,false]);
+ await reader.close();
+}));
+
+test('loss during a live wait requires explicit reenrollment on the next physical peer',()=>scenario(async({client,room,journal,subscribed})=>{
+ const reader=room.events({},opts),after=await reader.ready();
+ const pending=assert.rejects(reader.next(),{kind:'cancelled'});
+ await subscribed();
+ await client.reconnect({timeoutMs:500});
+ await pending;
+ journal.push(fact());const resumed=room.events({after},opts);
+ assert.equal((await resumed.next()).value.eventId,'fact-1');
+ await reader.close();await resumed.close();
+}));
+
+
+test('renewal at the signed lease deadline recovers a lost notice without any idle finite scan',()=>scenario(async({room,journal,subscribed,f,setMode})=>{
+ const reader=room.events({},{timeoutMs:3500});
+ await reader.ready();
+ setMode('short-lease');
+ const waiting=reader.next(),initial=await subscribed();
+ setMode(undefined);
+ journal.push(fact());
+ const recovered=await waiting;
+ assert.equal(recovered.value.cursor,'cursor-1');
+ const fresh=await subscribed();
+ assert.notEqual(fresh.frame.id,initial.frame.id);
+ assert.equal(fresh.frame.payload.after,initial.frame.payload.after);
+ assert.deepEqual(subscriptions(f).map(v=>v.payload.live),[false,true,true,false]);
+ await reader.close();
+}));
+
+test('a signed registration refusal requiring resync preserves the delivered cursor',()=>scenario(async({room,f,journal,setMode})=>{
+ const reader=room.events({},opts);await reader.ready();
+ setMode('registration-gap');
+ await assert.rejects(reader.next(),{kind:'resync-required'});
+ setMode(undefined);
+ journal.push(fact());
+ assert.equal((await reader.next()).value.cursor,'cursor-1');
+ assert(subscriptions(f).every(v=>v.payload.after==='cursor-0'));
+ await reader.close();
+}));
+
+test('cancelling a parked reader leaves the shared subscription available to its sibling',()=>scenario(async({room,journal,f,subscribed,setGate})=>{
+ const controller=new AbortController();
+ const a=room.events({},{...opts,signal:controller.signal}),b=room.events({},opts);
+ await Promise.all([a.ready(),b.ready()]);
+ const first=assert.rejects(a.next(),{kind:'cancelled'}),source=await subscribed();
+ const reading=new Promise(resolve=>setGate(()=>resolve()));
+ const second=b.next();
+ await reading;
+ await new Promise(setImmediate);
+ controller.abort();
+ await first;
+ journal.push(fact());await source.emit(fact());
+ assert.equal((await second).value.cursor,'cursor-1');
+ assert.equal(subscriptions(f).filter(v=>v.payload.live).length,1);
+ await Promise.all([a.close(),b.close()]);
+}));
+
+test('aborting a live reader releases its bounded slot without another next or close',()=>scenario(async({room,subscribed,f})=>{
+ const controller=new AbortController();
+ const reader=room.events({},{...opts,signal:controller.signal});
+ await reader.ready();
+ const pending=assert.rejects(reader.next(),{kind:'cancelled'});
+ const source=await subscribed();
+ controller.abort();
+ await pending;
+ const reserved=Array.from({length:8},()=>room.events({},opts));
+ assert.throws(()=>room.events({},opts),{kind:'conflict'});
+ await source.emit(fact());
+ await Promise.all(reserved.map(r=>r.close()));
+ assert.equal(subscriptions(f).length,2);
+}));

@@ -1,6 +1,7 @@
 // The pre-cut wait for a recorded keyframe; a model, no browser or server pass.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {OperationWatch} from '../typescript/dist/operation_watch.js';
 import {BrowserDeadline} from '../typescript/dist/browser_deadline.js';
 import {prearmWebRtcPublicVideoBridge} from '../typescript/dist/browser_webrtc_public_video_readiness.js';
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -22,28 +23,45 @@ async function fixture(run){
   for(const[name,value]of saved)if(value)Object.defineProperty(globalThis,name,value);else delete globalThis[name];
  }
 }
-test('the server is asked for keyframes when it announces one, not on every local check',()=>fixture(async f=>{
- let asked=0,news=false,recorded;
- const ready=f.lease.bridgeReady(feeding(),async()=>{asked++;return recorded;},()=>{const was=news;news=false;return was;});
- f.frame(9000);await sleep(110);
- assert.equal(asked,1,'several local checks, one question');
- recorded=[9000];news=true;await sleep(60);
- assert.equal(asked,2,'asked again because of the notice');
+test('an actual frame only checks retained evidence, a notice authorizes another read',()=>fixture(async f=>{
+ const moved=new OperationWatch(()=>{});
+ let asked=0,recorded;
+ const ready=f.lease.bridgeReady(feeding(),async()=>{asked++;return recorded;},moved);
+ await new Promise(setImmediate);
+ f.frame(9000);
+ await sleep(205);
+ assert.equal(asked,1);
+ recorded=[9000];moved.notify();
  const marker=await ready;
  assert.equal(marker.bridge_readiness.decoded_rtp_timestamp,9000);assert.strictEqual(f.owner.expected,marker);
  assert.equal(asked,2);
 }));
-test('a lost notice only delays the answer',()=>fixture(async f=>{
+test('silent keyframe loss cannot fabricate a bridge proof or trigger a periodic status read',()=>fixture(async f=>{
  let asked=0,recorded;
- const ready=f.lease.bridgeReady(feeding(),async()=>{asked++;return recorded;},()=>false);
- f.frame(9000);await sleep(50);recorded=[9000];
- const marker=await Promise.race([ready,sleep(1500).then(()=>undefined)]);
- assert.equal(marker?.bridge_readiness.decoded_rtp_timestamp,9000);
- assert.equal(asked,2);
+ const source=feeding();
+ source.bridge_readiness.expires_at=(Date.now()+270)/1000;
+ const ready=f.lease.bridgeReady(source,async()=>{asked++;return recorded;},new OperationWatch(()=>{}));
+ f.frame(9000);await new Promise(setImmediate);recorded=[9000];
+ await assert.rejects(ready,{code:'timeout'});
+ assert.equal(asked,1);
+ assert.equal(f.owner.expected,undefined);
 }));
 test('a keyframe this receiver did not decode does not count',()=>fixture(async f=>{
- let done=false;
- const ready=f.lease.bridgeReady(feeding(),async()=>[1234],()=>true);void ready.then(()=>done=true,()=>{});
- f.frame(9000);await sleep(100);
- assert.equal(done,false);
+ const moved=new OperationWatch(()=>{});
+ const ready=f.lease.bridgeReady(feeding(),async()=>[1234],moved);
+ f.frame(9000);await new Promise(setImmediate);
+ moved.close();
+ await assert.rejects(ready,{code:'closed'});
+ assert.equal(f.owner.expected,undefined);
+}));
+test('an announcement during a retained-keyframe read is consumed once',()=>fixture(async f=>{
+ const moved=new OperationWatch(()=>{});
+ let asked=0;
+ const ready=f.lease.bridgeReady(feeding(),async()=>{
+  if(++asked===1){moved.notify();return undefined;}
+  return [9000];
+ },moved);
+ f.frame(9000);
+ assert.equal((await ready).bridge_readiness.decoded_rtp_timestamp,9000);
+ assert.equal(asked,2);
 }));

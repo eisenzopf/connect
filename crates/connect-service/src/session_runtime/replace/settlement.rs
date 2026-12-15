@@ -71,6 +71,8 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
         let entry = live.get_mut(original);
         match written {
             Ok(record) => {
+                let state = crate::session_runtime::replace_submit::state_of(&record.state);
+                let announce = state.terminal() && record.accepted == accepted;
                 // The terminal facts are written: an unknown outcome keeps its
                 // reduced reservation until reconciliation, others release.
                 if record.state == DurableState::Unknown {
@@ -86,6 +88,9 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
                     entry.telephone = None;
                 }
                 drop(live);
+                if announce {
+                    self.sink.announce_replacement(&accepted, state);
+                }
                 self.release_terminal(original);
                 DurableOutcome::Committed
             }

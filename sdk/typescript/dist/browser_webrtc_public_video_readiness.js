@@ -75,6 +75,7 @@ class OriginalVideoObservation {
     // Numeric metadata only: retain the first callback and bounded recent B
     // callbacks. No pixels, decoder reset or public presentation is retained.
     preCutRtp = [];
+    bridgeFrame;
     bridgePromise;
     postCutPromise;
     witness;
@@ -181,6 +182,7 @@ class OriginalVideoObservation {
                 }
                 if (!this.marker)
                     this.frameCount++;
+                this.bridgeFrame?.abort();
             }
             else if (this.presented > 0)
                 throw new ConnectError("media", "Original B presentation counter became unavailable");
@@ -285,7 +287,7 @@ class OriginalVideoObservation {
     }
     assertPreCutCurrent() { if (!this.preCut || !this.picture)
         throw changed(); this.check(); }
-    bridgeReady(feeding, readKeyframes, announced) {
+    bridgeReady(feeding, readKeyframes, moved) {
         if (this.bridgePromise)
             return this.bridgePromise;
         let resolve, reject;
@@ -294,42 +296,54 @@ class OriginalVideoObservation {
         void (async () => {
             if (!this.preCut || !this.owner?.acceptsBridgeFeeding(feeding))
                 throw changed();
-            // The decoder is checked locally every 20 ms. The server announces each
-            // keyframe it records, and is asked again only then. The growing count,
-            // up to a second, covers a lost notice.
-            let retained, checks = 0, pause = 4;
-            const match = () => retained && this.preCutRtp.find(value => retained.includes(value.rtpTimestamp));
+            // The physical watch was armed before the first read. A new local
+            // frame can satisfy retained evidence but never triggers a status read.
+            let retained;
+            let refresh = true;
+            const expires = feeding.bridge_readiness.expires_at * 1000;
             for (;;) {
                 this.check();
-                if (Date.now() >= feeding.bridge_readiness.expires_at * 1000)
+                if (Date.now() >= expires)
                     throw new ConnectError("timeout", "Original B bridge challenge expired");
-                // Only the SAME verified original status reader supplies these
-                // complete-keyframe writer receipts. No counters or first delta
-                // callback may stand in for an exact authenticated coordinate.
-                if (!match()) {
-                    const news = announced();
-                    if (--checks <= 0 || news) {
-                        retained = await this.run(readKeyframes);
-                        this.check();
-                        pause = news ? 4 : Math.min(50, pause * 2);
-                        checks = pause;
+                if (refresh) {
+                    retained = await this.run(readKeyframes);
+                    this.check();
+                    refresh = false;
+                }
+                const decoded = this.preCutRtp.find(value => retained?.includes(value.rtpTimestamp));
+                if (decoded) {
+                    const before = this.presented;
+                    const report = await this.run(() => this.original.receiver.getStats());
+                    this.check();
+                    const output = this.decoded(report);
+                    if (output) {
+                        if (Date.now() >= expires)
+                            throw new ConnectError("timeout", "Original B bridge challenge expired");
+                        const marker = Object.freeze({
+                            profile: "connect-replacement-public-video-bridge-ready-v1",
+                            operation_record_id: feeding.operation_record_id,
+                            bridge_readiness: Object.freeze({ reservation_id: feeding.reservation_id, nonce: feeding.bridge_readiness.nonce, binding: feeding.binding, decoded_rtp_timestamp: decoded.rtpTimestamp, decoded_frames: output.frames, decoder_startup: "fresh-b-receiver-precut-keyframe" }),
+                        });
+                        this.owner.expectBridgeMarker(marker);
+                        return marker;
                     }
+                    if (before !== this.presented)
+                        continue;
                 }
-                const decoded = match();
-                if (!decoded) {
-                    await this.run(() => new Promise(yes => setTimeout(yes, Math.min(20, this.budget.remaining()))));
-                    continue;
+                const frame = new AbortController();
+                this.bridgeFrame = frame;
+                try {
+                    const wake = await moved.waitForChange(Math.min(this.budget.remaining(), expires - Date.now()), frame.signal);
+                    this.check();
+                    if (wake === "closed")
+                        throw new ConnectError("closed", "Original B operation peer retired");
+                    if (wake === "deadline")
+                        throw new ConnectError("timeout", "Original B keyframe remains uncertain");
+                    refresh = wake === "notice";
                 }
-                const report = await this.run(() => this.original.receiver.getStats());
-                this.check();
-                const output = this.decoded(report);
-                if (output) {
-                    const marker = Object.freeze({ profile: "connect-replacement-public-video-bridge-ready-v1", operation_record_id: feeding.operation_record_id,
-                        bridge_readiness: Object.freeze({ reservation_id: feeding.reservation_id, nonce: feeding.bridge_readiness.nonce, binding: feeding.binding, decoded_rtp_timestamp: decoded.rtpTimestamp, decoded_frames: output.frames, decoder_startup: "fresh-b-receiver-precut-keyframe" }) });
-                    this.owner.expectBridgeMarker(marker);
-                    return marker;
+                finally {
+                    this.bridgeFrame = undefined;
                 }
-                await this.run(() => new Promise(yes => setTimeout(yes, Math.min(20, this.budget.remaining()))));
             }
         })().then(resolve, error => { this.failure = error instanceof Error ? error : unsupported(); this.stopFromOwner(); reject(error); });
         return promise;
@@ -409,6 +423,7 @@ class OriginalVideoObservation {
         if (this.stopped)
             return Promise.resolve();
         this.stopped = true;
+        this.bridgeFrame?.abort();
         this.detachOwner?.();
         this.detachOwner = undefined;
         this.signal?.removeEventListener("abort", this.cancel);

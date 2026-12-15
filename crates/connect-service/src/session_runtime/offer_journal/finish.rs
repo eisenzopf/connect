@@ -216,6 +216,25 @@ impl Open {
         self.committed
             .set(done.value.clone())
             .map_err(|_| durable::Error::Conflict("offer already committed"))?;
+        // A registration refusal has no live owner. Here and only here the
+        // committed refusal itself is already the authoritative status.
+        if !self.attempt.has_status_owner() {
+            use connect_protocol::transitions::OperationState;
+            let state = match answer {
+                Answer::Failed(_) => Some(OperationState::Failed),
+                Answer::Cancelled => Some(OperationState::Cancelled),
+                _ => None,
+            };
+            if let Some(state) = state {
+                self.journal.announce(
+                    &self.request.identity,
+                    &self.request.operation,
+                    &writer.ids().encode(done.value.op),
+                    state,
+                    done.value.revision,
+                );
+            }
+        }
         Ok(done)
     }
 }

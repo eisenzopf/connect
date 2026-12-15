@@ -118,6 +118,19 @@ impl Registered {
             }
         }
         *current = *done;
+        let (state, revision) = (current.state, current.revision);
+        drop(current);
+        // A committed device result can still be behind physical publication.
+        // Notify only once operation.get can return the exact observed state.
+        if state.terminal() {
+            self.inner.open.journal.announce(
+                &self.key.owner,
+                &self.key.operation,
+                &self.inner.scope.record,
+                state,
+                revision,
+            );
+        }
         Ok(())
     }
 }

@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Check the edit plan against the numbered validation graph and checkpoint inventory."""
 import argparse
+from runtime_validation_receipts import log_result, references, validate_receipts, verify_log
 import copy
 import hashlib
 import html
 import json
 import re
+import subprocess
 from collections import Counter, defaultdict
 from functools import lru_cache
 from pathlib import Path
@@ -35,7 +37,7 @@ def read(stem):
 def inputs():
     source = (DOC / 'validation/items.js').read_text()
     index = json.loads(source[source.index('{'):-2], object_pairs_hook=unique)
-    return dict(index=index, edits=read('runtime-edits'), review=read('transaction-review')['groups'],
+    return dict(index=index, changes=read('runtime-change-review'), edits=read('runtime-edits'), review=read('transaction-review')['groups'],
                 audit=read('runtime-contract-audit')['transactions'], gaps=read('contract-gaps'),
                 journal=read('journal-checkpoints')['flows'], ids=read('validation-ids')['JRN'])
 
@@ -113,7 +115,120 @@ def reverse_links(index, owners, relation, kinds):
                     f'{owner} inconsistent {kind} reverse links')
 
 
-def validate(index, edits, review, audit, gaps, journal, ids):
+PRODUCT_ROOTS = ('contracts', 'orchestration', 'crates', 'sdk')
+
+
+def product_diff(base):
+    def names(*args):
+        return set(subprocess.check_output(['git', *args, '-z', '--', *PRODUCT_ROOTS],
+                                          cwd=ROOT, text=True).rstrip('\0').split('\0')) - {''}
+    return names('diff', '--name-only', '--no-renames', base) | names('ls-files', '--others', '--exclude-standard')
+
+
+def check_changes(index, changes, changed=None):
+    """Validate reviewed content and reverse applicability. Never infer behavior from an anchor."""
+    baseline = changes['baseline']
+    require(re.fullmatch('[a-f0-9]{40}', baseline), 'Missing integration baseline')
+    hashes = changes['sha256']
+    outcomes = validate_receipts(changes, read('validation-ids'))
+    for case, (status, scope) in outcomes.items():
+        require(index.get(case, {}).get('status') == status and index[case]['note'].startswith(scope + '.'),
+                'Stale or inconsistent test outcome ' + case)
+    reviewed = set()
+    expected_reverse = defaultdict(set)
+    # All transactions inherit the ten obligations. Review the specific
+    # decision here so a broad transaction union cannot authorize drift.
+    if 'CHANGE-03' in changes['reviews']:
+        receipts = changes['reviews']['CHANGE-03']
+        require(set(receipts['methods']) == {'SDK-026', 'SDK-027', 'SDK-028'} and
+                set(receipts['functions']) == {fn for k in receipts['methods']
+                    for fn in index[k]['links']['SDK implementation']}, 'Shared method coverage changed')
+    for group, selected in {
+        'CHANGE-01': 'OPS-002 OPS-003 OPS-007',
+        'CHANGE-02': 'OPS-001 OPS-006',
+        'CHANGE-03': 'OPS-003 OPS-006',
+        'CHANGE-04': 'OPS-003 OPS-006 OPS-007',
+        'CHANGE-05': 'OPS-003 OPS-004 OPS-007',
+        'CHANGE-06': 'OPS-001 OPS-010',
+        'CHANGE-07': 'OPS-001 OPS-006 OPS-010',
+        'CHANGE-08': 'OPS-001 OPS-003 OPS-004 OPS-010',
+        'CHANGE-09': 'OPS-001 OPS-006 OPS-010',
+        'CHANGE-10': 'OPS-003 OPS-007 OPS-010',
+    }.items():
+        require(changes['reviews'].get(group, {}).get('obligations') == selected.split(),
+                group + ' review selected runtime obligations')
+    for group, required in [('CHANGE-07', 'SDK-025'), ('CHANGE-08', 'SDK-020 SDK-021'),
+                            ('CHANGE-09', 'SDK-016 SDK-022')]:
+        require(set(required.split()) <= set(changes['reviews'][group]['methods']),
+                group + ' required methods missing')
+    require(codes(index, 'Change review') == set(changes['reviews']), 'Changes differ from master')
+    relation = {'requirements': 'Requirement', 'findings': 'Gap',
+                'obligations': 'Review applicability', 'methods': 'SDK method'}
+    require(changes['reviews'], 'Missing change review')
+    for code, item in changes['reviews'].items():
+        require(re.fullmatch('CHANGE-[0-9]{2,}', code), 'Invalid change number')
+        complete(item, 'title remaining', code)
+        tx = item['transactions']
+        require(tx and all(index.get(t, {}).get('kind') == 'Transaction' for t in tx), code + ' transaction')
+        for t in tx:
+            reasons = set(index[t]['links'].get('Gap', []) + index[t]['links'].get('Requirement', []))
+            require(reasons.intersection(item['findings'] + item['requirements']),
+                    f'{code} transaction {t} has no specific finding or requirement')
+        for key, label in relation.items():
+            eligible = {v for t in tx for v in index[t]['links'].get(label, [])}
+            require(item[key] and set(item[key]) <= eligible, f'{code} out-of-scope {label}')
+        node = index[code]
+        require(node['title'] == item['title'] and node['source'].endswith('#' + code),
+                f'{code} wrong review target')
+        links = node['links']
+        for field in (*relation, 'functions', 'transactions'):
+            for ref in item[field]:
+                expected_reverse[ref].add(code)
+            require(links.get('Reviewed ' + field) == item[field] and
+                    all(code in index[k]['links'].get('Change reviews', []) for k in item[field]),
+                    f'{code} missing forward or return link for {field}')
+        require([[index[k]['source'].split(':')[0], index[k]['title']]
+                 for k in links.get('Regression references', [])] == item['checks'], f'{code} wrong test references')
+        paths = set(item['files'])
+        require(paths and len(paths) == len(item['files']), code + ' duplicate or absent source')
+        require(item['functions'] and item['checks'], code + ' missing function or behavioral case')
+        for key in item['functions']:
+            fn = index.get(key, {})
+            require(fn.get('kind') in {'Rust function', 'TypeScript function', 'Python function'}
+                    and fn['source'].split(':')[0] in paths, f'{code} wrong function or file {key}')
+            for edge, scope in [('Transaction', 'transactions'), ('SDK method', 'methods')]:
+                bound = fn['links'].get(edge)
+                require(not bound or set(bound).intersection(item[scope]), f'{code} unrelated function {key}')
+        for ref, (path, case) in zip(links['Regression references'], item['checks']):
+            expected_reverse[ref].add(code)
+            require(path in paths and path in hashes and len(case) > 15 and
+                    index[ref]['kind'] == 'Regression reference', f'{code} missing test {case}')
+            lines = (ROOT / path).read_text().splitlines()
+            declaration = {'rs': r'^\s*(?:async )?fn ' + re.escape(case) + r'\(',
+                           'py': r'^\s*(?:async )?def ' + re.escape(case) + r'\(',
+                           'mjs': r'''\btest\((['"`])''' + re.escape(case) + r'\1,'}
+            pattern = re.compile(declaration[path.rsplit('.', 1)[1]])
+            positions = [f'{path}:{n}' for n, line in enumerate(lines, 1) if pattern.search(line)]
+            require(positions == [index[ref]['source']], f'{code} incorrect test declaration {case}')
+        reviewed |= paths
+    for key, entry in index.items():
+        back = entry['links'].get('Change reviews', [])
+        require(len(back) == len(set(back)) and set(back) == expected_reverse.get(key, set()),
+                f'{key} extra or missing change review link')
+        if entry['kind'] == 'Regression reference':
+            require(back, 'Orphan test ' + key)
+    require(reviewed == set(hashes), f'Source inventory differs from change review {sorted(reviewed ^ set(hashes))}')
+    if changed is not None:
+        require(changed == reviewed, f'Unmapped edit or stale baseline {sorted(changed ^ reviewed)}')
+    for path, digest in hashes.items():
+        require(path.split('/')[0] in PRODUCT_ROOTS and length(path) > 0 and
+                hashlib.sha256((ROOT / path).read_bytes()).hexdigest() == digest,
+                f'Review modified source, tests or generated output before recording its digest {path}')
+
+
+
+
+def validate(index, edits, review, audit, gaps, journal, ids, changes):
     tx = {v['original'].removeprefix('TX/'): k for k, v in index.items() if v['kind'] == 'Transaction'}
     require(edits['version'] == 1 and len(tx) == 27 and len(ids) == len(set(ids)) == 65,
             'Review transaction and checkpoint inventory')
@@ -219,6 +334,7 @@ def validate(index, edits, review, audit, gaps, journal, ids):
                 for k in pair), f'Incomplete counterexample pair {req}')
         proofs.update(pair)
     require(proofs == codes(index, 'Positive') | codes(index, 'Counterexample'), 'Orphan proof')
+    check_changes(index, changes)
     return tx
 
 
@@ -235,8 +351,8 @@ def spread(values):
     return str(lo) if lo == hi else f'{lo}–{hi}'
 
 
-def render(index, edits, review, audit, gaps, journal, ids):
-    tx = validate(index, edits, review, audit, gaps, journal, ids)
+def render(index, edits, review, audit, gaps, journal, ids, changes):
+    tx = validate(index, edits, review, audit, gaps, journal, ids, changes)
 
     def ref(code, long=False):
         item = index[code]
@@ -255,6 +371,28 @@ def render(index, edits, review, audit, gaps, journal, ids):
             ref(c) + ' ' + esc(index[c]['status']) + ' ' for c in index[req]['links']['Test cases'])
             + '</p>' for req in sorted(keys))
 
+    reviews, by_tx = [], defaultdict(list)
+    for code, change in changes['reviews'].items():
+        for t in change['transactions']:
+            by_tx[t].append(code)
+        cases = []
+        for test in index[code]['links']['Regression references']:
+            case = index[test]
+            cases.append(f'<li>{ref(test)} <b>{esc(case["status"])}</b> · {esc(case["title"])} '
+                         f'{source(case["source"])}</li>')
+        reviews.append(
+            f'<article id="{code}"><div class="line">{ref(code)}</div><h3>{esc(change["title"])}</h3>'
+            + '<p>' + ''.join(link(t, t + ' · ' + index[t]['title']) for t in change['transactions']) + '</p>'
+            + group('Requirements and runtime obligations', change['requirements'] + change['obligations'])
+            + group('Shared SDK and indexed functions', change['methods'] + change['functions'])
+            + group('Findings to review', change['findings'])
+            + '<p><b>Remaining verification</b> · ' + esc(change['remaining']) + '</p>'
+            + details('Behavior checks and counterexamples', '<ul>' + ''.join(cases) + '</ul>')
+            + details(f'{len(change["files"])} reviewed files', files(change['files'])) + '</article>')
+    baseline = changes['baseline']
+    counts = Counter(index[key]['status'] for key in codes(index, 'Regression reference'))
+    result = f'{counts["Passed"]} passed · {counts["Failed"]} failed · {counts["Unrun"]} unrun'
+    coverage = f'{len(reviews)} change groups · {len(changes["sha256"])} unique files since {baseline[:9]}'
     common = codes(index, 'Requirement').difference(*(index[code]['links']['Requirement'] for code in tx.values()))
     shared = details('Shared requirements for cross-cutting review', requirements(common))
     shared += details('Runtime obligations for all transactions', refs(sorted(codes(index, 'Runtime obligation')), True))
@@ -341,6 +479,7 @@ def render(index, edits, review, audit, gaps, journal, ids):
 <p><b>Remove or combine</b> · {esc(task["retire"])}</p>
 <p><b>Preserve</b> · {esc(rev["guard"])}</p>
 <p>{findings}</p>
+<p>{"".join(link(c) for c in by_tx[code])}</p>
 {details("Model, contracts, selectors and verification cases", scope)}
 {details("SDK bindings, crate functions and current SQL", routes)}
 <h3>Durable decisions</h3><p>{esc(journal[key]["live"])}</p>
@@ -351,7 +490,7 @@ def render(index, edits, review, audit, gaps, journal, ids):
               f'{len(gaps) - len(active)} have source corrections. '
               f'{sum(v["status"] == "Unbound" for v in index.values() if v["kind"] in ("Positive", "Counterexample"))}'
               ' verification cases still lack bindings.')
-    fields = dict(status=status, map=table(['Transaction', 'Stage', 'Command only', 'Work to remove or reduce'], rows),
+    fields = dict(status=status, results=result, changes='\n'.join(reviews), coverage=coverage, map=table(['Transaction', 'Stage', 'Command only', 'Work to remove or reduce'], rows),
                   common=shared, steps='\n'.join(stages), waits=waiting,
                   gaps=table(['Finding', 'Earliest correction and review', 'Affected transactions'], gap_rows),
                   cards='\n'.join(cards))
@@ -361,6 +500,40 @@ def render(index, edits, review, audit, gaps, journal, ids):
 
 
 def self_test(data):
+    # A captured total, a different test or a re-used log cannot stand in
+    # for any named behavior. Exercise both fingerprint and content checks.
+    register = read('validation-ids')
+    for output, replace_digest in [(b'test result: ok. 15 passed', True),
+                                    (b'test other ... ok', True), (b'wrong log', False)]:
+        sample = copy.deepcopy(data['changes']['runs']['client'])
+        if replace_digest:
+            sample['log_sha256'] = hashlib.sha256(output).hexdigest()
+        try:
+            verify_log(sample, register, output)
+        except ValueError:
+            continue
+        raise ValueError('Accepted unrelated test output')
+    print('Rejected a suite total, unrelated case and mismatched log digest.')
+    tests = references(register)
+    for group, key, line, wrong in [
+        ('client', 'RTEST-004',
+         'Running unittests src/lib.rs (/tmp/connect_client-abcdef)\n'
+         'test canonical::tests::sdk_worker::conversation::{0} ... ok\n',
+         [('::conversation::', '::unrelated::'), ('connect_client-', 'connect_store-')]),
+        ('python', 'RTEST-005',
+         '{0} (test_python_sdk.TypedConversationCommands.{0}) ... ok\n',
+         [('test_python_sdk.', 'other.'), ('.TypedConversationCommands.', '.OtherClass.')]),
+        ('journal', 'RTEST-001',
+         'Running tests/decision_journal.rs (decision_journal-abcdef)\ntest {0} ... ok\n',
+         [('decision_journal', 'other')]),
+    ]:
+        run = data['changes']['runs'][group]
+        valid = line.format(tests[key][1])
+        require(log_result(run, key, tests[key], valid) == 'Passed', f'Rejected expected identity {key}')
+        for old, new in wrong:
+            require(log_result(run, key, tests[key], valid.replace(old, new)) == 'Unrun',
+                    f'Accepted a namesake for {key}')
+    print('Rejected five matching test names from other modules, classes or targets.')
     faults = [
         lambda d: d['edits']['transactions'].pop('invite'),
         lambda d: d['edits']['transactions']['reply'].pop('negative'),
@@ -383,6 +556,29 @@ def self_test(data):
         lambda d: d['edits']['limits'].update(resident_sql_reads=1),
         lambda d: d['edits']['limits'].update(idle_probes=1),
         lambda d: d['edits']['journal_reads'].append('live authority'),
+        lambda d: d['changes']['runs']['client'].update(runner='unittest'),
+        lambda d: d['changes']['runs']['python']['modules'].clear(),
+        lambda d: d['changes']['runs']['client']['cases'].pop('RTEST-004'),
+        lambda d: d['index']['RTEST-004'].update(status='Unverified'),
+        lambda d: d['changes']['runs']['client'].pop('log_sha256'),
+        lambda d: d['changes']['runs']['client'].update(inputs_sha256='0'*64),
+        lambda d: d['index']['RTEST-001']['links'].pop('Change reviews'),
+        lambda d: d['index']['RTEST-001'].update(kind='Positive'),
+        lambda d: d['index']['RTEST-001'].update(source='crates/connect-store/tests/decision_journal.rs:1'),
+        lambda d: d['index']['SDK-001']['links'].update({'Change reviews': ['CHANGE-01']}),
+        lambda d: d['changes']['reviews']['CHANGE-03']['functions'].remove('RS-623'),
+        lambda d: d['changes']['reviews']['CHANGE-09']['obligations'].remove('OPS-006'),
+        lambda d: d['changes']['reviews']['CHANGE-07']['methods'].clear(),
+        lambda d: d['changes']['reviews']['CHANGE-01']['transactions'].append('TX-014'),
+        lambda d: d['index']['RS-667']['links'].pop('Change reviews'),
+        lambda d: d['index']['CHANGE-09']['links'].pop('Regression references'),
+        lambda d: d['changes']['reviews']['CHANGE-01']['checks'].clear(),
+        lambda d: d['changes']['reviews']['CHANGE-01'].update(methods=['SDK-001']),
+        lambda d: d['changes']['reviews']['CHANGE-01'].update(findings=['ALIGN-016']),
+        lambda d: d['changes']['reviews']['CHANGE-01'].update(functions=['TS-123']),
+        lambda d: d['changes']['reviews']['CHANGE-01'].update(requirements=['CO-R001']),
+        lambda d: d['changes']['sha256'].update({'contracts/connect-operations.md': '0'*64}),
+        lambda d: d['changes']['reviews']['CHANGE-01']['files'].append('crates/extra.rs'),
     ]
     for n, fault in enumerate(faults, 1):
         damaged = copy.deepcopy(data)
@@ -399,8 +595,28 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--write', action='store_true')
     parser.add_argument('--self-test', action='store_true')
+    parser.add_argument('--diff', action='store_true', help='Require every changed or new product file since the reviewed baseline')
+    parser.add_argument('--log', nargs=2, action='append', metavar=('RUN', 'FILE'), default=[],
+                        help='Compare a local private log to both the receipt digest and every listed test')
     args = parser.parse_args()
     data = inputs()
+    for name, path in args.log:
+        require(name in data['changes']['runs'], 'Unknown run ' + name)
+        run = data['changes']['runs'][name]
+        verify_log(run, read('validation-ids'), Path(path).read_bytes())
+        print(f'Confirmed log and {len(run["cases"])} references for {name}.')
+    if args.diff:
+        changes = data['changes']
+        changed = product_diff(changes['baseline'])
+        check_changes(data['index'], changes, changed)
+        print(f'{len(changed)} changed product files mapped against {changes["baseline"][:9]}.')
+        if args.self_test:
+            try:
+                check_changes(data['index'], changes, changed | {'crates/missing.rs'})
+            except ValueError:
+                print('Rejected unmapped source in the product diff.')
+            else:
+                raise ValueError('Accepted an unmapped edit')
     rendered = render(**data)
     if args.self_test:
         self_test(data)

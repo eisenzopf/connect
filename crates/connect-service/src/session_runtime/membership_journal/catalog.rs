@@ -1,6 +1,8 @@
 //! Startup discovers public and numeric Session addresses from the journal.
 //! Never restore live membership, issuer rights or media from this index.
 use super::*;
+use close_journal::{Ordered, Subject};
+use connect_durable::session_journal::Entry;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Address {
@@ -17,54 +19,98 @@ pub(crate) struct Catalog {
     numeric: HashMap<(i64, i64), SessionKey>,
 }
 
+/// The catalog only establishes ordered addresses and terminal markers.
+/// Full typed replay remains mandatory before the owner may be restored.
+pub(super) enum Update {
+    Opening,
+    Command { terminal: bool, end: bool },
+    Withdrawal(bool),
+    Lifecycle(bool),
+    Movement,
+}
+
+impl Update {
+    pub(super) fn terminal(&self) -> bool {
+        matches!(
+            self,
+            Self::Command { terminal: true, .. } | Self::Withdrawal(true) | Self::Lifecycle(true)
+        )
+    }
+}
+
 impl Catalog {
     pub(crate) async fn load(journal: &Durable) -> connect_durable::Result<Self> {
-        journal.read(Self::scan).await.map(|done| done.value)
+        journal
+            .read(|read| Self::scan(read, None))
+            .await
+            .map(|done| done.value)
     }
 
-    fn scan(read: &connect_durable::Reads<'_>) -> connect_durable::Result<Self> {
-        let mut next = 0;
+    /// The caller must supply the installed discriminator and a bounded
+    /// allowance for the close reservations it can restore. This scan alone
+    /// cannot establish an authorized close or publish a receipt.
+    pub(super) async fn load_registered(
+        journal: &Arc<Durable>,
+        subject: Subject,
+        capacity: usize,
+    ) -> connect_durable::Result<(Self, Ordered)> {
+        let mut closes = Ordered::new(subject, capacity, journal);
+        journal
+            .read(move |read| {
+                let catalog = Self::scan(read, Some(&mut closes))?;
+                Ok((catalog, closes))
+            })
+            .await
+            .map(|done| done.value)
+    }
+
+    fn scan(
+        read: &connect_durable::Reads<'_>,
+        mut closes: Option<&mut Ordered>,
+    ) -> connect_durable::Result<Self> {
+        let mut next = 0i64;
         let mut catalog = Self::default();
 
         loop {
             let page = read.session_recovery(next, 128)?;
             let more = page.len() == 128;
             for entry in page {
-                if entry.seq != next + 1 {
+                if Some(entry.seq) != next.checked_add(1) {
                     return Err(Storage::Invalid("Session sequence gap"));
                 }
                 next = entry.seq;
-                let f = entry.fact;
+                let f = &entry.fact;
                 if f.subject_kind != SUBJECT_SESSION
                     && f.subject_kind != delivery::SUBJECT_LIFECYCLE
                 {
+                    closes
+                        .as_deref_mut()
+                        .ok_or(Storage::Invalid("unregistered journal subject"))?
+                        .conversation(entry)?;
                     continue;
                 }
-                if f.session_k != Some(f.subject_k) || f.conversation_k.is_none() {
+                if f.session_k != Some(f.subject_k)
+                    || f.conversation_k.is_none()
+                    || f.revision.is_none()
+                    || !matches!(f.phase, Phase::Immediate { .. })
+                {
                     return Err(Storage::Invalid("crossed Session address"));
                 }
                 let subject = (f.tenant_k, f.subject_k);
                 if f.revision != Some(0) || f.subject_kind == delivery::SUBJECT_LIFECYCLE {
-                    if !catalog.numeric.contains_key(&subject) {
-                        return Err(Storage::Invalid("orphan Session fact"));
+                    let key = catalog
+                        .numeric
+                        .get(&subject)
+                        .ok_or(Storage::Invalid("orphan Session fact"))?;
+                    let address = catalog.subjects.get(key).ok_or(Storage::Storage)?;
+                    let change = address.update(key, &entry)?;
+                    if change.terminal() {
+                        catalog
+                            .mains
+                            .observe(subject, address.conversation_k, false, true);
                     }
-                    // The opening that first follows a terminal main
-                    // becomes main. Recover the selection in journal order,
-                    // independently of the order subjects are hydrated.
-                    #[derive(Deserialize)]
-                    struct Marker {
-                        #[serde(default)]
-                        terminal: bool,
-                    }
-                    let mark: Marker = serde_json::from_slice(&f.body)
-                        .map_err(|_| Storage::Invalid("Session lifecycle marker"))?;
-                    if mark.terminal {
-                        catalog.mains.observe(
-                            subject,
-                            f.conversation_k.ok_or(Storage::Storage)?,
-                            false,
-                            true,
-                        );
+                    if let Some(index) = closes.as_deref_mut() {
+                        index.session(key, &address.conversation, &entry, change)?;
                     }
                     continue;
                 }
@@ -72,6 +118,7 @@ impl Catalog {
                     .map_err(|_| Storage::Invalid("Session opening"))?;
                 if catalog.numeric.contains_key(&subject)
                     || !b.initial
+                    || b.terminal
                     || b.base_revision != 0
                     || b.revision != 0
                     || !matches!(b.request.action, Action::Invite { .. })
@@ -96,15 +143,77 @@ impl Catalog {
                 catalog
                     .mains
                     .observe(subject, scope.conversation_k, true, false);
+                if let Some(index) = closes.as_deref_mut() {
+                    index.session(&key, &scope.conversation, &entry, Update::Opening)?;
+                }
                 catalog.numeric.insert(subject, key.clone());
                 if catalog.subjects.insert(key, scope).is_some() {
                     return Err(Storage::Invalid("ambiguous public Session"));
                 }
             }
             if !more {
+                if let Some(index) = closes {
+                    index.scanned(next);
+                }
                 return Ok(catalog);
             }
         }
+    }
+}
+
+impl Address {
+    fn update(&self, key: &SessionKey, entry: &Entry) -> connect_durable::Result<Update> {
+        let f = &entry.fact;
+        let invalid = Storage::Invalid("malformed Session catalog entry");
+        if f.conversation_k != Some(self.conversation_k) {
+            return Err(invalid);
+        }
+        let sid = key.session.as_str();
+        let cid = self.conversation.as_str();
+        if f.subject_kind == delivery::SUBJECT_LIFECYCLE {
+            let event = delivery::Published::checked(
+                f,
+                [self.tenant_k, self.conversation_k, self.session_k],
+                sid,
+                cid,
+            )
+            .map_err(|_| invalid)?;
+            return Ok(Update::Lifecycle(matches!(
+                event.data,
+                connect_protocol::events::JournalData::SessionEnded(_)
+            )));
+        }
+        if let Ok(body) = serde_json::from_slice::<Body>(&f.body) {
+            if body.initial
+                || body.request.session_id != sid
+                || body.request.conversation_id != cid
+                || body.tenant != key.tenant.as_str()
+                || body.issuer.principal != f.actor_k
+                || i64::try_from(body.revision).ok() != f.revision
+                || !matches!(&f.phase, Phase::Immediate { mutation_id, .. } if mutation_id == &body.request.operation_id)
+            {
+                return Err(invalid);
+            }
+            return Ok(Update::Command {
+                terminal: body.terminal,
+                end: matches!(body.request.action, Action::End { .. }),
+            });
+        }
+        if let Ok(loss) = serde_json::from_slice::<withdrawal::Withdrawal>(&f.body) {
+            if loss.session != sid || i64::try_from(loss.revision).ok() != f.revision {
+                return Err(invalid);
+            }
+            return Ok(Update::Withdrawal(loss.terminal));
+        }
+        if let Ok(change) = serde_json::from_slice::<topology::Movement>(&f.body) {
+            if change.effect.session == sid
+                && change.effect.conversation == cid
+                && change.issuer.principal == f.actor_k
+            {
+                return Ok(Update::Movement);
+            }
+        }
+        Err(invalid)
     }
 }
 

@@ -405,6 +405,9 @@ impl Shared {
                 }
                 tokio::task::consume_budget().await;
             }}).await;
+            // A parked operation has no in-flight request to fail. Fence this
+            // peer's generation immediately, before waiting for media teardown.
+            owned_operations.end(work.as_ref().copied().unwrap_or(ErrorKind::Protocol));
             // Every path, including a caught control panic, retains the SAME
             // child until its queue is settled and original handle joined.
             peer.close();
@@ -785,6 +788,7 @@ impl Shared {
     pub(super) async fn close(&self, options: RequestOptions) -> Result<()> {
         options.validate()?;
         self.closed.store(true, Ordering::Release);
+        self.operations.end(ErrorKind::Cancelled);
         self.stop.cancel();
         let expires = tokio::time::Instant::now() + options.timeout;
         let mut task = tokio::select! { biased;

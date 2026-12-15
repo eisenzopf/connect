@@ -859,7 +859,7 @@
     "contracts/connect-events.md": "f9477d5ccd94a38320ed96014d4636a70e6ad14814aca41a87a83a619ba8dc34",
     "contracts/connect-media-v2.md": "79d582e875d1c13b58903bc0c38d081c145b4b0d777656e2a1acc80302619de1",
     "contracts/connect-media-vp8-v1.md": "1a7665a3fb49447eb755b160b872af6c0f8b9a341e51d573778167fbd866aff3",
-    "contracts/connect-operations.md": "6124c53577753901fa6d45dd63b812e05696bb4dce49fa2eaf5518c8f2f44b5d",
+    "contracts/connect-operations.md": "16507403ec4a2b9afe5a0722c4711991b2a6d1bb1c11abf2f44e3cdfb13d8700",
     "contracts/connect-records.md": "fa2e6354b24e3e8f1454b5696cba7766fc8bfc9c946102c2de4a0a2e611af5ca",
     "contracts/connect-task-access-v1.md": "0a1ece5af39804024d2ec1537e00bef9dac88fd7ac3632dc7f4af82410a3fe74",
     "contracts/connect-task-v1.md": "7eba70da25b02fd23b0b9d57343c3b990dce0d60defa256f9de23d9a88dc4b67",
@@ -1020,7 +1020,7 @@
     "contracts/webrtc-public-video-precut-bridge.md": "2107e6ea77bc5659509e47f966036b74e1ae3e597e071e2d539e624ae6c43356",
     "contracts/webrtc-public-video.md": "0b07c5610ef4550e7b04d75b6eca88609bf31cfc464f448e066dd8e2c3a7363b"
   },
-  "journal_sha256": "5893b84870857170caff75b3fe897c1b047c7843b95207b7242db0bc4c6f193c",
+  "journal_sha256": "221adbc82bdd6f82c5b90ad8d05117507480daf100d2bf97a060008290c81289",
   "transactions_sha256": "11cf02e499d2596b7f0e3e17d1f6402a5e244cf8a8dbf3d07388991fda5ad0e4",
   "related_rule_flows": {
     "Participant.join": [

@@ -1,3 +1,4 @@
+import type { OperationWatch } from "./operation_watch.js";
 import { type WebRtcBridgeFeeding, type WebRtcBridgeReadyMarker, type WebRtcReceiverPostCut } from "./browser_webrtc_public_video_bridge.js";
 import { BrowserDeadline } from "./browser_deadline.js";
 import type { BrowserWebRtcReplacement } from "./browser_webrtc_replacement.js";
@@ -31,7 +32,7 @@ export interface WebRtcPreparedPublicVideo {
 }
 export interface WebRtcPreCutPublicVideo extends WebRtcPreparedPublicVideo {
     assertPreCutCurrent(): void;
-    bridgeReady(feeding: Readonly<WebRtcBridgeFeeding>, readKeyframes: () => Promise<readonly number[] | undefined>, announced: () => boolean): Promise<Readonly<WebRtcBridgeReadyMarker>>;
+    bridgeReady(feeding: Readonly<WebRtcBridgeFeeding>, readKeyframes: () => Promise<readonly number[] | undefined>, moved: OperationWatch): Promise<Readonly<WebRtcBridgeReadyMarker>>;
     postCut(witness: Readonly<WebRtcReceiverPostCut>): Promise<WebRtcPreparedPublicVideo>;
 }
 /** Attach the SAME hidden B before private A/audio Ready. No decode/public

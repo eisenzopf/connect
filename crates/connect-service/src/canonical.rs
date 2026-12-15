@@ -185,6 +185,26 @@ impl CanonicalHandler {
             ]);
         }
         if let Some(action) = crate::canonical_operations::action(request)? {
+            // Register before reading. An overflow between the read and reply
+            // must leave an observable wake for this physical owner.
+            let mut interest = match (
+                &action,
+                &caller,
+                &self.physical,
+                self.service.canonical_runtime.get(),
+            ) {
+                (
+                    connect_protocol::transitions::OperationAction::Get { operation_id },
+                    Some(caller),
+                    Some(physical),
+                    Some(runtime),
+                ) if authorized.is_some() && caller.may_read_operation => Some(
+                    runtime
+                        .operation_interests
+                        .arm(physical, &caller.identity, operation_id)?,
+                ),
+                _ => None,
+            };
             let observation = self
                 .service
                 .canonical_operation_held(
@@ -199,7 +219,38 @@ impl CanonicalHandler {
                     },
                     authority.map(|a| a.retained()),
                 )
-                .await?;
+                .await;
+            if let Some(reader) = &mut interest {
+                match &observation {
+                    Ok(status) => {
+                        reader.observed(status.record.state.terminal());
+                        if !status.record.state.terminal() {
+                            let grant = authority
+                                .and_then(|a| a.peer_guard())
+                                .and_then(|proof| proof.operation_delivery(&status.record).ok());
+                            reader.visibility().publish(grant);
+                            if let (Some(runtime), Some(early)) = (
+                                self.service.canonical_runtime.get(),
+                                authority
+                                    .and_then(|a| {
+                                        a.guard::<std::sync::Arc<crate::peer_authority::Grant>>()
+                                    })
+                                    .and_then(|g| g.reading.as_ref()),
+                            ) {
+                                runtime.operation_interests.inherit(
+                                    early,
+                                    reader,
+                                    &status.record.record_id,
+                                );
+                            }
+                        }
+                    }
+                    // A failed Get has no read authority. Preserve concurrent
+                    // authorized readers and release this provisional slot.
+                    Err(_) => {}
+                }
+            }
+            let observation = observation?;
             let record = &observation.record;
             let mut payload = json!({"operation_id":record.operation_id,"record_id":record.record_id,"command_type":record.command_type,"expected_revision":record.expected_revision,"state":record.state,"revision":record.revision});
             if matches!(request.payload(), Payload::OperationGet(_)) {

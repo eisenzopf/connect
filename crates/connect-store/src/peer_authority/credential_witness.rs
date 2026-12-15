@@ -9,7 +9,9 @@ use std::sync::{
 };
 
 mod index;
+mod operation;
 pub(crate) use index::Index;
+pub use operation::OperationDelivery;
 
 #[derive(Clone)]
 pub struct RuntimeCredentialWitness {

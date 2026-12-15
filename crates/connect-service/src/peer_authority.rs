@@ -58,6 +58,7 @@ pub(crate) struct Grant {
     policy: String,
     invocation_id: String,
     pub(crate) proof: PeerAuthorityGuard,
+    pub(crate) reading: Option<crate::canonical_session_lifecycle::interests::Admission>,
     pub(crate) replacement: Option<Box<crate::canonical_transitions::CommandSource>>,
     request: PeerAuthorityRequest,
     credential: ValidatedBearer,
@@ -69,6 +70,7 @@ pub(crate) struct Grant {
 mod credential_refresh;
 mod invitations;
 mod lifetime;
+pub(crate) mod operation_delivery;
 mod replacement;
 mod unavailable;
 pub(crate) use unavailable::observe as observe_unavailable;
@@ -527,6 +529,12 @@ impl StorePeerAuthority {
             // Test-only SQL accounting, named by the closed static wire kind.
             #[cfg(feature = "test-support")]
             let _sql = connect_store::native_handoff_pilot_for_test::enter(command);
+            let reading = match (&runtime, &request.command) {
+                (Some(runtime), PeerCommand::Operation(PeerOperationClaim {
+                    action: connect_protocol::transitions::OperationAction::Get { operation_id }, ..
+                })) => Some(runtime.operation_interests.admitting(credentials.last().ok_or(DispatchError::Authority)?.principal.subject.as_str(), operation_id)),
+                _ => None
+            };
             let (mut proof, replacement) =
                 replacement::admit(&store, runtime.as_deref(), &request, &credentials, &wait)
                     .map_err(|error| {
@@ -593,6 +601,7 @@ impl StorePeerAuthority {
                 policy,
                 invocation_id,
                 proof,
+                reading,
                 replacement,
                 request,
                 credential,

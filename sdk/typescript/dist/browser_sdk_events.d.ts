@@ -1,5 +1,6 @@
 import { type Json } from "./uctp_json.js";
 import { type Envelope } from "./uctp_wire.js";
+import type { BrowserClient } from "./browser_client.js";
 import type { BrowserConversationRecoveryPage } from "./browser_transport_client.js";
 import type { ConversationId, SessionId, ConnectionId, ParticipantId, OperationId, SdkId } from "./sdk_identity.js";
 import type { BrowserSdkRequestOptions } from "./browser_sdk.js";
@@ -35,12 +36,23 @@ interface Context {
     check(): void;
     read(after?: BrowserCursor): Promise<BrowserConversationRecoveryPage>;
     reserve(retire: () => void): () => void;
+    arm(): (cursor: BrowserCursor, signal: AbortSignal) => Promise<void>;
     error(kind: "validation" | "cancelled" | "conflict" | "resync-required"): Error;
     translated(error: unknown): Error;
     bad(): never;
 }
 export declare function isBrowserCursor(v: unknown): v is BrowserCursor;
 export declare function journalEvent(frame: Envelope, cid: ConversationId, bad: () => never): BrowserJournalEvent;
+/** @internal Only verified frames from the original physical peer enter here. */
+export declare class BrowserEventLeases {
+    private readonly live;
+    arm(peer: BrowserClient, cid: ConversationId): (after: BrowserCursor, signal: AbortSignal) => Promise<void>;
+    private subscribe;
+    frame(peer: BrowserClient, frame: Envelope): void;
+    private receive;
+    private detach;
+    private finish;
+}
 export declare function createBrowserEvents(cid: ConversationId, input: {
     readonly after?: BrowserCursor;
 }, options: BrowserSdkRequestOptions, ctx: Context): BrowserEventStream;

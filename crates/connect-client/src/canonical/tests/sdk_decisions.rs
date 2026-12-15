@@ -155,10 +155,7 @@ async fn status_reads(
         assert_eq!(query.scope(Scope::Conversation), Some("conv_one"));
         assert_eq!(query.original()["payload"]["operation_id"], operation);
         reads += 1;
-        assert!(
-            reads <= 16,
-            "status reads exceeded the original bounded wait"
-        );
+        assert!(reads <= 2, "status retried without another notice");
         if reads > 1 && matches!(case, Case::StatusRecover | Case::StatusReady) {
             let result = json!({"target_operation_id":"original-send","state_at_decision":"unknown",
                 "disposition":"cancellation_requested","evidence_id":null});
@@ -187,9 +184,28 @@ async fn status_reads(
         if code == 403 {
             return;
         }
+        // A signed 503 is a refusal of that read, not a retry timer. Allow
+        // one further read only on a real, signed, original-scoped notice.
+        // Keep the cancellation fixture completely silent.
+        if reads == 1 && !matches!(case, Case::StatusCancel) {
+            super::sdk_worker::operation_wait::notice(
+                writer,
+                signer,
+                operation,
+                if ready { "ready" } else { "completed" },
+            )
+            .await;
+        }
     }
     assert!(matches!(case, Case::StatusDeadline | Case::StatusCancel));
-    assert!(reads > 0);
+    assert_eq!(
+        reads,
+        if matches!(case, Case::StatusCancel) {
+            1
+        } else {
+            2
+        }
+    );
 }
 fn options() -> RequestOptions {
     RequestOptions::new(Duration::from_secs(3)).unwrap()
@@ -319,6 +335,7 @@ async fn status_wait_does_not_renew_its_deadline_during_repeated_signed_503_read
         .unwrap();
     assert_eq!(error.kind, sdk::ErrorKind::Deadline);
     assert_eq!(error.certainty, sdk::Certainty::ReadOnly);
+    assert_eq!(error.problem.unwrap().code, 503);
     assert!(began.elapsed() < Duration::from_secs(1));
     client.close(options()).await.unwrap();
     host.await.unwrap();

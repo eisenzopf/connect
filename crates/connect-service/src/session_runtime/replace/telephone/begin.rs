@@ -181,6 +181,12 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
         }
         let wake = call.wake();
         drop(live);
+        if dispatched && matches!(begun, Begun::Cut { .. }) {
+            self.sink.announce_replacement(
+                &stamp.accepted,
+                connect_protocol::transitions::OperationState::Committing,
+            );
+        }
         self.resume_telephone(stamp, wake);
         dispatched
     }

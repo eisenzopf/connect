@@ -324,7 +324,7 @@ fn finish_fields(
     }
 }
 
-fn state_of(state: &DurableState) -> OperationState {
+pub(super) fn state_of(state: &DurableState) -> OperationState {
     match state {
         DurableState::Accepted => OperationState::Accepted,
         DurableState::Committing => OperationState::Committing,
@@ -336,7 +336,7 @@ fn state_of(state: &DurableState) -> OperationState {
 }
 
 /// Revisions advance with each state the client can see.
-fn revision_of(state: OperationState) -> u64 {
+pub(super) fn revision_of(state: OperationState) -> u64 {
     match state {
         OperationState::Accepted => 1,
         OperationState::Preparing | OperationState::Ready => 2,

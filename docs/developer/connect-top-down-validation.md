@@ -26,6 +26,8 @@ Use the same identifier in a review comment, a test description or a link. A doc
 | OPS | [Runtime ownership and journal checkpoints](../../contracts/connect-operations.md#L166) govern every transaction, including internal workers and adapters. |
 | G1 … G6 | Gate acceptance items retain their original IDs and historical evidence limits. Require requalification for changed paths. |
 | ALIGN | [Findings](connect-contract-master.html#gaps) point to the earliest layer to correct. Priority and evidence come from the existing review register and orchestration ledger. |
+| CHANGE | [Change review](connect-runtime-edit-plan.html#changes) connects edited files to applicable transactions, requirements, runtime obligations, SDK methods, findings and indexed functions. |
+| RTEST | A named regression in source. Only recorded execution establishes its outcome. |
 
 ## Required checks for every applicable path
 
@@ -60,13 +62,31 @@ The three revision 6 additions have separate routes for [close](validation/sdk.h
 
 For a change review, look up the requirement and its counterexample, inspect the active YAML selector and the exact SDK or service entry point, then open its primary transaction. Check each journal path independently. Follow the function links back to the same method and action. Read the [latest recorded results](connect-journal-validation-plan.md#service-verification) before deciding whether the case has behavioral evidence.
 
+## Reviewing a change
+
+Open [CHANGE-09](validation/proof.html#CHANGE-09) to follow a signed operation wake. Start with [Operation.status](validation/sdk.html#SDK-022), inspect the read and notice transactions, then check the admission, delivery and publication functions. Return from any listed function to its change group. The group links to the actual tests. Check the [executed results](connect-journal-validation-plan.md#service-verification) and remaining evidence before making a qualification decision.
+
+The [change manifest](connect-runtime-change-review.json) records the reviewed integration baseline and the SHA-256 of each changed file under `contracts/`, `orchestration/`, `crates/` and `sdk/`. It includes generated SDK outputs and tests. Use `--diff` from a checkout containing the baseline commit. This compares tracked, staged and new unignored files to the recorded inventory. A source change must be inspected against the linked transactions, tests and obligations before updating its digest. For a deletion, retire or redirect the affected source references and explicitly update the baseline after review. Keep the original evidence and published numbers.
+
+1. Find each changed path in `git diff --name-status 1150622b5 -- contracts orchestration crates sdk` and check `git ls-files --others --exclude-standard -- contracts orchestration crates sdk`.
+2. Verify applicability from the action through the contract and active selector, including any transaction without an SDK method. Review the reverse path. Use `shasum -a 256 <path>` on the inspected file. List the exact tests and scope still to be verified.
+3. Regenerate the source index and run the checks below. Confirm tests with actual behavior and a second independent review. Keep unexecuted cases, refusals and failures visible.
+
+### Checking recorded results
+
+The manifest lists run scope, source hashes for every associated change group, names, outcomes and a SHA-256 fingerprint of each executed log. The log contents stay under ignored `.local/`. An ordinary check verifies the manifest against the numbered index. Add `--log RUN FILE` to verify a local log against its fingerprint and match individual test names and outcomes. Repeat that option for additional runs. For example, use `--log client .local/client.log` with the original Rust client log. A new run needs its own fingerprint. Check Rust module paths and Cargo binaries against the source declarations. For Python, record the discovery module and test class. The verifier rejects a runner that disagrees with the source extension and ignores same-named tests from other modules or targets. Confirm all four combinations for the parameterized browser test before recording a pass.
+
+The `inputs_sha256` field covers files in the associated review groups. It cannot establish which sources were compiled. Record exclusions or modified fixtures in the run scope and check the actual build inputs separately.
+
+A reference is counted once by its numbered declaration. This differs from the test runner count. Read the execution scope before applying a result to a different build, platform or transport. The [qualification ledger](connect-orchestration-verification.html) controls the original acceptance cases.
+
 ## Maintenance
 
 Run from the repository root. The normal integrity check uses the committed function index and verifies its source fingerprints. The first command checks references and deliberately breaks sample mappings in memory. The strict command also checks qualification and will fail while findings and planned cases remain open.
 
 ```sh
 python3 -B scripts/check-top-down-validation.py --self-test
-python3 -B scripts/check-runtime-edit-plan.py --self-test
+python3 -B scripts/check-runtime-edit-plan.py --diff --self-test
 python3 -B scripts/check-top-down-validation.py --strict
 ```
 
@@ -76,7 +96,7 @@ For regeneration after reviewing the existing [master links and source reference
 python3 -m pip install -r scripts/validation-requirements.txt
 python3 -B scripts/index-validation-functions.py --write
 python3 -B scripts/check-top-down-validation.py --write --allocate
-python3 -B scripts/check-runtime-edit-plan.py --write --self-test
+python3 -B scripts/check-runtime-edit-plan.py --diff --write --self-test
 python3 -B scripts/check-top-down-validation.py --self-test
 ```
 

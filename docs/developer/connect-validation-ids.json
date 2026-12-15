@@ -6813,7 +6813,16 @@
     "crates/connect-client/src/sdk/ids.rs#StreamRevision::get",
     "crates/connect-store/src/transitions/rows.rs#event_linked",
     "crates/connect-store/src/session_admission/access.rs#Store::admit_settled_session_decision",
-    "crates/connect-service/src/canonical_sessions.rs#settled_session_decisions_require_current_http_target_access"
+    "crates/connect-service/src/canonical_sessions.rs#settled_session_decisions_require_current_http_target_access",
+    "crates/connect-service/src/canonical_session_lifecycle.rs#push_operation_state",
+    "crates/connect-service/src/canonical_session_lifecycle/interests.rs#Interests::admitting",
+    "crates/connect-service/src/canonical_session_lifecycle/interests.rs#Interests::inherit",
+    "crates/connect-service/src/peer_authority/operation_delivery.rs#Registry::authorize",
+    "crates/connect-service/src/peer_authority/operation_delivery.rs#Registry::flight",
+    "crates/connect-store/src/peer_authority/credential_witness/operation.rs#PeerAuthorityGuard::operation_delivery",
+    "crates/connect-store/src/installation_ownership.rs#Store::announce_runtime_operation",
+    "crates/connect-store/src/authority_writer_boundary/store_changes.rs#Uncertain::resolve",
+    "crates/connect-service/src/session_runtime/membership_journal/close_journal/ordered.rs#Ordered::restore"
   ],
   "TS": [
     "sdk/typescript/src/node_sdk.ts#NodeClient.constructor.create",
@@ -6935,7 +6944,10 @@
     "sdk/typescript/src/node_sdk.ts#SdkConversation.reportRead",
     "sdk/typescript/src/browser_sdk.ts#BrowserConversation.reportRead",
     "sdk/typescript/src/event_session.ts#departure",
-    "sdk/typescript/src/browser_sdk.ts#boundedLocal"
+    "sdk/typescript/src/browser_sdk.ts#boundedLocal",
+    "sdk/typescript/src/operation_watch.ts#OperationWatch.waitForChange",
+    "sdk/typescript/src/browser_sdk_events.ts#BrowserEventLeases.subscribe",
+    "sdk/typescript/src/browser_sdk_events.ts#BrowserEventLeases.receive"
   ],
   "PY": [
     "sdk/python/connect_sdk/client.py#Conversations.create",
@@ -7056,5 +7068,32 @@
     "Schema/crates/connect-durable/migrations/001_durable.sql",
     "Schema/crates/connect-durable/migrations/013_session_journal.sql",
     "Schema/crates/connect-durable/migrations/011_session_invitees.sql"
+  ],
+  "RTEST": [
+    "Regression/crates/connect-store/tests/decision_journal.rs#terminal_cancel_appends_one_immutable_decision_and_replays_it",
+    "Regression/crates/connect-store/tests/decision_journal.rs#active_cancel_links_only_the_final_target_event_at_insert",
+    "Regression/crates/connect-service/src/canonical_sessions.rs#settled_session_decisions_require_current_http_target_access",
+    "Regression/crates/connect-client/src/canonical/tests/sdk_worker/conversation.rs#matching_fact_and_ack_cannot_replace_the_requested_close",
+    "Regression/sdk/tests/test_python_sdk.py#test_history_explicit_read_and_close_remain_independent",
+    "Regression/crates/connect-service/src/session_runtime/membership_journal/races.rs#submitted_commit_then_two_withdrawals_keep_the_same_order_on_reopen",
+    "Regression/crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close/mixed.rs#ordered_close_requires_two_verified_ends_and_the_original_directory",
+    "Regression/crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close/mixed.rs#registration_never_accepts_an_unrecognized_or_crossed_subject",
+    "Regression/crates/connect-client/src/canonical/tests/sdk_worker/operation_wait.rs#same_revision_progress_during_the_signed_read_is_not_lost",
+    "Regression/sdk/tests/operation_watch.test.mjs#an idle operation has one genuine deadline and no backoff wakeups",
+    "Regression/sdk/tests/browser_sdk_conversation.test.mjs#renewal at the signed lease deadline recovers a lost notice without any idle finite scan",
+    "Regression/sdk/tests/browser_sdk_conversation.test.mjs#a fact between the empty finite read and registration is recovered from the live initial page",
+    "Regression/crates/connect-service/src/session_runtime/offer_journal/tests.rs#admission_and_finish_are_atomic_and_a_replay_cannot_dispatch",
+    "Regression/crates/connect-service/src/session_runtime/replace/tests/publication.rs#success_writes_accept_one_committing_attempt_and_one_finish",
+    "Regression/crates/connect-service/src/session_runtime/ending/tests/local.rs#local_and_authenticated_session_end_share_one_runtime_record_without_a_store_bypass",
+    "Regression/crates/connect-server/tests/behaviour/connection_offer_replay.rs#pending_offer_replay_preserves_the_callback_record_scope_and_fifo",
+    "Regression/crates/connect-service/src/canonical_session_lifecycle/interests.rs#cold_status_commit_between_admission_and_physical_arm_survives_a_drain",
+    "Regression/crates/connect-service/src/peer_authority/operation_delivery.rs#operation_delivery_accepts_only_the_exact_result_free_wake_template",
+    "Regression/crates/connect-store/src/peer_authority/tests/operation_delivery.rs#signed_get_wake_reacquires_original_scope_without_sql_and_rejects_revocation",
+    "Regression/crates/connect-store/src/authority_writer_boundary/store_changes.rs#veto_and_savepoint_restore_only_committed_operation_notices",
+    "Regression/crates/connect-store/src/authority_writer_boundary/store_changes.rs#large_operation_commits_keep_each_original_and_rollback_discards_them",
+    "Regression/sdk/tests/node_sdk.test.mjs#Conversation history, explicit read and close use separate helper requests and recover without replay",
+    "Regression/sdk/tests/browser_sdk_conversation.test.mjs#history, explicit read and closure are independent signed operations ${path}/${algorithm}",
+    "Regression/crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/receipt/tests.rs#final_observation_guard_refuses_a_stale_flow_or_directory_before_publishing_a_join",
+    "Regression/crates/connect-service/src/session_runtime/membership_journal/tests/retained_original.rs#evicted_update_preserves_exact_receipt_intent_and_current_authority_on_reopen"
   ]
 }

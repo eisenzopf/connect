@@ -23,7 +23,7 @@
       "sdk/typescript/src/browser_sdk_decisions.ts:39",
       "crates/connect-service/src/session_runtime/replace_submit.rs:459",
       "crates/connect-service/src/session_runtime/offer_journal/observation.rs:171",
-      "crates/connect-service/src/canonical.rs:235",
+      "crates/connect-service/src/canonical.rs:286",
       "crates/connect-store/src/transitions/actions.rs:527",
       "scripts/probe-contract-alignment.py:104",
       "crates/connect-service/src/session_runtime/replace_submit_tests.rs:186",
@@ -100,7 +100,7 @@
     "methods": [
       "conversation.close"
     ],
-    "observation": "The Rust owner and checkpoint fixture cover explicit close, child terminal evidence and recovery. Normal Store dispatch still refuses active children. The public route requires a complete roster, verified subject fold and addressed delivery.",
+    "observation": "The Rust owner and ordered reconstruction fixture require the original directory and all child end proofs. Production routing still needs an authoritative child roster, the registered close subject and addressed delivery before explicit close can handle active children.",
     "review": "Specify and test the explicit close sequence, including a blocked join, failure and replay. Keep idle expiry separate.",
     "refs": [
       "crates/connect-session-runtime/src/membership/conversation/close.rs:1",
@@ -110,7 +110,8 @@
       "contracts/openapi-canonical-http.json:6344",
       "crates/connect-store/src/sessions.rs:342",
       "contracts/connect-uctp.md:80",
-      "crates/connect-store/src/sessions.rs:338"
+      "crates/connect-store/src/sessions.rs:338",
+      "crates/connect-service/src/session_runtime/membership_journal/close_journal/ordered.rs:246"
     ],
     "first": "Model",
     "alignment": "The approved close, admission and children-joined selectors require a real owner and authorized recovery."
@@ -155,8 +156,8 @@
       "contracts/connect-operations.md:101",
       "crates/connect-store/src/transitions/actions.rs:392",
       "crates/connect-store/src/transitions/actions.rs:547",
-      "crates/connect-store/src/transitions/rows.rs:542",
-      "crates/connect-store/src/transitions/rows.rs:494",
+      "crates/connect-store/src/transitions/rows.rs:543",
+      "crates/connect-store/src/transitions/rows.rs:495",
       "crates/connect-store/migrations/156_immutable_journal_decisions.sql:1"
     ],
     "first": "Server",
@@ -307,7 +308,7 @@
       "crates/connect-durable/src/operations.rs:531",
       "crates/connect-durable/src/operations.rs:264",
       "crates/connect-durable/src/external_effects.rs:212",
-      "crates/connect-service/src/session_runtime/offer_journal.rs:229",
+      "crates/connect-service/src/session_runtime/offer_journal.rs:230",
       "crates/connect-service/src/session_runtime/offer_journal/finish.rs:177",
       "crates/connect-service/src/session_runtime/durable_binding/finish.rs:49",
       "crates/connect-store/src/journal_append.rs:73"
@@ -364,15 +365,15 @@
     "refs": [
       "crates/connect-client/src/sdk/conversation_commands.rs:185",
       "sdk/python/connect_sdk/client.py:505",
-      "sdk/typescript/src/browser_sdk.ts:2482",
+      "sdk/typescript/src/browser_sdk.ts:2521",
       "sdk/typescript/src/node_sdk.ts:1683",
       "crates/connect-client/src/sdk/conversation_commands.rs:261",
       "sdk/python/connect_sdk/client.py:509",
-      "sdk/typescript/src/browser_sdk.ts:2499",
+      "sdk/typescript/src/browser_sdk.ts:2538",
       "sdk/typescript/src/node_sdk.ts:1694",
       "crates/connect-client/src/sdk/conversation_commands.rs:278",
       "sdk/python/connect_sdk/client.py:513",
-      "sdk/typescript/src/browser_sdk.ts:2526",
+      "sdk/typescript/src/browser_sdk.ts:2565",
       "sdk/typescript/src/node_sdk.ts:1704",
       "contracts/connect-uctp.md:196",
       "contracts/sdk-gate-6-api.json:71",
@@ -403,7 +404,7 @@
       "crates/connect-client/src/sdk/sessions.rs:283",
       "crates/connect-client/src/sdk/sessions.rs:383",
       "sdk/typescript/src/node_sessions.ts:189",
-      "sdk/typescript/src/browser_sdk.ts:3213",
+      "sdk/typescript/src/browser_sdk.ts:3254",
       "sdk/python/connect_sdk/sdk_sessions.py:137",
       "contracts/sdk-gate-6-api.json:561"
     ],
@@ -427,7 +428,7 @@
       "contracts/sdk-gate-6-api.json:574",
       "contracts/webrtc-ice-restart.md:111",
       "crates/connect-client/src/sdk/connection_updates.rs:31",
-      "sdk/typescript/src/browser_sdk.ts:3728",
+      "sdk/typescript/src/browser_sdk.ts:3769",
       "orchestration/connect.yaml:5246"
     ],
     "first": "Contract",
@@ -446,7 +447,7 @@
       "operation.status",
       "events"
     ],
-    "observation": "The revised contract requires event and deadline waits. Existing TypeScript and Rust SDKs still retry status on timer backoff. The Rust wait currently backs off from 125 ms to 2 s.",
+    "observation": "The Rust and browser operation waits now arm notifications before reads. Browser event readers share a signed live lease and recheck the cursor under current authority. Managed Rust IPC and the Node and Python reader wrappers still need idle-wake removal. Signed delivery, rollback and reconnect need end-to-end evidence.",
     "review": "Measure IPC waits and server reads separately. Drop hints and exercise current authority, generation rechecks, reconnect and real deadlines.",
     "refs": [
       "contracts/connect-operations.md:144",
@@ -455,9 +456,21 @@
       "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle.rs:283",
       "crates/connect-client/src/sdk/operation.rs:553",
       "crates/connect-client/src/sdk/helper/managed/events.rs:93",
-      "sdk/typescript/src/browser_sdk_events.ts:385",
+      "sdk/typescript/src/browser_sdk_events.ts:625",
       "sdk/typescript/src/node_events.ts:380",
-      "sdk/python/connect_sdk/_sdk_readers.py:101"
+      "sdk/python/connect_sdk/_sdk_readers.py:101",
+      "crates/connect-service/src/canonical_session_lifecycle.rs:132",
+      "crates/connect-service/src/canonical_session_lifecycle/interests.rs:176",
+      "crates/connect-service/src/canonical_session_lifecycle/interests.rs:201",
+      "crates/connect-service/src/peer_authority/operation_delivery.rs:165",
+      "crates/connect-service/src/peer_authority/operation_delivery.rs:132",
+      "crates/connect-store/src/peer_authority/credential_witness/operation.rs:23",
+      "crates/connect-store/src/installation_ownership.rs:912",
+      "crates/connect-store/src/authority_writer_boundary/store_changes.rs:55",
+      "sdk/typescript/src/operation_watch.ts:40",
+      "sdk/typescript/src/browser_sdk_events.ts:320",
+      "sdk/typescript/src/browser_sdk_events.ts:359",
+      "sdk/typescript/src/browser_sdk.ts:3757"
     ],
     "first": "Contract",
     "alignment": "Specify notification loss, reconnect and absolute deadlines. Align server wakeups, managed IPC and browser waits with that contract."
@@ -788,8 +801,8 @@
     "refs": [
       "contracts/connect-operations.md:106",
       "contracts/connect-events.md:20",
-      "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:25",
-      "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:160",
+      "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:49",
+      "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:269",
       "crates/connect-service/src/session_runtime/membership_journal/recovery.rs:70",
       "crates/connect-service/src/session_runtime/membership_journal/recovery.rs:97",
       "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:116",
@@ -925,7 +938,7 @@
       "crates/connect-service/src/session_runtime/offer_journal/tests.rs:41",
       "crates/connect-store/src/events/snapshots.rs:492",
       "crates/connect-store/src/audience.rs:50",
-      "crates/connect-service/src/canonical_runtime.rs:387"
+      "crates/connect-service/src/canonical_runtime.rs:389"
     ],
     "first": "Evidence",
     "alignment": "Keep original failure IDs. Compare server, adapter and SDK behavior with independent positive and negative evidence."
@@ -1082,8 +1095,8 @@
       "contracts/sdk-api/typescript/contract.ts:632",
       "sdk/typescript/src/node_sdk.ts:769",
       "sdk/typescript/src/node_sdk.ts:818",
-      "sdk/typescript/src/browser_sdk.ts:715",
-      "sdk/typescript/src/browser_sdk.ts:818"
+      "sdk/typescript/src/browser_sdk.ts:716",
+      "sdk/typescript/src/browser_sdk.ts:819"
     ],
     "first": "Contract",
     "alignment": "Choose portable names or document deliberate language differences. Check declarations, packages and restore examples.",
@@ -1139,7 +1152,7 @@
       "contracts/openapi-events.json:2154",
       "contracts/openapi-canonical-http.json:669",
       "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/reconcile.rs:130",
-      "crates/connect-service/src/canonical_session_lifecycle.rs:63",
+      "crates/connect-service/src/canonical_session_lifecycle.rs:64",
       "scripts/probe-contract-alignment.py:69",
       "sdk/typescript/src/event_validation.ts:398",
       "sdk/python/connect_sdk/event_validation.py:59"
@@ -1166,7 +1179,7 @@
       "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/reconcile.rs:27",
       "contracts/openapi-canonical-http.json:669",
       "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/reconcile.rs:146",
-      "crates/connect-service/src/canonical_session_lifecycle.rs:60",
+      "crates/connect-service/src/canonical_session_lifecycle.rs:61",
       "crates/connect-store/src/conversation_control.rs:137"
     ],
     "first": "Server",
@@ -1269,9 +1282,9 @@
       "sdk/tests/saved_continuations.json:1",
       "contracts/sdk-gate-6-api.json:428",
       "contracts/sdk-api/typescript/contract.ts:38",
-      "sdk/typescript/src/browser_sdk.ts:313",
-      "sdk/typescript/src/browser_sdk.ts:1355",
-      "sdk/typescript/src/browser_sdk.ts:1911",
+      "sdk/typescript/src/browser_sdk.ts:314",
+      "sdk/typescript/src/browser_sdk.ts:1375",
+      "sdk/typescript/src/browser_sdk.ts:1949",
       "sdk/typescript/src/node_sdk.ts:1006"
     ],
     "first": "SDK",
@@ -1439,14 +1452,15 @@
       "operation.cancel",
       "operation.reconcile"
     ],
-    "observation": "The existing membership catalog and delivery reader specialize in Session bodies and epoch-bound projections. General operation attempts, credential-only events and additional subject families need typed replay and delivery routing before they can share this journal safely.",
+    "observation": "The ordered reader now validates mixed Session and Conversation recovery with a supplied historical directory. Production registration, general operation attempts, credential events, other subjects and addressed delivery still require coverage.",
     "alignment": "Install subject and version dispatch before enabling new writers. Restore original indexes, every pending effect, grant epochs and authorized projections from one ordered history. Fail closed on unsupported evidence.",
     "review": "Replay mixed subjects with duplicate originals, a terminal result, a sibling unknown attempt, credentials and epochs. Corrupt a version and omit a delivery. Require refusal before serving, without a duplicate effect or an unauthorized page.",
     "refs": [
-      "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:72",
-      "crates/connect-service/src/session_runtime/membership_journal/recovery.rs:159",
+      "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:118",
+      "crates/connect-service/src/session_runtime/membership_journal/recovery.rs:163",
       "crates/connect-store/src/events/session_inbox.rs:54",
-      "crates/connect-durable/src/session_journal.rs:275"
+      "crates/connect-durable/src/session_journal.rs:275",
+      "crates/connect-service/src/session_runtime/membership_journal/close_journal/ordered.rs:246"
     ]
   },
   {

@@ -7,6 +7,24 @@ use connect_protocol::conversations::CloseOptions;
 use connect_session_runtime::membership::close::{Child, Plan, Recovery, Scope, Ticket};
 use std::collections::BTreeMap;
 
+#[path = "close_journal/ordered.rs"]
+mod ordered;
+pub(super) use ordered::{Cut, Ordered};
+
+/// Registration is explicit. No opaque value from a journal row can opt a
+/// reader into this codec, and it must not shadow an installed Session kind.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct Subject(i64);
+
+impl Subject {
+    pub(super) fn register(kind: i64) -> Result<Self, Refusal> {
+        if kind <= 0 || matches!(kind, SUBJECT_SESSION | delivery::SUBJECT_LIFECYCLE) {
+            return Err(Refusal::InvalidRequest);
+        }
+        Ok(Self(kind))
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Reservation {
@@ -21,7 +39,7 @@ struct Reservation {
 }
 
 pub(super) struct Checkpoint<'a> {
-    pub subject: i64,
+    pub subject: Subject,
     /// Verified directory and still-owned Sessions *at the original cut*.
     /// Do not substitute the current, possibly smaller set after restart.
     pub original: &'a Directory,
@@ -41,9 +59,7 @@ impl Checkpoint<'_> {
     ) -> Result<Scope, Refusal> {
         let dir = self.original;
         let issuer = dir.member(actor)?;
-        if self.subject <= 0
-            || matches!(self.subject, SUBJECT_SESSION | delivery::SUBJECT_LIFECYCLE)
-            || issuer.identity != actor
+        if issuer.identity != actor
             || dir.closed
             || options.reason_code.is_some_and(|v| v > u16::MAX as u64)
             || options.validate().is_err()
@@ -142,7 +158,7 @@ impl Checkpoint<'_> {
             tenant_k: dir.tenant_k,
             conversation_k: Some(dir.conversation_k),
             session_k: None,
-            subject_kind: self.subject,
+            subject_kind: self.subject.0,
             subject_k: dir.conversation_k,
             actor_k: dir.member(issuer)?.principal,
             revision: Some(plan.revision as i64 + i64::from(immediate)),

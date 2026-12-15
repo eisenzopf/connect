@@ -1,8 +1,8 @@
 //! The registered control worker owns the dispatch. The network request
 //! waits on one receipt, never on a polling read of the operation table.
-use super::{durable as d, terminal, Admission, Observation, Request, Reservation};
+use super::{durable as d, terminal, Admission, JournalWriter, Observation, Request, Reservation};
 use crate::{canonical_runtime::Runtime, session_runtime::durable_sink::OperationKey};
-use connect_protocol::{Error, Result};
+use connect_protocol::{transitions::OperationState, Error, Result};
 use connect_store::{AuthorityWait, PeerAuthorityRequest, RuntimeSessionEnd, Store};
 use std::{sync::Arc, time::Duration};
 use tokio::{sync::oneshot, time::Instant};
@@ -118,6 +118,15 @@ impl Dispatch {
             Reservation::Replay(row) => return Ok(row),
             Reservation::New(original) => original,
         };
+        // Acceptance and the effect claim committed together. Only the
+        // original dispatch has a newly observable Committing status.
+        runtime.media.store.announce(
+            &self.key.owner,
+            &self.key.operation,
+            &writer.ids().encode(handle.op()),
+            OperationState::Committing,
+            handle.revision(),
+        );
         let signal = writer.control_signal(&handle, effect).map_err(rejected)?;
         let joined = tokio::time::timeout_at(
             self.cutoff,
@@ -167,6 +176,13 @@ impl Dispatch {
             .lock()
             .map_err(|_| Error::storage())?
             .retain(|_, a| a.session != self.request.session_id);
+        runtime.media.store.announce(
+            &self.key.owner,
+            &self.key.operation,
+            &writer.ids().encode(row.op),
+            OperationState::Completed,
+            row.revision,
+        );
         Ok(row)
     }
 

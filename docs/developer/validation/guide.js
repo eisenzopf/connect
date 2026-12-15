@@ -59,16 +59,16 @@ function show(code) {
     const fromMaster = original ? '<a href="'+root+'connect-contract-master.html#item='+encodeURIComponent(original)+'">Review '+esc(original)+'</a>' : '';
     const actions = kind==='SDK method' ? '<a href="'+root+'connect-contract-master.html#route='+encodeURIComponent(original.slice(4))+'">Walk the SDK route in order</a>' :
         kind==='Transaction' ? '<a href="'+root+'connect-contract-master.html#review='+encodeURIComponent(original.slice(3))+'">Review stages and costs</a>' : '';
-    const targets = kind==='Transaction' ? [code] : (links['Primary transaction'] || links['Transaction'] || []);
+    const targets = kind==='Transaction' ? [code] : (links['Primary transaction'] || links['Transaction'] || links['Reviewed transactions'] || []);
     const plans = targets.filter(id=>byId[id]?.kind==='Transaction').map(id=>
         '<a href="'+root+'connect-runtime-edit-plan.html#'+id+'">Edit plan for '+id+'</a>');
-    const badge = status ? '<span class="badge '+(/Open|Unbound|Conflict|Partial/.test(status)?'attention':'')+'">'+esc(status)+'</span>' : '';
+    const badge = status ? '<span class="badge '+(/Open|Unbound|Conflict|Partial|Failed|Unrun/.test(status)?'attention':'')+'">'+esc(status)+'</span>' : '';
     const sitesHtml = sites ? '<h3>Reviewed source positions</h3>'+Object.entries(sites).map(([n,calls])=>
         '<div>'+fileLink(source.split(':')[0]+':'+n)+(calls.length?' · '+esc(calls.join('(), ')+'()'):'')+'</div>').join('')+
         '<small>Names shown at a call site come from source syntax. Dynamic dispatch requires a runtime trace.</small>' : '';
     const priority = ['Noun','VoIP 3 actions','VoIP 3 action','Supports action','UCTP command','UCTP','SDK implementation',
         'Lower-level command','SDK method','SDK route','Primary transaction','Source function','Reviewed rules','Journal paths',
-        'Runtime obligations','Transaction scope','Test cases','Governing documents','Requirements'];
+        'Change reviews','Regression references','Runtime obligations','Transaction scope','Test cases','Governing documents','Requirements'];
     const groups = [...new Set([...priority,...Object.keys(links)])].filter(k=>links[k]);
     $('detail').innerHTML='<div class="meta"><a href="'+href(code)+'"><code>'+esc(code)+'</code></a>'+esc(kind)+badge+'</div>'+
         '<h2>'+esc(item.title)+'</h2><div>'+fileLink(source)+'</div><p>'+[fromMaster,actions,...plans].filter(Boolean).join(' · ')+'</p>'+

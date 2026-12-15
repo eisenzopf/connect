@@ -26,6 +26,16 @@ function scenario(run,{path='wss-webrtc',algorithm='EdDSA',fault}={}) {
   }
   if(frame.type==='operation.get'){
    const r=records.get(frame.payload.operation_id)??{operation_id:frame.payload.operation_id,command_type:'session.invite',state:mode==='pending'?'unknown':'completed',revision:1,result:{kind:'session_control',data:{operation_id:frame.payload.operation_id,action:'session.invite',session:view()}}};
+   if (mode === 'disconnect-during-read') {
+    mode = undefined;
+    peer.close();
+    return true;
+   }
+   if (mode === 'notice-during-read') {
+    mode = undefined;
+    await peer.emit('operation.updated', {operation_id:'original',state:'completed',revision:1}, undefined, {operation_id:'original',cid:'room',sid:'session'});
+    r.state = 'unknown';
+   }
    return reply('operation.updated',{...r,record_id:recordOverride??'record-'+frame.payload.operation_id,revision:revisionOverride??r.revision});
   }
   if(frame.type==='connection.end'){
@@ -249,3 +259,54 @@ test('signed Session capabilities distinguish null from invalid data',()=>scenar
  setMode('null-offer');assert.equal((await session.refresh(opts)).capabilitiesOffer,null);
  setMode('bad-offer');await assert.rejects(session.refresh(opts),{kind:'protocol'});
 }));
+
+test('a signed terminal hint during the first read forces a fresh authorized status',()=>scenario(async({client,f})=>{
+ const op=client.operations.restore(reference(), browserOperationKinds.session_invite);
+ const completion=await op.wait(opts);
+ assert.equal(completion.snapshot.state,'completed');
+ assert.equal(f.sent.filter(v=>v.type==='operation.get').length,2);
+},{fault:'notice-during-read'}));
+
+test('a lost final hint ends at the real deadline with the original and no extra status requests',()=>scenario(async({client,f,setMode})=>{
+ const op=client.operations.restore(reference(),browserOperationKinds.session_invite);
+ await assert.rejects(op.wait({timeoutMs:160}),{kind:'deadline',certainty:'read-only',operation:op.reference});
+ assert.equal(f.sent.filter(v=>v.type==='operation.get').length,1);
+ setMode(undefined);
+ assert.equal((await op.status(opts)).state,'completed');
+ assert.equal(f.sent.filter(v=>v.type==='operation.get').length,2);
+ assert.equal(f.sent.some(v=>v.type==='operation.cancel'||v.type==='session.invite'),false);
+},{fault:'pending'}));
+
+for(const path of ['wss-webrtc','webtransport'])test(`typed ${path} wait resumes from an authorized read after physical loss and reconnect`,()=>scenario(async({client,f,peer,setMode})=>{
+ const op=client.operations.restore(reference(),browserOperationKinds.session_invite);
+ const waiting=op.wait({timeoutMs:1500});
+ // This second signed read is a barrier after the parked operation's first reply.
+ await op.status(opts);
+ peer().close();
+ await waitForIncoming(()=>client.transport.state==='disconnected');
+ setMode(undefined);
+ await client.reconnect({preferredTransport:path,timeoutMs:500});
+ assert.equal((await waiting).value.id,'session');
+ assert.equal(f.sent.filter(v=>v.type==='operation.get').length,3);
+ assert.equal(f.sent.some(v=>v.type==='session.invite'),false);
+},{path,fault:'pending'}));
+
+test('a disconnected wait can be abandoned without a status request or durable cancellation',()=>scenario(async({client,f,peer})=>{
+ const op=client.operations.restore(reference(),browserOperationKinds.session_invite);
+ peer().close();
+ await waitForIncoming(()=>client.transport.state==='disconnected');
+ const abort = new AbortController();
+ const waiting=op.waitUntilReady({timeoutMs:1000,signal:abort.signal});
+ abort.abort();
+ await assert.rejects(waiting,{kind:'cancelled'});
+ assert.equal(f.sent.some(v=>v.type==='operation.get'||v.type==='operation.cancel'),false);
+}));
+
+test('physical loss during a signed read resumes only on a new authenticated peer',()=>scenario(async({client,f})=>{
+ const op=client.operations.restore(reference(),browserOperationKinds.session_invite);
+ const waiting=op.waitUntilReady({timeoutMs:1500});
+ await waitForIncoming(()=>client.transport.state==='disconnected');
+ await client.reconnect({timeoutMs:500});
+ assert.equal((await waiting).state,'completed');
+ assert.equal(f.sent.filter(v=>v.type==='operation.get').length,2);
+},{fault:'disconnect-during-read'}));

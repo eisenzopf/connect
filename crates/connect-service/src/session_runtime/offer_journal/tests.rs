@@ -226,6 +226,14 @@ impl JournalWriter for FailAfterInsert {
 
 #[test]
 fn admission_and_finish_are_atomic_and_a_replay_cannot_dispatch() {
+    struct Notices(std::sync::mpsc::SyncSender<connect_store::OperationStateChange>);
+    impl connect_store::StoreChangeSignal for Notices {
+        fn changed(&self, change: &connect_store::StoreChange) {
+            if let connect_store::StoreChange::Operation(notice) = change {
+                self.0.try_send(notice.clone()).unwrap();
+            }
+        }
+    }
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.sqlite");
     let world = TestStore::create(&path);
@@ -236,6 +244,9 @@ fn admission_and_finish_are_atomic_and_a_replay_cannot_dispatch() {
         .unwrap();
     let db = Arc::new(durable::Durable::open(&path, durable_open::test_config(1)).unwrap());
     let request = rt.block_on(setup_on_writer(&world, &db));
+    let (send, notices) = std::sync::mpsc::sync_channel(4);
+    let signal: Arc<dyn connect_store::StoreChangeSignal> = Arc::new(Notices(send));
+    world.store.register_store_changes(&signal).unwrap();
     let start = world.cursor();
     let refused = Arc::new(FailAfterInsert(world.store.clone()));
     let write =
@@ -255,7 +266,29 @@ fn admission_and_finish_are_atomic_and_a_replay_cannot_dispatch() {
     ));
     let stored = || durable_open::test_stored(&db, &rt, &request.operation);
     assert_eq!(stored().status().unwrap(), durable::Status::Accepted);
+    assert!(notices.try_recv().is_err());
     let active = rt.block_on(readiness::activate(&db, &open));
+    let check_notice = |expected: &str| {
+        let notice = notices.try_recv().unwrap();
+        let view = active
+            .status(&connect_store::PeerOperationClaim {
+                action: connect_protocol::transitions::OperationAction::Get {
+                    operation_id: request.operation.clone(),
+                },
+                conversation_id: Some(request.source.conversation_id.clone()),
+                session_id: Some(request.source.session_id.clone()),
+                connection_id: request.source.connection_id.clone(),
+            })
+            .unwrap();
+        assert_eq!(notice.owner_id, request.identity);
+        assert_eq!(notice.operation_id, request.operation);
+        assert_eq!(notice.record_id, view.record_id);
+        assert_eq!(notice.state, expected);
+        assert_eq!(notice.state, view.state.as_str());
+        assert_eq!(notice.revision, view.revision);
+        assert!(!notice.progress);
+    };
+    check_notice("committing");
     let finish = |journal: Arc<dyn JournalWriter>| {
         rt.block_on(
             open.ready(
@@ -268,6 +301,7 @@ fn admission_and_finish_are_atomic_and_a_replay_cannot_dispatch() {
         )
     };
     assert!(matches!(finish(refused), Err(durable::Error::Storage)));
+    assert!(notices.try_recv().is_err());
     assert_eq!(stored().status().unwrap(), durable::Status::Committing);
     assert_eq!(world.operation_events(&start).len(), 1);
     let done = finish(world.store.clone()).unwrap();
@@ -277,11 +311,17 @@ fn admission_and_finish_are_atomic_and_a_replay_cannot_dispatch() {
         finish(world.store.clone()),
         Err(durable::Error::Conflict(_))
     ));
+    assert!(
+        notices.try_recv().is_err(),
+        "commit preceded live publication"
+    );
     active.publish(done.value.clone()).unwrap();
+    check_notice("completed");
     let Reservation::Replay(replay) = write(world.store.clone()).unwrap().value else {
         panic!("duplicate dispatch")
     };
     assert_eq!(replay, done.value);
+    assert!(notices.try_recv().is_err(), "replay sent another notice");
     let events = world.operation_events(&start);
     assert_eq!(events.len(), 2, "{events:?}");
     assert_eq!(events[0]["kind"], "operation_accepted");

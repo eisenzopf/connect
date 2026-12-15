@@ -1,12 +1,18 @@
 //! The membership writer enforces the joining fence before staging any
 //! Session change. This standalone fixture owns no media transports.
 use super::*;
-use close_journal::Checkpoint;
+use close_journal::{Checkpoint, Subject};
 use connect_protocol::conversations::CloseOptions;
 
 // Test-only subject number. The production owner must assign its own.
 const SUBJECT: i64 = 6;
+fn subject() -> Subject {
+    Subject::register(SUBJECT).unwrap()
+}
 use connect_session_runtime::membership::close::{Action as Close, Child, Observation, Recovery};
+
+#[path = "conversation_close/mixed.rs"]
+mod mixed;
 
 fn measure(phase: &str, start: Instant, cost: connect_durable::Cost, rows: u64) {
     let elapsed = start.elapsed();
@@ -65,7 +71,7 @@ async fn only_an_authorized_end_for_the_exact_joining_child_reaches_the_writer()
     .unwrap();
     let roster = w.directory_sessions(&d).unwrap();
     let checkpoint = Checkpoint {
-        subject: SUBJECT,
+        subject: subject(),
         original: &d,
         owned: &roster,
     };
@@ -176,7 +182,7 @@ async fn only_an_authorized_end_for_the_exact_joining_child_reaches_the_writer()
         rows[0].fact.session_k.unwrap(),
     )];
     let replay = Checkpoint {
-        subject: SUBJECT,
+        subject: subject(),
         original: &cold,
         owned: &original,
     };
@@ -253,7 +259,7 @@ async fn empty_close_persists_its_exact_scope_reason_and_audience_in_one_append(
     let db = writer(&tmp.path().join("empty.sqlite"));
     let room_at_cut = room();
     let cut = Checkpoint {
-        subject: SUBJECT,
+        subject: subject(),
         original: &room_at_cut,
         owned: &[],
     };

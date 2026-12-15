@@ -124,6 +124,7 @@ mod authority_writer_boundary;
 mod packet_observation;
 pub use packet_observation::PacketObserverScope;
 mod peer_authority;
+pub use peer_authority::credential_witness::OperationDelivery;
 mod peer_credentials;
 #[cfg(feature = "test-support")]
 pub use peer_authority::read_wait::PeerReadWaitProbe;

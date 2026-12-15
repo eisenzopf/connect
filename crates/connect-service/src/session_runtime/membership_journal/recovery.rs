@@ -93,11 +93,11 @@ impl Writer {
             )
             .await;
         if !matches!(result, Err(Refusal::StaleEpoch)) {
-            return result;
+            return result.map(|(slot, _)| slot);
         }
         let repairs = std::mem::take(&mut *repairs.lock().map_err(|_| Refusal::Unavailable)?);
         if repairs.is_empty() {
-            return result;
+            return result.map(|(slot, _)| slot);
         }
         // A durable provisioning loss can precede its dependent withdrawals
         // if the process exits between the two writes. Append each missing
@@ -115,16 +115,19 @@ impl Writer {
             .ok_or(Refusal::Forbidden)?;
         self.recover_once(directory, session, session_k, current, None)
             .await
+            .map(|(slot, _)| slot)
     }
 
-    async fn recover_once(
+    /// The watermark covers both interleaved subjects. A close reservation
+    /// must be matched to this verified history, never just a live slot.
+    pub(super) async fn recover_once(
         &self,
         directory: Arc<Directory>,
         session: SessionId,
         session_k: i64,
         current: impl FnOnce() -> bool + Send + 'static,
         repairs: Option<Arc<Mutex<Vec<Fact>>>>,
-    ) -> Result<SlotRef, Refusal> {
+    ) -> Result<(SlotRef, i64), Refusal> {
         if session_k <= 0 {
             return Err(Refusal::WrongScope);
         }
@@ -147,6 +150,7 @@ impl Writer {
                 // A single reader job gives every bounded page the same cut in
                 // the ordered stream. Other subjects may leave gaps in seq.
                 let dependencies = std::cell::OnceCell::new();
+                let mut through = 0;
                 let recovered_key = key.clone();
                 let published = runtime.restore_membership(
                     key,
@@ -330,6 +334,7 @@ impl Writer {
                         if after == 0 {
                             return Err(Refusal::Unavailable);
                         }
+                        through = after.max(observations.through());
                         let slot = scratch
                             .resolve(&recovered_key)
                             .map_err(|_| Refusal::Unavailable)?;
@@ -432,7 +437,7 @@ impl Writer {
                         views.install(fold)?;
                         delivery.install(staged, &directory)?;
                         host.publish(&views, &directory, session_k)?;
-                        Ok(slot)
+                        Ok((slot, through))
                     })();
                     if complete.is_err() {
                         directory

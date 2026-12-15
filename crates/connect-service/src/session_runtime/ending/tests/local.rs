@@ -2,6 +2,17 @@
 use super::*;
 use crate::{Service, StoreValidator};
 use connect_protocol::transitions::OperationState;
+use connect_store::{OperationStateChange, StoreChange, StoreChangeSignal};
+
+struct Notices(std::sync::mpsc::SyncSender<OperationStateChange>);
+
+impl StoreChangeSignal for Notices {
+    fn changed(&self, change: &StoreChange) {
+        if let StoreChange::Operation(notice) = change {
+            self.0.try_send(notice.clone()).unwrap();
+        }
+    }
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn local_and_authenticated_session_end_share_one_runtime_record_without_a_store_bypass() {
@@ -38,8 +49,30 @@ async fn local_and_authenticated_session_end_share_one_runtime_record_without_a_
         request: end.clone(),
     };
     let cursor = world.cursor();
-    let refused = world.store.execute(&world.key, &operation);
-    assert!(matches!(refused, Err(e) if e.code == "unsupported-command"));
+    let (send, notices) = std::sync::mpsc::sync_channel(4);
+    let signal: Arc<dyn StoreChangeSignal> = Arc::new(Notices(send));
+    world.store.register_store_changes(&signal).unwrap();
+    // Store routes Session commands through the installed Rust owner.
+    // A direct call with read authority cannot bypass command admission.
+    let reader = world
+        .store
+        .issue(
+            &world.owner,
+            connect_store::Scope {
+                operations: vec!["operation.get".into()],
+                recipients: vec!["*".into()],
+            },
+            chrono::Utc::now().timestamp() + 600,
+        )
+        .unwrap();
+    let refused = world.store.execute(&reader.id, &operation);
+    assert!(
+        matches!(&refused, Err(e) if e.code == "forbidden"),
+        "{refused:?}"
+    );
+    assert!(runtime
+        .session_operation(&world.owner, &end.operation_id)
+        .is_none());
     assert_eq!(view(), before);
     assert!(world.operation_events(&cursor).is_empty());
 
@@ -68,22 +101,34 @@ async fn local_and_authenticated_session_end_share_one_runtime_record_without_a_
     );
     assert_eq!(completed.session.ended_reason.as_deref(), Some("done"));
     let owner = durable::PrincipalKey::new(durable::TenantKey::new(keys.tenant), keys.principal);
-    let row = runtime
-        .durable
-        .read(move |r| r.operation(owner, b"same-end"))
-        .await
-        .unwrap()
-        .value
+    // No physical attempt is needed in this solo Session. End publishes one
+    // immediate membership outcome. There is no public committing interval
+    // and no second operation-table original to notify or to recover.
+    let saved = runtime
+        .session_operation(&world.owner, &end.operation_id)
         .unwrap();
-    assert_eq!(row.command, durable::Command::SessionEnd);
-    assert_eq!(row.status().unwrap(), durable::Status::Succeeded);
-    let record = runtime.durable.ids().encode(row.op);
+    assert_eq!(saved.command_type, "session.end");
+    assert_eq!(saved.state, OperationState::Completed);
+    assert_eq!(
+        saved.result.as_ref(),
+        Some(&serde_json::to_value(&result).unwrap())
+    );
+    assert_eq!(
+        saved.conversation_id.as_deref(),
+        Some(world.conversation.as_str())
+    );
+    assert_eq!(
+        saved.session_id.as_deref(),
+        Some(invite.session_id.as_str())
+    );
+    let routed = world.store.execute(&world.key, &operation).unwrap();
+    assert_eq!(routed, result);
     let retry = service
         .execute(world.key.clone(), operation.clone())
         .await
         .unwrap();
     assert_eq!(retry, result);
-    let mut changed = end;
+    let mut changed = end.clone();
     changed.action = Action::End {
         reason_code: 500,
         reason: "changed".into(),
@@ -98,14 +143,35 @@ async fn local_and_authenticated_session_end_share_one_runtime_record_without_a_
     let admin = world.store.revalidate(&world.key).unwrap();
     world.store.revoke(&admin, &token.id).unwrap();
     assert!(service.execute(token.id, operation).await.is_err());
-    let events = world.operation_events(&cursor);
-    assert_eq!(events.len(), 2);
-    assert!(events
-        .iter()
-        .all(|e| e["data"]["data"]["record_id"] == record));
-    assert_eq!(
-        events[1]["data"]["data"]["state"],
-        json!(OperationState::Completed)
+    assert!(
+        notices.try_recv().is_err(),
+        "a replay or refusal sent another notice"
     );
+    let (legacy, facts) = runtime
+        .durable
+        .read(move |r| Ok((r.operation(owner, b"same-end")?, r.session_recovery(0, 8)?)))
+        .await
+        .unwrap()
+        .value;
+    assert!(legacy.is_none(), "second receipt in durable_operations");
+    let [open, ended] = facts.as_slice() else {
+        panic!(
+            "expected invite and one immediate end, got {} facts",
+            facts.len()
+        )
+    };
+    assert_eq!(ended.fact.subject_k, open.fact.subject_k);
+    assert_eq!(ended.fact.conversation_k, Some(world.conversation_k));
+    assert_eq!(ended.fact.actor_k, open.fact.actor_k);
+    assert!(
+        matches!(&ended.fact.phase, connect_durable::session_journal::Phase::Immediate { mutation_id, .. } if mutation_id == &end.operation_id)
+    );
+    assert_eq!(
+        runtime
+            .session_operation(&world.owner, &end.operation_id)
+            .unwrap(),
+        saved
+    );
+    assert!(world.operation_events(&cursor).is_empty());
     service.drain_canonical_runtime().await.unwrap();
 }

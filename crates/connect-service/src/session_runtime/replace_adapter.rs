@@ -38,6 +38,10 @@ impl ServiceReplacer {
                 }
                 current.current().ok()?;
                 sink.begin_external(&accepted, &attempt).ok()?;
+                sink.announce_replacement(
+                    &accepted,
+                    connect_protocol::transitions::OperationState::Committing,
+                );
                 Some((accepted, attempt))
             })
             .await
@@ -160,6 +164,10 @@ impl ServiceMedia {
                     entry.revision += 1;
                     entry.prepared = true;
                     drop(index);
+                    owner.carriers.sink.announce_replacement(
+                        &record,
+                        connect_protocol::transitions::OperationState::Preparing,
+                    );
                     plan.watch_authority();
                     return;
                 }

@@ -146,13 +146,13 @@ covers its recorded scope only. Production integration remains open.
 The server may send the operation's owner an `operation.updated` frame that
 answers no request. It has no `in_reply_to`, and its payload holds only
 `operation_id`, `state` and `revision`. A notice follows a committed journal
-fact for either of these changes.
+fact for any of these changes.
 
 - The operation reached `ready`, `committing`, `completed`, `failed` or
   `cancelled`.
-- An original public video replacement recorded a pre-cut keyframe. `state` and
-  `revision` may then equal the previous notice, so a client must not discard a
-  notice because neither moved.
+- The original replacement preparation became observable or a pre-cut keyframe
+  was recorded. The state and revision can stay unchanged. Read the authorized
+  preparation or video fact again before acting on the notice.
 
 A notice is a hint for the owner's connected peers. It proves no result.
 Arm the wait before reading the generation and current-authorized `operation.get`.

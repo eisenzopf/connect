@@ -20,7 +20,11 @@ async fn published_without_an_observed_result_is_never_completed() {
 
 #[tokio::test]
 async fn success_writes_accept_one_committing_attempt_and_one_finish() {
+    use connect_protocol::transitions::OperationState;
     let r = rig();
+    let (send, mut notices) = tokio::sync::mpsc::channel(4);
+    *r.sink.notices.lock().unwrap() = Some(send);
+    let key = submit("op-ok", 0).key;
     let status = r
         .replacer
         .submit(r.slot, &grant(), submit("op-ok", 60_000))
@@ -29,6 +33,14 @@ async fn success_writes_accept_one_committing_attempt_and_one_finish() {
         status,
         ReplaceStatus::Accepted | ReplaceStatus::Preparing
     ));
+    let prepared_notice = tokio::time::timeout(Duration::from_secs(2), notices.recv())
+        .await
+        .unwrap();
+    let original = r.sink.memory.record(&key).unwrap().accepted;
+    assert_eq!(
+        prepared_notice,
+        Some((original.clone(), OperationState::Preparing))
+    );
     prepared(&r, "op-ok").await;
     assert_eq!(
         r.sink.writes(),
@@ -40,7 +52,10 @@ async fn success_writes_accept_one_committing_attempt_and_one_finish() {
     );
     let plan = ready_and_cut(&r, "op-ok").await;
     // The attempt is recorded before the takeover reached the adapter.
-    let key = submit("op-ok", 0).key;
+    assert_eq!(
+        notices.try_recv().unwrap(),
+        (original.clone(), OperationState::Committing)
+    );
     assert_eq!(
         r.sink.memory.record(&key).unwrap().state,
         DurableState::Committing
@@ -48,13 +63,21 @@ async fn success_writes_accept_one_committing_attempt_and_one_finish() {
     r.sink.hold();
     publish_observation(&r, &plan.attempt);
     // Published in memory, but not reported done before the finish commits.
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    tokio::time::timeout(Duration::from_secs(2), r.sink.finishing.notified())
+        .await
+        .unwrap();
+    assert!(notices.try_recv().is_err());
     assert_eq!(
         r.replacer.status(r.slot, &o("op-ok")),
         ReplaceStatus::Committing
     );
     r.sink.release();
-    eventually("finish", || finished(&r, "op-ok").is_some()).await;
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), notices.recv())
+            .await
+            .unwrap(),
+        Some((original, OperationState::Completed)),
+    );
     let done = finished(&r, "op-ok").unwrap();
     assert_eq!(done.state, DurableState::Completed);
     assert_eq!(

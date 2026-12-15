@@ -143,7 +143,7 @@
       "sources": [
         "crates/connect-client/src/sdk/operation.rs:548"
       ],
-      "edit": "Replace the exponential recheck in wait_observation with a retained per-operation generation. Register before the initial authorized read. An unchanged status revision can still carry a readiness event. On a transient refusal wait for a real readiness signal or return uncertainty."
+      "edit": "Rust now arms a keyed wait before the first Get. Verify same-revision progress, refusal, reconnect, expiry, cancellation and queue saturation on a signed physical route."
     },
     {
       "area": "Native authority and media",
@@ -173,9 +173,12 @@
     {
       "area": "Browser catch-up",
       "sources": [
-        "sdk/typescript/src/browser_sdk_events.ts:385"
+        "sdk/typescript/src/browser_sdk_events.ts:276",
+        "sdk/typescript/src/browser_sdk_events.ts:320",
+        "sdk/typescript/src/browser_sdk_events.ts:359",
+        "sdk/typescript/src/browser_sdk_events.ts:625"
       ],
-      "edit": "Register change, gap and reconnect listeners before the page read. Drain hasMore immediately and replace the 25 ms timeout retry with a signaled cursor wait."
+      "edit": "The browser shares a signed live lease. Check loss, expiry and renewal using the saved cursor. Pushed data may wake a finite authorized read and must never bypass it."
     },
     {
       "area": "Node readers",
@@ -204,12 +207,12 @@
     {
       "area": "Browser operation status",
       "sources": [
-        "sdk/typescript/src/operation_watch.ts:41",
-        "sdk/typescript/src/operation_watch.ts:120",
-        "sdk/typescript/src/browser_sdk.ts:1495",
-        "sdk/typescript/src/browser_sdk.ts:2668"
+        "sdk/typescript/src/operation_watch.ts:40",
+        "sdk/typescript/src/operation_watch.ts:126",
+        "sdk/typescript/src/browser_sdk.ts:1510",
+        "sdk/typescript/src/browser_sdk.ts:2709"
       ],
-      "edit": "Remove the 40 to 1,000 ms retry in OperationWatch.next. Arm OperationNews against operation and connection generations. Wake for reconnect, loss, revocation or a real deadline, including during replacement. A disconnected reader must never issue timed status requests."
+      "edit": "Browser status and pre-cut video readiness now use registered notices, decoder events, disconnects and actual deadlines. Verify zero idle probes and bounded cancellation."
     },
     {
       "area": "Managed incoming and cancellation",

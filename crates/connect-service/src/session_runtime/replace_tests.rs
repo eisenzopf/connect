@@ -27,6 +27,12 @@ fn audio(direction: Direction) -> TrackKey {
 #[derive(Default)]
 struct Sink {
     memory: MemorySink,
+    finishing: tokio::sync::Notify,
+    notices: Mutex<
+        Option<
+            tokio::sync::mpsc::Sender<(AcceptedRef, connect_protocol::transitions::OperationState)>,
+        >,
+    >,
     reads: std::sync::atomic::AtomicU32,
     hold_finish: Mutex<bool>,
     released: Condvar,
@@ -72,6 +78,15 @@ impl observation::Lookup for Sink {
     }
 }
 impl DurableSink for Sink {
+    fn announce_replacement(
+        &self,
+        original: &AcceptedRef,
+        state: connect_protocol::transitions::OperationState,
+    ) {
+        if let Some(notices) = self.notices.lock().unwrap().as_ref() {
+            notices.try_send((original.clone(), state)).unwrap();
+        }
+    }
     fn stored(&self, key: &OperationKey) -> Result<Option<DurableRecord>, DurableError> {
         self.reads.fetch_add(1, Ordering::Relaxed);
         self.memory.stored(key)
@@ -104,6 +119,7 @@ impl DurableSink for Sink {
         journal: &[JournalNote],
     ) -> Result<DurableRecord, DurableError> {
         let mut held = self.hold_finish.lock().unwrap();
+        self.finishing.notify_one();
         while *held {
             held = self.released.wait(held).unwrap();
         }

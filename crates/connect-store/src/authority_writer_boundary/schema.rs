@@ -642,10 +642,9 @@ fn dormant(table: &str, action: &str, collisions: &str) -> String {
         return format!("({same}) AND {MESSAGE_BIRTH_FUNCTION}(OLD.id,OLD.conversation_id)");
     }
     if action == "update" && table == "journal" {
-        // An append writes its epochs/time/fact metadata in its INSERT; later
-        // updates (decision correlation) leave a row outside every saved
-        // export prefix; no new-ID permission is retained across commit, and
-        // identity/sequence cannot be rewritten.
+        // Historical lower bound for the writer boundary. Migration 156
+        // rejects updates, including correlations outside a saved prefix.
+        // The append supplies decision metadata on the original INSERT.
         return "OLD.sequence IS NEW.sequence AND OLD.id IS NEW.id AND OLD.conversation_id IS NEW.conversation_id AND OLD.sequence>(SELECT COALESCE(MAX(watermark),0) FROM context_deliveries)".into();
     }
     if action == "update" && table == "operations" {

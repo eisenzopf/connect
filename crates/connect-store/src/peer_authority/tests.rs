@@ -1143,6 +1143,7 @@ fn subscription_source_growth_retries_same_cursor_without_upgrading_old_guard() 
     );
 }
 
+mod operation_delivery;
 mod read_receipts;
 mod runtime_replacement;
 

@@ -907,6 +907,48 @@ impl Store {
             _ => Err(busy()),
         }
     }
+    /// Notify the existing installation after the owner published the confirmed
+    /// revision. This path cannot acquire authority, reopen a file or read SQL.
+    pub fn announce_runtime_operation(
+        &self,
+        owner_id: &str,
+        operation_id: &str,
+        record_id: &str,
+        state: &str,
+        revision: u64,
+        progress: bool,
+    ) {
+        if !(matches!(
+            state,
+            "ready" | "committing" | "completed" | "failed" | "cancelled"
+        ) || (state == "preparing" && progress))
+        {
+            return;
+        }
+        let owner = match &self.runtime_ownership {
+            Binding::Administration => return,
+            Binding::Owned(owner) => owner.clone(),
+            Binding::Runtime(owner) => {
+                let Some(owner) = owner.upgrade() else { return };
+                owner
+            }
+        };
+        if owner.retired.load(Ordering::Acquire) {
+            return;
+        }
+        let change = StoreChange::Operation(crate::OperationStateChange {
+            owner_id: owner_id.to_owned(),
+            operation_id: operation_id.to_owned(),
+            record_id: record_id.to_owned(),
+            state: state.to_owned(),
+            revision,
+            conversation_id: None,
+            session_id: None,
+            progress,
+        });
+        owner.store_changed(&[change], false, &[]);
+    }
+
     pub(crate) fn require_runtime_owner(&self) -> Result<Arc<InstallationOwnership>> {
         self.runtime_ownership
             .permit(&self.path)?

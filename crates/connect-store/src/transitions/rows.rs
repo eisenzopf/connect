@@ -106,6 +106,7 @@ pub(crate) fn operation_notice(c: &Connection, id: &str) -> Result<crate::Operat
     Ok(crate::OperationStateChange {
         owner_id: row.owner,
         operation_id: row.record.operation_id,
+        record_id: row.record.record_id,
         state: state.as_str().ok_or_else(Error::storage)?.into(),
         revision: row.record.revision,
         conversation_id: row.record.conversation_id,

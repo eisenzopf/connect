@@ -36,7 +36,7 @@ footer{padding:20px 0 48px}.ledger{background:#e2f1eb;padding:16px;border-left:4
 <h1>Runtime and journal edit plan</h1>
 <p>Proposed edits for the Rust libraries, server and SDKs · 27 transactions · 65 journal paths</p>
 </div></header>
-<nav aria-label="Plan sections"><div class="shell"><a href="#transactions">Transaction map</a><a href="#order">Crate changes</a><a href="#waits">Event waits</a><a href="#gaps">Findings</a><a href="#proof">Acceptance</a><a href="session-runtime-migration-status.html">Results</a></div></nav>
+<nav aria-label="Plan sections"><div class="shell"><a href="#transactions">Transaction map</a><a href="#changes">Change review</a><a href="#order">Crate changes</a><a href="#waits">Event waits</a><a href="#gaps">Findings</a><a href="#proof">Acceptance</a><a href="session-runtime-migration-status.html">Results</a></div></nav>
 <main class="shell">
 <section id="boundary">
 <div class="grid">
@@ -55,6 +55,15 @@ footer{padding:20px 0 48px}.ledger{background:#e2f1eb;padding:16px;border-left:4
 <label>Find a transaction <input id="query" type="search" placeholder="Try ALIGN-009, close, SDK-007 or TX-012"></label>
 <p id="total" role="status"></p>
 @@map@@
+</section>
+<section id="changes">
+<h2>Change review against the master index</h2>
+<p class="ledger"><b>@@coverage@@</b> · <a href="connect-runtime-change-review.json">Review manifest and file hashes</a> · <a href="connect-journal-validation-plan.md#service-verification">Executed checks and exclusions</a></p>
+<p>Follow a transaction to the VoIP action, UCTP, contract clauses, YAML v3 selectors, SDK route and journal profile. Each transaction links back to its change groups. Function numbers open the definition and reverse links in the <a href="connect-top-down-validation.html">master index</a>.</p>
+<p>Run <code>python3 -B scripts/check-runtime-edit-plan.py --diff --self-test</code> from the repository. It compares tracked and new product files with the reviewed baseline, including tests and generated SDK files. A changed hash requires review of the affected group, its test bindings and remaining evidence. Add new paths explicitly. Rerun the master checks before regenerating this page.</p>
+<p><b>Named regression references</b> · @@results@@. Expand a group to see each reference. A parameterized test counts once. Each result links to its execution scope. The <a href="connect-top-down-validation.md">maintenance guide</a> explains how to check the private log digests.</p>
+<p>A mapped file or named test establishes traceability only. Open findings stay open until behavior, failure recovery and independent reviews are recorded.</p>
+@@changes@@
 </section>
 <section id="order">
 <h2>Crate changes in dependency order</h2>

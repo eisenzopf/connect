@@ -3,6 +3,7 @@ import { BrowserDeadline } from "./browser_deadline.js";
 import { fields } from "./browser_sdk_sessions.js";
 import { canonicalJson, MAX_ENVELOPE_BYTES, jsonObject, parseCanonicalJson, } from "./uctp_json.js";
 import { identifier } from "./uctp_wire.js";
+import { ConnectError } from "./errors.js";
 export function isBrowserCursor(v) {
     return (typeof v === "string" &&
         v.length > 0 &&
@@ -151,6 +152,184 @@ export function journalEvent(frame, cid, bad) {
         data,
     });
 }
+// A physical peer can own only one lease per Conversation. Share its wake,
+// never its data or cursor, between the bounded SDK readers. The server
+// expires detached sources without requiring an unsupported unsubscribe.
+const leaseSeconds = 10;
+const companion = new Set([
+    "session.started",
+    "session.ended",
+    "session.participant.joined",
+    "session.participant.left",
+    "conversation.closed",
+    "recording.vcon-ready",
+    "message.read",
+    "message.delivered",
+]);
+function invalidLease() {
+    throw new ConnectError("protocol", "Invalid signed journal subscription");
+}
+/** @internal Only verified frames from the original physical peer enter here. */
+export class BrowserEventLeases {
+    live = new Map();
+    // Sample before the finite authorized read. A notification during that
+    // read either invalidates this sample or appears in the initial live page.
+    arm(peer, cid) {
+        const old = this.live.get(cid);
+        if (old && old.peer !== peer)
+            this.finish(old, new ConnectError("cancelled", "Physical subscription retired"));
+        const seen = this.live.get(cid);
+        return (after, signal) => {
+            if (signal.aborted || this.live.get(cid) !== seen)
+                return Promise.resolve();
+            const source = seen ?? {
+                cid,
+                peer,
+                after,
+                readers: new Set(),
+                event: false,
+            };
+            return new Promise((resolve, reject) => {
+                const finish = (error) => {
+                    signal.removeEventListener("abort", cancel);
+                    source.readers.delete(finish);
+                    if (!source.readers.size)
+                        this.detach(source);
+                    if (error === undefined)
+                        resolve();
+                    else
+                        reject(error);
+                };
+                const cancel = () => finish();
+                source.readers.add(finish);
+                signal.addEventListener("abort", cancel, { once: true });
+                if (!seen) {
+                    this.live.set(cid, source);
+                    this.subscribe(source);
+                }
+            });
+        };
+    }
+    // Renewal replaces the physical registration with a fresh signed request
+    // from the same authorized position. Never advance from pushed summaries.
+    subscribe(source) {
+        if (this.live.get(source.cid) !== source)
+            return;
+        source.timer = undefined;
+        try {
+            const { peer, cid, after } = source;
+            if ((peer.authenticationExpiresAt ?? Infinity) <= Date.now())
+                throw new ConnectError("authentication", "Journal credentials expired");
+            const request = peer.begin("conversation.subscribe", { after, live: true, limit: 1, lease_seconds: leaseSeconds }, { cid }, { timeoutMs: 2000 });
+            source.id = request.id;
+            source.event = false;
+            void request.response.then((frames) => {
+                for (const frame of frames)
+                    this.receive(source, frame);
+            }, (error) => this.finish(source, error));
+        }
+        catch (error) {
+            this.finish(source, error);
+        }
+    }
+    frame(peer, frame) {
+        if (frame.in_reply_to === undefined)
+            return;
+        for (const source of this.live.values()) {
+            if (source.peer === peer && source.id === frame.in_reply_to) {
+                this.receive(source, frame);
+                return;
+            }
+        }
+    }
+    receive(source, frame) {
+        if (this.live.get(source.cid) !== source)
+            return;
+        try {
+            if (frame.cid !== source.cid || frame.in_reply_to !== source.id)
+                invalidLease();
+            if (frame.type === "conversation.snapshot" ||
+                frame.type === "error")
+                throw new ConnectError("resync-required", "Journal subscription lost");
+            if (frame.type === "conversation.event") {
+                if (source.event)
+                    invalidLease();
+                journalEvent(frame, source.cid, invalidLease);
+                source.event = true;
+                return;
+            }
+            if (companion.has(frame.type))
+                return;
+            const details = frame.payload.details;
+            if (frame.type !== "ack" ||
+                frame.sid !== undefined ||
+                frame.connid !== undefined ||
+                frame.operation_id !== undefined ||
+                frame.expected_revision !== undefined ||
+                !jsonObject(details))
+                invalidLease();
+            if (details.resync_required === true || details.live === false)
+                throw new ConnectError("resync-required", "Journal subscription lost");
+            if (details.live !== true ||
+                details.resync_required !== false ||
+                !isBrowserCursor(details.cursor) ||
+                typeof details.has_more !== "boolean" ||
+                typeof details.lease !== "string" ||
+                !/^[!-~]{1,2048}$/.test(details.lease) ||
+                !Number.isSafeInteger(details.expires_at))
+                invalidLease();
+            const expiry = Number(details.expires_at) * 1000;
+            const remaining = expiry - Date.now();
+            if (remaining > (leaseSeconds + 1) * 1000)
+                invalidLease();
+            if (remaining <= 0)
+                throw new ConnectError("resync-required", "Journal lease expired");
+            if (source.event) {
+                // No pushed payload crosses the SDK boundary. Read under
+                // current authority from each reader's last delivered cursor.
+                this.finish(source);
+            }
+            else {
+                // Only the initial signed summary can be empty. A second
+                // empty batch or continuation with no event signals a gap.
+                if (details.has_more || source.timer !== undefined)
+                    throw new ConnectError("resync-required", "Missing journal event");
+                const authority = source.peer.authenticationExpiresAt ?? Infinity;
+                if (authority <= Date.now())
+                    throw new ConnectError("authentication", "Journal credentials expired");
+                // Like the Rust reader, allow 500ms for the next signed lease.
+                // A very short grant must not cause an immediate retry loop.
+                if (authority <= expiry) {
+                    source.timer = setTimeout(() => this.finish(source, new ConnectError("authentication", "Journal credentials expired")), authority - Date.now());
+                }
+                else {
+                    const renew = remaining > 1000 ? expiry - 500 : expiry;
+                    source.timer = setTimeout(() => this.subscribe(source), renew - Date.now());
+                }
+            }
+        }
+        catch (error) {
+            this.finish(source, error);
+        }
+    }
+    detach(source) {
+        if (this.live.get(source.cid) !== source)
+            return;
+        this.live.delete(source.cid);
+        clearTimeout(source.timer);
+    }
+    finish(source, failure) {
+        this.detach(source);
+        if (failure instanceof ConnectError &&
+            failure.code === "refused" &&
+            failure.problem?.code === 409 &&
+            failure.problem.category === "state" &&
+            failure.problem.reason === "resync_required")
+            failure = new ConnectError("resync-required", "Journal subscription lost");
+        for (const reader of source.readers)
+            reader(failure);
+    }
+}
 export function createBrowserEvents(cid, input, options, ctx) {
     const invalid = () => {
         throw ctx.error("validation");
@@ -164,13 +343,20 @@ export function createBrowserEvents(cid, input, options, ctx) {
         invalid();
     const timeout = options.timeoutMs, caller = options.signal, stopped = new AbortController();
     let after = input.after, baseline, flight, closed = false, retired = false, busy = false, released = false;
+    const signal = AbortSignal.any([
+        stopped.signal,
+        ...(caller ? [caller] : []),
+    ]);
     const release = ctx.reserve(() => {
         retired = true;
         stopped.abort();
         cleanup();
     });
+    signal.addEventListener("abort", cleanup, { once: true });
+    if (signal.aborted)
+        cleanup();
     function cleanup() {
-        if ((closed || retired) && !flight && !released) {
+        if (signal.aborted && !flight && !released) {
             released = true;
             release();
         }
@@ -180,10 +366,6 @@ export function createBrowserEvents(cid, input, options, ctx) {
         if (retired)
             throw ctx.error("cancelled");
     };
-    const signal = AbortSignal.any([
-        stopped.signal,
-        ...(caller ? [caller] : []),
-    ]);
     const wait = async (budget, work) => budget.run(() => work, signal);
     async function read(budget, position) {
         check();
@@ -273,16 +455,26 @@ export function createBrowserEvents(cid, input, options, ctx) {
             try {
                 return await run(async (budget) => {
                     await initialize(budget);
+                    let position = after;
                     for (;;) {
-                        const page = await read(budget, after), events = validate(page);
+                        const park = ctx.arm();
+                        const page = await read(budget, position), events = validate(page);
                         if (events.length) {
                             const value = events[0];
                             return { done: false, value };
                         }
-                        if (page.hasMore && page.cursor === after)
+                        if (page.hasMore && page.cursor === position)
                             ctx.bad();
-                        after = page.cursor;
-                        await budget.run(() => new Promise((resolve) => setTimeout(resolve, Math.min(25, budget.remaining()))), signal);
+                        position = page.cursor;
+                        if (page.hasMore)
+                            continue;
+                        const pending = new AbortController();
+                        try {
+                            await budget.run(() => park(position, pending.signal), signal);
+                        }
+                        finally {
+                            pending.abort();
+                        }
                     }
                 }, (outcome) => {
                     after = outcome.value.cursor;

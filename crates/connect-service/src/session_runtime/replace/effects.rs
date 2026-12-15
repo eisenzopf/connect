@@ -28,10 +28,22 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
             Some(entry) if entry.closed => return,
             Some(entry) => {
                 entry.revision += 1;
-                entry.prepared |= effects
-                    .iter()
-                    .any(|e| matches!(e, MediaEffect::Prepared { .. }));
+                let prepared = !entry.prepared
+                    && effects
+                        .iter()
+                        .any(|e| matches!(e, MediaEffect::Prepared { .. }));
+                entry.prepared |= prepared;
                 entry.media_effects.extend(effects);
+                if prepared && !entry.cancel_requested && entry.finished.is_none() {
+                    let accepted = entry.accepted.clone();
+                    drop(live);
+                    if let Some(accepted) = accepted {
+                        self.sink.announce_replacement(
+                            &accepted,
+                            connect_protocol::transitions::OperationState::Preparing,
+                        );
+                    }
+                }
             }
             None => tracing::debug!(
                 target: "connect_service::replace",
@@ -127,7 +139,14 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
             .and_then(|entry| entry.accepted.clone())
             .ok_or(DurableError::NotOpen)?;
         self.sink
-            .begin_external(&accepted, &ExternalAttempt::telephone(&original, &begun))
+            .begin_external(&accepted, &ExternalAttempt::telephone(&original, &begun))?;
+        if matches!(begun, connect_media::replace::Begun::Cut { .. }) {
+            self.sink.announce_replacement(
+                &accepted,
+                connect_protocol::transitions::OperationState::Committing,
+            );
+        }
+        Ok(())
     }
 
     /// Effects the media path reported after its call returned.

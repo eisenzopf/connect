@@ -177,7 +177,8 @@ impl State {
                 slot.history = None;
                 slot.established_changes.clear();
                 slot.established_insert_changes.clear();
-                slot.pending_changes.clear();
+                let slot = &mut *slot;
+                slot.pending_changes.rollback(&mut slot.committed_changes);
                 slot.phase_ledger.take()
             } else {
                 if let Some(registry) = state.registry.upgrade() {
@@ -475,7 +476,8 @@ impl Unit {
             memberships,
             owners,
             tokens,
-            changes,
+            mut changes,
+            uncertain_operations,
             change,
         ) = if let Ok(mut slot) = self.state.slot.lock() {
             slot.failed |= !clean
@@ -501,6 +503,7 @@ impl Unit {
                 std::mem::take(&mut slot.owner_suspended),
                 std::mem::take(&mut slot.owner_tokens),
                 std::mem::take(&mut slot.committed_changes),
+                slot.pending_changes.finish(),
                 slot.state_change.take(),
             )
         } else {
@@ -514,6 +517,7 @@ impl Unit {
                 Vec::new(),
                 Default::default(),
                 Vec::new(),
+                Default::default(),
                 None,
             )
         };
@@ -549,6 +553,7 @@ impl Unit {
             }
         }
         if let Some(owner) = &owner {
+            uncertain_operations.resolve(clean.then_some(connection), &mut changes);
             owner.store_changed(&changes, committed, &proofs);
         }
         drop(phase);
