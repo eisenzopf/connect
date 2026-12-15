@@ -264,3 +264,27 @@ class TypedConversationCommands(PythonSdkFixture):
                 elif mode=='wrong-epoch':await (await room.report_read('message','2026-01-01T00:00:00Z',mutation())).wait(OPTIONS)
                 else:await room.history(MessageHistoryQuery(cursor='old'),OPTIONS)
             self.assertEqual((caught.exception.kind,caught.exception.certainty),('protocol','read-only'))
+
+    async def test_acknowledgement_follows_the_live_handle_without_changing_portable_references(self):
+        client=self.client()
+        op=await client.conversations.by_id('room').report_read('message','2026-01-01T00:00:00Z',mutation())
+        original=op.reference_json()
+        self.assertEqual(original,saved('message.read'))
+        await op.status(OPTIONS)
+        await op.wait_until_ready(OPTIONS)
+        await client.operations.recover(op.reference).wait(OPTIONS)
+        await client.operations.restore(original,client.operation_kinds.message_read).wait(OPTIONS)
+        actions=[v['request']['action'] for v in self.calls()]
+        for action in actions[1:4]:
+            self.assertEqual(action['acknowledgement'],dict(conversationId='room',messageId='message',participantId='recipient',membershipEpoch=2,recorded=None))
+        self.assertNotIn('acknowledgement',actions[4])
+
+    async def test_read_rejects_missing_rebound_or_superseded_evidence(self):
+        for mode in ['changed-message','changed-participant','changed-epoch','changed-state','wrong-ack-message','missing-ack-state']:
+            client=self.client({'mode':mode})
+            room=client.conversations.by_id('room')
+            with self.assertRaises(SdkError) as caught:
+                op=await room.report_read('message','2026-01-01T00:00:00Z',mutation())
+                await client.operations.recover(op.reference).wait(OPTIONS)
+            self.assertEqual(caught.exception.kind,'protocol')
+            self.assertEqual(caught.exception.certainty,'read-only' if mode.startswith('changed-') else 'uncertain')

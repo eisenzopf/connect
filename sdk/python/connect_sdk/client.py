@@ -119,6 +119,7 @@ class OperationReference(Generic[T]):
     _saved: Json
     _proof: object = field(repr=False)
     _decision_target: OperationId | None = None
+    _acknowledgement: ReceiptAcknowledgement | None = field(default=None, init=False)
 
     def __post_init__(self):
         if self._proof is not _PROOF:
@@ -166,9 +167,15 @@ class Operation(Generic[T]):
 
     async def _run(self, action: dict, options: RequestOptions, decode: Callable[[Any], R],
                    key: OperationKey | None = None, mutation: bool = False) -> R:
-        return await self._client._helper.request(
-            {"type":"operation", "reference":self.reference._saved, "kind":self.reference._kind._name, "action":action},
-            options, decode, key or self.reference._key, mutation)
+        request = {"type":"operation", "reference":self.reference._saved, "kind":self.reference._kind._name, "action":action}
+        receipt = self.reference._acknowledgement
+        if receipt is not None and not mutation:
+            request["acknowledgement"] = {
+                "conversationId":receipt.conversation_id, "messageId":receipt.message_id,
+                "participantId":receipt.participant_id, "membershipEpoch":receipt.membership_epoch,
+                "recorded":receipt.recorded,
+            }
+        return await self._client._helper.request(request, options, decode, key or self.reference._key, mutation)
 
     async def status(self, options: RequestOptions) -> OperationSnapshot:
         return await self._run({"type":"status"}, options, self._observe)
@@ -189,6 +196,8 @@ class Operation(Generic[T]):
             if snapshot.state != "completed":
                 return _bad()
             result = self.reference._kind._decode(value["value"], self._client, self.reference._key, self.reference._saved)
+            if self.reference._acknowledgement is not None and result != self.reference._acknowledgement:
+                return _bad()
             if isinstance(result, DecisionReceipt) and self.reference._decision_target is not None and result.target != self.reference._decision_target:
                 return _bad()
             return Completion(snapshot, result)
@@ -384,6 +393,7 @@ class Operations:
         if operation.reference._key != reference._key:
             return _invalid()
         object.__setattr__(operation.reference, "_decision_target", reference._decision_target)
+        object.__setattr__(operation.reference, "_acknowledgement", reference._acknowledgement)
         return operation
 
 
@@ -598,7 +608,18 @@ class Client:
     async def _submit(self, action: dict, kind: OperationKind[T], scope: Scope, options: MutationOptions) -> Operation[T]:
         action = {**action, "mutation":_mutation(options)}
         key = OperationKey(options.operation_id, kind.command, scope)
-        return await self._helper.request(action, options.request, lambda value:self._from_reply(value, kind, key), key, True)
+        def decode(value):
+            if kind is not _KINDS.message_read:
+                return self._from_reply(value, kind, key)
+            if not _object(value, ("reference", "acknowledgement")):
+                return _bad()
+            operation = self._from_reply(value["reference"], kind, key)
+            receipt = report_result(value["acknowledgement"], self, key, operation.reference._saved)
+            if receipt.message_id != action["message_id"]:
+                return _bad()
+            object.__setattr__(operation.reference, "_acknowledgement", receipt)
+            return operation
+        return await self._helper.request(action, options.request, decode, key, True)
 
     async def close(self, options: RequestOptions) -> None:
         if type(options) is not RequestOptions:

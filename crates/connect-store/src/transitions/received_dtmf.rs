@@ -376,13 +376,24 @@ fn finish(c: &Connection, store: &Store, record: &str) -> Result<OperationRecord
     workers::invalidate(c, record)?;
     Ok(rows::by_record(c, record)?.record)
 }
-pub(super) fn cancel(c: &Connection, row: &rows::Saved, store: &Store) -> Result<&'static str> {
+pub(super) fn cancel(
+    c: &Connection,
+    row: &rows::Saved,
+    store: &Store,
+    decision: &str,
+) -> Result<&'static str> {
     if !row.record.cancel_requested {
         if row.record.revision >= 9_007_199_254_740_990 {
             return Err(conflict());
         }
         c.execute("UPDATE operations SET cancel_requested=1,revision=revision+1,updated_at=?2 WHERE record_id=?1 AND cancel_requested=0",params![row.record.record_id,crate::now()]).map_err(|_|Error::storage())?;
-        rows::event(c, &row.record.record_id, "operation_updated", store)?;
+        rows::event_linked(
+            c,
+            &row.record.record_id,
+            "operation_updated",
+            store,
+            Some(decision),
+        )?;
     }
     Ok("cancel_requested")
 }

@@ -6810,7 +6810,10 @@
     "crates/connect-client/src/sdk/ids.rs#ConversationRevision::get",
     "crates/connect-client/src/sdk/ids.rs#SessionRevision::get",
     "crates/connect-client/src/sdk/ids.rs#TopologyRevision::get",
-    "crates/connect-client/src/sdk/ids.rs#StreamRevision::get"
+    "crates/connect-client/src/sdk/ids.rs#StreamRevision::get",
+    "crates/connect-store/src/transitions/rows.rs#event_linked",
+    "crates/connect-store/src/session_admission/access.rs#Store::admit_settled_session_decision",
+    "crates/connect-service/src/canonical_sessions.rs#settled_session_decisions_require_current_http_target_access"
   ],
   "TS": [
     "sdk/typescript/src/node_sdk.ts#NodeClient.constructor.create",
@@ -6931,7 +6934,8 @@
     "sdk/typescript/src/sdk_conversation_commands.ts#historyPage",
     "sdk/typescript/src/node_sdk.ts#SdkConversation.reportRead",
     "sdk/typescript/src/browser_sdk.ts#BrowserConversation.reportRead",
-    "sdk/typescript/src/event_session.ts#departure"
+    "sdk/typescript/src/event_session.ts#departure",
+    "sdk/typescript/src/browser_sdk.ts#boundedLocal"
   ],
   "PY": [
     "sdk/python/connect_sdk/client.py#Conversations.create",

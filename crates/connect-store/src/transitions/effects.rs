@@ -355,12 +355,27 @@ impl Store {
 pub(super) fn touch(c: &Connection, record: &str, store: &Store) -> Result<()> {
     touch_at(c, record, store, crate::now())
 }
-pub(super) fn touch_at(c: &Connection, record: &str, store: &Store, recorded_at: i64) -> Result<()> {
+pub(super) fn touch_at(
+    c: &Connection,
+    record: &str,
+    store: &Store,
+    recorded_at: i64,
+) -> Result<()> {
+    touch_linked(c, record, store, recorded_at, None)
+}
+
+pub(super) fn touch_linked(
+    c: &Connection,
+    record: &str,
+    store: &Store,
+    recorded_at: i64,
+    decision: Option<&str>,
+) -> Result<()> {
     let changed=c.execute("UPDATE operations SET revision=revision+1,updated_at=?2 WHERE record_id=?1 AND revision<9007199254740991",params![record,recorded_at]).map_err(|_|Error::storage())?;
     if changed != 1 {
         return Err(conflict());
     }
-    rows::event(c, record, "operation_observed", store)
+    rows::event_linked(c, record, "operation_observed", store, decision)
 }
 fn observation(
     c: &Connection,

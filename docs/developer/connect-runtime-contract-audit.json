@@ -216,7 +216,7 @@
       "refs": [
         "crates/connect-client/src/sdk/sessions.rs:283",
         "sdk/typescript/src/node_sessions.ts:189",
-        "sdk/typescript/src/browser_sdk.ts:3201",
+        "sdk/typescript/src/browser_sdk.ts:3213",
         "sdk/python/connect_sdk/sdk_sessions.py:137"
       ]
     },
@@ -442,199 +442,199 @@
   "methods": {
     "conversation.create": {
       "rust": "crates/connect-client/src/sdk/conversations.rs:91",
-      "ts": "sdk/typescript/src/node_sdk.ts:954",
-      "python": "sdk/python/connect_sdk/client.py:531",
+      "ts": "sdk/typescript/src/node_sdk.ts:963",
+      "python": "sdk/python/connect_sdk/client.py:541",
       "assessment": "The public create methods accept initial identities and policy, with Node and Python delegating tenant binding and defaults to Rust.",
-      "browser": "sdk/typescript/src/browser_sdk.ts:1844"
+      "browser": "sdk/typescript/src/browser_sdk.ts:1851"
     },
     "message.private": {
       "rust": "crates/connect-client/src/sdk/conversations.rs:16",
-      "ts": "sdk/typescript/src/node_sdk.ts:1703",
-      "python": "sdk/python/connect_sdk/client.py:511",
+      "ts": "sdk/typescript/src/node_sdk.ts:1726",
+      "python": "sdk/python/connect_sdk/client.py:521",
       "assessment": "Typed send methods require a message ID and nonempty participant audience and return an operation tracking local message acceptance.",
-      "browser": "sdk/typescript/src/browser_sdk.ts:2526"
+      "browser": "sdk/typescript/src/browser_sdk.ts:2538"
     },
     "conversation.snapshot": {
       "rust": "crates/connect-client/src/sdk/conversations.rs:81",
-      "ts": "sdk/typescript/src/node_sdk.ts:1649",
-      "python": "sdk/python/connect_sdk/client.py:479",
+      "ts": "sdk/typescript/src/node_sdk.ts:1672",
+      "python": "sdk/python/connect_sdk/client.py:489",
       "assessment": "Conversation refresh reads a typed snapshot through conversation.get, with Node and Python using the Rust helper.",
-      "browser": "sdk/typescript/src/browser_sdk.ts:2592"
+      "browser": "sdk/typescript/src/browser_sdk.ts:2604"
     },
     "participant.add": {
       "rust": "crates/connect-client/src/sdk/participants.rs:90",
-      "ts": "sdk/typescript/src/node_sdk.ts:1608",
-      "python": "sdk/python/connect_sdk/client.py:430",
+      "ts": "sdk/typescript/src/node_sdk.ts:1631",
+      "python": "sdk/python/connect_sdk/client.py:440",
       "assessment": "The add methods take identity, kind, role and expected conversation revision and return a participant operation.",
-      "browser": "sdk/typescript/src/browser_sdk.ts:2385"
+      "browser": "sdk/typescript/src/browser_sdk.ts:2397"
     },
     "participant.update": {
       "rust": "crates/connect-client/src/sdk/participants.rs:44",
-      "ts": "sdk/typescript/src/node_sdk.ts:1725",
-      "python": "sdk/python/connect_sdk/client.py:413",
+      "ts": "sdk/typescript/src/node_sdk.ts:1748",
+      "python": "sdk/python/connect_sdk/client.py:423",
       "assessment": "Each participant handle submits a role change with its participant ID and the expected conversation revision.",
-      "browser": "sdk/typescript/src/browser_sdk.ts:2325"
+      "browser": "sdk/typescript/src/browser_sdk.ts:2337"
     },
     "participant.remove": {
       "rust": "crates/connect-client/src/sdk/participants.rs:65",
-      "ts": "sdk/typescript/src/node_sdk.ts:1746",
-      "python": "sdk/python/connect_sdk/client.py:418",
+      "ts": "sdk/typescript/src/node_sdk.ts:1769",
+      "python": "sdk/python/connect_sdk/client.py:428",
       "assessment": "Removal uses the participant handle and expected conversation revision and returns an operation for the removed participant.",
-      "browser": "sdk/typescript/src/browser_sdk.ts:2349"
+      "browser": "sdk/typescript/src/browser_sdk.ts:2361"
     },
     "session.invite": {
       "rust": "crates/connect-client/src/sdk/sessions.rs:383",
       "ts": "sdk/typescript/src/node_sessions.ts:163",
       "python": "sdk/python/connect_sdk/sdk_sessions.py:102",
       "assessment": "The Rust owner selects solo or addressed intent. Verify the normal SDK and server entry points, replay and public readiness with real media.",
-      "browser": "sdk/typescript/src/browser_sdk.ts:2439"
+      "browser": "sdk/typescript/src/browser_sdk.ts:2451"
     },
     "session.accept": {
       "rust": "crates/connect-client/src/sdk/sessions.rs:161",
       "ts": "sdk/typescript/src/node_sessions.ts:246",
       "python": "sdk/python/connect_sdk/sdk_sessions.py:142",
       "assessment": "Acceptance submits the capability answer and expected topology revision and returns a session operation.",
-      "browser": "sdk/typescript/src/browser_sdk.ts:3253"
+      "browser": "sdk/typescript/src/browser_sdk.ts:3265"
     },
     "session.reject": {
       "rust": "crates/connect-client/src/sdk/sessions.rs:201",
       "ts": "sdk/typescript/src/node_sessions.ts:267",
       "python": "sdk/python/connect_sdk/sdk_sessions.py:150",
       "assessment": "Rejection returns the frozen session decision fields in all bindings, with Rust additionally exposing the reason and code.",
-      "browser": "sdk/typescript/src/browser_sdk.ts:3301"
+      "browser": "sdk/typescript/src/browser_sdk.ts:3313"
     },
     "session.cancel": {
       "rust": "crates/connect-client/src/sdk/sessions.rs:219",
       "ts": "sdk/typescript/src/node_sessions.ts:278",
       "python": "sdk/python/connect_sdk/sdk_sessions.py:153",
       "assessment": "Invitation cancellation takes a reason and topology revision and returns a session decision distinct from operation cancellation.",
-      "browser": "sdk/typescript/src/browser_sdk.ts:3311"
+      "browser": "sdk/typescript/src/browser_sdk.ts:3323"
     },
     "session.consult": {
       "rust": "crates/connect-client/src/sdk/consultations.rs:280",
       "ts": "sdk/typescript/src/node_sessions.ts:217",
       "python": "sdk/python/connect_sdk/sdk_sessions.py:121",
       "assessment": "Each consult wrapper supplies the originating and retained connections, private participants, hold treatment and topology revision.",
-      "browser": "sdk/typescript/src/browser_sdk.ts:3180"
+      "browser": "sdk/typescript/src/browser_sdk.ts:3192"
     },
     "session.consult.return": {
       "rust": "crates/connect-client/src/sdk/consultations.rs:404",
-      "ts": "sdk/typescript/src/node_sdk.ts:1808",
-      "python": "sdk/python/connect_sdk/client.py:197",
+      "ts": "sdk/typescript/src/node_sdk.ts:1831",
+      "python": "sdk/python/connect_sdk/client.py:206",
       "assessment": "Return uses the saved consultation operation and expected topology revision to submit a separate operation for the retained session.",
-      "browser": "sdk/typescript/src/browser_sdk.ts:1545"
+      "browser": "sdk/typescript/src/browser_sdk.ts:1552"
     },
     "session.handoff": {
       "rust": "crates/connect-client/src/sdk/movements.rs:552",
       "ts": "sdk/typescript/src/node_sessions.ts:211",
       "python": "sdk/python/connect_sdk/sdk_sessions.py:125",
       "assessment": "Typed handoff tracks retained connection, source and target participants, role scope and optional consultation context in a handoff operation.",
-      "browser": "sdk/typescript/src/browser_sdk.ts:3102"
+      "browser": "sdk/typescript/src/browser_sdk.ts:3114"
     },
     "session.update": {
       "rust": "crates/connect-client/src/sdk/sessions.rs:237",
       "ts": "sdk/typescript/src/node_sessions.ts:328",
       "python": "sdk/python/connect_sdk/sdk_sessions.py:159",
       "assessment": "The session update wrappers cover participant leave, role change, medium upgrade and codec renegotiation with a topology revision.",
-      "browser": "sdk/typescript/src/browser_sdk.ts:3237"
+      "browser": "sdk/typescript/src/browser_sdk.ts:3249"
     },
     "session.end": {
       "rust": "crates/connect-client/src/sdk/sessions.rs:183",
       "ts": "sdk/typescript/src/node_sessions.ts:289",
       "python": "sdk/python/connect_sdk/sdk_sessions.py:156",
       "assessment": "Each session end method submits reason code, reason and expected topology revision under the conversation and session IDs.",
-      "browser": "sdk/typescript/src/browser_sdk.ts:3325"
+      "browser": "sdk/typescript/src/browser_sdk.ts:3337"
     },
     "connection.offer": {
       "rust": "crates/connect-client/src/sdk/connections.rs:205",
       "ts": "sdk/typescript/src/node_connections.ts:217",
       "python": "sdk/python/connect_sdk/sdk_connections.py:116",
       "assessment": "Typed offers require a connection ID and nonempty stream list, with Node and Python delegating native negotiation to Rust.",
-      "browser": "sdk/typescript/src/browser_sdk.ts:2874"
+      "browser": "sdk/typescript/src/browser_sdk.ts:2886"
     },
     "connection.update": {
       "rust": "crates/connect-client/src/sdk/connection_updates.rs:131",
       "ts": "sdk/typescript/src/node_connections.ts:377",
       "python": "sdk/python/connect_sdk/sdk_connections.py:168",
       "assessment": "The typed update returns an operation yielding a connection update receipt and uses stream revision for mute, hold, resume, quality and codec changes.",
-      "browser": "sdk/typescript/src/browser_sdk.ts:3893"
+      "browser": "sdk/typescript/src/browser_sdk.ts:3905"
     },
     "connection.replace": {
       "rust": "crates/connect-client/src/sdk/movements.rs:662",
       "ts": "sdk/typescript/src/node_connections.ts:371",
       "python": "sdk/python/connect_sdk/sdk_connections.py:146",
       "assessment": "Device replacement takes a retained connection, endpoint or candidate target and topology revision and returns a move operation.",
-      "browser": "sdk/typescript/src/browser_sdk.ts:3910"
+      "browser": "sdk/typescript/src/browser_sdk.ts:3922"
     },
     "connection.end": {
       "rust": "crates/connect-client/src/sdk/connection_controls.rs:11",
       "ts": "sdk/typescript/src/node_connections.ts:444",
       "python": "sdk/python/connect_sdk/sdk_connections.py:191",
       "assessment": "Connection end takes a reason and optional stream revision and returns a connection operation independently of session end.",
-      "browser": "sdk/typescript/src/browser_sdk.ts:3931"
+      "browser": "sdk/typescript/src/browser_sdk.ts:3943"
     },
     "stream.subscribe": {
       "rust": "crates/connect-client/src/sdk/selections.rs:79",
       "ts": "sdk/typescript/src/node_connections.ts:274",
       "python": "sdk/python/connect_sdk/sdk_connections.py:204",
       "assessment": "Subscription accepts stream or participant selectors and a stream revision, with a typed stream selection receipt.",
-      "browser": "sdk/typescript/src/browser_sdk.ts:3774"
+      "browser": "sdk/typescript/src/browser_sdk.ts:3786"
     },
     "stream.unsubscribe": {
       "rust": "crates/connect-client/src/sdk/selections.rs:87",
       "ts": "sdk/typescript/src/node_connections.ts:313",
       "python": "sdk/python/connect_sdk/sdk_connections.py:215",
       "assessment": "Unsubscription takes nonempty stream IDs and expected stream revision and returns a stream selection receipt.",
-      "browser": "sdk/typescript/src/browser_sdk.ts:3796"
+      "browser": "sdk/typescript/src/browser_sdk.ts:3808"
     },
     "operation.status": {
       "rust": "crates/connect-client/src/sdk/operation.rs:516",
-      "ts": "sdk/typescript/src/node_sdk.ts:1824",
-      "python": "sdk/python/connect_sdk/client.py:173",
+      "ts": "sdk/typescript/src/node_sdk.ts:1847",
+      "python": "sdk/python/connect_sdk/client.py:180",
       "assessment": "Public status reads operation.get with the saved scope, while Rust wait methods still recheck on timers from 125 ms to 2 s.",
-      "browser": "sdk/typescript/src/browser_sdk.ts:1476"
+      "browser": "sdk/typescript/src/browser_sdk.ts:1483"
     },
     "operation.cancel": {
       "rust": "crates/connect-client/src/sdk/decisions.rs:56",
-      "ts": "sdk/typescript/src/node_sdk.ts:1869",
-      "python": "sdk/python/connect_sdk/client.py:213",
+      "ts": "sdk/typescript/src/node_sdk.ts:1892",
+      "python": "sdk/python/connect_sdk/client.py:222",
       "assessment": "The shared receipt fields and CID/SID scope agree. The target record is still reused. Prove separate durable decision identity, replay after target progress, revocation and recovery.",
-      "browser": "sdk/typescript/src/browser_sdk.ts:1620"
+      "browser": "sdk/typescript/src/browser_sdk.ts:1627"
     },
     "operation.reconcile": {
       "rust": "crates/connect-client/src/sdk/decisions.rs:65",
-      "ts": "sdk/typescript/src/node_sdk.ts:1878",
-      "python": "sdk/python/connect_sdk/client.py:216",
+      "ts": "sdk/typescript/src/node_sdk.ts:1901",
+      "python": "sdk/python/connect_sdk/client.py:225",
       "assessment": "Reconciliation submits an outcome and evidence ID through a distinct decision operation and returns a decision receipt.",
-      "browser": "sdk/typescript/src/browser_sdk.ts:1629"
+      "browser": "sdk/typescript/src/browser_sdk.ts:1636"
     },
     "events": {
       "rust": "crates/connect-client/src/sdk/events.rs:476",
-      "ts": "sdk/typescript/src/node_sdk.ts:1643",
-      "python": "sdk/python/connect_sdk/client.py:475",
+      "ts": "sdk/typescript/src/node_sdk.ts:1666",
+      "python": "sdk/python/connect_sdk/client.py:485",
       "assessment": "Rust opens a live cursor subscription, but the Node and Python event streams poll the managed helper and browser TypeScript repeats timed recovery reads.",
-      "browser": "sdk/typescript/src/browser_sdk.ts:2561"
+      "browser": "sdk/typescript/src/browser_sdk.ts:2573"
     },
     "conversation.close": {
       "assessment": "Close after the owner has joined all child Sessions. The public Store still blocks active children.",
       "rust": "crates/connect-client/src/sdk/conversation_commands.rs:185",
-      "python": "sdk/python/connect_sdk/client.py:495",
-      "browser": "sdk/typescript/src/browser_sdk.ts:2470",
-      "ts": "sdk/typescript/src/node_sdk.ts:1660"
+      "python": "sdk/python/connect_sdk/client.py:505",
+      "browser": "sdk/typescript/src/browser_sdk.ts:2482",
+      "ts": "sdk/typescript/src/node_sdk.ts:1683"
     },
     "message.history": {
       "assessment": "Request a bounded page under current authority and the original message audience. The Store still supplies history.",
-      "rust": "crates/connect-client/src/sdk/conversation_commands.rs:248",
-      "python": "sdk/python/connect_sdk/client.py:499",
-      "browser": "sdk/typescript/src/browser_sdk.ts:2487",
-      "ts": "sdk/typescript/src/node_sdk.ts:1671"
+      "rust": "crates/connect-client/src/sdk/conversation_commands.rs:261",
+      "python": "sdk/python/connect_sdk/client.py:509",
+      "browser": "sdk/typescript/src/browser_sdk.ts:2499",
+      "ts": "sdk/typescript/src/node_sdk.ts:1694"
     },
     "message.read": {
       "assessment": "Report an explicit read on behalf of the authenticated participant. The Store still writes mutable receipt state.",
-      "rust": "crates/connect-client/src/sdk/conversation_commands.rs:265",
-      "python": "sdk/python/connect_sdk/client.py:503",
-      "browser": "sdk/typescript/src/browser_sdk.ts:2514",
-      "ts": "sdk/typescript/src/node_sdk.ts:1681"
+      "rust": "crates/connect-client/src/sdk/conversation_commands.rs:278",
+      "python": "sdk/python/connect_sdk/client.py:513",
+      "browser": "sdk/typescript/src/browser_sdk.ts:2526",
+      "ts": "sdk/typescript/src/node_sdk.ts:1704"
     }
   },
   "transactions": {
@@ -647,11 +647,11 @@
       "refs": [
         "contracts/connect-uctp.md:11",
         "contracts/connect-events.md:28",
-        "crates/connect-service/src/canonical_sessions.rs:618",
-        "crates/connect-store/src/session_admission/access.rs:216",
+        "crates/connect-service/src/canonical_sessions.rs:734",
+        "crates/connect-store/src/session_admission/access.rs:229",
         "crates/connect-session-runtime/src/membership/lifecycle/invitations.rs:34",
         "crates/connect-session-runtime/src/membership/lifecycle/invitations.rs:50",
-        "crates/connect-service/src/session_runtime/membership_journal.rs:502",
+        "crates/connect-service/src/session_runtime/membership_journal.rs:513",
         "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:182",
         "crates/connect-session-runtime/tests/membership_owner.rs:1"
       ]
@@ -665,7 +665,7 @@
       "refs": [
         "contracts/connect-events.md:28",
         "contracts/connect-uctp.md:19",
-        "crates/connect-service/src/canonical_sessions.rs:629",
+        "crates/connect-service/src/canonical_sessions.rs:745",
         "crates/connect-session-runtime/src/membership/lifecycle/replies.rs:157",
         "crates/connect-session-runtime/src/membership/lifecycle/cancellation.rs:137",
         "crates/connect-service/src/session_runtime/membership_journal/delivery.rs:39",
@@ -688,7 +688,7 @@
         "crates/connect-session-runtime/src/membership/lifecycle/staging/proposal.rs:107",
         "crates/connect-service/src/session_runtime/membership_journal.rs:295",
         "crates/connect-service/src/session_runtime/membership_journal/projection/receipts.rs:70",
-        "crates/connect-service/src/canonical_sessions.rs:692",
+        "crates/connect-service/src/canonical_sessions.rs:808",
         "crates/connect-service/src/canonical_session_codecs/runtime.rs:14",
         "crates/connect-service/src/canonical_session_codecs/runtime.rs:193",
         "crates/connect-service/src/canonical_native_streams/control.rs:333"
@@ -704,13 +704,13 @@
         "contracts/connect-operations.md:74",
         "orchestration/connect.yaml:5356",
         "orchestration/connect.yaml:5537",
-        "crates/connect-store/src/session_admission/access.rs:229",
+        "crates/connect-store/src/session_admission/access.rs:243",
         "crates/connect-store/src/peer_authority/session_admission.rs:164",
         "crates/connect-session-runtime/src/membership/lifecycle/ending.rs:109",
         "crates/connect-service/src/session_runtime/membership_journal/host.rs:73",
-        "crates/connect-service/src/session_runtime/membership_journal.rs:534",
+        "crates/connect-service/src/session_runtime/membership_journal.rs:545",
         "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:185",
-        "crates/connect-service/src/canonical_sessions.rs:703",
+        "crates/connect-service/src/canonical_sessions.rs:819",
         "crates/connect-service/src/canonical_native_streams/end.rs:1",
         "crates/connect-store/src/peer_authority/session_admission.rs:239",
         "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:365"
@@ -761,13 +761,13 @@
         "contracts/webrtc-ice-restart.md:111",
         "orchestration/connect.yaml:5246",
         "crates/connect-service/src/canonical_webrtc/ice.rs:471",
-        "crates/connect-store/src/transitions/native_streams.rs:479",
+        "crates/connect-store/src/transitions/native_streams.rs:492",
         "crates/connect-store/src/transitions/native_streams/ice.rs:58",
         "crates/connect-store/src/transitions/native_streams/ice.rs:189",
         "crates/connect-store/migrations/116_webrtc_ice_custody.sql:65",
         "contracts/webrtc-ice-restart.md:132",
         "crates/connect-store/migrations/116_webrtc_ice_custody.sql:49",
-        "crates/connect-store/src/transitions/native_streams.rs:474"
+        "crates/connect-store/src/transitions/native_streams.rs:487"
       ],
       "status": "conflict"
     },
@@ -936,22 +936,24 @@
     },
     "decision": {
       "runtime": "The service separates decision and target IDs. Completed Session commands reject further mutation. Store handles other cancellation and evidence decisions in SQL.",
-      "writes": "Store may update target and effects, then inserts a decision operation and link. If the target revision advances, it patches journal JSON in place. Otherwise it emits a decision event.",
-      "finding": "The SQL decision path edits a journal row. A runtime decision reports target ID and observed state, but still references the target record. Separate immutable decision storage and exact replay remain open.",
-      "verify": "Cancel after possible submission and reconcile with mismatched evidence. Confirm uncertainty remains and trace whether decision linkage requires an UPDATE to journal. Decode signed success on each target kind and recover with the decision reference.",
+      "writes": "Store still mutates operation and effect state and inserts a decision operation and link. An advancing target carries decision_record_id in the original event. Otherwise a separate decision event is appended.",
+      "finding": "The ordinary journal is immutable under schema 156. The independent runtime decision identity and exact replay across target types still require implementation and verification.",
+      "verify": "Cancel after possible submission and reconcile with mismatched evidence. Preserve uncertainty, verify the immutable link at insertion and trace all writes. Decode signed success on each target kind and recover with the decision reference.",
       "refs": [
         "contracts/connect-operations.md:101",
         "orchestration/connect.yaml:5644",
         "crates/connect-service/src/canonical_operations.rs:109",
         "crates/connect-service/src/canonical_sessions.rs:239",
-        "crates/connect-store/src/transitions/actions.rs:412",
-        "crates/connect-store/src/transitions/actions.rs:522",
-        "crates/connect-store/src/transitions/actions.rs:535",
         "contracts/sdk-gate-6-api.json:432",
         "crates/connect-service/src/session_runtime/replace_submit.rs:459",
         "crates/connect-service/src/session_runtime/offer_journal/observation.rs:171",
         "crates/connect-client/src/sdk/decisions.rs:16",
-        "sdk/typescript/src/browser_sdk_decisions.ts:39"
+        "sdk/typescript/src/browser_sdk_decisions.ts:39",
+        "crates/connect-store/src/transitions/actions.rs:392",
+        "crates/connect-store/src/transitions/actions.rs:528",
+        "crates/connect-store/src/transitions/actions.rs:547",
+        "crates/connect-store/src/transitions/rows.rs:542",
+        "crates/connect-store/src/session_admission/access.rs:300"
       ],
       "status": "conflict"
     },
@@ -965,8 +967,8 @@
         "orchestration/connect.yaml:5807",
         "crates/connect-service/src/canonical_native_streams/wire.rs:50",
         "crates/connect-protocol/src/native_streams.rs:111",
-        "crates/connect-store/src/transitions/native_streams.rs:415",
-        "crates/connect-store/src/transitions/native_streams.rs:476",
+        "crates/connect-store/src/transitions/native_streams.rs:428",
+        "crates/connect-store/src/transitions/native_streams.rs:489",
         "crates/connect-store/src/transitions/native_streams/dtmf.rs:544"
       ],
       "status": "conflict"
@@ -980,9 +982,9 @@
       "refs": [
         "contracts/connect-operations.md:14",
         "crates/connect-service/src/canonical_sessions.rs:216",
-        "crates/connect-service/src/canonical_sessions.rs:250",
-        "crates/connect-store/src/session_admission/access.rs:255",
-        "crates/connect-store/src/session_admission/access.rs:216",
+        "crates/connect-service/src/canonical_sessions.rs:247",
+        "crates/connect-store/src/session_admission/access.rs:273",
+        "crates/connect-store/src/session_admission/access.rs:229",
         "crates/connect-store/src/authority_facts.rs:199",
         "crates/connect-store/src/runtime_membership/snapshots.rs:12",
         "crates/connect-store/src/peer_credentials/lookup.rs:29"
@@ -1012,7 +1014,7 @@
       "refs": [
         "contracts/connect-operations.md:144",
         "contracts/connect-operations.md:161",
-        "crates/connect-service/src/session_runtime/membership_journal.rs:555",
+        "crates/connect-service/src/session_runtime/membership_journal.rs:566",
         "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle.rs:283",
         "crates/connect-client/src/sdk/operation.rs:553",
         "crates/connect-client/src/sdk/helper/managed/events.rs:93",

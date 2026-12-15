@@ -961,7 +961,7 @@
     },
     {
       "path": "connect-session-runtime-proposal.md",
-      "sha256": "dd88651ccf1af99396241090c4f083025169b0bfde8785f844468606c19cf283"
+      "sha256": "b6bb42238e59b954520c43d6660856a3719cd4bf77bd4e7bc19682bc1e7e5154"
     },
     {
       "path": "connect-session-runtime-proposal.html",
@@ -10717,7 +10717,7 @@
     "alignment_status": "53 tracked findings. Six corrected at source (ALIGN-031, ALIGN-032, ALIGN-040, ALIGN-044, ALIGN-047, ALIGN-053). 47 still require changes or verification. No gate change.",
     "validation_plan": "connect-journal-validation-plan.md",
     "validation_requirements": "connect-action-expectations.json",
-    "validation_requirements_sha256": "43050e9cd514503e9c7c20d24298f535567abb8cfa7f26f5c1f46c0ac0e8e728",
+    "validation_requirements_sha256": "eb603c79093a36797be072ff929f4aacfdf2d356f6e34021dfb41c1e88c9ad77",
     "checkpoint_view": "connect-contract-master.html#checkpoints",
     "checkpoint_source": "connect-journal-checkpoints.json",
     "checkpoint_export": "connect-journal-checkpoints.csv",
@@ -10735,10 +10735,14 @@
     "correction_scope": "December 14, 2026. VC-D05 and journal-only contracts, SDK revision 6, HTTP request scope, departure enum, decision receipt fields and YAML v3 selectors. Product baseline SHA names the earlier audit only.",
     "active_rules": 230,
     "superseded_rules": 19,
-    "verification_scope": "December 14 follow-up on Mac arm64 with D2. The fresh Store 155 writer regression passed. Focused Rust checks passed for 3 worker, 10 journal, 13 staging, 4 control and 3 close cases. SDK checks passed for 82 Rust, 733 Node and browser, 80 Python and 15 browser admission cases. Expanded service run passed 34 of 40. Six lifetime and receipt fixtures still needed real membership. Baseline and follow-up evidence are in the top-down plan. No gate change.",
+    "verification_scope": "December 14 follow-up on Mac arm64 with D2. Schema 156 startup, two decision-journal cases and five Rust SDK conversation checks passed. Isolated Node and browser checks passed 751 cases and Python passed 82. Service run passed 61 of 63 before correcting two fixtures. Read the validation plan for historical scopes. No gate change.",
     "master_validation": "connect-top-down-validation.html",
     "validation_index": "connect-top-down-validation.csv",
-    "validation_check": "python3 -B scripts/check-top-down-validation.py --self-test"
+    "validation_check": "python3 -B scripts/check-top-down-validation.py --self-test",
+    "edit_plan": "connect-runtime-edit-plan.html",
+    "edit_input": "connect-runtime-edits.json",
+    "edit_check": "python3 -B scripts/check-runtime-edit-plan.py --self-test",
+    "edit_scope": "Nine implementation stages with 81 proposed regressions. All 27 transactions inherit the zero live SQL and no polling requirements. Verification and behavior remain separate."
   },
   "runtime_strategy": {
     "status": "selected-for-implementation-planning",

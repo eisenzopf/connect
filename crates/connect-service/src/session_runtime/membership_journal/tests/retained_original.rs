@@ -44,16 +44,22 @@ async fn check(w: &Writer, d: &Arc<Directory>, expected: &OperationRecord) {
     assert_eq!(checks.load(Ordering::Acquire), 1);
     let (answer, current) = w.views.result(d, 101, &actor, op).unwrap();
     assert_eq!(&answer, expected);
-    assert_eq!(
-        projection::control(&answer)
-            .unwrap()
-            .session
-            .topology_revision,
-        2
-    );
+    let original = projection::control(&answer).unwrap().session;
+    assert!(original.is_main && current.session.is_main);
+    assert_eq!(original.topology_revision, 2);
     assert_eq!(current.session.topology_revision, WINDOW + 2);
     let mut changed = request.clone();
     changed.action = update(2).action;
+    assert!(matches!(
+        w.execute(
+            admission(d, 1, false),
+            changed.clone(),
+            || false,
+            |_, _| panic!("a revoked conflict cannot publish")
+        )
+        .await,
+        Err(Refusal::Forbidden)
+    ));
     assert!(matches!(
         w.execute(admission(d, 1, false), changed, || true, |_, _| panic!())
             .await,
@@ -109,6 +115,10 @@ async fn evicted_update_preserves_exact_receipt_intent_and_current_authority_on_
     drop((w, d));
     let mut w = writer(&path);
     w.limits.originals = WINDOW as usize;
+    // Mirror installation startup. Main selection follows the ordered
+    // openings across the whole journal, independent of hydration order.
+    w.catalog = Arc::new(Catalog::load(&w.journal).await.unwrap());
+    w.views.seed(&w.catalog);
     let d = room();
     w.recover(d.clone(), SessionId::new("call").unwrap(), 101, || true)
         .await

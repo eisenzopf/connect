@@ -419,7 +419,20 @@ pub(super) fn change(
     result: Option<serde_json::Value>,
     store: &Store,
 ) -> Result<()> {
-    change_with_reason(c, row, next, result, store, false)?;
+    change_linked(c, row, next, result, store, None)
+}
+
+/// Only the final target revision carries a decision. Preparation and
+/// intermediate interruption events are immutable, independent observations.
+pub(super) fn change_linked(
+    c: &Connection,
+    row: &Saved,
+    next: OperationState,
+    result: Option<serde_json::Value>,
+    store: &Store,
+    decision: Option<&str>,
+) -> Result<()> {
+    change_with_reason(c, row, next, result, store, false, decision)?;
     if row.record.state != next
         && row.native_stream
         && (next == OperationState::Unknown || next.terminal() || next == OperationState::Preparing)
@@ -435,7 +448,7 @@ pub(super) fn interrupted_offer(c: &Connection, row: &Saved, store: &Store) -> R
     if !row.native || row.record.cancel_requested || row.record.state.terminal() {
         return Err(conflict());
     }
-    change_with_reason(c, row, OperationState::Failed, None, store, true)
+    change_with_reason(c, row, OperationState::Failed, None, store, true, None)
 }
 
 fn change_with_reason(
@@ -445,6 +458,7 @@ fn change_with_reason(
     result: Option<serde_json::Value>,
     store: &Store,
     interrupted: bool,
+    decision: Option<&str>,
 ) -> Result<()> {
     if !row.record.state.permits(next) {
         return Err(conflict());
@@ -469,9 +483,25 @@ fn change_with_reason(
         params![row.record.record_id, next.as_str(), result, crate::now()],
     )
     .map_err(|_| Error::storage())?;
-    event(c, &row.record.record_id, "operation_updated", store)
+    event_linked(
+        c,
+        &row.record.record_id,
+        "operation_updated",
+        store,
+        decision,
+    )
 }
 pub(super) fn event(c: &Connection, record: &str, kind: &str, store: &Store) -> Result<()> {
+    event_linked(c, record, kind, store, None)
+}
+
+pub(super) fn event_linked(
+    c: &Connection,
+    record: &str,
+    kind: &str,
+    store: &Store,
+    decision: Option<&str>,
+) -> Result<()> {
     let (owner, cid, sid, operation, revision, command, state) = cached_row(
         c,
         "SELECT /*rows of operation ?1*/ owner_id, conversation_id, session_id, operation_id, revision, command_type, state
@@ -505,7 +535,10 @@ pub(super) fn event(c: &Connection, record: &str, kind: &str, store: &Store) -> 
                 "Durable operation journal capacity exceeded",
             ));
         }
-        let data = serde_json::json!({"source_kind":if sid.is_some(){Some("session")}else{None},"source_id":sid,"operation_id":operation,"state":state});
+        let mut data = serde_json::json!({"source_kind":if sid.is_some(){Some("session")}else{None},"source_id":sid,"operation_id":operation,"state":state});
+        if let Some(id) = decision {
+            data["decision_record_id"] = serde_json::Value::String(id.to_owned());
+        }
         crate::journal_append::append(
             c,
             crate::journal_append::JournalRow {

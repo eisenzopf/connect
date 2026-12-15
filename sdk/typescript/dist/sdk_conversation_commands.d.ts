@@ -41,8 +41,9 @@ export declare function historyInput(query: MessageHistoryQuery, bad: Fail): Jso
 export declare function reportInput(messageId: MessageId, readAt: string, bad: Fail): JsonObject;
 export declare function historyPage(value: Json, query: JsonObject, bad: Fail): CanonicalHistoryPage;
 export declare function reportResult(value: Json, cid: ConversationId, bad: Fail): SdkReceiptAcknowledgement;
+export declare function sameReport(a: SdkReceiptAcknowledgement, b: SdkReceiptAcknowledgement): boolean;
 export declare function reportOutcome(value: Json, cid: ConversationId, bad: Fail): SdkReceiptAcknowledgement;
 export declare function closedConversation(value: Json, cid: ConversationId, op: string, tenant: string, bad: Fail): JsonObject;
 export declare function verifyReplies(frames: Envelope[], cid: ConversationId, op: string | undefined, bad: Fail): JsonObject;
-export declare function verifyMutation(frames: Envelope[], cid: ConversationId, op: string, tenant: string, messageId: Json | undefined, bad: Fail): void;
+export declare function verifyMutation(frames: Envelope[], cid: ConversationId, op: string, tenant: string, command: "conversation.close" | "message.read", request: JsonObject, bad: Fail): (value: Json, bad: Fail) => void;
 export {};

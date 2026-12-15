@@ -270,11 +270,11 @@ def graph():
             add(f'{key}/{i:02d}','Call · '+x['layer'],x['fn'],x['ref'],[key],[flow],
                 'Source',x['note'],[x['ref']])
     for label,refs in [
-        ('Node managed',['sdk/typescript/src/node_sdk.ts:915','sdk/typescript/src/sdk_helper.ts:102']),
-        ('Python managed',['sdk/python/connect_sdk/client.py:577','sdk/python/connect_sdk/_sdk_helper.py:131']),
-        ('Managed IPC',['crates/connect-server/src/cli/sdk_stdio.rs:96',SDK+'helper/managed.rs:67',SDK+'helper/managed.rs:242',SDK+'helper.rs:248']),
-        ('Browser peer',['sdk/typescript/src/browser_sdk.ts:2106','sdk/typescript/src/browser_sdk.ts:2131','sdk/typescript/src/browser_sdk.ts:1179']),
-        ('Local wait and transport close',['sdk/python/connect_sdk/client.py:603','sdk/typescript/src/browser_sdk.ts:3691']),
+        ('Node managed',['sdk/typescript/src/node_sdk.ts:924','sdk/typescript/src/sdk_helper.ts:102']),
+        ('Python managed',['sdk/python/connect_sdk/client.py:587','sdk/python/connect_sdk/_sdk_helper.py:131']),
+        ('Managed IPC',['crates/connect-server/src/cli/sdk_stdio.rs:96',SDK+'helper/managed.rs:67',SDK+'helper/managed.rs:242',SDK+'helper.rs:255']),
+        ('Browser peer',['sdk/typescript/src/browser_sdk.ts:2115','sdk/typescript/src/browser_sdk.ts:2140','sdk/typescript/src/browser_sdk.ts:1183']),
+        ('Local wait and transport close',['sdk/python/connect_sdk/client.py:624','sdk/typescript/src/browser_sdk.ts:3703']),
         ('Explicit Python HTTP',['sdk/python/connect_sdk/sdk_http.py:103'])]:
         add('Adapter/'+label,'SDK transport',label,refs[0],[],['transport'],'Boundary',
             'Check transport-specific support before using the signed native path as evidence.',refs)
@@ -393,7 +393,7 @@ def graph():
             bound,flows,state=[],[],'Local'
         elif name=='__aenter__':
             note='Python context-manager entry has no independent wire command.'
-            refs=['sdk/python/connect_sdk/client.py:621']
+            refs=['sdk/python/connect_sdk/client.py:642']
             bound,flows,state=[],[],'Local'
         else:
             note='No verified counterpart in the Rust handle index.'
@@ -443,7 +443,7 @@ def graph():
                 refs=audit['actions'][9]['refs']
             elif group=='webrtc_ice_restart':
                 flows=['repair']
-                refs=['sdk/typescript/src/browser_sdk.ts:3716']
+                refs=['sdk/typescript/src/browser_sdk.ts:3728']
             elif group in ('saved_reference','operation_states','operation_semantics','operation_scope'):
                 bound=['operation.status','operation.cancel','operation.reconcile']
                 refs=[SDK+'operation.rs:242',SDK+'operation.rs:516',SDK+'decisions.rs:56']
@@ -614,7 +614,7 @@ def graph():
         ('durable_operation_outcomes',DURABLE+'operations.rs:264',['offer','control','select','replace']),
         ('durable_external_effects',DURABLE+'external_effects.rs:212',['offer','control','select','replace']),
         ('journal',STORE+'journal_append.rs:73',['member','room','message','handoff','consult','offer','control','select','replace']),
-        ('journal',STORE+'transitions/actions.rs:535',['decision'])]:
+        ('journal',STORE+'transitions/rows.rs:542',['decision'])]:
         require(t in location(ref),'Lost SQL binding '+ref)
         record(ref,related(targets)+(['session.end'] if t.startswith('durable_journal_') else
                                      ['connection.end'] if t=='journal' and 'append.rs' in ref else []))

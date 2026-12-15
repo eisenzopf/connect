@@ -779,16 +779,17 @@ impl Store {
         completion_authority(&tx, &row, &actual, self)?;
         authority::read(&tx, &actor, &row)?;
         actor_from_connection(&tx, credential)?;
-        rows::change(
+        let record = format!("opr_{}", uuid::Uuid::new_v4());
+        rows::change_linked(
             &tx,
             &row,
             OperationState::Completed,
             Some(serde_json::to_value(actual).map_err(|_| Error::storage())?),
             self,
+            Some(&record),
         )?;
         invalidate(&tx, &row.record.record_id)?;
         super::capacity(&tx, self, 1)?;
-        let record = format!("opr_{}", uuid::Uuid::new_v4());
         let result = serde_json::json!({"target_operation_id":operation,"state_at_decision":"completed","disposition":"reconciled","evidence_id":evidence});
         crate::operations::namespace::insert!(
             tx,
@@ -801,7 +802,6 @@ impl Store {
             params![record, row.record.record_id],
         )
         .map_err(|_| Error::storage())?;
-        tx.execute_cached("UPDATE journal SET data_json=json_set(data_json,'$.decision_record_id',?2) WHERE operation_record_id=?1 AND resource_revision=?3", params![row.record.record_id,record,row.record.revision+1]).map_err(|_|Error::storage())?;
         let result = rows::by_record(&tx, &record)?.record;
         fault("reconcile-local:before-commit", operation);
         tx.commit().map_err(|_| Error::storage())?;

@@ -59,6 +59,9 @@ function show(code) {
     const fromMaster = original ? '<a href="'+root+'connect-contract-master.html#item='+encodeURIComponent(original)+'">Review '+esc(original)+'</a>' : '';
     const actions = kind==='SDK method' ? '<a href="'+root+'connect-contract-master.html#route='+encodeURIComponent(original.slice(4))+'">Walk the SDK route in order</a>' :
         kind==='Transaction' ? '<a href="'+root+'connect-contract-master.html#review='+encodeURIComponent(original.slice(3))+'">Review stages and costs</a>' : '';
+    const targets = kind==='Transaction' ? [code] : (links['Primary transaction'] || links['Transaction'] || []);
+    const plans = targets.filter(id=>byId[id]?.kind==='Transaction').map(id=>
+        '<a href="'+root+'connect-runtime-edit-plan.html#'+id+'">Edit plan for '+id+'</a>');
     const badge = status ? '<span class="badge '+(/Open|Unbound|Conflict|Partial/.test(status)?'attention':'')+'">'+esc(status)+'</span>' : '';
     const sitesHtml = sites ? '<h3>Reviewed source positions</h3>'+Object.entries(sites).map(([n,calls])=>
         '<div>'+fileLink(source.split(':')[0]+':'+n)+(calls.length?' · '+esc(calls.join('(), ')+'()'):'')+'</div>').join('')+
@@ -68,7 +71,7 @@ function show(code) {
         'Runtime obligations','Transaction scope','Test cases','Governing documents','Requirements'];
     const groups = [...new Set([...priority,...Object.keys(links)])].filter(k=>links[k]);
     $('detail').innerHTML='<div class="meta"><a href="'+href(code)+'"><code>'+esc(code)+'</code></a>'+esc(kind)+badge+'</div>'+
-        '<h2>'+esc(item.title)+'</h2><div>'+fileLink(source)+'</div><p>'+[fromMaster,actions].filter(Boolean).join(' · ')+'</p>'+
+        '<h2>'+esc(item.title)+'</h2><div>'+fileLink(source)+'</div><p>'+[fromMaster,actions,...plans].filter(Boolean).join(' · ')+'</p>'+
         (note?'<p>'+esc(note)+'</p>':'')+trace(code)+sitesHtml+groups.map(key=>group(key,links[key])).join('');
 }
 const chapters = [...document.querySelectorAll('nav a')].slice(1);

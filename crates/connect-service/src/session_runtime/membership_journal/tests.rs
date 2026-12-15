@@ -14,7 +14,7 @@ fn config() -> connect_durable::Config {
         ..Default::default()
     }
 }
-fn writer(path: &std::path::Path) -> Writer {
+pub(super) fn writer(path: &std::path::Path) -> Writer {
     Writer {
         catalog: Default::default(),
         delivery: Default::default(),
@@ -38,7 +38,7 @@ fn member(i: i64) -> Member {
         role: "participant".into(),
     }
 }
-fn room() -> Arc<Directory> {
+pub(super) fn room() -> Arc<Directory> {
     Arc::new(
         Directory::new(
             TenantId::new("tenant").unwrap(),
@@ -90,7 +90,7 @@ fn accept() -> Action {
         capabilities: json!({"audio":["opus"]}),
     }
 }
-fn slot(w: &Writer) -> SlotRef {
+pub(super) fn slot(w: &Writer) -> SlotRef {
     w.runtime
         .resolve(&SessionKey {
             tenant: TenantId::new("tenant").unwrap(),
@@ -98,7 +98,7 @@ fn slot(w: &Writer) -> SlotRef {
         })
         .unwrap()
 }
-async fn first(w: &Writer, d: &Arc<Directory>) {
+pub(super) async fn first(w: &Writer, d: &Arc<Directory>) {
     let r = w
         .execute(
             admission(d, 1, true),

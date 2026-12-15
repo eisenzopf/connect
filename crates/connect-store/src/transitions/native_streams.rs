@@ -267,7 +267,12 @@ pub(super) fn recover_one(
     workers::invalidate(c, &row.record.record_id)?;
     Ok(true)
 }
-pub(super) fn cancel(c: &Connection, row: &rows::Saved, store: &Store) -> Result<&'static str> {
+pub(super) fn cancel(
+    c: &Connection,
+    row: &rows::Saved,
+    store: &Store,
+    decision: &str,
+) -> Result<&'static str> {
     let started: bool = c
         .query_row(
             "SELECT effect_started FROM native_stream_operations WHERE operation_record_id=?1",
@@ -283,21 +288,29 @@ pub(super) fn cancel(c: &Connection, row: &rows::Saved, store: &Store) -> Result
     if started {
         c.execute("UPDATE operation_effects SET state='unknown' WHERE operation_record_id=?1 AND state='submitting'",[&row.record.record_id]).map_err(|_|Error::storage())?;
         if row.record.state == OperationState::Unknown {
-            c.execute(
-                "UPDATE operations SET revision=revision+1,updated_at=?2 WHERE record_id=?1",
-                params![row.record.record_id, crate::now()],
-            )
-            .map_err(|_| Error::storage())?;
-            rows::event(c, &row.record.record_id, "operation_updated", store)?;
+            effects::touch_linked(
+                c,
+                &row.record.record_id,
+                store,
+                crate::now(),
+                Some(decision),
+            )?;
         } else {
-            rows::change(c, row, OperationState::Unknown, None, store)?;
+            rows::change_linked(c, row, OperationState::Unknown, None, store, Some(decision))?;
         }
         workers::invalidate(c, &row.record.record_id)?;
         // Until actual local reconciliation, this connection's control slot
         // remains reserved. Cancellation cannot prove a route was unchanged.
         Ok("reconciliation_required")
     } else {
-        rows::change(c, row, OperationState::Cancelled, None, store)?;
+        rows::change_linked(
+            c,
+            row,
+            OperationState::Cancelled,
+            None,
+            store,
+            Some(decision),
+        )?;
         close(c, row)?;
         Ok("cancelled_before_commit")
     }

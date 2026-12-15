@@ -65,8 +65,8 @@ pub struct CanonicalHistoryPage {
     pub messages: Vec<HistoryMessage>,
     pub next_cursor: Option<HistoryCursor>,
 }
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReceiptAcknowledgement {
     pub conversation_id: ConversationId,
     pub message_id: MessageId,
@@ -225,6 +225,14 @@ impl Conversation {
             .ok_or_else(bad)?;
         let room = &details["conversation"];
         if details["reply_complete"] != true
+            || close
+                .reason_code
+                .is_some_and(|code| code != observed.reason_code)
+            || close
+                .reason
+                .as_ref()
+                .is_some_and(|reason| reason != &observed.reason)
+            || observed.closed_at.timestamp_subsec_nanos() != 0
             || room["reason_code"] != observed.reason_code
             || room["reason"] != observed.reason
             || room["closed_at"] != observed.closed_at.timestamp()
@@ -236,12 +244,17 @@ impl Conversation {
             self.client(),
             &key,
         )?;
-        Ok(Operation::new(
+        Ok(Operation::acknowledged(
             self.client().clone(),
             OperationReference {
                 key,
                 kind,
                 continuation: None,
+            },
+            Acknowledged::Closed {
+                code: observed.reason_code,
+                reason: observed.reason.clone(),
+                at: observed.closed_at.timestamp(),
             },
         ))
     }
@@ -297,19 +310,24 @@ impl Conversation {
             )
             .await?;
         verify_scope(&batch, self.id(), Some(&key))?;
-        check_report(&batch, &key, &message_id)?;
-        Ok(Operation::new(
+        let receipt = check_report(&batch, &key, &message_id)?;
+        Ok(Operation::acknowledged(
             self.client().clone(),
             OperationReference {
                 key,
                 kind,
                 continuation: None,
             },
+            Acknowledged::Read(receipt),
         ))
     }
 }
 
-fn check_report(batch: &ReplyBatch, key: &OperationKey, message: &MessageId) -> Result<()> {
+fn check_report(
+    batch: &ReplyBatch,
+    key: &OperationKey,
+    message: &MessageId,
+) -> Result<ReceiptAcknowledgement> {
     let bad = || Error::request(ErrorKind::Protocol, Some(key), true);
     let [fact, _] = &batch.frames[..] else {
         return Err(bad());
@@ -348,7 +366,7 @@ fn check_report(batch: &ReplyBatch, key: &OperationKey, message: &MessageId) -> 
     {
         return Err(bad());
     }
-    Ok(())
+    Ok(receipt)
 }
 fn receipt(value: &Value, key: &OperationKey) -> Result<ReceiptAcknowledgement> {
     let bad = || Error::request(ErrorKind::Protocol, Some(key), true);
@@ -360,27 +378,31 @@ fn receipt(value: &Value, key: &OperationKey) -> Result<ReceiptAcknowledgement> 
     else {
         return Err(bad());
     };
-    if key
-        .scope
-        .conversation_id
-        .as_ref()
-        .map(ConversationId::as_str)
-        != Some(result.conversation_id.as_str())
-        || !(1..=9_007_199_254_740_991).contains(&result.membership_epoch)
-        || !matches!(
-            result.recorded,
-            None | Some(DeliveryState::Delivered | DeliveryState::Read)
-        )
-    {
-        return Err(bad());
-    }
-    Ok(ReceiptAcknowledgement {
+    let receipt = ReceiptAcknowledgement {
         conversation_id: result.conversation_id.parse().map_err(|_| bad())?,
         message_id: result.message_id.parse().map_err(|_| bad())?,
         participant_id: result.participant_id.parse().map_err(|_| bad())?,
         membership_epoch: result.membership_epoch,
         recorded: result.recorded,
-    })
+    };
+    receipt.matches(key).then_some(receipt).ok_or_else(bad)
+}
+impl ReceiptAcknowledgement {
+    fn matches(&self, key: &OperationKey) -> bool {
+        key.scope.conversation_id.as_ref() == Some(&self.conversation_id)
+            && (1..=9_007_199_254_740_991).contains(&self.membership_epoch)
+            && matches!(
+                self.recorded,
+                None | Some(DeliveryState::Delivered | DeliveryState::Read)
+            )
+    }
+    pub(super) fn from_helper(value: Value, key: &OperationKey) -> Result<Self> {
+        if value.get("recorded").is_none() {
+            return Err(invalid());
+        }
+        let receipt: Self = serde_json::from_value(value).map_err(|_| invalid())?;
+        receipt.matches(key).then_some(receipt).ok_or_else(invalid)
+    }
 }
 pub(super) fn decode_receipt(
     value: Value,
@@ -388,6 +410,54 @@ pub(super) fn decode_receipt(
     key: &OperationKey,
 ) -> Result<ReceiptAcknowledgement> {
     receipt(&value, key)
+}
+
+/// Only immutable facts survive a status read. The Conversation's visible
+/// participants and metadata are projected again under current authority.
+#[derive(PartialEq, Eq)]
+pub(super) enum Acknowledged {
+    Closed { code: u64, reason: String, at: i64 },
+    Read(ReceiptAcknowledgement),
+}
+impl Acknowledged {
+    pub(super) fn from_status(
+        client: &Client,
+        key: &OperationKey,
+        batch: &ReplyBatch,
+    ) -> Result<Option<Self>> {
+        let bad = || Error::request(ErrorKind::Protocol, Some(key), false);
+        let [frame, _] = &batch.frames[..] else {
+            return Err(bad());
+        };
+        let Payload::OperationUpdated(update) = frame.payload() else {
+            return Err(bad());
+        };
+        if !matches!(update.state, payloads::OperationState::Completed) {
+            return Ok(None);
+        }
+        if update.problem.is_some() {
+            return Err(bad());
+        }
+        let value = update.result.as_ref().ok_or_else(bad)?;
+        let fact = match key.command.as_str() {
+            "message.read" => Self::Read(receipt(value, key).map_err(|_| bad())?),
+            "conversation.close" => {
+                conversations::decode_conversation(value.clone(), client, key)
+                    .map_err(|_| bad())?;
+                let room = &value["data"];
+                Self::Closed {
+                    code: room["reason_code"]
+                        .as_u64()
+                        .filter(|&v| v <= u16::MAX as u64)
+                        .ok_or_else(bad)?,
+                    reason: room["reason"].as_str().ok_or_else(bad)?.to_owned(),
+                    at: room["closed_at"].as_i64().ok_or_else(bad)?,
+                }
+            }
+            _ => return Err(bad()),
+        };
+        Ok(Some(fact))
+    }
 }
 
 #[cfg(test)]

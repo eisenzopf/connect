@@ -239,9 +239,6 @@ impl Service {
         let Some(record) = runtime.session_operation(identity, operation) else {
             return Ok(None);
         };
-        if !matches!(&claim.action, OperationAction::Get { .. }) {
-            return Err(Error::new("conflict", "Session command is already settled"));
-        }
         let store = self.store.clone();
         let credential = credential.to_owned();
         let authority = authority.map(StoreInvocationAuthority::retained);
@@ -256,7 +253,14 @@ impl Service {
                 .as_deref()
                 .ok_or_else(Error::storage)?;
             let sid = record.session_id.as_deref().ok_or_else(Error::storage)?;
-            store.runtime_session_get_member(&credential, &query, cid, sid, peer)
+            if matches!(&query.action, OperationAction::Get { .. }) {
+                store.runtime_session_get_member(&credential, &query, cid, sid, peer)
+            } else if peer.is_some() {
+                // Signed Session status admission covers only operation.get.
+                Err(Error::forbidden())
+            } else {
+                store.admit_settled_session_decision(&credential, &query, cid, sid)
+            }
         })
         .await
         .map_err(|_| Error::storage())??;
@@ -272,6 +276,11 @@ impl Service {
         if !proof.current() {
             return Err(Error::forbidden());
         }
+        // Completed Session commands have no cancel or reconcile transition.
+        // Only a current, authorized target lookup may reveal that refusal.
+        if !matches!(&claim.action, OperationAction::Get { .. }) {
+            return Err(Error::new("conflict", "Session command is already settled"));
+        }
         Ok(Some(result))
     }
 }
@@ -279,6 +288,113 @@ impl Service {
 #[cfg(test)]
 mod http_projection_tests {
     use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn settled_session_decisions_require_current_http_target_access() {
+        use crate::session_runtime::durable_open::TestStore;
+        use connect_protocol::transitions::{OperationAction, ReconcileOutcome};
+        use connect_store::{PeerOperationClaim, Scope};
+
+        let directory = tempfile::tempdir().unwrap();
+        let world = TestStore::create(&directory.path().join("settled.sqlite"));
+        let issue = |operations: &[&str], recipients: &[&str]| {
+            let scope = Scope {
+                operations: operations.iter().map(|s| s.to_string()).collect(),
+                recipients: recipients.iter().map(|s| s.to_string()).collect(),
+            };
+            world
+                .store
+                .issue(&world.owner, scope, chrono::Utc::now().timestamp() + 600)
+                .unwrap()
+                .id
+        };
+        let verbs = ["session.invite", "operation.cancel", "operation.reconcile"];
+        let authorized = issue(&verbs, &["*"]);
+        let missing_verb = issue(&["session.invite", "operation.get"], &["*"]);
+        let missing_original = issue(&verbs[1..], &["*"]);
+        let missing_recipient = issue(&verbs, &[]);
+        let service = Service::new(world.store.clone());
+        service.install_canonical_runtime().unwrap();
+        service.activate_session_journal().await.unwrap();
+        let room = world
+            .store
+            .runtime_session_directory(&world.conversation)
+            .unwrap();
+        let guest = room
+            .members
+            .iter()
+            .find(|p| p.member.identity_id != world.owner)
+            .unwrap();
+        let invite = Request {
+            operation_id: "invite".into(),
+            conversation_id: world.conversation.clone(),
+            session_id: "session".into(),
+            by_participant: None,
+            expected_revision: None,
+            action: Action::Invite {
+                participants: vec![guest.member.participant_id.clone()],
+                medium: "voice".into(),
+                intent: "conference".into(),
+                capabilities: serde_json::json!({"audio":["opus"]}),
+            },
+        };
+        let (saved, _) = service
+            .runtime_session_command(world.key.clone(), invite, None, None, || true)
+            .await
+            .unwrap();
+        let mut claim = PeerOperationClaim {
+            action: OperationAction::Get {
+                operation_id: "invite".into(),
+            },
+            conversation_id: saved.conversation_id.clone(),
+            session_id: saved.session_id.clone(),
+            connection_id: None,
+        };
+        for action in [
+            OperationAction::Cancel {
+                operation_id: "cancel".into(),
+                target_operation_id: "invite".into(),
+                reason: None,
+            },
+            OperationAction::Reconcile {
+                operation_id: "reconcile".into(),
+                target_operation_id: "invite".into(),
+                outcome: ReconcileOutcome::Completed,
+                evidence_id: "evidence".into(),
+            },
+        ] {
+            claim.action = action;
+            for (key, code) in [
+                (&missing_verb, "forbidden"),
+                (&missing_original, "forbidden"),
+                (&missing_recipient, "forbidden"),
+                (&authorized, "conflict"),
+            ] {
+                let error = service
+                    .runtime_session_status(key, &world.owner, &claim, None)
+                    .await
+                    .unwrap_err();
+                assert_eq!(error.code, code);
+            }
+            let mut unrelated = claim.clone();
+            unrelated.session_id = Some("unrelated".into());
+            let error = service
+                .runtime_session_status(&authorized, &world.owner, &unrelated, None)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "forbidden");
+        }
+        claim.action = OperationAction::Get {
+            operation_id: "invite".into(),
+        };
+        let current = service
+            .runtime_session_status(&world.key, &world.owner, &claim, None)
+            .await
+            .unwrap();
+        assert_eq!(current, Some(saved));
+        service.drain_canonical_runtime().await.unwrap();
+    }
+
     #[tokio::test]
     async fn ordinary_http_decision_projects_a_checked_empty_core_under_its_existing_fence() {
         let directory = tempfile::tempdir().expect("fixture");

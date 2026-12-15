@@ -283,7 +283,12 @@ pub(crate) fn replay_scopes(
     }
     admission::native_recovery_scope(&row).map(Some)
 }
-pub(super) fn cancel(c: &Connection, row: &rows::Saved, store: &Store) -> Result<&'static str> {
+pub(super) fn cancel(
+    c: &Connection,
+    row: &rows::Saved,
+    store: &Store,
+    decision: &str,
+) -> Result<&'static str> {
     let started: bool = c
         .query_row_cached(
             "SELECT effect_started FROM native_offer_operations WHERE operation_record_id=?1",
@@ -304,19 +309,34 @@ pub(super) fn cancel(c: &Connection, row: &rows::Saved, store: &Store) -> Result
             row = rows::by_record(c, &row.record.record_id)?;
         }
         if row.record.state == OperationState::Unknown {
-            c.execute_cached(
-                "UPDATE operations SET revision=revision+1,updated_at=?2 WHERE record_id=?1",
-                params![row.record.record_id, crate::now()],
-            )
-            .map_err(|_| Error::storage())?;
-            rows::event(c, &row.record.record_id, "operation_updated", store)?;
+            effects::touch_linked(
+                c,
+                &row.record.record_id,
+                store,
+                crate::now(),
+                Some(decision),
+            )?;
         } else {
-            rows::change(c, &row, OperationState::Unknown, None, store)?;
+            rows::change_linked(
+                c,
+                &row,
+                OperationState::Unknown,
+                None,
+                store,
+                Some(decision),
+            )?;
         }
         super::workers::invalidate(c, &row.record.record_id)?;
         Ok("reconciliation_required")
     } else {
-        rows::change(c, row, OperationState::Cancelled, None, store)?;
+        rows::change_linked(
+            c,
+            row,
+            OperationState::Cancelled,
+            None,
+            store,
+            Some(decision),
+        )?;
         // The durable pre-effect marker proves this slot never entered native
         // allocation. No observation is invented for an attempted exchange.
         retire_dormant(c, row, store)?;

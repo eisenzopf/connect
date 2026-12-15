@@ -340,7 +340,11 @@ const kinds = new WeakMap<object, Kind<unknown>>();
 // Portable JSON uses restore(saved, expectedKind) after restart.
 const referenceKinds = new WeakMap<
     object,
-    { kind: BrowserOperationKind<unknown>; record?: string }
+    {
+        kind: BrowserOperationKind<unknown>;
+        record?: string;
+        verify?: ReturnType<typeof verifyMutation>;
+    }
 >();
 function kind<T>(
     command: string,
@@ -1430,6 +1434,9 @@ export class BrowserOperation<T> {
         )
             s.malformed(this.reference);
         if (value.state === "completed" && value.result !== undefined) {
+            referenceKinds.get(this.reference)?.verify?.(value.result as Json, () =>
+                s.malformed(this.reference, "recorded"),
+            );
             const completed = operationRetirements.get(this);
             operationRetirements.delete(this);
             completed?.(value.result as Json);
@@ -1912,10 +1919,12 @@ export class BrowserSdkClient {
                     ...(saved.continuation as JsonObject),
                     record_id: provenance.record,
                 };
-            return this.operations.restore(
+            const recovered = this.operations.restore(
                 saved,
                 provenance.kind as BrowserOperationKind<T>,
             );
+            referenceKinds.get(recovered.reference)!.verify = provenance.verify;
+            return recovered;
         },
     };
     private constructor(s: State) {
@@ -2138,16 +2147,18 @@ export class BrowserSdkClient {
             const updates = frames.filter(
                 (f) => f.type === "operation.updated",
             );
+            let verify: ReturnType<typeof verifyMutation> | undefined;
             if (
                 d.command === "message.read" ||
                 d.command === "conversation.close"
             ) {
-                verifyMutation(
+                verify = verifyMutation(
                     frames,
                     key.scope.conversationId as ConversationId,
                     key.operationId,
                     s.tenant,
-                    d.command === "message.read" ? captured.msg_id : undefined,
+                    d.command,
+                    captured,
                     () => s.malformed(key, "uncertain"),
                 );
             } else if (d.command === "message.send") {
@@ -2294,6 +2305,7 @@ export class BrowserSdkClient {
                       }
                     : undefined;
             const operation = new BrowserOperation(this, key, k);
+            if (verify) referenceKinds.get(operation.reference)!.verify = verify;
             if (completed) operationRetirements.set(operation, completed);
             return operation;
         } catch (error) {

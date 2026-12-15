@@ -13,6 +13,11 @@ function options(value, fields) {
         !Array.isArray(value) &&
         Object.keys(value).every((name) => fields.includes(name)));
 }
+function validReason(value) {
+    return (typeof value === "string" &&
+        new TextEncoder().encode(value).length <= 512 &&
+        !/[\u0000-\u001f\u007f-\u009f\ud800-\udfff]/u.test(value));
+}
 export function closeInput(input, bad) {
     if (!options(input, ["reasonCode", "reason", "expectedRevision"]))
         return bad();
@@ -21,10 +26,7 @@ export function closeInput(input, bad) {
         (!Number.isInteger(reasonCode) ||
             reasonCode < 0 ||
             reasonCode > 65535)) ||
-        (reason !== undefined &&
-            (typeof reason !== "string" ||
-                new TextEncoder().encode(reason).length > 512 ||
-                /[\u0000-\u001f\u007f-\u009f]/.test(reason))) ||
+        (reason !== undefined && !validReason(reason)) ||
         (expectedRevision !== undefined &&
             (!Number.isSafeInteger(expectedRevision) ||
                 expectedRevision < 0 ||
@@ -126,6 +128,13 @@ export function reportResult(value, cid, bad) {
         recorded: value.recorded,
     });
 }
+export function sameReport(a, b) {
+    return (a.conversationId === b.conversationId &&
+        a.messageId === b.messageId &&
+        a.participantId === b.participantId &&
+        a.membershipEpoch === b.membershipEpoch &&
+        a.recorded === b.recorded);
+}
 export function reportOutcome(value, cid, bad) {
     if (!jsonObject(value) ||
         value.kind !== "receipt_acknowledged" ||
@@ -148,7 +157,8 @@ export function closedConversation(value, cid, op, tenant, bad) {
         !Number.isSafeInteger(value.closed_at) ||
         !Number.isSafeInteger(value.reason_code) ||
         Number(value.reason_code) < 0 ||
-        typeof value.reason !== "string" ||
+        Number(value.reason_code) > 65535 ||
+        !validReason(value.reason) ||
         !jsonObject(value.receipt))
         return bad();
     const receipt = value.receipt;
@@ -171,22 +181,37 @@ export function verifyReplies(frames, cid, op, bad) {
         return bad();
     return frames.at(-1).payload;
 }
-export function verifyMutation(frames, cid, op, tenant, messageId, bad) {
+export function verifyMutation(frames, cid, op, tenant, command, request, bad) {
     const details = verifyReplies(frames, cid, op, bad).details;
     if (frames.length !== 2 || !jsonObject(details))
         return bad();
     const [{ type, payload }] = frames;
-    if (messageId === undefined) {
+    if (command === "conversation.close") {
         const room = closedConversation(details.conversation, cid, op, tenant, bad);
         if (type !== "conversation.closed" ||
             details.reply_complete !== true ||
+            (request.reason_code !== undefined &&
+                request.reason_code !== room.reason_code) ||
+            (request.reason !== undefined && request.reason !== room.reason) ||
             payload.reason_code !== room.reason_code ||
             payload.reason !== room.reason ||
+            typeof payload.closed_at !== "string" ||
+            /\.\d*[1-9]/.test(payload.closed_at) ||
             canonicalTimestamp(payload.closed_at) !==
                 Number(room.closed_at) * 1000)
             return bad();
-        return;
+        const { reason_code, reason, closed_at } = room;
+        return (value, fail) => {
+            if (!jsonObject(value) || value.kind !== "conversation")
+                return fail();
+            const saved = closedConversation(value.data, cid, op, tenant, fail);
+            if (saved.reason_code !== reason_code ||
+                saved.reason !== reason ||
+                saved.closed_at !== closed_at)
+                fail();
+        };
     }
+    const messageId = request.msg_id;
     if (type !== "operation.updated" ||
         payload.operation_id !== op ||
         payload.state !== "completed" ||
@@ -203,4 +228,8 @@ export function verifyMutation(frames, cid, op, tenant, messageId, bad) {
         details.membership_epoch !== receipt.membershipEpoch ||
         details.recorded !== receipt.recorded)
         return bad();
+    return (value, fail) => {
+        if (!sameReport(receipt, reportOutcome(value, cid, fail)))
+            fail();
+    };
 }

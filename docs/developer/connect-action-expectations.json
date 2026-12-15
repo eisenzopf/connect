@@ -1020,7 +1020,7 @@
     "contracts/webrtc-public-video-precut-bridge.md": "2107e6ea77bc5659509e47f966036b74e1ae3e597e071e2d539e624ae6c43356",
     "contracts/webrtc-public-video.md": "0b07c5610ef4550e7b04d75b6eca88609bf31cfc464f448e066dd8e2c3a7363b"
   },
-  "journal_sha256": "1209bf77b18ba2aec4f8c8087121f9829bbd85beb8cfe57860b794ef7bb24b30",
+  "journal_sha256": "5893b84870857170caff75b3fe897c1b047c7843b95207b7242db0bc4c6f193c",
   "transactions_sha256": "11cf02e499d2596b7f0e3e17d1f6402a5e244cf8a8dbf3d07388991fda5ad0e4",
   "related_rule_flows": {
     "Participant.join": [

@@ -287,3 +287,24 @@ for(const mode of ['history-cursor-loop','broadcast-history','wrong-epoch','fore
   mode==='foreign-closed'?(await room.close({},mutation)).wait(opts):room.history({cursor:'old'},opts);
  await assert.rejects(promise,error('protocol','read-only'));
 }));
+
+test('live read evidence follows issued references through local recovery only',()=>fixture({},async(client,dir)=>{
+ const op=await client.conversations.byId('room').reportRead('message','2026-01-01T00:00:00Z',mutation);
+ const json=op.referenceJson();
+ assert.deepEqual(Object.keys(json).sort(),['command','operation_id','schema','scope']);
+ await op.status(opts);
+ await op.waitUntilReady(opts);
+ await client.operations.recover(op.reference).wait(opts);
+ await client.operations.restore(json,client.operationKinds.message_read).wait(opts);
+ const actions=(await calls(dir)).map(v=>v.request.action);
+ for(const action of actions.slice(1,4))assert.deepEqual(action.acknowledgement,{conversationId:'room',messageId:'message',participantId:'recipient',membershipEpoch:2,recorded:null});
+ assert.equal('acknowledgement' in actions[4],false);
+}));
+for(const mode of ['changed-message','changed-participant','changed-epoch','changed-state','wrong-ack-message','missing-ack-state'])
+ test('read rejects '+mode,()=>fixture({mode},async client=>{
+  const pending=client.conversations.byId('room').reportRead('message','2026-01-01T00:00:00Z',mutation);
+  if(mode.startsWith('changed-')){
+   const op=await pending;
+   await assert.rejects(client.operations.recover(op.reference).wait(opts),error('protocol','read-only'));
+  }else await assert.rejects(pending,error('protocol','uncertain'));
+ }));

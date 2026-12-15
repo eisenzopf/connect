@@ -839,6 +839,7 @@ export class BrowserOperation {
                 typeof value.native_replacement_prepared !== "boolean"))
             s.malformed(this.reference);
         if (value.state === "completed" && value.result !== undefined) {
+            referenceKinds.get(this.reference)?.verify?.(value.result, () => s.malformed(this.reference, "recorded"));
             const completed = operationRetirements.get(this);
             operationRetirements.delete(this);
             completed?.(value.result);
@@ -1171,7 +1172,9 @@ export class BrowserSdkClient {
                     ...saved.continuation,
                     record_id: provenance.record,
                 };
-            return this.operations.restore(saved, provenance.kind);
+            const recovered = this.operations.restore(saved, provenance.kind);
+            referenceKinds.get(recovered.reference).verify = provenance.verify;
+            return recovered;
         },
     };
     constructor(s) {
@@ -1330,9 +1333,10 @@ export class BrowserSdkClient {
             else
                 frames = await s.request(d.command, captured, { ...scope, operation_id: key.operationId }, budget.options(), key);
             const updates = frames.filter((f) => f.type === "operation.updated");
+            let verify;
             if (d.command === "message.read" ||
                 d.command === "conversation.close") {
-                verifyMutation(frames, key.scope.conversationId, key.operationId, s.tenant, d.command === "message.read" ? captured.msg_id : undefined, () => s.malformed(key, "uncertain"));
+                verify = verifyMutation(frames, key.scope.conversationId, key.operationId, s.tenant, d.command, captured, () => s.malformed(key, "uncertain"));
             }
             else if (d.command === "message.send") {
                 const ack = frames.find((f) => f.type === "ack");
@@ -1442,6 +1446,8 @@ export class BrowserSdkClient {
                 }
                 : undefined;
             const operation = new BrowserOperation(this, key, k);
+            if (verify)
+                referenceKinds.get(operation.reference).verify = verify;
             if (completed)
                 operationRetirements.set(operation, completed);
             return operation;

@@ -1,0 +1,503 @@
+{
+  "version": 1,
+  "steps": {
+    "EDIT-01": {
+      "title": "Freeze each public promise and its counterexample",
+      "after": [],
+      "sources": [
+        "docs/developer/connect-voip3-uctp-design.html",
+        "contracts/connect-operations.md",
+        "contracts/connect-uctp.md",
+        "contracts/sdk-gate-6-api.json",
+        "orchestration/connect.yaml",
+        "crates/connect-orchestration/src/compiler.rs"
+      ],
+      "change": "Start with each open P1 at its earliest review layer. Reconcile the model action, UCTP verb and noun, HTTP availability, SDK scope, allowable loss, authorization and crash behavior. Update the contract, OpenAPI, examples and vectors before changing an affected selector. Compile v3 into typed guards and effects. Remove duplicate Rust transition decisions. Reads and adapter plumbing outside the chart stay explicit.",
+      "proof": "Record a positive case and a refusal for every changed selector. Reject unbound effects, ambiguous matches and fallback to a retired rule. Trace one legal and one forbidden call in both directions."
+    },
+    "EDIT-02": {
+      "title": "Introduce one versioned fact envelope and inverse fold",
+      "after": [
+        "EDIT-01"
+      ],
+      "sources": [
+        "crates/connect-durable/src/session_journal.rs",
+        "crates/connect-durable/migrations/013_session_journal.sql",
+        "crates/connect-service/src/session_runtime/membership_journal/catalog.rs",
+        "crates/connect-service/src/session_runtime/membership_journal/recovery.rs"
+      ],
+      "change": "Generalize Fact, Delivery and append_session_facts behind a proposed AppendBatch. Keep domain codecs with their Rust owners. Register each kind, version, subject key, actor, original, phase and recipient projection once for encoding and replay. Preserve Session 7 and lifecycle 8. Assign a reviewed Conversation discriminator before enabling mixed production writes. Treat the close fixture as test data. Validate references and sequence in catalog::scan and on cold activation.",
+      "proof": "Before turning on any producer, round-trip mixed subjects and reject a missing phase, unsupported version, wrong owner, forged audience and truncated group. Recover grants, originals, deadlines and attempts before traffic."
+    },
+    "EDIT-03": {
+      "title": "Constrain the writer and instrument the whole request",
+      "after": [
+        "EDIT-02"
+      ],
+      "sources": [
+        "crates/connect-durable/src/worker_commit.rs",
+        "crates/connect-durable/src/session_journal.rs",
+        "crates/connect-durable/tests/session_journal.rs"
+      ],
+      "change": "Extend State::run_group and append to accept a bounded immutable batch. Reserve capacity before dispatch. Reject overflow atomically. Reserve a contiguous sequence range once, assign a unique sequence to each fact, bind deliveries to that fact and reclaim only after proven rollback. Validate each link and persist all facts and deliveries in at most two data statements per append. Share an outer commit across independent eligible jobs without waiting for a fill timer. Keep serialization, callbacks and physical I/O outside the SQL critical section. Publish only confirmed jobs.",
+      "proof": "Prove zero writes for an exact replay. Inject second-insert failure, outer rollback, failed guard and lost reply. Check every connection including triggers. Trace attempts separately from committed writes and reject hidden mirrors. Account for reads inside the LINKED insert separately. Verify reference integrity against the journal only. No nested reads of live authority or domain tables."
+    },
+    "EDIT-04": {
+      "title": "Replace hot authority and original lookups",
+      "after": [
+        "EDIT-01",
+        "EDIT-02"
+      ],
+      "sources": [
+        "crates/connect-session-runtime/src/directory.rs",
+        "crates/connect-session-runtime/src/receipts.rs",
+        "crates/connect-store/src/session_admission/access.rs",
+        "crates/connect-service/src/session_runtime/membership_journal/withdrawal.rs",
+        "crates/connect-durable/src/worker_commit.rs"
+      ],
+      "change": "Give each normalized original a single home across operation families. Check actor, tenant and contract scope, digest and revision there. A proposed connect-authority-runtime holds current grants and reverse dependency lists. Hand an immutable authorization stamp to the writer. Order withdrawal with the last group check, fence dispatch and queued disclosure immediately, and count one admission plus at most one fresh precommit check per decision.",
+      "proof": "Race two owners using one ID, revocation at a savepoint and revocation during blocked delivery. No stale disclosure or second effect. Revalidate distinct later use. Prove a real withdrawal survives a failed write."
+    },
+    "EDIT-05": {
+      "title": "Make every wait event driven",
+      "after": [
+        "EDIT-01"
+      ],
+      "sources": [
+        "crates/connect-service/src/canonical_subscriptions.rs",
+        "crates/connect-client/src/sdk/operation.rs",
+        "crates/connect-client/src/sdk/helper/managed/events.rs",
+        "sdk/typescript/src/browser_sdk_events.ts",
+        "sdk/python/connect_sdk/_sdk_readers.py"
+      ],
+      "change": "Define keyed revisions and cancellation in the contract before changing the helper and SDK. Arm a retained generation before reading, drain actual backlog, compare before parking and resync on loss. Replace interval retries on authority, adapter readiness, writer capacity, status and delivery. Bound registrations and detach them on completion. Use a deadline index supplied with actual expirations.",
+      "proof": "Measure zero idle status calls, empty reads, retry callbacks and periodic wakes across all four bindings. Force a commit in each registration window, a lost hint, a full reader, cancellation, expiry and disconnect. Require eventual progress with no duplicate effect. While an incoming reader is parked, submit a command and close a different reader. Both must complete without waking the first reader."
+    },
+    "EDIT-06": {
+      "title": "Connect the first complete server path",
+      "after": [
+        "EDIT-03",
+        "EDIT-04",
+        "EDIT-05"
+      ],
+      "sources": [
+        "crates/connect-server/src/canonical.rs",
+        "crates/connect-service/src/canonical_sessions.rs",
+        "crates/connect-service/src/session_runtime/membership_journal.rs",
+        "crates/connect-session-runtime/src/membership/conversation/close.rs",
+        "crates/connect-service/src/session_runtime/membership_journal/close_journal.rs"
+      ],
+      "change": "Use server activation to gate ingress. Start with grant, invitation, reply, explicit conversation close with live children, status and history. Share one typed library command across permitted HTTP and signed routes. Convert to a staged owner change, writer receipt and publication. Remove the active-child Store refusal only when the complete child roster, joins, mixed replay and addressed closure work together. Start with local joins and the cursor infrastructure. Independent adapter shutdown is gated by EDIT-07. Complete message history with its message owner in EDIT-08.",
+      "proof": "Through the real server and SDK, start two children, revoke one participant during close, lose the reply and reopen. Compare original, exact recipients, child generation, closure reason, status and cursor. No serving an unconfirmed state."
+    },
+    "EDIT-07": {
+      "title": "Move effects and decision identity behind the same boundary",
+      "after": [
+        "EDIT-06"
+      ],
+      "sources": [
+        "crates/connect-service/src/canonical_operations.rs",
+        "crates/connect-service/src/session_runtime/offer_journal/observation.rs",
+        "crates/connect-service/src/session_runtime/replace_submit.rs",
+        "crates/connect-store/src/transitions/actions.rs",
+        "crates/connect-store/src/transitions/workers.rs"
+      ],
+      "change": "Resolve cancel and reconcile using their own references. Share the v3 disposition and witness checks across codec, physical movement, private negotiation, assistant and telephone paths. Preserve the exact attempt before dispatch. Keep protected material outside the journal. Record a later observed result or uncertainty. Never redrive an effect to reconstruct a lost reply. Repeat EDIT-06 with real adapter-backed children before enabling independent teardown.",
+      "proof": "Prove immediate versus queued costs separately, including late device results, uninterrupted continuation and restart. Reject forged evidence, stale peers, lost custody and success inferred from a timeout. Verify the native and telephone implementations using the normal adapters."
+    },
+    "EDIT-08": {
+      "title": "Cut over remaining application owners one family at a time",
+      "after": [
+        "EDIT-06",
+        "EDIT-07"
+      ],
+      "sources": [
+        "crates/connect-store/src/events/journal.rs",
+        "crates/connect-store/src/events/session_inbox.rs",
+        "crates/connect-store/src/records/retention.rs",
+        "crates/connect-store/src/tasks/effects/rows.rs"
+      ],
+      "change": "Move message and receipt state to proposed connect-messages, staged objects to connect-artifacts, and policy, records and tasks to connect-application-runtime. Keep their state machines in v3. Deliver committed changes through one authorized projection reader. Route any real external work through EDIT-07. Switch each reader and writer together and remove its Store fallback.",
+      "proof": "Reject stale grants, duplicate receipt rank, wrong offsets, changed content digests and replay after purge. Prove no hidden SQL in quotas, lookup, deadlines, retention or delivery. Include message.history through each binding, revoked shares and a restarted cursor."
+    },
+    "EDIT-09": {
+      "title": "Delete obsolete storage paths and qualify the public surface",
+      "after": [
+        "EDIT-07",
+        "EDIT-08"
+      ],
+      "sources": [
+        "crates/connect-store/src/lib.rs",
+        "crates/connect-store/src/authority_writer_boundary/footprints.json",
+        "crates/connect-durable/src/schema.rs",
+        "scripts/check-session-runtime-schema.py",
+        "scripts/check-top-down-validation.py"
+      ],
+      "change": "For every migrated family remove mutable tables, old migrations from the fresh bootstrap, repair writers, indexes, triggers and prepared queries. Remove the alternate ledger and SQL-result caches. Refuse incompatible installations. Keep SQLite initialization and maintenance costs visible separately. Update the schema checker from transitional inventory to an application-table allowlist of the two journal tables. Preserve explicit operational custody and installation checks.",
+      "proof": "Run both directions through library, server and supported SDKs on a clean install and after failure. Rebind stale Store tests to real typed owners. Require two independent reviewers, an adversarial trace, and the original affected evidence cells before claiming qualification."
+    }
+  },
+  "waits": [
+    {
+      "area": "Operation status",
+      "sources": [
+        "crates/connect-client/src/sdk/operation.rs:548"
+      ],
+      "edit": "Replace the exponential recheck in wait_observation with a retained per-operation generation. Register before the initial authorized read. An unchanged status revision can still carry a readiness event. On a transient refusal wait for a real readiness signal or return uncertainty."
+    },
+    {
+      "area": "Native authority and media",
+      "sources": [
+        "crates/connect-service/src/canonical_native.rs:355",
+        "crates/connect-service/src/canonical_native_lifecycle.rs:191",
+        "crates/connect-service/src/canonical_native_dtmf.rs:184",
+        "crates/connect-service/src/canonical_native_dtmf.rs:610"
+      ],
+      "edit": "Replace 5 and 10 ms retries with affected-grant, route-ready and writer-available signals. Bind the physical generation and retire on cancellation. A captured tone outcome may retry recording on recovery, never physical execution."
+    },
+    {
+      "area": "Assistant adapter",
+      "sources": [
+        "crates/connect-server/src/assistant_vapi.rs:345"
+      ],
+      "edit": "Replace the 20 ms current-context loop with a generation-scoped revocation listener armed before I/O. Race completion against withdrawal and actual expiry. Check disclosure authority before returning."
+    },
+    {
+      "area": "Managed Rust reader",
+      "sources": [
+        "crates/connect-client/src/sdk/helper/managed/events.rs:93",
+        "crates/connect-client/src/sdk/helper/managed.rs:117"
+      ],
+      "edit": "Stop returning empty 25 ms replies. Take a reader handle, release the map lock and await a peek, revocation, closure or deadline. Preserve unacknowledged results on cancellation. Ensure the control channel can cancel a blocked wait."
+    },
+    {
+      "area": "Browser catch-up",
+      "sources": [
+        "sdk/typescript/src/browser_sdk_events.ts:385"
+      ],
+      "edit": "Register change, gap and reconnect listeners before the page read. Drain hasMore immediately and replace the 25 ms timeout retry with a signaled cursor wait."
+    },
+    {
+      "area": "Node readers",
+      "sources": [
+        "sdk/typescript/src/node_events.ts:432",
+        "sdk/typescript/src/node_incoming.ts:193"
+      ],
+      "edit": "Replace 5 ms retries with one owned helper request, abort notification, reader closure and a genuine request deadline."
+    },
+    {
+      "area": "Python readers",
+      "sources": [
+        "sdk/python/connect_sdk/_sdk_readers.py:69",
+        "sdk/python/connect_sdk/_sdk_readers.py:119"
+      ],
+      "edit": "Use a thread-safe event to race the owned helper reply with cancellation, close or expiry. Eliminate flag checks and retry sleeps. An abandoned reply never advances the cursor."
+    },
+    {
+      "area": "Native media admission",
+      "sources": [
+        "crates/connect-client/src/sdk/worker/media_admission.rs:80",
+        "crates/connect-client/src/sdk/worker/native_io.rs:30"
+      ],
+      "edit": "Replace the 1 ms send retry with capacity notification from the transport or an explicit backpressure refusal. Preserve the encoded original and sequence. Reserve a permit before submission, subscribe before checking capacity and wake on route retirement, expiry or shutdown."
+    },
+    {
+      "area": "Browser operation status",
+      "sources": [
+        "sdk/typescript/src/operation_watch.ts:41",
+        "sdk/typescript/src/operation_watch.ts:120",
+        "sdk/typescript/src/browser_sdk.ts:1495",
+        "sdk/typescript/src/browser_sdk.ts:2668"
+      ],
+      "edit": "Remove the 40 to 1,000 ms retry in OperationWatch.next. Arm OperationNews against operation and connection generations. Wake for reconnect, loss, revocation or a real deadline, including during replacement. A disconnected reader must never issue timed status requests."
+    },
+    {
+      "area": "Managed incoming and cancellation",
+      "sources": [
+        "crates/connect-client/src/sdk/helper/managed.rs:164",
+        "sdk/typescript/src/sdk_helper.ts:261",
+        "sdk/python/connect_sdk/_sdk_helper.py:175"
+      ],
+      "edit": "Replace IncomingPoll and its repeated capability refresh with one owned wait. Multiplex reader events and cancellation by request ID over a bounded control channel. Eliminate the Python 10 ms cancellation loop. Leave the command queue available to close, submit and revoke while a reader is parked."
+    },
+    {
+      "area": "Idle conversation",
+      "sources": [
+        "crates/connect-service/src/idle_policy.rs:200",
+        "crates/connect-service/src/idle_policy.rs:224"
+      ],
+      "edit": "Replace blocked 60 second rechecks, authority-busy retries and the capped wake with activity, child release, writer availability and clock-change notifications. Use the actual earliest eligible expiry. Admission still requires an empty conversation for idle closure."
+    },
+    {
+      "area": "Provider calls and jobs",
+      "sources": [
+        "crates/connect-server/src/canonical_provider_voice.rs:866",
+        "crates/connect-server/src/canonical_provider_voice.rs:913",
+        "crates/connect-server/src/voice.rs:198",
+        "crates/connect-server/src/voice.rs:218"
+      ],
+      "edit": "Remove 100 ms authority and queue probes, two-second status and incoming scans, and five-second discovery. Require authenticated callbacks or a subscribed event stream, job-ready and lease signals, explicit recovery on gaps and a real expiry. Silence never proves release. Verify zero idle driver calls and no duplicate dial on reconnect."
+    }
+  ],
+  "transactions": {
+    "invite": {
+      "owner": "connect-session-runtime · Directory, SessionMembership and membership/lifecycle/invitations.rs",
+      "edit": "Normalize the signed or HTTP selector once at canonical_sessions::run_member_command. Move issuer, topology and gateway lookup from session_admission/access.rs into one typed admission snapshot. Reserve the scoped original and target epochs in the owner turn. Select the v3 solo, invite or reinvite rule, then pass one frozen receipt and audience to membership_journal.",
+      "retire": "Remove hot tenant, participant and invitation lookups and the second target expansion. Reuse the existing slot on retry. Keep the creator event for solo opens. Coalesce invitee deliveries into the same append.",
+      "positive": "invite_one_plan_many_epochs checks one v3 choice, one revision and all distinct authorized deliveries.",
+      "negative": "reinvite_cross_owner_collision races an old reply and a reused ID with changed intent across owners. Reject the conflict without writing.",
+      "recovery": "invite_lost_receipt_after_eviction restores the exact result and original target epochs after a restart. Deny a withdrawn issuer.",
+      "stage": "EDIT-06"
+    },
+    "reply": {
+      "owner": "connect-session-runtime · SessionMembership, membership/lifecycle/replies.rs and cancellation.rs",
+      "edit": "Resolve the exact pending issue under one owner turn. Feed the issue, target epoch and current revision into distinct accept, reject and cancellation selectors. At membership_journal/delivery/lifecycle.rs, consume a correlated final flow event only if it changes readiness.",
+      "retire": "Drop pending-row scans, repeated validation and media work for a pure refusal. Publish the decision with the winning fact. A later readiness observation needs its own fact only when it crosses the lifecycle boundary.",
+      "positive": "single_reply_winner checks refusal of one target leaves other invitations intact and a valid acceptance binds the correct issue.",
+      "negative": "reply_cancel_same_revision admits concurrent acceptance and cancellation. Exactly one wins and stale issues cannot activate media.",
+      "recovery": "reply_reopen_before_last_flow restores accepted membership without reporting readiness. One later valid flow produces one activation.",
+      "stage": "EDIT-06"
+    },
+    "change": {
+      "owner": "connect-session-runtime · membership/lifecycle/staging/proposal.rs and a proposed CodecBatch keyed by policy revision and device generation",
+      "edit": "Pass policy versus physical application separately through canonical_session_codecs/runtime.rs. Reserve the affected set once. Route results by original, revision, device and attempt. Fold every required result into one aggregate status before publishing success. Leave and role paths skip codec setup. A policy-only command excludes device work. Count each independent child result when it arrives. A single aggregate outcome requires simultaneous evidence.",
+      "retire": "Remove SQL target queues, per-target lookups and scans for work. Batch simultaneously eligible attempts and consume completions on the owner channel. Preserve independently observed outcomes and a separately visible queue interval.",
+      "positive": "codec_final_target_resolves accepts the last required current-generation result exactly once and exposes aggregate status.",
+      "negative": "codec_old_generation_late rejects stale or duplicate results and never converts a partial device failure into success.",
+      "recovery": "codec_partial_restart recovers unfinished attempts and resolves only on attributable evidence without replaying a device change.",
+      "stage": "EDIT-07"
+    },
+    "end": {
+      "owner": "connect-session-runtime · membership/lifecycle/ending.rs with connect-service membership_journal/host.rs and canonical_native_streams/end.rs",
+      "edit": "Choose connection versus Session once. Fence new work, reserve exact child generations and select the v3 teardown. Have join_end await host completion or the actual deadline. Detach ownership from caller cancellation. Record a late witness under recording-only authority after withdrawal.",
+      "retire": "Drop repeated host-state probes and per-child progress writes. Use the existing proof of release for a local end. Keep issue and result separate for an independent adapter. Never charge Session teardown to a single connection end.",
+      "positive": "end_connection_preserves_other_legs checks one generation ends while the Session and unrelated connections remain live.",
+      "negative": "end_revoked_before_dispatch denies execution despite queued work. A timeout alone cannot prove release.",
+      "recovery": "end_after_dispatch_reopens_fenced reconciles the original attempt after a crash and emits terminal state only after correlated join.",
+      "stage": "EDIT-06"
+    },
+    "offer": {
+      "owner": "Extend connect-session-runtime ConnectionBook with a proposed OfferOriginal indexed by tenant, principal and operation ID. Bind the Session, Connection generation, endpoint and attempt to the same original.",
+      "edit": "Route signed native_offer through Admission::reserve and Open::issue. Use Transport::answered and Transport::ready to distinguish negotiation from decoder readiness. Make Open::finish publish the confirmed result and audience to both signed and HTTP status readers. Keep HTTP offer submission unavailable.",
+      "retire": "Remove this path from durable_operations, durable_external_effects, durable_operation_outcomes and the separate Store journal append. Recover the original answer, readiness evidence and terminal audience from immutable facts. Keep private preparation offers outside public activation.",
+      "positive": "offer_answer_precedes_ready submits one signed offer, records an answer and holds the decoder. Expect zero ready notices until the decoder succeeds, then one activation and identical signed and HTTP status.",
+      "negative": "offer_late_answer_after_release releases generation one, installs generation two and delivers the original signed answer. Neither the new Connection nor its streams may activate from the old reply.",
+      "recovery": "offer_restart_after_device_issue interrupts after device dispatch. Reopen twice and verify one device invocation, the original attempt ID and no activation without its exact readiness evidence.",
+      "stage": "EDIT-07"
+    },
+    "control": {
+      "owner": "Move the live ControlSlot from connect-store into connect-session-runtime beside ControlTurn for each Connection generation. Extend the service offer_journal control witness with the initiating principal, operation ID, stream revision and device attempt.",
+      "edit": "Route signed connection.update and capability.advertise through Runtime::stream_worker and their typed handlers. Keep Armed::permit and Open::select_answer ahead of Armed::settle_held. Add status projection for codec fanout from each issued child. Serve HTTP status without accepting physical controls there. Delegate connection.end to TX-004 once. Never create a second attempt or charge its cost to both owners.",
+      "retire": "Replace Answer::write updates to durable_operations, durable_operation_outcomes and durable_external_effects with the confirmed control outcome. Retire ledger_stream_worker for these commands once each supported adapter uses the same owner. Retain the prior usable profile on a definite refusal.",
+      "positive": "control_codec_children_settle_once issues a codec change to two devices, accepts one response and refuses the other. Verify each child settles once and the aggregate status reports both outcomes without claiming full application.",
+      "negative": "control_wrong_generation_cannot_publish substitutes another generation after dispatch. Expect zero success deliveries and no change to the last confirmed profile. A fresh request may proceed only after the original is resolved.",
+      "recovery": "control_restart_after_lost_reply drops a device response, reopens and retries the same operation. Expect one device signal, unresolved status and eventual settlement only from the matching witness.",
+      "stage": "EDIT-07"
+    },
+    "repair": {
+      "owner": "Add a proposed IceRestart owner to connect-session-runtime connection state keyed by Connection generation, original peer, stream revision and ICE generation. Keep transient probe state separate from explicit restart originals.",
+      "edit": "In canonical_webrtc Runtime::ice_stream and ice_worker bind signed WSS restart to the existing peer. Transfer negotiation and observation from NativeStreamLease to the owner. Keep exact original SDP in protected custody with an opaque journal reference. Allow authorized HTTP status and cancellation only.",
+      "retire": "Replace native_webrtc_ice_state and native_webrtc_ice_operations updates and the operations.intent_json SDP copy. Remove the duplicate-copy constraint from new databases once protected evidence recovery is verified. Retain the prior offer, proposed offer and answer privately for the authorized original.",
+      "positive": "repair_probe_then_explicit_restart checks a passive probe leaves the operation count unchanged. Observe one signed restart on the same peer and confirm one ICE generation change, unchanged logical streams and independently decoded duplex media.",
+      "negative": "repair_stale_or_foreign_peer rejects stale counters, an altered DTLS identity and an HTTP mutation before physical IO. Verify no SDP appears in public status, events or diagnostics.",
+      "recovery": "repair_restart_with_captured_answer reopens after answer capture and before connectivity evidence. Recover the same private answer without gathering again. Keep the original uncertain until its own peer and generation are observed.",
+      "stage": "EDIT-07"
+    },
+    "select": {
+      "owner": "Extend connect-session-runtime ConnectionBook with a proposed ReceiverSelection indexed by receiver Connection generation and subscription revision. Retain the confirmed set of source streams and each source generation alongside the ControlTurn.",
+      "edit": "Split Runtime::session_selection and Selection::perform so plan_native_subscriptions runs before reserving a device attempt. Skip Core work only for an identical confirmed programme. Keep local route changes distinct from resource exchanges. Use signed subscribe and unsubscribe with HTTP limited to authorized status.",
+      "retire": "Remove selector dispatch through ledger_stream_worker and the updates to durable_operations, durable_external_effects and durable_operation_outcomes. Derive receiver state and deliveries from the confirmed selection. Retain the old routes until publication of the complete replacement set.",
+      "positive": "selection_repeat_and_resource_change compares an exact retry, an equivalent new request and a request adding a resource. Expect no new device exchange for the first two, one for the third and one coherent receiver view.",
+      "negative": "selection_withdraw_one_source revokes one of three proposed sources before publication. Reject the whole change and confirm no proposed route starts and all still-authorized prior routes survive.",
+      "recovery": "selection_reopen_after_exchange loses the exchange result, reopens and checks the original attempt before any route change. A matching observation may publish once. Retry must never renegotiate or broaden the audience.",
+      "stage": "EDIT-07"
+    },
+    "replace": {
+      "owner": "Use connect-session-runtime Session, MoveRequest and CutAttempt with the existing connect-service Replacer. Index each original by tenant, principal and operation ID and bind the incumbent, retained leg, candidate and their generations.",
+      "edit": "Keep signed and HTTP connection.replace on Service::canonical_transition_held and submit_replace. Carry Replacer::submit through Session::begin_cut. Change DurableBinding::commit_finish to consume one correlated cut witness and project the result, attempt disposition and addressed events together.",
+      "retire": "Retire finish_in writes to durable_operations, durable_external_effects and durable_operation_outcomes and the extra Store journal projection. Rebuild capacity and reservation release from the original cut facts. Preserve the incumbent receive drain only where still authorized.",
+      "positive": "replace_one_cut_two_readers submits one prepared replacement and compares signed and HTTP status. Measure one physical cut, one successor sender, no incumbent send after publication and exactly one release per reservation.",
+      "negative": "replace_stale_candidate_refuses_cut changes the candidate generation after preparation. The previous sender must remain live, with no successor publication and no release of another original's capacity.",
+      "recovery": "replace_restart_after_published_cut drops the confirmation after publication and reopens. Verify the exact successor, original audience and unresolved drain are recovered without another cut or revival of the old sender.",
+      "stage": "EDIT-07"
+    },
+    "consult": {
+      "owner": "Bind connect-session-runtime Handoffs to each Session. Resolve a consultation OriginalId within its tenant and principal and bind its primary, retained and private candidate Connections. Keep return as its own original linked to the consultation record.",
+      "edit": "Route signed and HTTP consultation commands from Service::canonical_transition_held into Handoffs::consult and return_to_retained. Use Runtime::apply_consultation and apply_consultation_return to capture Core audience evidence. Resolve the typed applied or refused result before exposing any private state.",
+      "retire": "Remove Store::prepare_native_consultation, complete_native_consultation and complete_native_consultation_return writes to native_consultation_attempts, native_private_lifetimes, native_consultation_returns and operations. Derive lifetime and Session views from movement evidence. Retain protected context outside public deliveries.",
+      "positive": "consult_hold_and_return_once exercises silence and configured hold media. Measure zero private frames at public receivers, one private switch and one return restoring only the retained authorized routes.",
+      "negative": "consult_wrong_retained_leg_denied uses the original consultation record with an unrelated retained Connection. Refuse before Core switching and verify the current private floor and hold treatment are unchanged.",
+      "recovery": "consult_reopen_on_each_switch interrupts separately after private application and after return. Reopen and reconcile the original switch before any retry. Verify the two operation IDs remain distinct and candidate retirement happens once.",
+      "stage": "EDIT-07"
+    },
+    "handoff": {
+      "owner": "Use connect-session-runtime Handoffs and the Session move executor. Key the transfer by tenant, principal and operation ID with source and successor generations, participant epochs, role scope and outgoing disposition.",
+      "edit": "Route signed and HTTP handoffs from Service::canonical_transition_held to Handoffs::handoff. Extend Runtime::commit_prepared_handoff and Publication::authorize beyond the managed observe branch. Feed the exact physical witness into Handoffs::cut_completed for each permitted scope and disposition.",
+      "retire": "Remove owned_journal::reserve and Store::complete_native_handoff writes to native_handoffs, operations, operation_effects, connections and participant defaults. Derive ownership and role projections from one transfer result. Change Conversation defaults only for Conversation scope.",
+      "positive": "handoff_scope_and_disposition_matrix covers observe and leave at Session and Conversation scope. Measure the media gap and verify a single successor, the expected retiring or observing leg and the correct role defaults for each case.",
+      "negative": "handoff_receiver_changed_before_cut changes the prepared receiver generation and delivers a stale acknowledgement. No successor may publish and the authorized incumbent must retain its role.",
+      "recovery": "handoff_reopen_before_cut_confirmation restarts after the cut but before receipt publication. Recover the exact movement, role epochs and pending retirement. Confirm repeated status queries and retries cannot perform a second transfer.",
+      "stage": "EDIT-07"
+    },
+    "room": {
+      "owner": "Extend connect-session-runtime membership::Conversation in Directory, keyed by installation, tenant and conversation. Track revision, idle deadline, close operation and outstanding Session generations in the existing close plan.",
+      "edit": "Route signed and POST /v2/commands conversation.create and conversation.close through CanonicalHandler::execute_command and Service::canonical_conversation_held to one owner. Wire start_close, observe_close and recover_close to close_journal. Fence admissions before retiring explicit close children. In Service::run_idle_policy wake on the actual deadline, activity or blocker release and never force an idle close through a live child. Budget TX-004 separately for every independent child. Suppress duplicate parent or child notifications on replay.",
+      "retire": "Replace Store::execute_conversation_with_peer and conversation_control::create and close writes to conversations and participants, revision and closure triggers and sessions::ensure_conversation_closable as the explicit close decision. Remove idle_deadlines_after scans and timed check_idle_conversation retries. Retain the immutable closure reason, time and original operation.",
+      "positive": "room_close_two_children_once closes a room with two active Sessions, observes releases in reverse order and verifies one terminal result with the supplied reason and no new grants.",
+      "negative": "room_idle_blocked_then_explicit_fence races idle expiry, explicit close and grant_actor. The idle attempt cannot evict a child. A late grant and a changed reason on the same operation cannot cross the fence.",
+      "recovery": "room_recover_partial_close restarts after the first child release, resumes only the unresolved generation and returns the original closure on retry after a lost reply.",
+      "stage": "EDIT-06"
+    },
+    "member": {
+      "owner": "Extend connect-session-runtime membership::Conversation with proposed HistoryGrant entries indexed by share, content and recipient epoch alongside participant, identity, invitation and dependent Session indexes.",
+      "edit": "Fold signed and POST /v2/commands participant changes in Service::canonical_membership_held, POST /v1/operations invitation, leave and history changes and POST /v2/conversations/{id}/participants via Service::execute_provisioning into one revisioned owner. Feed Writer::activate and Writer::reconcile the committed epochs and retire dependents of the withdrawn epoch only.",
+      "retire": "Replace Store::execute_membership_record and execute_membership_with_peer mutations of participants, membership_invitations, history_shares and history_share_items and the revision and epoch triggers. Preserve immutable original audiences, explicit share scope and withdrawal evidence.",
+      "positive": "member_rejoin_scoped_share removes and readmits one identity, verifies a new epoch and grants exactly one older item. Revoke the share and check that the item disappears.",
+      "negative": "member_late_release_old_epoch delays old Session withdrawal until the new epoch joins. The former grant and receipt fail and the new Session remains active.",
+      "recovery": "member_restart_invitation_and_revoke restores invitation decisions and a revoked share from facts. Replaying the accepted join yields the same epoch and no duplicate dependent release.",
+      "stage": "EDIT-06"
+    },
+    "message": {
+      "owner": "Propose connect-messages::MessageIndex keyed by installation, tenant, conversation and message ID. Index original operation, sender and audience epochs, parent, attachment generations and journal position.",
+      "edit": "Route signed and POST /v2/commands message.send through Service::canonical_message_send_held. Move messages::recipients and write_members checks into a single audience plan shared with write_native. Keep validated POST /webhooks/telnyx ingress through Store::receive_sms distinct. Serve canonical_message_history_held from authorized message positions.",
+      "retire": "Replace Store::send_message_as_with_peer inserts into messages, message_audiences and message_attachments and the queued receipt trigger. Derive receipt seeds from accepted recipients. Retain the frozen audience, immutable attachments and distinct provider dispatch identity. Native sends must never enqueue ambient providers.",
+      "positive": "message_retry_frozen_audience sends to three recipients, retries the same operation, then adds a fourth member. Assert one message, three recipient seeds, no fourth delivery and no extra provider dispatch.",
+      "negative": "message_private_reply_scope rejects a reply that would expose its parent or attachment to a newly admitted recipient and checks that neither a delivery nor a receipt is created.",
+      "recovery": "message_restart_after_acceptance loses the acknowledgement after commit, restores the original message ID, body and recipient epochs and retries without a second fan-out.",
+      "stage": "EDIT-08"
+    },
+    "receipt": {
+      "owner": "Propose connect-messages::ReceiptIndex keyed by conversation, message, participant, membership epoch, channel and delivery ID. Track preference flags by participant epoch and retain rank, provenance and observation time.",
+      "edit": "Route signed and POST /v2/commands message.read through Service::canonical_read_receipt_held. Join POST /v1/operations delivery reports and preference changes at the same owner. Port recipient_receipts::acknowledge, set_preferences and page to the index. Keep provider_fact separate from client reports and message.delivered as a server observation.",
+      "retire": "Remove receipt_preferences upserts, message_receipts inserts, receipt_facts rank queries and provider job receipt triggers. Preserve delivery fallback, read opt-in, original sender and recipient visibility and separate provider provenance.",
+      "positive": "receipt_preference_monotone reports a read with both flags disabled, then delivery only, then read enabled. Assert null, delivered and read respectively. A duplicate and a late delivery cannot regress the visible rank.",
+      "negative": "receipt_old_epoch_or_share_denied attempts acknowledgement after readmission and through a history share. Neither can report for the original recipient or disclose that recipient’s preferences.",
+      "recovery": "receipt_restart_after_reply_loss replays the same operation after restart and verifies the original recorded value, participant, epoch and unchanged observation time. A provider update cannot create a client read.",
+      "stage": "EDIT-08"
+    },
+    "file": {
+      "owner": "Propose connect-artifacts::ArtifactRegistry keyed by tenant, conversation, artifact and generation. Extend the existing Uploads and Reservation model with owner, audience epochs, expected size, SHA-256, expiry, visibility and retained references.",
+      "edit": "Send HTTP POST /v1/operations ArtifactBegin, ArtifactFinish and ArtifactDelete from http::operation through Service::execute_authenticated and execute_with_expiry to the registry. Move Store::prepare_artifact_io and verify_chunks onto owned staging. Publish only a verified current generation and resolve get_chunk and get_link_chunk under current access. There is no signed file verb.",
+      "retire": "Replace artifacts::begin, finish and delete mutations of artifacts and artifact_audiences and their revision trigger. Keep immutable identity, verified digest and retirement evidence. Collect managed bytes only after required references and reader pins release.",
+      "positive": "file_verified_once begins a two-chunk upload, finishes twice and verifies a single visible generation, its digest and byte-identical authorized reads. Retirement stops new reads without prematurely collecting pinned bytes.",
+      "negative": "file_delete_during_verify rejects a bad digest and pauses valid verification while retirement wins. A stale verifier cannot publish or expose incomplete bytes.",
+      "recovery": "file_restart_at_blob_rename interrupts between durable blob installation and publication. Recover by generation and digest, keep uncommitted bytes invisible and reconcile the same finish before reclaiming an orphan.",
+      "stage": "EDIT-08"
+    },
+    "chunk": {
+      "owner": "Propose connect-artifacts::UploadStage under the registry reservation, keyed by artifact generation, owner, logical append ID and offset. Track committed length and a durable content digest per accepted range.",
+      "edit": "Unify HTTP PUT artifact_http::put_chunk and put_link_chunk with POST /v1/operations ArtifactAppend and ArtifactLinkAppend at Service::execute. Move artifacts::append validation into the stage, verify link scope, expiry, size and exact offset, and persist bytes and progress before acknowledging. There is no signed chunk verb.",
+      "retire": "Replace UPDATE artifacts content concatenation, length predicates, revision triggers and verification::read_sql_chunk with bounded staged writes and streaming reads. Keep durable range evidence outside SQLite, separate from published metadata.",
+      "positive": "chunk_same_original_once exercises direct and link uploads with exact retries of each original. Check one length advance per range, exact final digest and zero SQLite content writes.",
+      "negative": "chunk_conflicting_offset races different bytes at the same offset. Only the admitted range advances. Changed bytes on retry, expired links and an old generation cannot overwrite it.",
+      "recovery": "chunk_restart_torn_tail interrupts after staging bytes before confirming progress and again after confirmation before reply. Restore only verified ranges, discard an unconfirmed tail and reconcile an exact retry without duplicate bytes.",
+      "stage": "EDIT-08"
+    },
+    "decision": {
+      "owner": "Proposed connect-session-runtime::operations::Decision with scoped OriginalKey and separate DecisionKey, shared with application owners",
+      "edit": "Route canonical_operations and runtime_session_status to exactly one owning original. Check permission before revealing a settled refusal. Record target ID, observed state, disposition and evidence under the decision reference. Fold any proven target change with it. For provider cancellation use a distinct attempt and await its result.",
+      "retire": "Replace transitions/actions.rs and workers.rs mutation of operation, effect and operation_decisions rows with one typed batch. Retire ordinary journal fanout after moving readers. The interim immutable link removes an UPDATE but leaves those other writers.",
+      "positive": "decision_two_references compares target and decision status through signed, HTTP and SDK recovery. One local batch contains both identities.",
+      "negative": "cancel_unproven_effect_keeps_unknown rejects mismatched evidence and unauthorized settled queries without disclosing the target or retrying another owner.",
+      "recovery": "decision_lost_ack_distinct_original reopens after commit and replays both references independently without issuing another cancellation.",
+      "stage": "EDIT-07"
+    },
+    "signal": {
+      "owner": "Add a proposed SignalSchedule in connect-session-runtime keyed by source Connection generation, original operation and per-destination attempt. Keep raw tones only in the authorized live schedule. Store protected intent verification material separately.",
+      "edit": "Split canonical_native_streams::wire::intent into live signal data and a protected replay witness. Route signed dtmf.send through Runtime::dtmf_worker and deliver_native_dtmf. Keep received tones and quality observations transient. HTTP may query authorized metadata without submitting tones.",
+      "retire": "Remove raw payload serialization to operations.intent_json and writes to native_stream_operations, native_dtmf_sources and native_dtmf_recipients. Retain opaque intent verification, original expiry and attributable per-destination outcomes. Never expose a short sequence through a publicly testable digest.",
+      "positive": "signal_mixed_targets_record_once sends synthetic tones to two authorized targets. Verify one submission per target, independent dispositions and no raw sequence in journal, status, events or diagnostics.",
+      "negative": "signal_generation_swap_blocks_delivery replaces the source before delivery and changes the submitted digits on retry. Verify no late packet and a conflict for changed intent under current authority.",
+      "recovery": "signal_restart_between_targets reopens after a possible first delivery and before the second. Preserve the first attempt as uncertain and mark the lost unissued schedule interrupted or expired. Neither destination may receive an automatic retry.",
+      "stage": "EDIT-07"
+    },
+    "read": {
+      "owner": "connect-session-runtime · Directory, confirmed views and a proposed shared OriginalIndex keyed by contract scope",
+      "edit": "Use canonical_sessions::runtime_session_status and the corresponding application reader to look up the owner directly. Check current scope before returning a receipt. Serve the last confirmed revision only if publication ordering permits it. Await the pending publication by generation when necessary.",
+      "retire": "Remove sequential Store, Session and effect probes and status reloads. Resident reads do no SQL. A proven cold or uncertain original may use one bounded journal lookup and an exact identity and digest check. Never hydrate an arbitrary SQL result cache.",
+      "positive": "resident_status_zero_sql compares the SDK result with the confirmed owner receipt under concurrent readers.",
+      "negative": "status_scope_denied_no_fallback rejects a stale epoch before disclosure, including ID collisions and conflicting pending publications.",
+      "recovery": "cold_original_exact_match verifies a retained receipt once after eviction. A second resident read issues no SQL and neither read writes.",
+      "stage": "EDIT-04"
+    },
+    "history": {
+      "owner": "connect-durable · ordered journal page reader, with current projection authorization in connect-service",
+      "edit": "Replace events/journal::page and events/session_inbox::events merging with one committed journal order. Define an unambiguous within-batch position, bind the opaque cursor to audience, epoch and projection, and seal the watermark only after publication. Check scope before releasing a page. Bind the Session and Conversation cursor first, then finish message.history and content filtering in EDIT-08.",
+      "retire": "Drop the wall-clock merge, per-event authorization queries, mirror events and persisted read positions. Serve live catch-up from a bounded committed window if complete. Read one bounded journal page for older material. Acknowledging a receipt is a separate explicit command.",
+      "positive": "page_equal_times_one_cursor crosses a batch boundary with equal timestamps and multiple projections, without duplicates or skipped facts.",
+      "negative": "history_share_withdraw_mid_page prevents release after withdrawal, a rejoin or a forged cursor. Private operation metadata stays private.",
+      "recovery": "resume_after_commit_before_publish resumes from the previous sealed watermark through an interrupted publication and returns each authorized event once.",
+      "stage": "EDIT-06"
+    },
+    "notice": {
+      "owner": "Extend connect-service DeliveryIndex, lifecycle::Events and Live by Session and generation, and connect-client operation_hints::Hints by operation. Track peer generation and a cursor gap marker per subscription.",
+      "edit": "After commit, route Dispatch::notice through DeliveryIndex::signal, next_session and CanonicalHandler::next_delivery_body. Arm Hints::wait before Operation::wait_observation reads. Wake on matching signed conversation.event or operation.updated, gaps, disconnect, cancellation or deadline. Replace helper Reader::poll and browser, Node and Python retry loops with owned event waits. HTTP catch-up remains a read.",
+      "retire": "Eliminate timer-driven status and cursor queries and repeated capability refresh on empty helper replies. Keep authorized journal catch-up and original delivery cursors. Add no notice rows and infer no success from a hint.",
+      "positive": "notice_idle_then_one_change parks a pending operation and subscription after their baseline. Advance a virtual clock below the real deadline and assert zero idle requests, then commit once and verify one matching delivery.",
+      "negative": "notice_commit_before_park commits between reader registration and suspension. Verify prompt delivery, no duplicate on a repeated hint and no acknowledgement of an abandoned reply.",
+      "recovery": "notice_resume_after_dropped_hint drops a hint, disconnects and resumes from the last acknowledged cursor. Reauthorize before delivery, recover the missing fact once and ignore notices from the retired peer.",
+      "stage": "EDIT-05"
+    },
+    "identity": {
+      "owner": "Proposed connect-authority-runtime · GrantIndex, EpochFence and dependency lists, consumed by Directory and the installation writer",
+      "edit": "Replace enrollment/revoke and authority_writer_boundary/route_changes scans with an affected-key index. Fence affected work immediately and invalidate queued dispatch and delivery. Pass the stamped read set into State::run_group for at most one final ordered check per decision. Notify only affected owners.",
+      "retire": "Retire mutable credential, membership and grant projections, repeated joins and per-recipient invalidation writes. Group the withdrawal and known authorized consequences. Journal opaque custody references only. Keep real revocations fenced through a failed commit.",
+      "positive": "revoke_group_order proves a withdrawal ordered before commit defeats the pending job and unrelated owners keep progressing.",
+      "negative": "revoke_during_group_savepoint blocks stale grants at final commit and delivery. A failed withdrawal write cannot revive them.",
+      "recovery": "reopen_missing_withdrawals restores the latest generations before admission, appends only newly proved consequences and never restores an old route.",
+      "stage": "EDIT-04"
+    },
+    "transport": {
+      "owner": "Propose connect-service peer_authority::PeerBindings indexed by tenant, identity, device and physical peer generation. Bind verified signing key and credential revision, negotiated profile, transport, origin and effective expiry.",
+      "edit": "Connect RunningCanonicalServer::start_inner and CanonicalClient::open_inner to CanonicalHandler::admit_peer_body for the signed auth handshake. Renew only the issuing binding on auth.keepalive, install an authorized successor on auth.refresh and retire on auth.bye or disconnect. Keep GET /v2/discovery in canonical_http::discovery read-only.",
+      "retire": "Replace per-frame Store::resolve_identity_signing_key, resolve_peer_signing_key and credential_metadata SQL lookups with current identity-owner bindings and immediate revocation events. Leave durable key issuance with the identity owner. Retain required protocol replay evidence and never restore a live physical peer.",
+      "positive": "transport_keepalive_scoped opens two authenticated peers and renews one. Only its reachability changes and no application operation or Session fact appears.",
+      "negative": "transport_stale_refresh_rejected races revocation and refresh, sends a wrong-direction frame and attempts keepalive from a retired generation. Verify no successor authority, application dispatch or renewal.",
+      "recovery": "transport_restart_requires_handshake restarts with a formerly live peer and refuses its old binding. Complete a fresh challenge and verify a late disconnect cannot retire the replacement.",
+      "stage": "EDIT-05"
+    },
+    "external": {
+      "owner": "Add a proposed ExternalAttempt registry in connect-session-runtime keyed by original operation, adapter kind, attempt ID and endpoint generation. Bind assistant work to AssistantJoin job ID, Participant and membership epoch. Keep provider correlation material in protected custody.",
+      "edit": "Bind initial_telephone Runner::run_allocated and assistant provider calls to the same admitted original from signed, HTTP or internal initialization. Carry AssistantJoin::claim and departed through removal. Record a correlated adapter outcome and wake the owner on actual completion, withdrawal or deadline.",
+      "retire": "Replace Store::begin_initial_telephone_signaling and external_effects::begin, settle and mark_unknown mutations of initial_telephone_operations and external_operation_effects. Restore attempt custody and assistant withdrawal from original facts. Retain evidence needed to reconcile an unresolved provider call.",
+      "positive": "external_provider_and_assistant_lifecycle records one bounded fixture provider call and one assistant acceptance. Remove the assistant, await departure and verify no live claim, media route or context access remains.",
+      "negative": "external_withdrawal_beats_stale_acceptance removes an active assistant, then replays its previous acceptance after rejoining at a new epoch. Verify no old job is reactivated and a late result cannot settle the new job.",
+      "recovery": "external_two_restarts_after_dispatch stops after telephone dispatch and before the reply. Reopen twice, count one dial and preserve uncertainty until attributable evidence arrives. Verify assistant cleanup reflects actual retirement.",
+      "stage": "EDIT-07"
+    },
+    "admin": {
+      "owner": "Proposed connect-application-runtime · policy, task and record owners with bounded capacity and retention indexes",
+      "edit": "Move tasks/effects/rows.rs, records/outcomes.rs and records/retention.rs decisions into typed commands on the owning partition. Bind scope, quota, deadline and receipt on admission. Delegate external attempts to the same provider executor. Schedule the next actual expiry from the index.",
+      "retire": "Drop mutable task and policy rows, counters, progress writes and retention scans. Batch a known local change and its audience. Store only the authorized record reference and minimum replay evidence. Measure custody and deletion IO separately.",
+      "positive": "record_retirement_once checks one attributed retirement at its real deadline and one authorized audience.",
+      "negative": "retention_revoke_queued denies a stale policy writer and prevents access to purged content through receipts, tasks or history.",
+      "recovery": "retention_after_purge restores only permitted proof. An already consumed expiry cannot produce another retirement or external attempt.",
+      "stage": "EDIT-08"
+    },
+    "recovery": {
+      "owner": "connect-service · membership_journal/catalog.rs and recovery.rs with connect-durable readers and each typed owner fold",
+      "edit": "Extend catalog::scan and activate_if_cold with versioned subject dispatch and a common ordered original index. Rebuild authority and cross-subject fences before server admission. Fold only required partitions behind one activation per key. Resolve uncertain appends by exact phases, references, digest and audience.",
+      "retire": "Remove recovery-table flags, checkpoint heartbeats, duplicate full folds and blind effect retries. A clean restart is read-only. Append a newly proved repair or later resolution once. Refuse malformed, missing or out-of-order dependencies before exposing state.",
+      "positive": "cold_partition_single_flight verifies one fold for concurrent callers and compares the restored owner with uninterrupted execution.",
+      "negative": "mixed_subject_invalid_link refuses unknown codecs, sequence gaps, invalid audiences and contradictory evidence without enabling ingress.",
+      "recovery": "crash_each_append_boundary cuts before commit, after commit and before publish. A second restart adds no facts, effects or grants.",
+      "stage": "EDIT-04"
+    }
+  },
+  "limits": {
+    "resident_sql_reads": 0,
+    "transient_writes": 0,
+    "replay_writes": 0,
+    "idle_probes": 0,
+    "max_data_writes_per_append": 2,
+    "max_fresh_precommit_checks": 1
+  },
+  "journal_reads": [
+    "history",
+    "catch-up",
+    "recovery",
+    "cold original",
+    "uncertain original",
+    "append integrity"
+  ]
+}

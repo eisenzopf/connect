@@ -190,7 +190,14 @@ pub enum Action {
         reference: Value,
         kind: Kind,
         action: OperationAction,
+        #[serde(default, deserialize_with = "present_acknowledgement")]
+        acknowledgement: Option<Value>,
     },
+}
+fn present_acknowledgement<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<Value>, D::Error> {
+    Value::deserialize(deserializer).map(Some)
 }
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -326,11 +333,14 @@ pub async fn execute(client: &Client, request: Request) -> Result<Value> {
             message_id,
             read_at,
             mutation,
-        } => Ok(client
-            .conversation_by_id(conversation_id)
-            .report_read(message_id, read_at, mutation.options(options))
-            .await?
-            .reference_json()),
+        } => {
+            let operation = client
+                .conversation_by_id(conversation_id)
+                .report_read(message_id, read_at, mutation.options(options))
+                .await?;
+            Ok(json!({"reference":operation.reference_json(),
+                "acknowledgement":operation.helper_acknowledgement()?}))
+        }
         Action::MessageHistory {
             conversation_id,
             query,
@@ -472,8 +482,31 @@ pub async fn execute(client: &Client, request: Request) -> Result<Value> {
             reference,
             kind,
             action,
+            acknowledgement,
         } => {
             let kinds = client.operation_kinds();
+            // Live managed handles carry evidence separately. It can only
+            // narrow an authorized read and never alters a portable reference.
+            if let Some(value) = acknowledgement {
+                if !matches!(kind, Kind::MessageRead)
+                    || !matches!(
+                        action,
+                        OperationAction::Status
+                            | OperationAction::Wait
+                            | OperationAction::WaitUntilReady
+                    )
+                {
+                    return Err(Error::local(ErrorKind::Validation));
+                }
+                let reference = OperationReference::parse(reference, kinds.message_read)?;
+                let receipt = ReceiptAcknowledgement::from_helper(value, reference.key())?;
+                let operation = Operation::acknowledged(
+                    client.clone(),
+                    reference,
+                    conversation_commands::Acknowledged::Read(receipt),
+                );
+                return run(operation, action, options, |receipt| json!(receipt)).await;
+            }
             match kind {
                 Kind::ConversationCreate => run(client.restore(reference, kinds.conversation_create)?, action, options,
                     |room| json!({"id":room.id()})).await,

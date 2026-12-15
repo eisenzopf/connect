@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Connect · Runtime and journal edit plan</title>
+<link rel="stylesheet" href="validation/guide.css">
+<style>
+.shell{width:min(1160px,93%)}section{margin:30px 0}article{padding:clamp(16px,2.3vw,28px);margin:12px 0}
+section,article,tr,details{scroll-margin-top:14px}article:target,details:target,tr:target{outline:3px solid #167563;outline-offset:1px}
+h2{font-size:clamp(22px,3vw,30px);line-height:1.25;letter-spacing:-.02em;margin:0 0 12px}
+h3{margin:14px 0 5px;font-size:18px}h4{font-size:15px;margin:12px 0 4px}p,li{max-width:93ch}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.grid article{margin:0;background:white;border-top:4px solid #167563}
+.cost{font-size:25px;font-weight:700;letter-spacing:-.025em;color:var(--teal)}
+label{display:block;margin:12px 0}input{max-width:100%;width:450px;margin-left:10px}
+details{border-top:1px solid var(--rule);padding:10px 0;margin:5px 0}
+summary{font-weight:650;cursor:pointer;color:var(--teal);overflow-wrap:anywhere}
+summary:hover{text-decoration:underline}
+#transactions tr[hidden]{display:none}table{width:100%;background:white;border-collapse:collapse;font-size:14px}
+th,td{text-align:left;vertical-align:top;padding:10px 12px;border-bottom:1px solid var(--rule);overflow-wrap:anywhere}
+th{color:white;background:var(--navy)}td:first-child{font-weight:600}tr:target{background:var(--aqua)}
+small{display:block}code{font:600 .91em ui-monospace,Menlo,monospace;overflow-wrap:anywhere}
+.ref,a.ref{display:inline-block;padding:3px 7px;margin:2px 4px 2px 0;background:#e9f2f0;border-radius:4px;text-decoration:none;overflow-wrap:anywhere;max-width:100%}
+a.ref:hover{background:#cce4df;text-decoration:underline}
+.p1{color:#952e1d;font-weight:700}.line{margin-bottom:5px}.meta{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.files{font-size:13px;overflow-wrap:anywhere;margin:8px 0}ol,ul{padding-left:22px}li{margin:6px 0}
+footer{padding:20px 0 48px}.ledger{background:#e2f1eb;padding:16px;border-left:4px solid var(--teal)}
+@media(max-width:760px){.grid{grid-template-columns:1fr}table,tbody,tr,td{display:block}tr{margin:10px 0;border:1px solid var(--rule)}td{border:0;padding:5px 10px}thead{position:absolute;clip-path:inset(100%);height:1px;width:1px;overflow:hidden}input{margin:6px 0}body{font-size:15px}}
+@media print{nav,label{display:none}article{break-inside:avoid}details>*{display:block}a{color:inherit}}
+</style>
+</head>
+<body>
+<header><div class="shell">
+<div class="top"><a href="../engineering/index.html">Connect engineering</a> / <a href="connect-top-down-validation.html">Master validation index</a> / Implementation</div>
+<h1>Runtime and journal edit plan</h1>
+<p>Proposed edits for the Rust libraries, server and SDKs · 27 transactions · 65 journal paths</p>
+</div></header>
+<nav aria-label="Plan sections"><div class="shell"><a href="#transactions">Transaction map</a><a href="#order">Crate changes</a><a href="#waits">Event waits</a><a href="#gaps">Findings</a><a href="#proof">Acceptance</a><a href="session-runtime-migration-status.html">Results</a></div></nav>
+<main class="shell">
+<section id="boundary">
+<div class="grid">
+<article><div class="line">Live state</div><div class="cost">0 SQL</div><p>Route directly to a bounded Rust owner. Use memory for current status, packets, readiness samples, capacity, deadlines and exact resident retries.</p></article>
+<article><div class="line">Durable checkpoint</div><div class="cost">1 or 2 INSERTs</div><p>One immutable batch of facts. Add one batched delivery INSERT only for addressed events. Count trigger work. A direct reply alone costs no delivery write.</p></article>
+<article><div class="line">Idle wait</div><div class="cost">0 periodic probes</div><p>Wake only affected subscribers on change, loss, cancellation, disconnection or an actual deadline. Check the owner or committed cursor before acting.</p></article>
+</div>
+<p class="ledger"><b>Plan status</b> · @@status@@ <a href="connect-journal-validation-plan.md#service-verification">See test results</a>. The case names below are proposed tests. The <a href="connect-orchestration-verification.html">orchestration ledger</a> records qualification.</p>
+<h3>First deliverable</h3>
+<p>Prove one complete path from authorized invitation through <a href="#TX-012">closing a conversation with two active Sessions</a>, including withdrawal, lost acknowledgement, restart and client recovery. Start at <a href="#EDIT-01">EDIT-01</a>. Fix dependencies for the open P1 findings before independent lower-priority work. Repeat the same acceptance checks for every transaction.</p>
+<p><a href="connect-voip3-uctp-design.html#VC-D05">VoIP 3</a> → <a href="../../contracts/connect-uctp.md">UCTP</a> and <a href="../../contracts/connect-operations.md#L166">operations</a> → <a href="../../orchestration/connect.yaml">YAML v3</a> → <a href="connect-session-runtime-proposal.md">Rust owners</a> → <a href="connect-durable-schema.md">journal</a> → <a href="connect-contract-master.html#sdk">server and SDK routes</a> → <a href="#proof">proof</a></p>
+</section>
+<section id="transactions">
+<h2>Transaction map</h2>
+<p>Each row links to specific edits and the governing validation items. The table counts the parent command only. Expand a transaction to see additional child work, independent events, segments and illustrative profiles. Count each actual append once across the whole request. Never sum mutually exclusive alternatives.</p>
+<label>Find a transaction <input id="query" type="search" placeholder="Try ALIGN-009, close, SDK-007 or TX-012"></label>
+<p id="total" role="status"></p>
+@@map@@
+</section>
+<section id="order">
+<h2>Crate changes in dependency order</h2>
+<p>EDIT numbers identify proposed changes in this plan. They do not replace CO-R, COS, VC, ALIGN or gate IDs. Each transaction has a primary edit stage. All inherit the shared writer, authorization, event and removal checks. Introduce new crates through the workspace manifest only after the public types and dependency direction are reviewed.</p>
+<article>
+<h3>Proposed Rust interfaces</h3>
+<ol>
+<li><b>Decode once.</b> <code>connect-server</code> authenticates transport and passes a typed command into <code>connect-service</code>. The library enters the same service without a loopback request. Address one owner via a bounded directory keyed by installation, tenant and subject. Resolve originals in the contract’s identity scope, including conflicts across subjects.</li>
+<li><b>Prepare once.</b> <code>Owner::prepare(command, stamp, now) → Read | Volatile | Replay | Staged | Refused</code>. Keep the aggregate, revisions, participant epochs, original receipts, unresolved attempts, dependencies, bounded queues and next deadline in Rust. The pure owner consumes the compiled chart decision. No I/O, database types or independent transition rules enter the owner.</li>
+<li><b>Commit only durable changes.</b> <code>Staged</code> carries the proposed delta, read set, reservation and immutable batch. <code>Writer::append(batch, guard) → Committed | RolledBack | Uncertain</code>. Wait outside owner locks. Serialize conflicting revisions and order withdrawal against the final check. On confirmed rollback release the reservation. On uncertainty fence the key and verify the original before any new attempt.</li>
+<li><b>Publish once.</b> <code>Owner::publish(reservation, sequence)</code> applies a confirmed delta and advances the affected generation. Return the recorded result and dispatch only eligible, authorized effects. Fold later observations through the same owner. Cross-owner commands reserve in deterministic key order and commit related deltas together. Never hold a shard lock over disk or network I/O.</li>
+</ol>
+<p>Keep receipt and authority interfaces small and shared. Session and application owners consume common value types. They never depend on the service or SQLite. The service supplies codecs, adapter witnesses and the clock. <code>connect-durable</code> understands ordering, keys, bounds and atomic writes. <code>connect-store</code> loses each mutable responsibility as its replacement qualifies.</p>
+</article>
+@@steps@@
+</section>
+<section id="waits">
+<h2>Replace polling with event waits</h2>
+<p>Apply <a href="validation/storage.html#OPS-010">OPS-010</a> and the <a href="../../contracts/connect-operations.md#L157">wait contract</a>. Start with the <a href="../../crates/connect-service/src/canonical_subscriptions.rs#L407">existing subscriber</a>. The inventory below identifies concrete changes. Inspect all caller and adapter branches for the same behavior.</p>
+<article>
+<ol>
+<li>Register for the exact key and peer generation, including revocation and shutdown. Capture a monotonically increasing notice generation before the authorized read. A readiness signal can change while the operation revision stays constant.</li>
+<li>Consume already available work in bounded batches. Recheck the generation before parking, with the listener still armed. A change during that window resumes immediately. Release locks before awaiting.</li>
+<li>Coalesce duplicate hints per key. On overflow, retain a detectable gap or disconnect. Reauthorize and resume from the last acknowledged cursor on loss or reconnect. A silent dropped final hint is a failure. No periodic safety timer.</li>
+<li>Only an actual request, lease, expiry or protocol deadline may end the wait. Use a single permitted final read or report uncertainty. Caller timeout never cancels a durable command. If an adapter cannot signal progress, require a callback, explicit resync or bounded uncertainty before enabling the path.</li>
+</ol>
+</article>
+@@waits@@
+</section>
+<section id="gaps">
+<h2>Findings and first corrections</h2>
+<p>Start at the stated authority and follow each affected transaction. A source correction still requires behavioral evidence. The first linked transaction is a navigation starting point. Review all listed scopes before closing the finding.</p>
+@@gaps@@
+</section>
+<section id="proof">
+<h2>Acceptance for every transaction</h2>
+<article>
+<h3>Challenge each proposed write</h3>
+<p>Cut power immediately before the checkpoint. Name the acknowledged promise, protected original, new irreversible attempt, recipient obligation or later observation that would be lost. Without such a loss keep the change in memory. If facts are known and authorized together, combine them. Preserve a separately visible queue interval, a pre-dispatch obligation and a later external witness when the crash outcomes differ.</p>
+<p>For <a href="#TX-009">device replacement</a>, compare immediate dispatch with a queued command and the fully separated native schedule. Remove progress samples, redundant readiness checks and duplicate projections first. Merge a settlement with a following issue only if no earlier observation, fresh grant, eligibility rule or recovery decision requires an intervening commit. Never conceal extra writes by splitting a single atomic unit.</p>
+<h3>Count work across owners</h3>
+<p>For example, take <a href="#TX-012">explicit close</a> with two independently dispatched <a href="#TX-004">child teardowns</a>. The parent accepts privately and publishes closure to its audience. Each child separately records private dispatch and addressed completion. With no shared batches that is six appends and nine data writes. This is a conditional example. Log the actual append IDs, and test batching equally authorized issue facts or jointly known results before accepting that schedule. A local join costs less. Keep the last confirmed release ahead of final closure.</p>
+<p>For <a href="#TX-003">codec changes</a>, the base policy fact is separate from an eligible child set. Count independent later observations at their own boundary. For <a href="#TX-005">immediately dispatched offers</a>, combining acceptance with a ready attempt can remove one private write and one commit relative to an observable queued command. Do so only when no separate cancellable interval is promised.</p>
+<h3>Measure at carrier load</h3>
+<ul>
+<li>Record build, profile, duration, offered load, concurrent Sessions, active talkers, operations, fanout, payload and partition skew. Start with one Session, then ramp independent Sessions and one hot conversation separately. Sweep 0, 1, 32 and 4,096 eligible recipients and reject overflow atomically. The current writer bounds are <a href="../../crates/connect-durable/src/session_journal.rs#L9">256 facts and 4,096 deliveries</a> plus a byte limit. Measure throughput independently of those bounds.</li>
+<li>Trace library and real server ingress through every store connection, including helpers and worker threads. Record per original, per append and whole request. Include nested lookups inside the <a href="../../crates/connect-durable/src/session_journal.rs#L279">linked-phase INSERT</a>. Distinguish exact append-integrity work from live domain reads. Count reads, writes, rows, transaction controls, trigger invocations and body statements, SQLite VM steps, elapsed time, lock wait, queue depth, CPU, memory, allocations, owner turns, channel hops and wakeups. Report latency percentiles and throughput. Separate cold reads, private object I/O and recovery costs.</li>
+<li>Replay identical inputs against the baseline and candidate. Hold durability settings, load and audience fixed. Report p50, p95, p99 and worst latency, plus rejected work and tail behavior during a hot shard, slow consumer and writer saturation. Reject unbounded memory, lost terminal capacity or starvation. Establish capacity targets from owner-approved traffic profiles before claiming carrier readiness.</li>
+<li>Fail for any hot SQL read, data mutation outside the journal, third write in an append, repeated work on exact replay or idle retry tick. Verify no extra statement per recipient. More rows, indexes and VM work still cost time. Compare actual traces, including failed attempts and rollbacks.</li>
+</ul>
+<h3>Adversarial evidence</h3>
+<p>Correlate the same action, contract clause, rule, SDK method, handler, owner, receipt, journal sequence, observed output and replay. Run positive, refusal, revocation, saturation and crash tests through each supported transport. A reviewer independent of the author checks semantics and the second runs adversarial cases. Preserve original evidence mappings and mark every unrun test. Keep the full matrix and external rehearsals separately authorized.</p>
+@@common@@
+</article>
+</section>
+<section id="edits"><h2>Transaction edits and validation cases</h2>
+<p>Each card distinguishes current behavior from proposed changes. Expand the authority and source links to inspect the implementation. Checkpoint counts are design scenarios. Only recorded traces establish actual cost.</p>
+@@cards@@
+</section>
+</main>
+<footer class="shell"><a href="#transactions">Back to transaction map</a> · <a href="connect-runtime-edits.json">Edit source</a> · <a href="connect-journal-checkpoints.json">Checkpoint source</a> · <a href="connect-top-down-validation.md">Maintenance</a> · <a href="../../scripts/check-runtime-edit-plan.py">Validator</a></footer>
+<script>
+const input=document.getElementById('query'), rows=[...document.querySelectorAll('#transactions tbody tr')];
+function filter(){
+    const term=input.value.trim().toLowerCase();
+    for(const row of rows) row.hidden=!row.dataset.search.includes(term);
+    document.getElementById('total').textContent=rows.filter(row=>!row.hidden).length+' of '+rows.length+' transactions';
+}
+input.addEventListener('input',filter);
+filter();
+</script>
+</body>
+</html>

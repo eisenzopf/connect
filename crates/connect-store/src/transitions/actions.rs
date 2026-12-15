@@ -387,6 +387,9 @@ impl Store {
                 }
             }
         }
+        // Reserve the decision identity before building the target event.
+        // Both records commit together or disappear together on failure.
+        let record = format!("opr_{}", uuid::Uuid::new_v4());
         let initial_revision = row.record.revision;
         let mut disposition = "already_terminal";
         if !row.record.state.terminal() {
@@ -396,25 +399,24 @@ impl Store {
             match &action {
                 OperationAction::Cancel { .. } => {
                     if row.received_dtmf {
-                        disposition = received_dtmf::cancel(&tx, &row, self)?;
+                        disposition = received_dtmf::cancel(&tx, &row, self, &record)?;
                     } else if row.initial_telephone {
-                        disposition = initial_telephone::cancel(&tx, &row, self)?;
+                        disposition = initial_telephone::cancel(&tx, &row, self, &record)?;
                     } else if row.native_stream {
-                        disposition = native_streams::cancel(&tx, &row, self)?;
+                        disposition = native_streams::cancel(&tx, &row, self, &record)?;
                     } else if row.native {
-                        disposition = native_offers::cancel(&tx, &row, self)?;
+                        disposition = native_offers::cancel(&tx, &row, self, &record)?;
                     } else {
-                        if row.record.state == OperationState::Unknown {
-                            effects::touch(&tx, &row.record.record_id, self)?;
-                            row = rows::by_record(&tx, &row.record.record_id)?;
-                        }
                         tx.execute(
                             "UPDATE operations SET cancel_requested=1 WHERE record_id=?1",
                             [&row.record.record_id],
                         )
                         .map_err(|_| Error::storage())?;
                         let handoff_started = row.native_handoff && tx.query_row("SELECT started FROM native_handoffs WHERE operation_record_id=?1",[&row.record.record_id],|r|r.get::<_,bool>(0)).map_err(|_|Error::storage())?;
-                        let next = if handoff_started
+                        // ORCH-OPERATION/cancel-uncertain requires evidence. Absence of
+                        // an effect row cannot prove an unknown attempt was never sent.
+                        let next = if row.record.state == OperationState::Unknown
+                            || handoff_started
                             || rows::unsettled(&tx, &row.record.record_id)?
                             || row.record.state == OperationState::Committing
                         {
@@ -429,10 +431,22 @@ impl Store {
                         } else {
                             OperationState::Cancelled
                         };
+                        if row.record.state == OperationState::Unknown {
+                            // A repeated unknown observation advances the revision
+                            // even when there is no subsequent state transition.
+                            effects::touch_linked(
+                                &tx,
+                                &row.record.record_id,
+                                self,
+                                crate::now(),
+                                Some(&record),
+                            )?;
+                            row = rows::by_record(&tx, &row.record.record_id)?;
+                        }
                         if next == OperationState::Cancelled {
                             tx.execute("UPDATE operation_effects SET state='cancelled' WHERE operation_record_id=?1 AND state='prepared'",[&row.record.record_id]).map_err(|_|Error::storage())?;
                         }
-                        rows::change(&tx, &row, next, None, self)?;
+                        rows::change_linked(&tx, &row, next, None, self, Some(&record))?;
                         workers::invalidate(&tx, &row.record.record_id)?;
                         disposition = if next == OperationState::Cancelled {
                             "cancelled_before_commit"
@@ -501,7 +515,7 @@ impl Store {
                         }
                         None
                     };
-                    rows::change(&tx, &row, outcome.state(), result, self)?;
+                    rows::change_linked(&tx, &row, outcome.state(), result, self, Some(&record))?;
                     workers::invalidate(&tx, &row.record.record_id)?;
                     disposition = "reconciled";
                 }
@@ -511,7 +525,6 @@ impl Store {
         capacity(&tx, self, 1)?;
         let final_row = rows::by_record(&tx, &row.record.record_id)?;
         let result = serde_json::json!({"target_operation_id":target,"state_at_decision":final_row.record.state,"disposition":disposition,"evidence_id":match &action {OperationAction::Reconcile{evidence_id,..}=>Some(evidence_id),_=>None}});
-        let record = format!("opr_{}", uuid::Uuid::new_v4());
         crate::operations::namespace::insert!(
             tx,
             "digest,command_type,conversation_id,session_id,intent_json,state,result_json,created_at,updated_at",
@@ -531,9 +544,7 @@ impl Store {
             ],
         )
         .map_err(|_| Error::storage())?;
-        if final_row.record.revision > initial_revision {
-            tx.execute("UPDATE journal SET data_json=json_set(data_json,'$.decision_record_id',?2) WHERE operation_record_id=?1 AND resource_revision=?3",params![row.record.record_id,record,final_row.record.revision]).map_err(|_|Error::storage())?;
-        } else {
+        if final_row.record.revision == initial_revision {
             rows::event(&tx, &record, "operation_decision", self)?;
         }
         actor_from_connection(&tx, credential)?;

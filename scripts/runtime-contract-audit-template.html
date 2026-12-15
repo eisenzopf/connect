@@ -36,7 +36,7 @@ footer{padding:40px 0;color:var(--muted)}.facts{display:flex;flex-wrap:wrap;gap:
 <header id="top"><div>
 <div>CONNECT &nbsp; / &nbsp; ENGINEERING REVIEW &nbsp; · &nbsp; 14 DECEMBER 2026</div>
 <h1>The Session cutover is incomplete.</h1>
-<p>Signed and HTTP Session commands use Rust membership state. A fresh Store at schema 155 removes 18 previous Session tables. Other transactions still depend on mutable SQLite state. The measured Session append fits the two-write limit. The complete service path has no such qualification.</p>
+<p>Signed and HTTP Session commands use Rust membership state. Schema 155 removed 18 former Session tables. Schema 156 rejects changes to existing conversation journal entries. Other transactions still depend on mutable SQLite state. The measured Session append fits the two-write limit. The complete service path has no such qualification.</p>
 <div class="facts">
 <div><b>@@ACTIONS@@</b>model actions</div><div><b>@@METHODS@@</b>SDK contract methods</div><div><b>@@TRANSACTIONS@@</b>transaction groups</div><div><b>@@RULES@@</b>current v3 rules</div><div><b>@@EARLIER@@</b>earlier focused passes</div><div><b>@@OPEN@@</b>open alignment items</div>
 </div>

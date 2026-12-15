@@ -178,7 +178,12 @@ createInterface({input:process.stdin}).on('line',line=>{
  else if(a.type==='consultation_return')result={Ok:reference(a.mutation.operation_id,'session.consult.return',a.reference.scope,{kind:'consultation-return',retained_connection_id:a.reference.continuation.retained_connection_id,consultation_record_id:a.reference.continuation.record_id??'record-original'})};
  else if(a.type==='conversation_create')result={Ok:reference(a.mutation.operation_id,'conversation.create')};
  else if(a.type==='conversation_close')result={Ok:reference(a.mutation.operation_id,'conversation.close',{conversation_id:a.conversation_id})};
- else if(a.type==='message_read')result={Ok:reference(a.mutation.operation_id,'message.read',{conversation_id:a.conversation_id})};
+ else if(a.type==='message_read'){
+  const acknowledgement={conversationId:a.conversation_id,messageId:a.message_id,participantId:'recipient',membershipEpoch:2,recorded:null};
+  if(config.mode==='wrong-ack-message')acknowledgement.messageId='other';
+  if(config.mode==='missing-ack-state')delete acknowledgement.recorded;
+  result={Ok:{reference:reference(a.mutation.operation_id,'message.read',{conversation_id:a.conversation_id}),acknowledgement}};
+ }
  else if(a.type==='message_history'){
   const message={msg_id:'message',from:'sender',to:['recipient'],body:'text',content_type:'text/plain',extra:'opaque'};
   if(config.mode==='broadcast-history')message.to='all';
@@ -223,6 +228,12 @@ createInterface({input:process.stdin}).on('line',line=>{
        a.kind==='conversation_create'?{id:'room'}:a.kind.startsWith('conversation_participant_')?{id:'participant',conversationId:a.reference.scope.conversation_id}:
        a.kind==='session_consult'?{session:{id:a.reference.scope.session_id,conversationId:a.reference.scope.conversation_id},retained:[{...conn(a),id:a.reference.continuation.retained_connection_id}],admitted:[{...conn(a),id:'private'}],retired:[],topologyRevision:3,conversationRevision:null}:a.kind==='session_reject'||a.kind==='session_cancel'?{session:{id:a.reference.scope.session_id,conversationId:a.reference.scope.conversation_id},state:a.kind==='session_reject'?'rejected':'cancelled',topologyRevision:2,reasonCode:a.kind==='session_reject'?486:487,reason:a.kind==='session_reject'?'unavailable':'cancelled'}:
        a.kind.startsWith('session_')?{id:a.reference.scope.session_id,conversationId:a.reference.scope.conversation_id}:{decision:key(a.reference),target:'original',observedState:'completed',disposition:'already-terminal',evidenceId:a.kind==='operation_reconcile'?'evidence':null};
+     if(a.kind==='message_read'){
+      if(config.mode==='changed-message')value.messageId='other';
+      if(config.mode==='changed-participant')value.participantId='other';
+      if(config.mode==='changed-epoch')value.membershipEpoch=3;
+      if(config.mode==='changed-state')value.recorded='read';
+     }
      let actual=value;
      if(a.kind==='session_handoff'||a.kind==='connection_replace'){
       const c=a.reference.continuation,handoff=a.kind==='session_handoff',id=handoff?c.candidate??'admitted':c.target.kind==='candidate'?c.target.id:'admitted';

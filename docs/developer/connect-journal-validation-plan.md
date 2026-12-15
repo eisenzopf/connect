@@ -1,6 +1,6 @@
 # Connect • Top-down validation plan
 
-**December 14, 2026 · Approved design and implementation checkpoints.** [Master validation index](connect-top-down-validation.html) · [Start with the 21 actions](connect-contract-master.html#actions) · [SDK transactions by method](#sdk-transactions) · [Interactive SDK routes](connect-contract-master.html#sdk) · [27 transaction groups](connect-contract-master.html#checkpoints) · [53 tracked findings](connect-contract-master.html#gaps) · [Checkpoint CSV](connect-journal-checkpoints.csv)
+[Runtime and journal edit plan](connect-runtime-edit-plan.html) · **December 14, 2026 · Approved design and implementation checkpoints.** [Master validation index](connect-top-down-validation.html) · [Start with the 21 actions](connect-contract-master.html#actions) · [SDK transactions by method](#sdk-transactions) · [Interactive SDK routes](connect-contract-master.html#sdk) · [27 transaction groups](connect-contract-master.html#checkpoints) · [53 tracked findings](connect-contract-master.html#gaps) · [Checkpoint CSV](connect-journal-checkpoints.csv)
 
 The six [VoIP 3 scopes](connect-voip3-uctp-design.html#verbs) and 21 actions are unchanged. The approved [production runtime](connect-voip3-uctp-design.html#VC-D05) owns live state in Rust. The ephemeral test profile has no restart guarantee. The [operations contract](../../contracts/connect-operations.md#L166), [YAML v3](../../orchestration/connect.yaml) and [SDK revision 6](../../contracts/sdk-gate-6-api.json#L69) now carry the decisions below.
 
@@ -148,6 +148,18 @@ These 10 groups complete the 27-group review. Each link leads to its own sources
 
 ### Service verification
 
+**December 14 · Runtime edit plan.** The [ordered edits](connect-runtime-edit-plan.html#order) cover 27 transactions, 65 checkpoint paths and twelve concrete replacements for periodic waits. Check the [event contract](../../contracts/connect-operations.md#L157) before changing a timer. The 81 proposed tests are additions to the design review. They do not bind a CO-R case.
+
+**Focused results on the Mac with D2 build storage.** Fresh schema 156 startup passed. Both [decision journal tests](../../crates/connect-store/tests/decision_journal.rs) passed for active and terminal cancellation. A target link is written at insertion and the installed immutability trigger rejects relinking in an isolated copy. A direct unauthorized update is also denied on the original database. Operation and effect tables still receive writes. The two-write limit per append still needs verification across the full request. Five Rust client conversation tests, 751 Node and browser checks and 82 Python checks passed in their respective runs. The signed and HTTP public server still require combined evidence.
+
+**Expanded service check.** The next run passed 61 of 63. The grouped withdrawal fixture skipped publication of the accepted revision. The retained-original fixture skipped seeding the main Session from the catalog on reopen. The [withdrawal fixture](../../crates/connect-service/src/session_runtime/membership_journal/races.rs) now goes through the grouped writer. The [reopen fixture](../../crates/connect-service/src/session_runtime/membership_journal/tests/retained_original.rs) uses the startup catalog and retains exact receipt equality. Rerun pending.
+
+```sh
+cargo test --locked --offline -p connect-store --test durable_startup --test decision_journal -- --test-threads=1
+cargo test --locked --offline -p connect-client --lib -- --test-threads=1 canonical::tests::sdk_worker::conversation:: sdk::conversation_commands::
+cargo test --locked --offline -p connect-service --lib -- --test-threads=1 control_precommit session_runtime::replace_submit::tests session_runtime::durable_keys::tests session_runtime::offer_journal::tests:: session_runtime::membership_journal::tests session_runtime::membership_journal::races conversation_close session_runtime::membership_journal::delivery::lifecycle::reconcile final_observation_guard settled_session_decisions_require_current_http_target_access
+```
+
 **December 14 follow-up.** The [fresh Store regression](../../crates/connect-store/tests/durable_startup.rs#L82) passes with the [real writer](../../crates/connect-durable/src/schema.rs#L71). A clean install creates the final media column without reparsing the visibility view during a rename. Existing installations keep their upgrade path. The grouped writer, journal, membership staging, control and close suites passed 33 focused cases on the Mac. In the first expanded service run, 34 of 40 passed. Six offer and lifetime fixtures still entered without their Session host. The [shared writer fixture](../../crates/connect-service/src/session_runtime/offer_journal/tests.rs#L52) now admits real membership. Repeat those cases and the new recovery tests before qualification.
 
 **SDK checks.** Focused runs passed 82 Rust, 733 Node and browser, and 80 Python cases. Fifteen browser admission unit checks also passed. Four saved continuation fixtures survived an independent Node, Python and browser round trip. The public close path still needs a complete roster, durable child joins, verified replay and final audience delivery.
@@ -179,6 +191,7 @@ python3 -B scripts/check-orchestration-contract-audit.py
 python3 -B scripts/check-runtime-contract-audit.py
 python3 -B scripts/check-contract-master.py --self-test
 python3 -B scripts/check-top-down-validation.py --self-test
+python3 -B scripts/check-runtime-edit-plan.py --self-test
 python3 -B scripts/check-top-down-validation.py --strict
 python3 -B scripts/probe-contract-alignment.py
 ```

@@ -123,33 +123,47 @@ async fn submitted_commit_then_two_withdrawals_keep_the_same_order_on_reopen() {
     let w = writer(&path);
     let d = room();
     first(&w, &d).await;
-    // Hold the exact boundary between SQLite commit and owner completion.
-    let outstanding = d.receipts.clone().try_read_owned().unwrap();
-    let Stage::Append(_, stamp, fact, _, _) = w
-        .turn()
-        .stage(
-            &w.runtime,
-            admission(&d, 2, false),
-            req("accepted-before-withdrawal", Some(0), accept()),
-            Some(&w),
-        )
-        .unwrap()
-    else {
-        panic!("expected proposal")
-    };
-    let runtime = w.runtime.clone();
-    let proof = stamp.clone();
-    let clock = w.clock;
-    w.journal
-        .write(move |tx| {
-            let seq = tx.append_session_facts(&[fact])?;
-            runtime
-                .precommit_membership(&proof, tick(clock), true)
-                .unwrap();
-            Ok(seq)
+    // Queue the real acceptance behind a sibling in the same group. Its
+    // earlier receipt holds the worker after COMMIT and before the owner
+    // can publish the acceptance to both the roster and the service view.
+    let limit = std::time::Duration::from_secs(5);
+    let (started, entered) = oneshot::channel();
+    let (start, queued) = std::sync::mpsc::channel();
+    let blocker = w
+        .journal
+        .try_write(move |_| {
+            started.send(()).unwrap();
+            queued.recv_timeout(limit).unwrap();
+            Ok(())
         })
-        .await
         .unwrap();
+    entered.await.unwrap();
+    let (committed, group) = oneshot::channel();
+    let (publish, held) = std::sync::mpsc::channel();
+    w.journal
+        .try_write_observed(
+            |_| Ok(()),
+            move |done| {
+                committed.send(done.map(|receipt| receipt.group)).unwrap();
+                held.recv_timeout(limit).unwrap();
+            },
+        )
+        .unwrap();
+    let mut accepted = Box::pin(w.execute(
+        admission(&d, 2, false),
+        req("accepted-before-withdrawal", Some(0), accept()),
+        || true,
+        |_, _| {},
+    ));
+    poll_fn(|cx| {
+        assert!(accepted.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    start.send(()).unwrap();
+    blocker.wait().await.unwrap();
+    assert_eq!(group.await.unwrap().unwrap(), 2);
+    assert_eq!(w.views.session("call").unwrap().topology_revision, 0);
     let before = withdrawal("close-two");
     let after = withdrawal("close-three");
     let second = IdentityId::new("id2").unwrap();
@@ -169,17 +183,22 @@ async fn submitted_commit_then_two_withdrawals_keep_the_same_order_on_reopen() {
         w.runtime.read_membership(slot(&w), |m| m.revision()),
         Err(Refusal::Unavailable)
     );
-    w.runtime
-        .finish_membership(&stamp, tick(clock), MembershipWrite::Committed)
-        .unwrap()
-        .unwrap();
+    publish.send(()).unwrap();
+    assert!(matches!(
+        accepted.await.unwrap(),
+        Outcome::Applied {
+            seq: 2,
+            revision: 1,
+            ..
+        }
+    ));
+    assert_eq!(w.views.session("call").unwrap().topology_revision, 1);
     let pid = ParticipantId::new("pid2").unwrap();
     assert!(w
         .runtime
         .read(slot(&w), |s| s.permit_of(&pid))
         .unwrap()
         .is_none());
-    drop(outstanding);
     let (a, b) = tokio::join!(a, b);
     a.unwrap();
     b.unwrap();
@@ -189,16 +208,28 @@ async fn submitted_commit_then_two_withdrawals_keep_the_same_order_on_reopen() {
             .unwrap(),
         3
     );
-    let revisions = w
+    let order = w
         .journal
         .read(|r| r.session_subject(9, SUBJECT_SESSION, 101, 0, 64))
         .await
         .unwrap()
         .value
         .into_iter()
-        .map(|entry| entry.fact.revision.unwrap())
+        .map(|entry| {
+            let fact = entry.fact;
+            (fact.revision.unwrap(), fact.actor_k, fact.occurred_ms)
+        })
         .collect::<Vec<_>>();
-    assert_eq!(revisions, vec![0, 1, 2, 3]);
+    assert_eq!(
+        order,
+        vec![
+            (0, 1, 1_765_432_100_000),
+            (1, 2, 1_765_432_100_000),
+            (2, 2, 1_765_432_100_010),
+            (3, 3, 1_765_432_100_011),
+        ]
+    );
+    assert_eq!(w.views.session("call").unwrap().topology_revision, 3);
     drop(w);
     let reopened = writer(&path);
     let d = active(vec![member(1), member(4)]);
@@ -206,6 +237,7 @@ async fn submitted_commit_then_two_withdrawals_keep_the_same_order_on_reopen() {
         .recover(d, SessionId::new("call").unwrap(), 101, || true)
         .await
         .unwrap();
+    assert_eq!(reopened.views.session("call").unwrap().topology_revision, 3);
     assert_eq!(
         reopened
             .runtime

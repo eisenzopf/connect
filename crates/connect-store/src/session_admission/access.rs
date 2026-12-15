@@ -193,6 +193,10 @@ pub(crate) fn require_get(claim: &PeerOperationClaim, cid: &str, sid: &str) -> R
         return Err(Error::forbidden());
     };
     id(operation_id)?;
+    require_target_scope(claim, cid, sid)
+}
+
+fn require_target_scope(claim: &PeerOperationClaim, cid: &str, sid: &str) -> Result<()> {
     id(cid)?;
     id(sid)?;
     if claim.connection_id.is_some()
@@ -204,13 +208,22 @@ pub(crate) fn require_get(claim: &PeerOperationClaim, cid: &str, sid: &str) -> R
     Ok(())
 }
 
+enum HttpSession<'a> {
+    Command(&'a Request),
+    Target(&'static str),
+}
+
 impl Store {
     fn admit_session_http(
         &self,
         credential: &str,
         cid: &str,
-        request: Option<&Request>,
+        purpose: HttpSession<'_>,
     ) -> Result<RuntimeSessionAdmission> {
+        let request = match purpose {
+            HttpSession::Command(command) => Some(command),
+            HttpSession::Target(_) => None,
+        };
         let wait = AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT);
         let (directory, guard, gateway) = self.session_inputs(cid, request, &wait)?;
         let owner = self.require_runtime_owner()?;
@@ -219,10 +232,11 @@ impl Store {
             crate::peer_credentials::credential_metadata(c, credential)
         })?;
         drop(db);
-        if let Some(request) = request {
-            directory.command(&metadata, gateway.as_ref().map_or(request, |g| &g.request))?;
-        } else {
-            metadata.actor.require("operation.get")?;
+        match purpose {
+            HttpSession::Command(command) => {
+                directory.command(&metadata, gateway.as_ref().map_or(command, |g| &g.request))?;
+            }
+            HttpSession::Target(scope) => metadata.actor.require(scope)?,
         }
         let witness = crate::peer_authority::credential_witness::session_http(&owner, &metadata)?;
         wait.check()?;
@@ -247,7 +261,11 @@ impl Store {
             return self.held_runtime_session(credential,peer,&request.conversation_id,&request.session_id,|command|
                 matches!(command,crate::PeerCommand::SessionControl(held) if held==request));
         }
-        self.admit_session_http(credential, &request.conversation_id, Some(request))
+        self.admit_session_http(
+            credential,
+            &request.conversation_id,
+            HttpSession::Command(request),
+        )
     }
 
     /// This only establishes the admitted reader. The Session owner must
@@ -270,6 +288,41 @@ impl Store {
                 |command| matches!(command,crate::PeerCommand::Operation(held) if held==claim),
             );
         }
-        self.admit_session_http(credential, conversation, None)
+        self.admit_session_http(
+            credential,
+            conversation,
+            HttpSession::Target("operation.get"),
+        )
+    }
+
+    /// Admit only an HTTP decision's target lookup. The owner must still
+    /// check the original grant before disclosing that it already settled.
+    pub fn admit_settled_session_decision(
+        &self,
+        credential: &str,
+        claim: &PeerOperationClaim,
+        conversation: &str,
+        session: &str,
+    ) -> Result<RuntimeSessionAdmission> {
+        let (operation, target, scope) = match &claim.action {
+            OperationAction::Cancel {
+                operation_id,
+                target_operation_id,
+                ..
+            } => (operation_id, target_operation_id, "operation.cancel"),
+            OperationAction::Reconcile {
+                operation_id,
+                target_operation_id,
+                ..
+            } => (operation_id, target_operation_id, "operation.reconcile"),
+            OperationAction::Get { .. } => return Err(Error::forbidden()),
+        };
+        id(operation)?;
+        id(target)?;
+        if operation == target {
+            return Err(Error::forbidden());
+        }
+        require_target_scope(claim, conversation, session)?;
+        self.admit_session_http(credential, conversation, HttpSession::Target(scope))
     }
 }

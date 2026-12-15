@@ -487,10 +487,21 @@ impl Writer {
         let admitted = directory.clone();
         let current =
             move || current() && admitted.generation.load(MemoryOrder::Acquire) == generation;
-        match self
+        let stage = match self
             .turn()
-            .stage(&self.runtime, admission, request, Some(self))?
+            .stage(&self.runtime, admission, request, Some(self))
         {
+            Ok(stage) => stage,
+            Err(error) => {
+                // A digest conflict discloses a saved original just as a
+                // replay does. A revoked admission may observe neither.
+                if error == Refusal::Conflict && !current() {
+                    return Err(Refusal::Forbidden);
+                }
+                return Err(error);
+            }
+        };
+        match stage {
             Stage::Replay(slot, revision) => {
                 self.host.retire_if_complete(slot);
                 if !current() {

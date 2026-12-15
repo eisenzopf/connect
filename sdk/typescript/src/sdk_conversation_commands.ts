@@ -62,6 +62,13 @@ function options(value: unknown, fields: string[]): boolean {
         Object.keys(value).every((name) => fields.includes(name))
     );
 }
+function validReason(value: unknown): value is string {
+    return (
+        typeof value === "string" &&
+        new TextEncoder().encode(value).length <= 512 &&
+        !/[\u0000-\u001f\u007f-\u009f\ud800-\udfff]/u.test(value)
+    );
+}
 export function closeInput(
     input: ConversationCloseOptions,
     bad: Fail,
@@ -74,10 +81,7 @@ export function closeInput(
             (!Number.isInteger(reasonCode) ||
                 reasonCode < 0 ||
                 reasonCode > 65535)) ||
-        (reason !== undefined &&
-            (typeof reason !== "string" ||
-                new TextEncoder().encode(reason).length > 512 ||
-                /[\u0000-\u001f\u007f-\u009f]/.test(reason))) ||
+        (reason !== undefined && !validReason(reason)) ||
         (expectedRevision !== undefined &&
             (!Number.isSafeInteger(expectedRevision) ||
                 expectedRevision < 0 ||
@@ -212,6 +216,18 @@ export function reportResult(
         recorded: value.recorded,
     });
 }
+export function sameReport(
+    a: SdkReceiptAcknowledgement,
+    b: SdkReceiptAcknowledgement,
+): boolean {
+    return (
+        a.conversationId === b.conversationId &&
+        a.messageId === b.messageId &&
+        a.participantId === b.participantId &&
+        a.membershipEpoch === b.membershipEpoch &&
+        a.recorded === b.recorded
+    );
+}
 export function reportOutcome(
     value: Json,
     cid: ConversationId,
@@ -257,7 +273,8 @@ export function closedConversation(
         !Number.isSafeInteger(value.closed_at) ||
         !Number.isSafeInteger(value.reason_code) ||
         Number(value.reason_code) < 0 ||
-        typeof value.reason !== "string" ||
+        Number(value.reason_code) > 65535 ||
+        !validReason(value.reason) ||
         !jsonObject(value.receipt)
     )
         return bad();
@@ -298,13 +315,14 @@ export function verifyMutation(
     cid: ConversationId,
     op: string,
     tenant: string,
-    messageId: Json | undefined,
+    command: "conversation.close" | "message.read",
+    request: JsonObject,
     bad: Fail,
-): void {
+): (value: Json, bad: Fail) => void {
     const details = verifyReplies(frames, cid, op, bad).details;
     if (frames.length !== 2 || !jsonObject(details)) return bad();
     const [{ type, payload }] = frames;
-    if (messageId === undefined) {
+    if (command === "conversation.close") {
         const room = closedConversation(
             details.conversation,
             cid,
@@ -315,14 +333,31 @@ export function verifyMutation(
         if (
             type !== "conversation.closed" ||
             details.reply_complete !== true ||
+            (request.reason_code !== undefined &&
+                request.reason_code !== room.reason_code) ||
+            (request.reason !== undefined && request.reason !== room.reason) ||
             payload.reason_code !== room.reason_code ||
             payload.reason !== room.reason ||
+            typeof payload.closed_at !== "string" ||
+            /\.\d*[1-9]/.test(payload.closed_at) ||
             canonicalTimestamp(payload.closed_at) !==
                 Number(room.closed_at) * 1000
         )
             return bad();
-        return;
+        const { reason_code, reason, closed_at } = room;
+        return (value, fail) => {
+            if (!jsonObject(value) || value.kind !== "conversation")
+                return fail();
+            const saved = closedConversation(value.data, cid, op, tenant, fail);
+            if (
+                saved.reason_code !== reason_code ||
+                saved.reason !== reason ||
+                saved.closed_at !== closed_at
+            )
+                fail();
+        };
     }
+    const messageId = request.msg_id;
     if (
         type !== "operation.updated" ||
         payload.operation_id !== op ||
@@ -343,4 +378,7 @@ export function verifyMutation(
         details.recorded !== receipt.recorded
     )
         return bad();
+    return (value, fail) => {
+        if (!sameReport(receipt, reportOutcome(value, cid, fail))) fail();
+    };
 }

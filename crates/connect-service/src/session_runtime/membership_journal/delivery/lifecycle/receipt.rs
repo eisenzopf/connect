@@ -150,24 +150,38 @@ impl Writer {
             .journal
             .write(move |tx| {
                 let seq = tx.append_session_facts(&frozen)?;
-                // One precommit check. A close or a new flow while an append
-                // was queued invalidates an uncommitted activation snapshot.
-                if authority.generation.load(MemoryOrder::Acquire) != rev
-                    || authority.withdrawing.load(MemoryOrder::Acquire) != 0
-                    || authority.propagation_failed.load(MemoryOrder::Acquire)
-                    || (!terminal
-                        && delivery.events.get().and_then(|e| {
-                            e.lock().sessions.get(&subject).map(|live| live.generation)
-                        }) != Some(generation))
-                {
-                    return Err(Storage::Forbidden("stale lifecycle observation"));
-                }
+                // A later job in this same group can invalidate the observation.
+                // Do not wait on the flow queue at the final commit boundary.
+                tx.guard_session_commit(move || {
+                    authority.generation.load(MemoryOrder::Acquire) == rev
+                        && authority.withdrawing.load(MemoryOrder::Acquire) == 0
+                        && !authority.propagation_failed.load(MemoryOrder::Acquire)
+                        && (terminal
+                            || delivery.events.get().is_some_and(|events| {
+                                events.queue.try_lock().is_ok_and(|q| {
+                                    q.sessions.get(&subject).is_some_and(|live| {
+                                        !live.terminal && live.generation == generation
+                                    })
+                                })
+                            }))
+                })?;
                 Ok(seq)
             })
             .await;
         let sequences = match outcome {
             Ok(done) => done.value,
-            Err(Storage::Forbidden(_)) => return Err(Refusal::StaleEpoch),
+            Err(error @ (Storage::Forbidden(_) | Storage::Busy)) => {
+                // Proven rollback, including a sibling's denied guard. Reobserve
+                // current flows after contention without retrying a stale fact.
+                if !terminal {
+                    self.delivery.signal(&sid);
+                }
+                return Err(if matches!(error, Storage::Forbidden(_)) {
+                    Refusal::StaleEpoch
+                } else {
+                    Refusal::Unavailable
+                });
+            }
             Err(Storage::Storage | Storage::Closed | Storage::Conflict(_)) => {
                 // Resolve the uncertain original. Never mint another identity
                 // while the original might have committed.
@@ -461,3 +475,7 @@ impl Replay {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "receipt/tests.rs"]
+mod tests;

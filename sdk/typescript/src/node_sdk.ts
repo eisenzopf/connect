@@ -8,6 +8,7 @@ import {
     historyPage,
     reportInput,
     reportResult,
+    sameReport,
 } from "./sdk_conversation_commands.js";
 import { createMedia, type SdkMedia } from "./node_media.js";
 import type { SdkDataAcceptance } from "./node_media_types.js";
@@ -312,7 +313,11 @@ const submitMovement = Symbol("movement-submit");
 const kinds = new WeakMap<object, Kind<unknown>>();
 const references = new WeakMap<
     object,
-    { saved: JsonObject; kind: SdkOperationKind<unknown> }
+    {
+        saved: JsonObject;
+        kind: SdkOperationKind<unknown>;
+        acknowledgement?: SdkReceiptAcknowledgement;
+    }
 >();
 const states = new Set([
     "accepted",
@@ -847,8 +852,12 @@ const operationKinds = Object.freeze({
     message_read: kind<SdkReceiptAcknowledgement>(
         "message_read",
         "message.read",
-        (value, _client, key) =>
-            reportResult(value, key.scope.conversationId!, protocol),
+        (value, _client, key) => {
+            const result = reportResult(value, key.scope.conversationId!, protocol);
+            const receipt = references.get(key)?.acknowledgement;
+            if (receipt && !sameReport(receipt, result)) return protocol();
+            return result;
+        },
     ),
     message_send: kind<SdkMessageAcceptance>(
         "message_send",
@@ -999,10 +1008,12 @@ export class NodeClient {
             ): SdkOperation<T> => {
                 const saved = references.get(reference);
                 if (!saved) invalid();
-                return this.restore(
+                const recovered = this.restore(
                     saved.saved,
                     saved.kind as SdkOperationKind<T>,
                 );
+                references.get(recovered.reference)!.acknowledgement = saved.acknowledgement;
+                return recovered;
             },
         });
         Object.freeze(this);
@@ -1136,8 +1147,12 @@ export class NodeClient {
     ): Promise<R> {
         const k = kinds.get(expected);
         if (!k) invalid();
+        const receipt = references.get(key)?.acknowledgement;
         return this.helper.request(
-            { type: "operation", reference: saved, kind: k.name, action },
+            {
+                type: "operation", reference: saved, kind: k.name, action,
+                ...(receipt && !mutating ? { acknowledgement: { ...receipt } } : {}),
+            },
             options,
             decode,
             key,
@@ -1277,7 +1292,15 @@ export class NodeClient {
         return this.helper.request(
             { ...action, conversation_id: cid, mutation: mutation(options) },
             options,
-            (value) => this.fromReply(value, kind, key),
+            (value) => {
+                if (action.type !== "message_read") return this.fromReply(value, kind, key);
+                if (!object(value, ["reference", "acknowledgement"])) return protocol();
+                const receipt = reportResult(value.acknowledgement, cid, protocol);
+                if (receipt.messageId !== action.message_id) return protocol();
+                const operation = this.fromReply(value.reference, kind, key);
+                references.get(operation.reference)!.acknowledgement = receipt;
+                return operation;
+            },
             key,
             true,
         );

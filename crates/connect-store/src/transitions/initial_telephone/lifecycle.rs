@@ -207,13 +207,14 @@ pub(in crate::transitions) fn cancel(
     c: &Connection,
     row: &rows::Saved,
     store: &Store,
+    decision: &str,
 ) -> Result<&'static str> {
     c.execute(
         "UPDATE operations SET cancel_requested=1 WHERE record_id=?1",
         [&row.record.record_id],
     )
     .map_err(|_| Error::storage())?;
-    settle_abandoned(c, row, store, true)?;
+    settle_abandoned(c, row, store, Some(decision))?;
     Ok(
         if rows::by_record(c, &row.record.record_id)?.record.state == OperationState::Unknown {
             "reconciliation_required"
@@ -222,11 +223,16 @@ pub(in crate::transitions) fn cancel(
         },
     )
 }
-fn settle_abandoned(c: &Connection, row: &rows::Saved, store: &Store, cancel: bool) -> Result<()> {
+fn settle_abandoned(
+    c: &Connection,
+    row: &rows::Saved,
+    store: &Store,
+    decision: Option<&str>,
+) -> Result<()> {
     let (started,effect):(bool,Option<String>)=c.query_row("SELECT signaling_started,effect_id FROM initial_telephone_operations WHERE operation_record_id=?1",[&row.record.record_id],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|Error::storage())?;
     let next = if started {
         OperationState::Unknown
-    } else if cancel {
+    } else if decision.is_some() {
         OperationState::Cancelled
     } else {
         OperationState::Failed
@@ -239,7 +245,17 @@ fn settle_abandoned(c: &Connection, row: &rows::Saved, store: &Store, cancel: bo
     } else {
         c.execute("UPDATE connections SET state='retired',generation=generation+1,revision=revision+1 WHERE id=?1 AND state='preparing'",[&row.record.connection_id]).map_err(|_|Error::storage())?;
     }
-    rows::change(c, row, next, None, store)?;
+    if row.record.state == OperationState::Unknown
+        && next == OperationState::Unknown
+        && decision.is_some()
+        && !row.record.cancel_requested
+    {
+        // The first cancel changed the request bit even though the signaling
+        // attempt still needs reconciliation. Link its observation at append.
+        effects::touch_linked(c, &row.record.record_id, store, crate::now(), decision)?;
+    } else {
+        rows::change_linked(c, row, next, None, store, decision)?;
+    }
     super::super::workers::invalidate(c, &row.record.record_id)
 }
 pub(in crate::transitions) fn recover_one(
@@ -257,7 +273,7 @@ pub(in crate::transitions) fn recover_one(
             || row.runtime.as_deref() != Some(store.transition_runtime.as_str())
             || row.lease_until.is_none_or(|v| v <= crate::now()));
     if expired || abandoned {
-        settle_abandoned(c, row, store, false)?;
+        settle_abandoned(c, row, store, None)?;
         return Ok(true);
     }
     Ok(false)

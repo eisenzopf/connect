@@ -343,7 +343,7 @@ def generate():
         'This index checks inventory and chart links. It does not certify every clause or test vector.'))
     add(para('The old audit records 67 envelope names. The three added handoff observations are in the new source map. '
             'The event writer registry still names removed lifecycle modules. The authority registry describes the schema 34 checkpoint. '
-            'Keep the required ordering and revocation semantics while rebinding those registries to schema 155 and the Rust owners. '+
+            'Keep the required ordering and revocation semantics while rebinding those registries to schema 156 and the Rust owners. '+
             refs(['contracts/gate6-event-writers.json:17','contracts/gate6-event-writers.json:70',
                   'contracts/gate6-event-writers.json:79','contracts/gate6-authority-writers.json:4',
                   'crates/connect-store/migrations/155_runtime_session_owner.sql:1'])))

@@ -1,6 +1,6 @@
 # Connect Session runtime and current implementation
 
-**December 14, 2026 · Server cutover coded, behavioral verification pending.** The ordinary signed and HTTP Session handlers now enter the Rust owner. [Store schema 155](../../crates/connect-store/migrations/155_runtime_session_owner.sql) retires the mutable Session tables on fresh installations.
+[Runtime and journal edit plan](connect-runtime-edit-plan.html) · **December 14, 2026 · Server cutover coded, behavioral verification pending.** The ordinary signed and HTTP Session handlers now enter the Rust owner. [Store schema 155](../../crates/connect-store/migrations/155_runtime_session_owner.sql) retires the mutable Session tables on fresh installations.
 
 [Transaction map and measured boundaries](session-runtime-transactions.html) · [Durable schema](connect-durable-schema.md) · [Boundary exceptions](runtime-boundary-exceptions.md) · [Native handoff pilot](connect-native-session-handoff-pilot.md) · [COS-03 verification](cos-03-progress.md) · [Orchestration plan](connect-orchestration-state-machine-plan.html#COS-03)
 
@@ -122,7 +122,7 @@ An applied original is required for `ORCH-INVITE/deliver`. Before publication, t
 
 The [library scenario](../../crates/connect-session-runtime/tests/membership_owner.rs) exercises one Session with three guests, departure and reissue. The [isolated host suite](../../crates/connect-service/src/session_runtime/membership_journal/tests.rs) passed seventeen checks on the combined writer, including withdrawal before commit, disappearance of a waiter, expiry, recovery of a commit result, exact replay after restoring revision 3 and rejection of ambiguous aliases or an incomplete audience. Two isolated reinvitations took 520 and 517 µs, each with two data statements, two transaction controls and 198 progress callbacks. The timer starts at the writer and excludes transport admission and the later file read. [Detailed scopes](session-runtime-transactions.html#measure) distinguish the SQL-only prototype, ordered worker and historical Store trace.
 
-The results above predate the handler switch. Exercise both signed and HTTP entry points against fresh schema 155. Capture the entire request, including SQL reads and writes, controls, triggers, VM steps and elapsed time. Counterexamples must cover a queued revocation, interrupted commit, same-ID conflict across Sessions, stale physical peers, exact replay after restart and independent release after end. Only the existing verification ledger can qualify those paths.
+The results above predate the handler switch. Exercise both signed and HTTP entry points against fresh schema 156. Capture the entire request, including SQL reads and writes, controls, triggers, VM steps and elapsed time. Counterexamples must cover a queued revocation, interrupted commit, same-ID conflict across Sessions, stale physical peers, exact replay after restart and independent release after end. Only the existing verification ledger can qualify those paths.
 
 ### Reproduce the local checks
 

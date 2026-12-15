@@ -1,6 +1,6 @@
 # Connect master validation index
 
-[Review every numbered item](connect-top-down-validation.html) · [Download the cross-reference](connect-top-down-validation.csv) · [Implementation plan](connect-journal-validation-plan.md) · [Evidence ledger](connect-orchestration-state-machine-plan.json)
+[Runtime and journal edit plan](connect-runtime-edit-plan.html) · [Review every numbered item](connect-top-down-validation.html) · [Download the cross-reference](connect-top-down-validation.csv) · [Implementation plan](connect-journal-validation-plan.md) · [Evidence ledger](connect-orchestration-state-machine-plan.json)
 
 Start at a VoIP 3 action, follow the governing contract and selected YAML rule, then check the SDK request and observed result through the real server. Start at a Rust function or SQL operation to audit the same path in reverse. Scope links identify what to inspect. A passing case needs a real execution trace, its refusal or recovery case and independent review.
 
@@ -46,6 +46,10 @@ Use the same identifier in a review comment, a test description or a link. A doc
 
 Review an item's approved meaning and all affected variants before editing the downstream owner. Correct P1 findings before P2 except for dependencies needed to exercise a P1. Preserve the original failure, bind the positive and counterexample cases and compare precommit, publication, restart and SDK observations. A source edit alone leaves behavior unqualified. Gate 6 matrix execution and publication require separate approval.
 
+## Using the edit plan
+
+The [transaction map](connect-runtime-edit-plan.html#transactions) gives each numbered transaction a primary implementation stage, named owner, removal list, checkpoint rationale and three proposed regression cases. Search for an ALIGN, SDK or transaction code. Follow a path to its card and return via the TX number. Every card inherits [common checks](connect-runtime-edit-plan.html#proof) and [event-driven waits](connect-runtime-edit-plan.html#waits). The [edit source](connect-runtime-edits.json) holds proposals. The validation register and verification ledger remain authoritative for identity and qualification.
+
 ## Linked chapters
 
 [Model](validation/model.html) · [Contract library](validation/contracts.html) · [UCTP and HTTP](validation/wire.html) · [YAML v3](validation/rules.html) · [SDK](validation/sdk.html) · [Transactions](validation/storage.html) · [Source functions](validation/code.html) · [Verification](validation/proof.html)
@@ -62,6 +66,7 @@ Run from the repository root. The normal integrity check uses the committed func
 
 ```sh
 python3 -B scripts/check-top-down-validation.py --self-test
+python3 -B scripts/check-runtime-edit-plan.py --self-test
 python3 -B scripts/check-top-down-validation.py --strict
 ```
 
@@ -71,6 +76,7 @@ For regeneration after reviewing the existing [master links and source reference
 python3 -m pip install -r scripts/validation-requirements.txt
 python3 -B scripts/index-validation-functions.py --write
 python3 -B scripts/check-top-down-validation.py --write --allocate
+python3 -B scripts/check-runtime-edit-plan.py --write --self-test
 python3 -B scripts/check-top-down-validation.py --self-test
 ```
 

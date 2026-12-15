@@ -32,8 +32,17 @@ async function scenario(run,{path='wss-webrtc',fault,algorithm='EdDSA'}={}){
    if(mode==='missing-recorded')delete details.recorded;
    if(mode==='foreign-close')conversation.id='foreign';
    if(mode==='still-open')conversation.closed=false;
+   if(mode==='out-of-range')conversation.reason_code=65536;
+   const retained=records.get(op).result.data;
+   if(mode==='changed-message')retained.message_id='other';
+   if(mode==='changed-participant')retained.participant_id='other';
+   if(mode==='changed-epoch')retained.membership_epoch=3;
+   if(mode==='changed-state')retained.recorded='read';
+   if(mode==='changed-reason')retained.reason='other';
+   if(mode==='changed-code')retained.reason_code=487;
+   if(mode==='changed-time')retained.closed_at+=1;
    if(read)await peer.emit('operation.updated',record,frame.id,frame);
-   else await peer.emit('conversation.closed',{reason_code:486,reason:'done',closed_at:'2026-01-01T00:00:00Z'},frame.id,frame);
+   else await peer.emit('conversation.closed',{reason_code:conversation.reason_code,reason:conversation.reason,closed_at:mode==='fractional-close'?'2026-01-01T00:00:00.00001Z':'2026-01-01T00:00:00Z'},frame.id,frame);
    await peer.emit('ack',{details:read?details:{conversation,reply_complete:true}},frame.id,frame);
    return true;
   }
@@ -140,3 +149,19 @@ for(const changes of [{reason:'other'},{reason:['disconnected']},{membership_epo
   journal.push(departure(changes));const reader=room.events({},opts);
   await assert.rejects(reader.next(),{kind:'protocol'});await reader.close();
  }));
+
+for(const [fault,input] of [['out-of-range',{}],['fractional-close',{}],['requested-code',{reasonCode:0}],['requested-reason',{reason:''}]])
+ test('close refuses mismatched '+fault+' even when signed fact and acknowledgement agree',()=>scenario(async({room})=>{
+  await assert.rejects(room.close(input,{...opts,operationId:'original'}),{kind:'protocol',certainty:'uncertain'});
+ },{fault}));
+for(const fault of ['changed-message','changed-participant','changed-epoch','changed-state','changed-reason','changed-code','changed-time'])
+ test('live operation.get refuses '+fault+' after acknowledgement',()=>scenario(async({client,room,f})=>{
+  const options={...opts,operationId:'original'};
+  const op=await (['changed-reason','changed-code','changed-time'].includes(fault)
+   ? room.close({},options)
+   : room.reportRead('message','2026-01-01T00:00:00Z',options));
+  assert.deepEqual(Object.keys(op.referenceJson()).sort(),['command','operation_id','schema','scope']);
+  const live=client.operations.recover(op.reference);
+  await assert.rejects(fault==='changed-epoch'?live.status(opts):live.wait(opts),{kind:'protocol',certainty:'recorded'});
+  assert.equal(f.sent.filter(v=>v.type==='message.read'||v.type==='conversation.close').length,1);
+ },{fault}));
