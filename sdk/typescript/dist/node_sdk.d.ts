@@ -1,3 +1,4 @@
+import { type ConversationCloseOptions, type MessageHistoryQuery, type CanonicalHistoryPage, type SdkReceiptAcknowledgement } from "./sdk_conversation_commands.js";
 import { type SdkMedia } from "./node_media.js";
 import type { SdkDataAcceptance } from "./node_media_types.js";
 import { type SdkEventStream, type SdkCursor } from "./node_events.js";
@@ -110,9 +111,10 @@ export interface SdkConversationSnapshot {
 export type SdkParticipantSnapshot = SdkConversationSnapshot["participants"][number];
 declare const runOperation: unique symbol;
 declare const sendMessage: unique symbol;
+declare const readHistory: unique symbol;
 declare const refreshConversation: unique symbol;
 declare const readReceipts: unique symbol;
-declare const mutateParticipant: unique symbol;
+declare const mutateConversation: unique symbol;
 declare const readParticipant: unique symbol;
 declare const mutateSession: unique symbol;
 declare const readSession: unique symbol;
@@ -143,6 +145,8 @@ declare const operationKinds: Readonly<{
     conversation_participant_update: SdkOperationKind<SdkParticipant>;
     conversation_participant_remove: SdkOperationKind<SdkParticipant>;
     conversation_create: SdkOperationKind<SdkConversation>;
+    conversation_close: SdkOperationKind<SdkConversation>;
+    message_read: SdkOperationKind<SdkReceiptAcknowledgement>;
     message_send: SdkOperationKind<SdkMessageAcceptance>;
     operation_cancel: SdkOperationKind<SdkDecisionReceipt>;
     operation_reconcile: SdkOperationKind<SdkDecisionReceipt>;
@@ -173,6 +177,8 @@ export declare class NodeClient {
         conversation_participant_update: SdkOperationKind<SdkParticipant>;
         conversation_participant_remove: SdkOperationKind<SdkParticipant>;
         conversation_create: SdkOperationKind<SdkConversation>;
+        conversation_close: SdkOperationKind<SdkConversation>;
+        message_read: SdkOperationKind<SdkReceiptAcknowledgement>;
         message_send: SdkOperationKind<SdkMessageAcceptance>;
         operation_cancel: SdkOperationKind<SdkDecisionReceipt>;
         operation_reconcile: SdkOperationKind<SdkDecisionReceipt>;
@@ -214,7 +220,8 @@ export declare class NodeClient {
     }, options: SdkMutationOptions): Promise<SdkOperation<SdkMessageAcceptance>>;
     [readReceipts](cid: ConversationId, mid: MessageId, options: CanonicalRequestOptions): Promise<readonly SdkDeliveryObservation[]>;
     [refreshConversation](id: ConversationId, options: CanonicalRequestOptions): Promise<SdkConversationSnapshot>;
-    [mutateParticipant](cid: ConversationId, action: JsonObject, kind: SdkOperationKind<SdkParticipant>, options: SdkMutationOptions): Promise<SdkOperation<SdkParticipant>>;
+    [readHistory](cid: ConversationId, query: JsonObject, options: CanonicalRequestOptions): Promise<CanonicalHistoryPage>;
+    [mutateConversation]<T>(cid: ConversationId, action: JsonObject, kind: SdkOperationKind<T>, options: SdkMutationOptions): Promise<SdkOperation<T>>;
     [readParticipant](cid: ConversationId, pid: ParticipantId, options: CanonicalRequestOptions): Promise<SdkParticipantSnapshot>;
     [mutateSession]<T>(cid: ConversationId, sid: SessionId, action: JsonObject, kind: SdkOperationKind<T>, options: SdkMutationOptions, via?: ConnectionId): Promise<SdkOperation<T>>;
     [returnConsultation](saved: Json, original: OperationKey, expected: SdkRevision<"topology">, options: SdkMutationOptions): Promise<SdkOperation<SdkSession>>;
@@ -244,6 +251,9 @@ export declare class SdkConversation {
     }, options: CanonicalRequestOptions): SdkEventStream;
     refresh(options: CanonicalRequestOptions): Promise<SdkConversationSnapshot>;
     receipts(messageId: MessageId, options: CanonicalRequestOptions): Promise<readonly SdkDeliveryObservation[]>;
+    close(input: ConversationCloseOptions, options: SdkMutationOptions): Promise<SdkOperation<SdkConversation>>;
+    history(query: MessageHistoryQuery, options: CanonicalRequestOptions): Promise<CanonicalHistoryPage>;
+    reportRead(messageId: MessageId, readAt: string, options: SdkMutationOptions): Promise<SdkOperation<SdkReceiptAcknowledgement>>;
     send(input: Parameters<NodeClient[typeof sendMessage]>[1], options: SdkMutationOptions): Promise<SdkOperation<SdkMessageAcceptance>>;
 }
 export declare class SdkParticipant {

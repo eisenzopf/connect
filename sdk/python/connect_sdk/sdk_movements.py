@@ -25,7 +25,7 @@ def _role(value: Any) -> bool:
     if value.get("scope") == "session":
         return set(value) == {"scope"}
     return (set(value) == {"scope", "expected_conversation_revision"} and value["scope"] == "conversation"
-            and _natural(value["expected_conversation_revision"]) and value["expected_conversation_revision"] < 2**64-1)
+            and _natural(value["expected_conversation_revision"]) and value["expected_conversation_revision"] < 2**53-1)
 
 
 def valid_context(value: Any, command: str, via: Any) -> bool:
@@ -34,7 +34,7 @@ def valid_context(value: Any, command: str, via: Any) -> bool:
         return False
     if command == "session.consult":
         return (set(value) >= {"kind","retained_connection_id"} and set(value) <= {"kind","retained_connection_id","record_id"}
-                and value["kind"] == "consultation" and (value.get("record_id") is None or identifier(value["record_id"])))
+                and value["kind"] == "consultation" and ("record_id" not in value or identifier(value["record_id"])))
     if command == "session.consult.return":
         return (_object(value,("kind","retained_connection_id","consultation_record_id"))
                 and value["kind"] == "consultation-return" and identifier(value["consultation_record_id"]))

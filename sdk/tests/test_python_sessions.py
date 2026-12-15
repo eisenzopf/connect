@@ -23,6 +23,14 @@ def reference(command='session.invite',scope=None):
 
 
 class TypedPythonSessions(PythonSdkFixture):
+    async def test_nullable_session_capabilities_refuse_non_objects(self):
+        for mode in ['null-offer','bad-offer']:
+            session=self.client({'mode':mode}).conversations.by_id('room').sessions.by_id('session')
+            if mode=='null-offer':self.assertIsNone((await session.refresh(OPTIONS)).capabilities_offer)
+            else:
+                with self.assertRaises(SdkError) as observed:await session.refresh(OPTIONS)
+                self.assertEqual(observed.exception.kind,'protocol')
+
     async def test_solo_and_existing_session_invites_keep_original_scope_and_current_snapshot(self):
         client=self.client();room=client.conversations.by_id('room')
         operation=await room.sessions.invite(SessionId('session'),[],'voice','synthetic',CAPS,mutation())
@@ -60,6 +68,7 @@ class TypedPythonSessions(PythonSdkFixture):
         reject=await session.reject(486,'unavailable',REVISION,mutation('reject'))
         rejected=(await reject.wait(OPTIONS)).value
         self.assertIsInstance(rejected,SessionDecision);self.assertEqual((rejected.state,rejected.session.id,rejected.topology_revision),('rejected','session',2))
+        self.assertEqual((rejected.reason_code,rejected.reason),(486,'unavailable'))
         cancel=await session.cancel_invitation(487,'cancelled',REVISION,mutation('cancel'))
         self.assertEqual((await cancel.wait(OPTIONS)).value.state,'cancelled')
         end=await session.end(1000,'done',REVISION,mutation('end'))
@@ -106,7 +115,7 @@ class TypedPythonSessions(PythonSdkFixture):
         self.assertEqual(operation.reference.operation_id,'original')
 
     async def test_foreign_session_results_and_coercible_snapshots_fence_original_control(self):
-        for mode,method in [('wrong-session','wait'),('wrong-session-decision','decision'),('state-array','refresh')]:
+        for mode,method in [('wrong-session','wait'),*((mode,'decision') for mode in ['wrong-session-decision','bad-reason-code','missing-reason','control-reason','long-reason']),('state-array','refresh')]:
             client=self.client({'mode':mode});session=client.conversations.by_id('room').sessions.by_id('session')
             operation=None
             if method=='wait':operation=await session.accept(CAPS,REVISION,mutation())

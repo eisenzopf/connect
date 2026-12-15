@@ -9,7 +9,9 @@ use connect_protocol::{
     transitions::{OperationRecord, OperationState},
     Outcome,
 };
-use connect_session_runtime::membership::{EndKind, Ending, Fact as Change, Intent, Phase};
+use connect_session_runtime::membership::{
+    EndKind, Ending, Fact as Change, Intent, MembershipOriginal, MembershipStamp, Phase,
+};
 use connect_store::{PeerSessionProjection, RuntimeRoster, RuntimeRosterMember};
 use serde_json::Value;
 use std::{
@@ -65,6 +67,7 @@ impl Mains {
 /// Only the durable command's original actor can request the response.
 /// Re-evaluate the authenticated conversation epoch on every protected read.
 struct Receipt {
+    original: Arc<MembershipOriginal>,
     // Reject and Cancel carry DecisionOutcome on the command channel.
     // Keep their original Session snapshot separately for the journal.
     decision_session: Option<Box<SessionView>>,
@@ -253,10 +256,18 @@ impl Views {
     /// Successful journal completion is the sole publication point. Update
     /// only the appearances affected by this command. Historical replies
     /// retain their own Session metadata when the next command publishes.
-    pub(crate) fn commit(&self, mut proposal: Proposal, seq: i64) -> Result<(), Refusal> {
+    pub(crate) fn commit(
+        &self,
+        mut proposal: Proposal,
+        seq: i64,
+        stamp: &MembershipStamp,
+    ) -> Result<(), Refusal> {
+        let original = stamp.confirmed_original().ok_or(Refusal::Unavailable)?;
         let key = proposal.key;
         let mut state = self.state.write().map_err(|_| Refusal::Unavailable)?;
         if seq <= 0
+            || stamp.issuer().as_str() != proposal.issuer.identity
+            || stamp.original().id.as_str() != proposal.request.operation_id
             || state.sessions.get(&key).map(|live| live.seq) != proposal.seq_base
             || state
                 .receipt(&proposal.issuer.identity, &proposal.request.operation_id)
@@ -297,7 +308,7 @@ impl Views {
             );
         }
         proposal.session.is_main = mains.original.contains(&key);
-        let receipt = Arc::new(proposal.receipt(seq)?);
+        let receipt = Arc::new(proposal.receipt(seq, original)?);
         if proposal.initial {
             state.index(&proposal.session.id, key);
         }

@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
+#[path = "tests/conversation_close.rs"]
+mod conversation_close;
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -52,6 +54,7 @@ fn room() -> Arc<Directory> {
 }
 fn admission(directory: &Arc<Directory>, i: i64, initial: bool) -> Admission {
     Admission {
+        closing: None,
         original_request: None,
         gateway_digest: None,
         record_retention: None,
@@ -849,3 +852,5 @@ async fn multi_page_recovery_folds_only_the_named_session_with_gaps_in_sequence(
 
 #[path = "races.rs"]
 mod races;
+#[path = "tests/retained_original.rs"]
+mod retained_original;

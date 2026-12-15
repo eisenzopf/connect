@@ -43,7 +43,18 @@ def _event(value: Any, cid: ConversationId) -> JournalEvent:
             return _bad()
         seen.add(member["participantId"])
         audience.append(AudienceMember(member["participantId"], member["membershipEpoch"]))
-    body = value["data"].get("data") if type(value["data"]) is dict else None
+    data = value["data"]
+    if value["kind"] == "session_participant_left" or (type(data) is dict and data.get("kind") == "session_participant_left"):
+        from .event_validation import journal_data, bound_session_fact
+        if (type(data) is not dict or data.get("kind") != "session_participant_left"
+                or not journal_data(data, lambda *_: False, 0)
+                or not bound_session_fact({
+                    "data": data, "kind": value["kind"], "connection_id": value["connectionId"],
+                    "session_id": value["sessionId"], "participant_id": value["participantId"],
+                    "revision": value["revision"], "observed_at": value["observedAt"],
+                }, cid)):
+            return _bad()
+    body = data.get("data") if type(data) is dict else None
     if type(body) is dict:
         session = body.get("session")
         if "conversation_id" in body and body["conversation_id"] != cid:

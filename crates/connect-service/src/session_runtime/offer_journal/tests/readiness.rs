@@ -91,14 +91,13 @@ impl Fixture {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("offers.sqlite");
         let world = TestStore::create(&path);
-        let request = setup(&world);
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
             .build()
             .unwrap();
         let db = Arc::new(durable::Durable::open(&path, durable_open::test_config(1)).unwrap());
-        durable_open::test_provision_as(&db, &rt, &world.owner);
+        let request = rt.block_on(setup_on_writer(&world, &db));
         Self {
             world,
             request,

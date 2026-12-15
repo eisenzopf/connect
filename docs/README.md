@@ -25,6 +25,12 @@ python3 scripts/generate-developer-navigation.py --check
 Run those commands from the repository root. They check local targets and HTML
 anchors, not remote websites, SDK execution or runtime qualification.
 
+## Master validation index
+
+[Trace design requirements and code in both directions](developer/connect-top-down-validation.html).
+Search for a document code, SDK method, UCTP envelope or Rust, Python or
+TypeScript function. [Review the current findings](developer/validation/proof.html).
+
 ## Canonical orchestration design
 
 [Architecture and boundaries](developer/connect-voip3-uctp-design.html) ·

@@ -149,3 +149,35 @@ fn a_codec_commit_needs_the_matching_binding_and_quality_needs_signal_scope() {
     let catalog = model.control(ControlIntent::Advertise, revoked).unwrap();
     assert!(catalog.applied(true, true, false).is_err());
 }
+
+#[test]
+fn control_precommit_requires_the_correct_correlated_outcome() {
+    use ControlIntent::*;
+    let model = RuntimeModel::compiled();
+    for intent in [
+        Subscribe,
+        Unsubscribe,
+        Hold,
+        Resume,
+        Mute,
+        Unmute,
+        Quality,
+        Codecs,
+    ] {
+        let turn = || model.control(intent, current()).unwrap();
+        assert!(turn().applied(true, true, false).is_err());
+        assert!(turn().refused(false, true).is_err());
+        assert!(turn().refused(true, false).is_err());
+        assert!(turn().unresolved(false, true).is_err());
+        assert!(turn().unresolved(true, false).is_err());
+        turn().refused(true, true).unwrap();
+        turn().unresolved(true, true).unwrap();
+    }
+    let reconcile = || {
+        model
+            .reconcile_subscription(current(), "s", Some("s"))
+            .unwrap()
+    };
+    reconcile().refused(true, true).unwrap();
+    reconcile().unresolved(true, true).unwrap();
+}

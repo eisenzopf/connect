@@ -55,3 +55,15 @@ test('events enforce the original eight-reader budget and reject duplicate retur
  await fixture({},async(client)=>{const first=events(client),duplicate=events(client);await first.ready();await assert.rejects(duplicate.ready(),error('conflict'));await duplicate.close();await first.close();const readers=Array.from({length:9},(_,i)=>client.conversations.byId('room-'+i).events({},opts));for(const stream of readers.slice(0,8))await stream.ready();await assert.rejects(readers[8].ready(),error('configuration'));await readers[0].close();await readers[8].ready();for(const stream of readers)await stream.close();});
  await fixture({mode:'events-duplicate'},async(client)=>{const stream=events(client);await fact(stream);await assert.rejects(stream.next(),error('protocol'));});
 });
+
+test('live and resumed managed journal preserve the original disconnected epoch',()=>fixture({departure:{}},async client=>{
+ for(const input of [{},{after:sdkCursor('original')}]){
+  const stream=events(client,input),value=await fact(stream);
+  assert.equal(value.data.data.reason,'disconnected');assert.equal(value.data.data.membership_epoch,9);
+  await stream.close();
+ }
+}));
+for(const departure of [{reason:'other'},{reason:['disconnected']},{membership_epoch:0},{participant_id:'other'},{left_at:5}])
+ test('managed departure rejects '+JSON.stringify(departure),()=>fixture({departure},async client=>{
+  await assert.rejects(events(client).next(),error('protocol'));
+ }));

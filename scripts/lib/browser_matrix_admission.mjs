@@ -77,7 +77,7 @@ export async function browserMatrixAdmission({actors, plan, journal, selectedTra
         participants: roles.slice(1, 3).map(role => actors[role].identityId)}, opts));
     const cid = conversation.id;
     state.conversation=conversation;state.createReference=references.get("create");
-    const recovered = await owner.operations.restore(references.get("create"), owner.operationKinds.conversationCreate).wait(options);
+    const recovered = await owner.operations.restore(references.get("create"), owner.operationKinds.conversation_create).wait(options);
     check(recovered.snapshot.state === "completed" && recovered.value.id === cid, "recover original create without another mutation");
     report.checks.push("original-browser-operation-reference-recovers-same-conversation");
     const member = (view, role) => {

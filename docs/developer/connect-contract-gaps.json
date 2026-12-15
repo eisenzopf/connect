@@ -27,7 +27,7 @@
       "crates/connect-store/src/transitions/actions.rs:513",
       "scripts/probe-contract-alignment.py:104",
       "crates/connect-service/src/session_runtime/replace_submit_tests.rs:186",
-      "crates/connect-service/src/session_runtime/offer_journal/tests/dispatch.rs:251"
+      "crates/connect-service/src/session_runtime/offer_journal/tests/dispatch.rs:258"
     ],
     "first": "Server",
     "alignment": "Preserve the revision 6 fields. Record the decision once under its own ID and recover the original even after the target changes."
@@ -52,8 +52,8 @@
       "contracts/openapi-canonical-http.json:265",
       "crates/connect-protocol/src/session_codecs.rs:4",
       "crates/connect-session-runtime/src/membership/lifecycle/staging/proposal.rs:107",
-      "crates/connect-service/src/session_runtime/membership_journal.rs:286",
-      "crates/connect-service/src/session_runtime/membership_journal/projection/receipts.rs:66",
+      "crates/connect-service/src/session_runtime/membership_journal.rs:295",
+      "crates/connect-service/src/session_runtime/membership_journal/projection/receipts.rs:70",
       "crates/connect-service/src/canonical_sessions.rs:692",
       "crates/connect-service/src/canonical_session_codecs/runtime.rs:14",
       "crates/connect-service/src/canonical_session_codecs/runtime.rs:193",
@@ -100,9 +100,12 @@
     "methods": [
       "conversation.close"
     ],
-    "observation": "Explicit CLOSE calls for fencing and ending owned Sessions. Store refuses closure while a Session is live. Idle expiry is a distinct rule.",
+    "observation": "The Rust owner and checkpoint fixture cover explicit close, child terminal evidence and recovery. Normal Store dispatch still refuses active children. The public route requires a complete roster, verified subject fold and addressed delivery.",
     "review": "Specify and test the explicit close sequence, including a blocked join, failure and replay. Keep idle expiry separate.",
     "refs": [
+      "crates/connect-session-runtime/src/membership/conversation/close.rs:1",
+      "crates/connect-service/src/session_runtime/membership_journal/close_journal.rs:1",
+      "crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close.rs:1",
       "orchestration/connect.yaml:2920",
       "contracts/openapi-canonical-http.json:6344",
       "crates/connect-store/src/sessions.rs:342",
@@ -160,7 +163,7 @@
     "id": "ALIGN-007",
     "priority": 1,
     "category": "Rule ownership",
-    "title": "Native outcomes can commit before applied validation",
+    "title": "Verify correlated control outcomes before settlement",
     "flows": [
       "control",
       "select"
@@ -170,18 +173,19 @@
       "stream.subscribe",
       "stream.unsubscribe"
     ],
-    "observation": "A signed control commits the durable result before observing the applied transition. Unsuccessful outcomes skip that check. No invocation of the parameter-batch refusal rule was identified here. Quality and capability updates have distinct behavior.",
+    "observation": "The service now checks the claimed dispatch, effect and typed YAML disposition before selecting a terminal result. Verify all refusal classes and late provider outcomes on the normal path.",
     "review": "Require correlated result validation before committing the durable disposition. Exercise applied, refused and unknown results including quality-only changes.",
     "refs": [
+      "crates/connect-service/src/session_runtime/offer_journal/control/witness.rs:1",
+      "crates/connect-service/src/session_runtime/offer_journal/tests/controls/control_precommit.rs:1",
       "contracts/native-codec-profile.md:40",
       "orchestration/connect.yaml:5221",
       "crates/connect-service/src/canonical_native_streams.rs:76",
-      "crates/connect-service/src/canonical_native_streams/control/chart.rs:61",
-      "crates/connect-service/src/canonical_native_streams/control.rs:228",
+      "crates/connect-service/src/canonical_native_streams/control/chart.rs:58",
+      "crates/connect-service/src/canonical_native_streams/control.rs:229",
       "crates/connect-service/src/canonical_native_streams/update.rs:149",
       "crates/connect-service/src/session_runtime/offer_journal/finish.rs:41",
-      "crates/connect-service/src/canonical_native_streams/control.rs:228",
-      "crates/connect-service/src/canonical_native_streams/control/chart.rs:70"
+      "crates/connect-service/src/canonical_native_streams/control/chart.rs:65"
     ],
     "first": "YAML",
     "alignment": "Check that the successful transition requires applied evidence. Enforce that order before settlement and expose only the verified disposition."
@@ -208,12 +212,12 @@
       "crates/connect-store/src/peer_authority/session_admission.rs:164",
       "crates/connect-session-runtime/src/membership/lifecycle/ending.rs:109",
       "crates/connect-service/src/session_runtime/membership_journal/host.rs:73",
-      "crates/connect-service/src/session_runtime/membership_journal.rs:525",
-      "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:182",
+      "crates/connect-service/src/session_runtime/membership_journal.rs:534",
+      "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:185",
       "crates/connect-service/src/canonical_sessions.rs:703",
       "crates/connect-service/src/canonical_native_streams/end.rs:1",
       "crates/connect-store/src/peer_authority/session_admission.rs:239",
-      "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:333"
+      "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:365"
     ],
     "first": "Contract",
     "alignment": "Specify what survives revocation after a physical fence. Bind the v3 uncertain outcome, recorded proof and client recovery to that rule."
@@ -222,7 +226,7 @@
     "id": "ALIGN-009",
     "priority": 1,
     "category": "Race to test",
-    "title": "Authority witness can precede other group jobs",
+    "title": "Final authority guard on grouped membership writes",
     "flows": [
       "identity",
       "invite",
@@ -234,14 +238,19 @@
       "session.accept",
       "session.update"
     ],
-    "observation": "The current witness is evaluated after provisional writes and before membership locking and the final group COMMIT. Real withdrawal and route suspension hooks are present. Stale publication has not been reproduced.",
+    "observation": "The writer checks the membership guard after provisional jobs and before group commit. Preserve unknown storage outcomes separately from proven rollback. Movement has a separate transaction path.",
     "review": "Hold the shard, enqueue a second job and revoke or expire the credential at each boundary. Enforce immediate fencing and at most one fresh precommit check.",
     "refs": [
-      "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:179",
+      "crates/connect-durable/src/worker_commit.rs:272",
+      "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:91",
+      "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:193",
+      "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:90",
+      "crates/connect-session-runtime/src/directory/membership.rs:194",
+      "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:182",
       "crates/connect-session-runtime/src/directory/membership.rs:134",
       "crates/connect-durable/src/worker_receipt.rs:29",
-      "crates/connect-durable/src/worker_commit.rs:132",
-      "crates/connect-durable/src/worker_commit.rs:257",
+      "crates/connect-durable/src/worker_commit.rs:133",
+      "crates/connect-durable/src/worker_commit.rs:261",
       "crates/connect-store/src/authority_writer_boundary/route_changes.rs:163"
     ],
     "first": "Server",
@@ -296,7 +305,7 @@
       "crates/connect-durable/src/operations.rs:264",
       "crates/connect-durable/src/external_effects.rs:212",
       "crates/connect-service/src/session_runtime/offer_journal.rs:229",
-      "crates/connect-service/src/session_runtime/offer_journal/finish.rs:172",
+      "crates/connect-service/src/session_runtime/offer_journal/finish.rs:177",
       "crates/connect-service/src/session_runtime/durable_binding/finish.rs:49",
       "crates/connect-store/src/journal_append.rs:73"
     ],
@@ -334,7 +343,7 @@
     "id": "ALIGN-013",
     "priority": 2,
     "category": "Spec decision",
-    "title": "Three revision 6 methods await implementation",
+    "title": "Qualify three new revision 6 shared methods",
     "flows": [
       "room",
       "history",
@@ -347,9 +356,21 @@
       "message.history",
       "message.read"
     ],
-    "observation": "Close, history and explicit read now have typed declarations and existing canonical commands. Shared product handles and four-language behavior remain open.",
+    "observation": "Close, history and explicit read now have all four SDK bindings. Verify public behavior across transports, including active children, history after withdrawal and duplicate read originals.",
     "review": "Implement the three shared methods and prove declarations, results and typed restores agree across all four targets.",
     "refs": [
+      "crates/connect-client/src/sdk/conversation_commands.rs:185",
+      "sdk/python/connect_sdk/client.py:495",
+      "sdk/typescript/src/browser_sdk.ts:2470",
+      "sdk/typescript/src/node_sdk.ts:1660",
+      "crates/connect-client/src/sdk/conversation_commands.rs:248",
+      "sdk/python/connect_sdk/client.py:499",
+      "sdk/typescript/src/browser_sdk.ts:2487",
+      "sdk/typescript/src/node_sdk.ts:1671",
+      "crates/connect-client/src/sdk/conversation_commands.rs:265",
+      "sdk/python/connect_sdk/client.py:503",
+      "sdk/typescript/src/browser_sdk.ts:2514",
+      "sdk/typescript/src/node_sdk.ts:1681",
       "contracts/connect-uctp.md:196",
       "contracts/sdk-gate-6-api.json:71",
       "crates/connect-client/src/canonical/calls.rs:140",
@@ -376,11 +397,11 @@
     "observation": "The spec adds existing-session invitation outside the methods array. The two entry points differ in target cardinality and required revision. A single naive method lookup misses the second.",
     "review": "Add a stable variant under session.invite in the validation manifest. Preserve both target, media and revision rules across all bindings.",
     "refs": [
-      "crates/connect-client/src/sdk/sessions.rs:277",
-      "crates/connect-client/src/sdk/sessions.rs:377",
-      "sdk/typescript/src/node_sessions.ts:187",
-      "sdk/typescript/src/browser_sdk.ts:3067",
-      "sdk/python/connect_sdk/sdk_sessions.py:127",
+      "crates/connect-client/src/sdk/sessions.rs:283",
+      "crates/connect-client/src/sdk/sessions.rs:383",
+      "sdk/typescript/src/node_sessions.ts:189",
+      "sdk/typescript/src/browser_sdk.ts:3201",
+      "sdk/python/connect_sdk/sdk_sessions.py:137",
       "contracts/sdk-gate-6-api.json:561"
     ],
     "first": "Contract",
@@ -403,7 +424,7 @@
       "contracts/sdk-gate-6-api.json:574",
       "contracts/webrtc-ice-restart.md:111",
       "crates/connect-client/src/sdk/connection_updates.rs:31",
-      "sdk/typescript/src/browser_sdk.ts:3582",
+      "sdk/typescript/src/browser_sdk.ts:3716",
       "orchestration/connect.yaml:5246"
     ],
     "first": "Contract",
@@ -427,12 +448,12 @@
     "refs": [
       "contracts/connect-operations.md:144",
       "contracts/connect-operations.md:161",
-      "crates/connect-service/src/session_runtime/membership_journal.rs:545",
+      "crates/connect-service/src/session_runtime/membership_journal.rs:555",
       "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle.rs:283",
-      "crates/connect-client/src/sdk/operation.rs:504",
+      "crates/connect-client/src/sdk/operation.rs:553",
       "crates/connect-client/src/sdk/helper/managed/events.rs:93",
-      "sdk/typescript/src/browser_sdk_events.ts:371",
-      "sdk/typescript/src/node_events.ts:366",
+      "sdk/typescript/src/browser_sdk_events.ts:385",
+      "sdk/typescript/src/node_events.ts:380",
       "sdk/python/connect_sdk/_sdk_readers.py:101"
     ],
     "first": "Contract",
@@ -571,7 +592,7 @@
       "crates/connect-store/src/membership/control.rs:263",
       "crates/connect-store/src/membership/mutations.rs:145",
       "crates/connect-store/src/membership/mutations.rs:318",
-      "crates/connect-service/src/session_runtime/membership_journal/host.rs:356",
+      "crates/connect-service/src/session_runtime/membership_journal/host.rs:368",
       "crates/connect-store/migrations/019_gate6.sql:50"
     ],
     "first": "Server",
@@ -719,8 +740,8 @@
       "crates/connect-service/src/session_runtime/membership_journal/withdrawal.rs:195",
       "crates/connect-session-runtime/src/directory/membership.rs:134",
       "crates/connect-durable/src/worker_receipt.rs:29",
-      "crates/connect-durable/src/worker_commit.rs:132",
-      "crates/connect-durable/src/worker_commit.rs:257"
+      "crates/connect-durable/src/worker_commit.rs:133",
+      "crates/connect-durable/src/worker_commit.rs:261"
     ],
     "first": "Server",
     "alignment": "Bind live reads and mutation fences to current authority. Test every caller under revocation, reuse and restart."
@@ -766,9 +787,9 @@
       "contracts/connect-events.md:20",
       "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:25",
       "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:160",
-      "crates/connect-service/src/session_runtime/membership_journal/recovery.rs:69",
-      "crates/connect-service/src/session_runtime/membership_journal/recovery.rs:96",
-      "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:113",
+      "crates/connect-service/src/session_runtime/membership_journal/recovery.rs:70",
+      "crates/connect-service/src/session_runtime/membership_journal/recovery.rs:97",
+      "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:116",
       "crates/connect-store/src/external_effects.rs:112"
     ],
     "first": "Server",
@@ -797,8 +818,8 @@
       "crates/connect-session-runtime/src/membership/lifecycle/cancellation.rs:137",
       "crates/connect-service/src/session_runtime/membership_journal/delivery.rs:39",
       "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle.rs:219",
-      "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:179",
-      "crates/connect-service/src/session_runtime/membership_journal.rs:368",
+      "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:182",
+      "crates/connect-service/src/session_runtime/membership_journal.rs:377",
       "crates/connect-session-runtime/src/membership/lifecycle/cancellation.rs:70",
       "docs/developer/session-decisions.md:6"
     ],
@@ -897,7 +918,7 @@
     "refs": [
       "contracts/gate6-transport-matrix.json:107",
       "docs/developer/session-runtime-migration-status.html:147",
-      "crates/connect-service/src/session_runtime/durable_open.rs:332",
+      "crates/connect-service/src/session_runtime/durable_open.rs:344",
       "crates/connect-service/src/session_runtime/offer_journal/tests.rs:41",
       "crates/connect-store/src/events/snapshots.rs:492",
       "crates/connect-store/src/audience.rs:50",
@@ -945,8 +966,8 @@
       "crates/connect-durable/src/membership.rs:124",
       "crates/connect-durable/src/membership.rs:199",
       "crates/connect-durable/migrations/001_durable.sql:39",
-      "crates/connect-durable/src/schema.rs:143",
-      "crates/connect-durable/src/schema.rs:184",
+      "crates/connect-durable/src/schema.rs:154",
+      "crates/connect-durable/src/schema.rs:195",
       "crates/connect-durable/src/session_invitation_turn.rs:16",
       "crates/connect-durable/src/session_invitees.rs:118"
     ],
@@ -992,7 +1013,7 @@
     "review": "Require one atomic namespace decision without an extra journal write. Try the same ID for different intents in both orders and concurrently, then retry after restart and credential rotation. Expect one owner and conflict for every different intent.",
     "refs": [
       "contracts/connect-operations.md:60",
-      "crates/connect-service/src/session_runtime/membership_journal.rs:669",
+      "crates/connect-service/src/session_runtime/membership_journal.rs:690",
       "crates/connect-durable/migrations/013_session_journal.sql:23",
       "crates/connect-store/src/operations/namespace.rs:73",
       "crates/connect-durable/src/operations.rs:231",
@@ -1019,16 +1040,19 @@
       "connection.replace",
       "operation.status"
     ],
-    "observation": "Revision 6 describes continuation data. Runtime restore and negative parity across bindings still require evidence.",
+    "observation": "Saved references carry independent command and result descriptors. Four shared continuation fixtures round-trip between Node, Python and browser. Verify every command and rejection across the production server and all SDKs.",
     "review": "Specify the exact condition and typed fields in each language. Round-trip saved references across restart. Refuse missing or mismatched continuation without network IO.",
     "refs": [
+      "sdk/tests/saved_continuations.json:1",
+      "sdk/tests/check_continuations.mjs:1",
+      "crates/connect-client/src/sdk/operation.rs:224",
       "contracts/sdk-gate-6-api.json:463",
-      "crates/connect-client/src/sdk/operation.rs:239",
-      "crates/connect-client/src/sdk/operation.rs:260",
+      "crates/connect-client/src/sdk/operation.rs:269",
+      "crates/connect-client/src/sdk/operation.rs:290",
       "crates/connect-client/src/sdk/consultations.rs:71",
       "crates/connect-client/src/sdk/movements.rs:316",
-      "sdk/typescript/src/node_sdk.ts:999",
-      "sdk/python/connect_sdk/client.py:335"
+      "sdk/typescript/src/node_sdk.ts:1042",
+      "sdk/python/connect_sdk/client.py:344"
     ],
     "first": "Contract",
     "alignment": "Test missing, forged and wrong-kind continuations against each binding."
@@ -1037,7 +1061,7 @@
     "id": "ALIGN-040",
     "priority": 2,
     "category": "Mismatch",
-    "title": "Browser operation-kind names differ from the TypeScript proof",
+    "title": "Use the same operation kind names in Node and browser",
     "flows": [
       "read",
       "replace",
@@ -1048,17 +1072,19 @@
       "session.cancel",
       "connection.replace"
     ],
-    "observation": "The shared declaration and Node use connection_replace and session_cancel. Browser exposes connectionReplace and sessionCancelInvitation. The wire commands exist, but a shared TypeScript restoration example cannot use the same property names.",
+    "observation": "The browser exposes the contract names in snake case. Both TypeScript package entry points compile the shared descriptor set and the three new conversation methods.",
     "review": "Choose one portable public naming contract or declare separate targets explicitly. Compile the same restore examples against installed Node and browser exports.",
     "refs": [
+      "sdk/tests/browser_sdk_types.mts:1",
       "contracts/sdk-api/typescript/contract.ts:632",
-      "sdk/typescript/src/node_sdk.ts:736",
-      "sdk/typescript/src/node_sdk.ts:785",
-      "sdk/typescript/src/browser_sdk.ts:687",
-      "sdk/typescript/src/browser_sdk.ts:768"
+      "sdk/typescript/src/node_sdk.ts:764",
+      "sdk/typescript/src/node_sdk.ts:813",
+      "sdk/typescript/src/browser_sdk.ts:711",
+      "sdk/typescript/src/browser_sdk.ts:814"
     ],
     "first": "Contract",
-    "alignment": "Choose portable names or document deliberate language differences. Check declarations, packages and restore examples."
+    "alignment": "Choose portable names or document deliberate language differences. Check declarations, packages and restore examples.",
+    "source_corrected": true
   },
   {
     "id": "ALIGN-041",
@@ -1101,15 +1127,18 @@
       "events",
       "session.update"
     ],
-    "observation": "The event schema now admits disconnected separately from deliberate termination. Preserve exact observation and epoch in every client. TypeScript and Python validation now accept the five declared causes and reject unknown and non-string values.",
+    "observation": "Typed readers validate exact membership epoch, participant and cause on live and resumed events, including disconnected. Verify actual signed delivery and restart on the same original.",
     "review": "Preserve the actual cause. Validate each event against the same schema after live delivery and replay.",
     "refs": [
+      "sdk/typescript/src/event_session.ts:60",
+      "sdk/python/connect_sdk/sdk_events.py:47",
+      "crates/connect-client/src/sdk/events.rs:715",
       "contracts/openapi-events.json:2154",
       "contracts/openapi-canonical-http.json:669",
-      "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/reconcile.rs:103",
+      "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/reconcile.rs:130",
       "crates/connect-service/src/canonical_session_lifecycle.rs:63",
       "scripts/probe-contract-alignment.py:69",
-      "sdk/typescript/src/event_validation.ts:454",
+      "sdk/typescript/src/event_validation.ts:398",
       "sdk/python/connect_sdk/event_validation.py:59"
     ],
     "first": "Contract",
@@ -1119,7 +1148,7 @@
     "id": "ALIGN-043",
     "priority": 1,
     "category": "Mismatch",
-    "title": "Joined participant facts replace the display name with identity",
+    "title": "Freeze the authorized display name at join",
     "flows": [
       "notice",
       "history"
@@ -1127,11 +1156,13 @@
     "methods": [
       "events"
     ],
-    "observation": "The join projection sets display_name to the identity ID. The contract preserves the original display name, independently of later edits.",
+    "observation": "Capture the profile of the current member generation and freeze its public label at first appearance. Unnamed profiles fall back to the public identity. Verify label stability through rename, rejoin and journal replay.",
     "review": "Capture the authorized display label with the original epoch. Join with a different label, rename, reconnect and replay.",
     "refs": [
+      "crates/connect-store/src/session_admission.rs:211",
+      "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/reconcile.rs:27",
       "contracts/openapi-canonical-http.json:669",
-      "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/reconcile.rs:119",
+      "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/reconcile.rs:146",
       "crates/connect-service/src/canonical_session_lifecycle.rs:60",
       "crates/connect-store/src/conversation_control.rs:137"
     ],
@@ -1185,7 +1216,7 @@
       "contracts/sdk-api/rust/contract.rs:367",
       "contracts/sdk-api/rust/contract.rs:844",
       "crates/connect-client/src/sdk/sessions.rs:53",
-      "crates/connect-client/src/sdk/sessions.rs:401",
+      "crates/connect-client/src/sdk/sessions.rs:407",
       "crates/connect-client/src/sdk/capabilities.rs:58",
       "crates/connect-client/src/sdk/raw.rs:47"
     ],
@@ -1221,31 +1252,34 @@
     "id": "ALIGN-047",
     "priority": 2,
     "category": "Evidence",
-    "title": "Browser recovery lacks an independent result-kind witness",
+    "title": "Independent browser result-kind check",
     "flows": [
       "read"
     ],
     "methods": [
       "operation.status"
     ],
-    "observation": "Browser recover selects its decoder by the supplied command, then checks the same value. Node checks reference provenance separately. A copied reference can retain an incompatible type expectation. This is a local decoding risk.",
+    "observation": "Browser recovery checks the saved command and result independently. Cross-language fixtures exercise valid and altered references before network access.",
     "review": "Exercise altered command names with compatible scope and distinct result types. Require an independent kind witness or validated provenance before any request.",
     "refs": [
+      "sdk/tests/check_continuations.mjs:1",
+      "sdk/tests/saved_continuations.json:1",
       "contracts/sdk-gate-6-api.json:428",
       "contracts/sdk-api/typescript/contract.ts:38",
-      "sdk/typescript/src/browser_sdk.ts:299",
-      "sdk/typescript/src/browser_sdk.ts:1305",
-      "sdk/typescript/src/browser_sdk.ts:1846",
-      "sdk/typescript/src/node_sdk.ts:954"
+      "sdk/typescript/src/browser_sdk.ts:313",
+      "sdk/typescript/src/browser_sdk.ts:1351",
+      "sdk/typescript/src/browser_sdk.ts:1904",
+      "sdk/typescript/src/node_sdk.ts:997"
     ],
     "first": "SDK",
-    "alignment": "Bind recovery to independent result-kind provenance and fail locally on mismatch. Verify against server scope and saved-reference variants."
+    "alignment": "Bind recovery to independent result-kind provenance and fail locally on mismatch. Verify against server scope and saved-reference variants.",
+    "source_corrected": true
   },
   {
     "id": "ALIGN-048",
     "priority": 1,
     "category": "Evidence",
-    "title": "Exact replay after the in-memory original window fills",
+    "title": "Exact replay after resident originals expire",
     "flows": [
       "recovery",
       "change",
@@ -1255,9 +1289,11 @@
       "session.update",
       "operation.status"
     ],
-    "observation": "The resident owner keeps a bounded 1,024-entry history. An evicted digest is a miss. The view can still have the receipt, but the owner can reject the old expected revision before returning that original. This could break a matching authorized retry. A duplicate commit has not been demonstrated.",
+    "observation": "A retained receipt carries original authority, revision and digest through bounded replay-window eviction. The candidate is checked against current grants and invitation custody. Verify hot and cold replay and conflict denial.",
     "review": "Retry the first original after at least 1,024 later updates under the same grant, compare it with operation.get, and repeat after restart. A changed intent must conflict and no retry may create another original.",
     "refs": [
+      "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:205",
+      "crates/connect-service/src/session_runtime/membership_journal/tests/retained_original.rs:1",
       "contracts/connect-operations.md:70",
       "crates/connect-service/src/session_runtime/replace_wiring.rs:185",
       "crates/connect-service/src/session_runtime/replace_wiring.rs:215",
@@ -1403,7 +1439,7 @@
     "review": "Replay mixed subjects with duplicate originals, a terminal result, a sibling unknown attempt, credentials and epochs. Corrupt a version and omit a delivery. Require refusal before serving, without a duplicate effect or an unauthorized page.",
     "refs": [
       "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:72",
-      "crates/connect-service/src/session_runtime/membership_journal/recovery.rs:158",
+      "crates/connect-service/src/session_runtime/membership_journal/recovery.rs:159",
       "crates/connect-store/src/events/session_inbox.rs:54",
       "crates/connect-durable/src/session_journal.rs:275"
     ]
@@ -1412,15 +1448,17 @@
     "id": "ALIGN-053",
     "priority": 1,
     "category": "Storage",
-    "title": "Fresh Store schema 155 blocks durable startup",
+    "title": "Fresh Store startup and durable migration",
     "flows": [
       "identity",
       "recovery"
     ],
     "methods": [],
-    "observation": "On a fresh Store, offline key provisioning fails at durable open. The same writer opens an empty file. With bundled SQLite 3.46.0, durable migration 012 reparses visible_journal before the two Rust audience functions are registered. An isolated schema parse fails first on connect_session_source_v1 and then on connect_session_original_v1. Neither callback needs to execute for the rename.",
+    "observation": "A clean installation now adds the final media column directly when migrations share a transaction. The real writer opens Store schema 155, and fresh, restart and stale-epoch tests pass. Earlier installations retain the incremental upgrade path.",
     "review": "Exercise clean installation, initial identity, reopen, restart and authorized delivery on the real writer. Verify denial under a stale epoch and an unavailable owner. Do not suppress view validation, weaken audience checks or add a legacy Session table.",
     "refs": [
+      "crates/connect-durable/src/schema.rs:71",
+      "crates/connect-store/tests/durable_startup.rs:82",
       "crates/connect-service/src/session_runtime/replace_submit_tests.rs:523",
       "crates/connect-service/src/session_runtime/durable_keys.rs:71",
       "crates/connect-service/src/session_runtime/durable_keys.rs:145",
@@ -1433,6 +1471,7 @@
       "crates/connect-store/migrations/024_recipient_receipts.sql:60"
     ],
     "first": "Server",
-    "alignment": "Resolve the fresh schema dependency before accepting identity provisioning or recovery. The target remains journal-only with Rust-owned audience checks."
+    "alignment": "Resolve the fresh schema dependency before accepting identity provisioning or recovery. The target remains journal-only with Rust-owned audience checks.",
+    "source_corrected": true
   }
 ]

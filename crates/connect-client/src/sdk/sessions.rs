@@ -73,6 +73,12 @@ impl TryFrom<SessionView> for SessionSnapshot {
     type Error = Error;
     fn try_from(v: SessionView) -> Result<Self> {
         let fail = || Error::request(ErrorKind::Protocol, None, false);
+        if v.capabilities_offer
+            .as_ref()
+            .is_some_and(|offer| !offer.is_object())
+        {
+            return Err(fail());
+        }
         let media = v
             .media
             .into_iter()
@@ -477,4 +483,27 @@ pub(super) fn decode_decision(
         reason_code: u16::try_from(value.reason_code).map_err(|_| fail())?,
         reason: value.reason,
     })
+}
+
+#[cfg(test)]
+mod snapshot_contract {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn capabilities_are_nullable_objects() {
+        for (offer, valid) in [
+            (Value::Null, true),
+            (json!({"audio":["opus"]}), true),
+            (json!([]), false),
+            (json!("unknown"), false),
+        ] {
+            let view: SessionView=serde_json::from_value(json!({
+                "id":"session", "conversation_id":"room", "state":"active","media":["audio"],
+                "intent":null,"capabilities_offer":offer,"codec_preferences":[],"is_main":true,
+                "revision":2,"topology_revision":3,"created_at":1,"updated_at":2,"ended_reason":null,
+            })).unwrap();
+            assert_eq!(SessionSnapshot::try_from(view).is_ok(), valid);
+        }
+    }
 }

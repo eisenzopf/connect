@@ -20,6 +20,9 @@ pub use access::RuntimeSessionAdmission;
 #[derive(Clone)]
 pub struct RuntimeSessionMember {
     pub member: MemberView,
+    /// Authorized profile at this directory generation. A later edit must
+    /// never rewrite a published Session appearance.
+    pub display_name: Option<String>,
     pub principal_k: i64,
 }
 
@@ -205,12 +208,12 @@ impl Store {
             return Err(Error::storage());
         }
         let rows=crate::authority_facts::all(db,
-            "SELECT p.participant_id,p.identity_id,p.kind,p.role,p.membership_epoch,i.durable_tenant_k,i.durable_principal_k
+            "SELECT p.participant_id,p.identity_id,p.kind,p.role,p.membership_epoch,i.durable_tenant_k,i.durable_principal_k,i.display_name
              FROM participants p JOIN identities i ON i.id=p.identity_id AND i.tenant_id=p.tenant_id
              WHERE p.conversation_id=?1 AND p.tenant_id=?2 AND p.active=1 AND i.revoked=0
              ORDER BY p.identity_id LIMIT ?3",
             rusqlite::params![cid,tenant,self.limits.participants.saturating_add(1)],
-            |r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,u64>(4)?,r.get::<_,i64>(5)?,r.get::<_,i64>(6)?)))?;
+            |r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,u64>(4)?,r.get::<_,i64>(5)?,r.get::<_,i64>(6)?,r.get::<_,Option<String>>(7)?)))?;
         if rows.len() > self.limits.participants {
             return Err(Error::new(
                 "capacity-exceeded",
@@ -221,7 +224,17 @@ impl Store {
         let mut members = Vec::with_capacity(rows.len());
         let mut aliases = HashMap::with_capacity(rows.len() * 2);
         let mut principals = HashSet::with_capacity(rows.len());
-        for (participant_id, identity_id, kind, role, membership_epoch, key, principal_k) in rows {
+        for (
+            participant_id,
+            identity_id,
+            kind,
+            role,
+            membership_epoch,
+            key,
+            principal_k,
+            display_name,
+        ) in rows
+        {
             if key != tenant_k
                 || principal_k <= 0
                 || membership_epoch == 0
@@ -242,6 +255,7 @@ impl Store {
             let kind = serde_json::from_value(serde_json::Value::String(kind))
                 .map_err(|_| Error::storage())?;
             members.push(RuntimeSessionMember {
+                display_name,
                 principal_k,
                 member: MemberView {
                     participant_id,

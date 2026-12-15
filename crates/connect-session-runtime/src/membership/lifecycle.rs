@@ -12,6 +12,7 @@ mod invitations;
 mod media;
 mod reconnect;
 mod replay;
+pub use replay::MembershipOriginal;
 mod staging;
 mod state;
 use replay::{Command, Issuer, Verb};

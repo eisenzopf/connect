@@ -17,7 +17,7 @@ impl Open {
             payload,
         )?;
         plan.require_advertisement(&observed)?;
-        self.control_result(journal, plan, &observed)
+        self.control_result(journal, plan, Applied::Catalog(&observed))
     }
 
     pub(crate) fn advertisement_conflict(

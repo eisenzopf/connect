@@ -81,14 +81,25 @@ pub(crate) fn migrate(connection: &mut Connection, config: &crate::Config) -> Re
     if current < latest {
         // Publish the schema and its installation fingerprint atomically.
         let tx = connection.transaction().map_err(storage)?;
-        for (version, sql) in MIGRATIONS.iter().filter(|m| m.0 > current) {
-            tx.execute_batch(sql).map_err(storage)?;
+        for &(version, sql) in MIGRATIONS.iter().filter(|m| m.0 > current) {
+            // SQLite reparses unrelated Store views on RENAME COLUMN. Only
+            // Store readers have the installed Session audience functions.
+            // When 008 and 012 share this transaction, create the final slot
+            // directly. Both version records and existing v8–11 upgrades stay intact.
+            match version {
+                8 => tx.execute_batch(
+                    "ALTER TABLE durable_operations ADD COLUMN media_reservation BLOB",
+                ),
+                12 if current < 8 => Ok(()),
+                _ => tx.execute_batch(sql),
+            }
+            .map_err(storage)?;
             tx.execute(
                 "INSERT INTO durable_schema(version,applied_at) VALUES(?1,?2)",
                 rusqlite::params![version, now_ms()],
             )
             .map_err(storage)?;
-            if *version == 5 {
+            if version == 5 {
                 tx.execute(
                     "UPDATE durable_schema SET installation_fingerprint=?1 WHERE version=5",
                     [&expected[..]],

@@ -1,5 +1,7 @@
 """Typed continuation/topology control over synthetic original SDK replies."""
 from dataclasses import FrozenInstanceError, replace
+import json
+from pathlib import Path
 from connect_sdk import (
     CandidateTarget, ConnectionId, ConsultationResult, ConsultInput,
     ConversationRevision, ConversationRole, EndpointId, EndpointTarget,
@@ -35,6 +37,42 @@ def consult_saved(record=True):
 
 
 class TypedPythonMovements(PythonSdkFixture):
+    async def test_portable_continuations_and_independent_recovery_before_io(self):
+        client=self.client()
+        saved=json.loads(Path(__file__).with_name('saved_continuations.json').read_text())
+        expected=['session_consult','session_consult_return','session_handoff','connection_replace']
+        self.assertEqual(len(saved),len(expected))
+        rejected={'schema':'connect-operation-reference/1','operation_id':'decision','command':'session.reject',
+                  'scope':{'conversation_id':'room','session_id':'session'}}
+        client.operations.restore(rejected,client.operation_kinds.session_reject)
+        with self.assertRaises(SdkError):client.operations.restore(rejected,client.operation_kinds.session_cancel)
+        for original,kind_name in zip(saved,expected,strict=True):
+            kind=getattr(client.operation_kinds,kind_name)
+            operation=client.operations.restore(original,kind)
+            portable=json.loads(json.dumps(operation.reference_json()))
+            self.assertEqual(portable,original)
+            restarted=client.operations.restore(portable,kind)
+            self.assertEqual(client.operations.recover(restarted.reference).reference_json(),original)
+            context=original['continuation']
+            wrong='session.handoff' if original['command']=='session.consult' else 'session.consult'
+            for value in (
+                {k:v for k,v in original.items() if k!='continuation'},
+                {**original,'command':wrong},
+                {**original,'scope':{**original['scope'],'connection_id':None}},
+                {**original,'continuation':{**context,'retained_connection_id':'controller'}},
+                {**original,'continuation':{**context,'record_id':None}},
+                {**original,'continuation':{**context,'kind':'unknown'}},
+                {**original,'continuation':{**context,'extra':True}},
+            ):
+                with self.subTest(value=value),self.assertRaises(SdkError):
+                    client.operations.restore(value,kind)
+            with self.assertRaises(SdkError):
+                client.operations.restore(original,replace(kind))
+            with self.assertRaises(SdkError):
+                client.operations.recover(replace(operation.reference))
+        self.assertEqual(self.calls(),[])
+
+
     def session(self,client):
         return client.conversations.by_id('room').sessions.by_id('session')
 

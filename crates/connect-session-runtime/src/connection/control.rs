@@ -173,9 +173,9 @@ impl ControlTurn {
 
     /// Only the original, correlated adapter result can complete the turn.
     /// A lost result stays in the operation's reconciliation slot.
-    pub fn applied(self, correlated: bool, witnessed: bool, binding: bool) -> Result<()> {
+    pub fn applied(&self, correlated: bool, witnessed: bool, binding: bool) -> Result<()> {
         use transport::ConnectionTransport as State;
-        if !correlated || !witnessed {
+        if !correlated || !witnessed || !binding {
             return Err(ConnectionError::WrongState);
         }
         let done = match self.cursor {
@@ -195,9 +195,7 @@ impl ControlTurn {
                     ControlEffect::PublishQuality => {
                         (transport::Event::QualityApplied, State::Usable)
                     }
-                    ControlEffect::RecordCapabilityCatalog => {
-                        return binding.then_some(()).ok_or(ConnectionError::WrongState)
-                    }
+                    ControlEffect::RecordCapabilityCatalog => return Ok(()),
                     ControlEffect::PrepareParameters => {
                         (transport::Event::ParameterBatchApplied, State::Usable)
                     }
@@ -221,5 +219,82 @@ impl ControlTurn {
             }
         };
         done.then_some(()).ok_or(ConnectionError::WrongState)
+    }
+
+    /// An attributed no-effect outcome releases the old program unchanged.
+    /// This is distinct from a timeout after possible submission.
+    pub fn refused(&self, correlated: bool, definitely_not_applied: bool) -> Result<()> {
+        self.incomplete(correlated, definitely_not_applied, false)
+    }
+
+    /// Retain the original for reconciliation. Never authorize resubmission.
+    pub fn unresolved(&self, correlated: bool, possible_submission: bool) -> Result<()> {
+        self.incomplete(correlated, possible_submission, true)
+    }
+
+    fn incomplete(&self, correlated: bool, evidence: bool, unresolved: bool) -> Result<()> {
+        if !correlated || !evidence {
+            return Err(ConnectionError::WrongState);
+        }
+        let expected: &[Effect] = if unresolved {
+            &[Effect::ExecutorReconcileOriginalEffect]
+        } else {
+            &[]
+        };
+        let valid = match self.cursor {
+            Cursor::Program(state) => {
+                let event = if unresolved {
+                    stream::Event::StreamProgramUnresolved
+                } else {
+                    stream::Event::StreamProgramRefused
+                };
+                let guards = stream::GuardValues {
+                    event_custody_matches_fact_custody: correlated,
+                    event_definitely_not_applied: !unresolved && evidence,
+                    fact_possible_submission: unresolved && evidence,
+                    ..Default::default()
+                };
+                let (next, step) =
+                    stream::step(state, event, &guards).map_err(|_| ConnectionError::WrongState)?;
+                step.effects == expected
+                    && if unresolved {
+                        next == state
+                    } else {
+                        next.stream_program == stream::StreamProgram::Stable
+                    }
+            }
+            Cursor::Transport(state) => {
+                use transport::Event::*;
+                let event = match (self.effect, unresolved) {
+                    (ControlEffect::PrepareParameters, true) => ParameterBatchUnresolved,
+                    (ControlEffect::PrepareParameters, false) => ParameterBatchRefused,
+                    (ControlEffect::PublishQuality, true) => QualityUnresolved,
+                    (ControlEffect::PublishQuality, false) => QualityRefused,
+                    // Neither a catalog declaration nor a join has a program
+                    // or parameter refusal. No installation is being claimed.
+                    (ControlEffect::RecordCapabilityCatalog | ControlEffect::FenceAndJoin, _) => {
+                        return Ok(())
+                    }
+                    _ => return Err(ConnectionError::WrongState),
+                };
+                let guards = transport::GuardValues {
+                    event_custody_matches_fact_custody: correlated,
+                    event_definitely_not_applied: !unresolved && evidence,
+                    fact_possible_submission: unresolved && evidence,
+                    ..Default::default()
+                };
+                let (next, step) = transport::step(state, event, &guards)
+                    .map_err(|_| ConnectionError::WrongState)?;
+                step.effects == expected
+                    && if unresolved {
+                        next == state
+                    } else {
+                        next.connection_transport == transport::ConnectionTransport::Usable
+                            && (self.effect != ControlEffect::PublishQuality
+                                || next.operation_effect == transport::OperationEffect::Failed)
+                    }
+            }
+        };
+        valid.then_some(()).ok_or(ConnectionError::WrongState)
     }
 }

@@ -1,5 +1,16 @@
 import { validAgent, agentSupported } from "./agent_observations.js";
-import { object, integer } from "./validation.js";
+import { object } from "./validation.js";
+import {
+    text,
+    nil,
+    num,
+    epoch,
+    closed,
+    list,
+    sessionSnapshot,
+    closureReason,
+    departure,
+} from "./event_session.js";
 type Validator = (kind: unknown, data: unknown, depth: number) => boolean;
 type Obj = Record<string, unknown>;
 const states = [
@@ -13,32 +24,8 @@ const states = [
     "interrupted",
     "unknown",
 ];
-const text = (v: unknown, max = 512): v is string =>
-    typeof v === "string" &&
-    v.length > 0 &&
-    v.length <= max &&
-    !/[\x00-\x1f\x7f]/.test(v);
 const token = (v: unknown): v is string =>
     typeof v === "string" && v.length <= 2048 && /^ev1_[A-Za-z0-9_-]+$/.test(v);
-const nil = (v: unknown, test: (v: unknown) => boolean) =>
-    v === null || test(v);
-const num = (v: unknown) => integer(v);
-const epoch = (v: unknown) => num(v) && Number(v) > 0;
-function closed(v: unknown, keys: string): v is Obj {
-    const names = keys.split(" ");
-    return (
-        object(v) &&
-        Object.keys(v).length === names.length &&
-        names.every((k) => k in v)
-    );
-}
-function list(
-    v: unknown,
-    max: number,
-    test: (v: unknown) => boolean,
-): v is unknown[] {
-    return Array.isArray(v) && v.length <= max && v.every(test);
-}
 function source(v: unknown): v is Obj {
     return (
         closed(v, "kind correlation_id") &&
@@ -133,38 +120,6 @@ function providerCall(v: unknown): v is Obj {
         ["inbound", "outbound"].includes(String(v.direction)) &&
         v.remote_identity_verified === false &&
         v.local_media === false
-    );
-}
-function sessionSnapshot(v: unknown): v is Obj {
-    return (
-        closed(
-            v,
-            "id conversation_id state media intent capabilities_offer codec_preferences is_main revision topology_revision created_at updated_at ended_reason",
-        ) &&
-        text(v.id) &&
-        text(v.conversation_id) &&
-        text(v.state, 128) &&
-        list(v.media, 16, (x) => text(x)) &&
-        nil(v.intent, (x) => text(x, 128)) &&
-        nil(v.capabilities_offer, object) &&
-        list(v.codec_preferences, 16, (x) => text(x)) &&
-        typeof v.is_main === "boolean" &&
-        num(v.revision) &&
-        num(v.topology_revision) &&
-        num(v.created_at) &&
-        num(v.updated_at) &&
-        nil(v.ended_reason, closureReason)
-    );
-}
-function closureReason(v: unknown): v is string {
-    return (
-        typeof v === "string" &&
-        !/[\x00-\x1f\x7f-\x9f]/u.test(v) &&
-        Array.from(v).every((c) => {
-            const n = c.codePointAt(0)!;
-            return n < 0xd800 || n > 0xdfff;
-        }) &&
-        new TextEncoder().encode(v).length <= 512
     );
 }
 function item(v: unknown, validate: Validator, depth: number): boolean {
@@ -440,25 +395,7 @@ function journalData(v: unknown, validate: Validator, depth: number): boolean {
                 epoch(d.participant.joined_at)
             );
         case "session_participant_left":
-            return (
-                closed(
-                    d,
-                    "fact_id session membership_epoch participant_id left_at reason",
-                ) &&
-                text(d.fact_id) &&
-                sessionSnapshot(d.session) &&
-                epoch(d.membership_epoch) &&
-                text(d.participant_id) &&
-                epoch(d.left_at) &&
-                typeof d.reason === "string" &&
-                [
-                    "explicit-leave",
-                    "all-connections-ended",
-                    "disconnected",
-                    "kicked",
-                    "transferred-out",
-                ].includes(d.reason)
-            );
+            return departure(d);
         case "session_started":
             return (
                 closed(

@@ -23,6 +23,7 @@ impl Directory {
             tenant: self.tenant.clone(),
             closed: false,
             history: HashMap::new(),
+            display_names: HashMap::new(),
             revoked: Default::default(),
             tenant_label: self.tenant_label.clone(),
             conversation_revision: self.conversation_revision,
@@ -259,6 +260,7 @@ impl Writer {
                                 // Historical scope is confined to this private
                                 // decision. All future admissions authenticate anew.
                                 let admission = Admission {
+                                    closing: None,
                                     original_request: body.original_request.clone(),
                                     gateway_digest: body.gateway_digest.clone(),
                                     record_retention: body.record_retention.clone(),
@@ -298,7 +300,7 @@ impl Writer {
                                         MembershipWrite::Committed,
                                     )?
                                     .ok_or(Refusal::Unavailable)?;
-                                fold.commit(proposal, entry.seq)?;
+                                fold.commit(proposal, entry.seq, &stamp)?;
                                 staged.apply(&history, &data, &settled, &fold, fact.occurred_ms)?;
                                 // Voluntary departure and rejection release the
                                 // grant too. A later withdrawal cannot reference

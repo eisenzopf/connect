@@ -22,6 +22,9 @@ pub(super) struct Attempt {
     pub(super) retirement: OnceLock<(u64, u64)>,
     pub(super) retired: AtomicBool,
     pub(super) answer: OnceLock<Answer>,
+    // The slot has acknowledged this exact device signal. A replay cannot
+    // install a turn, nor can a different worker settle the original.
+    pub(super) turn: OnceLock<connect_session_runtime::connection::ControlTurn>,
     // A rolled back job's proof cannot be used. Only a retried write for
     // this very same answer may replace it.
     pub(super) control: std::sync::Mutex<Option<durable::ControlPublication>>,
@@ -52,6 +55,11 @@ impl Attempt {
 
     fn current(&self) -> Option<Arc<Active>> {
         self.active.get().and_then(Weak::upgrade)
+    }
+
+    pub(super) fn stopped_before_activation(&self) -> bool {
+        self.current()
+            .is_some_and(|active| active.stopped_before_activation())
     }
 
     pub(super) fn activating(&self) -> bool {
@@ -118,10 +126,30 @@ impl Open {
         Ok(done)
     }
 
-    /// Check the already-settled original. The dispatch lease itself has
-    /// closed by this point and must never be requested for observation.
-    pub(crate) fn observed_control(&self, row: &durable::OperationRecord) -> bool {
-        self.attempt.acknowledged() && self.committed.get() == Some(row) && self.owns(row)
+    pub(super) fn issued_control(&self) -> bool {
+        self.request.ready.is_none()
+            && self.attempt.acknowledged()
+            && self.attempt.issued.get().is_some_and(|issued| {
+                issued.handle.control_dispatched(issued.effect)
+                    && issued.handle.op() == self.op()
+                    && issued.handle.link().operation_id() == self.request.operation.as_bytes()
+                    && issued.handle.control().is_some_and(|original| {
+                        self.request.command().ok() == Some(original.command)
+                            && original.owner == self.request.owner
+                            && original.source == self.request.source
+                            && original.journal == self.request.conversation
+                    })
+            })
+    }
+
+    pub(crate) fn bind_control_turn(
+        &self,
+        turn: connect_session_runtime::connection::ControlTurn,
+    ) -> Result<()> {
+        if !self.issued_control() || self.attempt.answer.get().is_some() {
+            return Err(Error::forbidden());
+        }
+        self.attempt.turn.set(turn).map_err(|_| Error::forbidden())
     }
 
     pub(super) fn owns(&self, row: &durable::OperationRecord) -> bool {

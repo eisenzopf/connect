@@ -1,3 +1,4 @@
+import { closeInput, historyInput, historyPage, reportInput, reportResult, } from "./sdk_conversation_commands.js";
 import { createMedia } from "./node_media.js";
 import { createEvents, } from "./node_events.js";
 import { createIncoming, } from "./node_incoming.js";
@@ -61,9 +62,10 @@ function capabilitySnapshot(value) {
 }
 const runOperation = Symbol("operation");
 const sendMessage = Symbol("send");
+const readHistory = Symbol("message-history");
 const refreshConversation = Symbol("refresh");
 const readReceipts = Symbol("receipts");
-const mutateParticipant = Symbol("participant-mutation");
+const mutateConversation = Symbol("conversation-mutation");
 const readParticipant = Symbol("participant-read");
 const mutateSession = Symbol("session-mutation");
 const readSession = Symbol("session-read");
@@ -341,10 +343,22 @@ function validConsultationContext(value, command, via) {
         return false;
     return returning
         ? identifier(value.consultation_record_id)
-        : value.record_id == null || identifier(value.record_id);
+        : !("record_id" in value) || identifier(value.record_id);
 }
 function sessionDecision(value, client, key) {
-    if (!object(value, ["session", "state", "topologyRevision"]) ||
+    if (!object(value, [
+        "session",
+        "state",
+        "topologyRevision",
+        "reasonCode",
+        "reason",
+    ]) ||
+        !Number.isInteger(value.reasonCode) ||
+        Number(value.reasonCode) < 0 ||
+        Number(value.reasonCode) > 65535 ||
+        typeof value.reason !== "string" ||
+        Buffer.byteLength(value.reason) > 256 ||
+        /[\u0000-\u001f\u007f-\u009f]/.test(value.reason) ||
         value.state !==
             (key.command === "session.reject" ? "rejected" : "cancelled") ||
         !Number.isSafeInteger(value.topologyRevision) ||
@@ -352,6 +366,8 @@ function sessionDecision(value, client, key) {
         return protocol();
     return Object.freeze({
         session: session(value.session, client, key),
+        reasonCode: value.reasonCode,
+        reason: value.reason,
         state: value.state,
         topologyRevision: value.topologyRevision,
     });
@@ -415,6 +431,12 @@ const operationKinds = Object.freeze({
             return protocol();
         return client.conversations.byId(value.id);
     }),
+    conversation_close: kind("conversation_close", "conversation.close", (value, client, key) => {
+        if (!object(value, ["id"]) || value.id !== key.scope.conversationId)
+            return protocol();
+        return client.conversations.byId(value.id);
+    }),
+    message_read: kind("message_read", "message.read", (value, _client, key) => reportResult(value, key.scope.conversationId, protocol)),
     message_send: kind("message_send", "message.send", (value, _client, key) => {
         if (!object(value, ["messageId", "operation", "boundary"]) ||
             !identifier(value.messageId) ||
@@ -560,6 +582,8 @@ export class NodeClient {
                 : k.name.startsWith("session_")
                     ? !s.conversation_id || !s.session_id || !!s.connection_id
                     : k.name === "message_send" ||
+                        k.name === "message_read" ||
+                        k.name === "conversation_close" ||
                         k.name.startsWith("conversation_participant_")
                         ? !s.conversation_id ||
                             !!s.session_id ||
@@ -670,7 +694,10 @@ export class NodeClient {
             return freeze(value);
         });
     }
-    [mutateParticipant](cid, action, kind, options) {
+    [readHistory](cid, query, options) {
+        return this.helper.request({ type: "message_history", conversation_id: cid, query }, options, (value) => freeze(historyPage(value, query, protocol)));
+    }
+    [mutateConversation](cid, action, kind, options) {
         const key = makeKey(options?.operationId, kind.command, {
             conversationId: cid,
         });
@@ -887,7 +914,7 @@ export class SdkConversation {
                     typeof input.role !== "string")
                     invalid();
                 sdkRevision(input.expectedRevision);
-                return client[mutateParticipant](this.id, {
+                return client[mutateConversation](this.id, {
                     type: "participant_add",
                     identity_id: input.identityId,
                     kind: input.kind,
@@ -906,6 +933,23 @@ export class SdkConversation {
     }
     receipts(messageId, options) {
         return this.client[readReceipts](this.id, messageId, options);
+    }
+    close(input, options) {
+        return this.client[mutateConversation](this.id, { type: "conversation_close", input: closeInput(input, invalid) }, this.client.operationKinds.conversation_close, options);
+    }
+    history(query, options) {
+        return this.client[readHistory](this.id, historyInput(query, invalid), options);
+    }
+    reportRead(messageId, readAt, options) {
+        if (options?.extensions &&
+            Object.hasOwn(options.extensions, "by_participant"))
+            invalid();
+        const body = reportInput(messageId, readAt, invalid);
+        return this.client[mutateConversation](this.id, {
+            type: "message_read",
+            message_id: body.msg_id,
+            read_at: body.read_at,
+        }, this.client.operationKinds.message_read, options);
     }
     send(input, options) {
         return this.client[sendMessage](this.id, input, options);
@@ -928,7 +972,7 @@ export class SdkParticipant {
         if (!input || typeof input.role !== "string")
             invalid();
         sdkRevision(input.expectedConversationRevision);
-        return this.client[mutateParticipant](this.conversationId, {
+        return this.client[mutateConversation](this.conversationId, {
             type: "participant_update",
             participant_id: this.id,
             role: input.role,
@@ -939,7 +983,7 @@ export class SdkParticipant {
         if (!input)
             invalid();
         sdkRevision(input.expectedConversationRevision);
-        return this.client[mutateParticipant](this.conversationId, {
+        return this.client[mutateConversation](this.conversationId, {
             type: "participant_remove",
             participant_id: this.id,
             expected_revision: input.expectedConversationRevision,

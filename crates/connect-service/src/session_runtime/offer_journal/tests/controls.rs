@@ -2,9 +2,30 @@
 //! observe actual physical End and obtain its R1 release in production.
 use super::*;
 use connect_protocol::transitions::{OperationAction, OperationState};
+use connect_session_runtime::connection::{ControlFacts, ControlIntent};
 use connect_store::PeerOperationClaim;
 use durable::{Command, OperationAuthority};
 use serde_json::json;
+
+mod control_precommit;
+
+pub(super) fn bind_turn(open: &Open, intent: ControlIntent) {
+    let expected = open.request.source.expected_revision;
+    let turn = connect_session_runtime::RuntimeModel::compiled()
+        .control(
+            intent,
+            ControlFacts {
+                current_authority: true,
+                current_binding: true,
+                signal_scope: true,
+                compatible: true,
+                expected_revision: expected,
+                stream_revision: expected.unwrap_or(1),
+            },
+        )
+        .unwrap();
+    open.bind_control_turn(turn).unwrap();
+}
 
 fn cancel(operation: &str) -> PeerOperationClaim {
     PeerOperationClaim {
@@ -25,9 +46,9 @@ fn cancellation_prevents_a_not_yet_dispatched_end_but_cannot_undo_a_confirmed_re
     use tokio_util::sync::CancellationToken;
     let f = readiness::Fixture::new();
     let registrations = Operations::default();
-    for early in [true, false] {
+    for (claimed, early) in [(false, true), (true, true), (true, false)] {
         let mut input = request(&f);
-        input.operation = format!("end-{early}");
+        input.operation = format!("end-{claimed}-{early}");
         let key = OperationKey {
             owner: f.world.owner.clone(),
             tenant: "tenant".into(),
@@ -44,6 +65,11 @@ fn cancellation_prevents_a_not_yet_dispatched_end_but_cannot_undo_a_confirmed_re
             .unwrap();
         let prior = registrations.observe(&key).unwrap().unwrap();
         f.rt.block_on(open.begin().wait()).unwrap();
+        if claimed {
+            let (handle, effect) = open.begun().unwrap();
+            f.db.control_signal(handle, effect).unwrap();
+            bind_turn(&open, ControlIntent::End);
+        }
         if !early {
             active.committing().unwrap();
         }
@@ -59,9 +85,18 @@ fn cancellation_prevents_a_not_yet_dispatched_end_but_cannot_undo_a_confirmed_re
                 open.attempt.activating(),
                 "confirmed control may still settle"
             );
-            let body =
-                serde_json::to_vec(&json!({"connection_id":"connection-1","ended":true})).unwrap();
-            open.completion(journal, finish::Answer::Control(body.into()))
+            let witness = open
+                .control_witness(
+                    &input.parent.as_ref().unwrap().origin,
+                    &input.operation,
+                    input.source.expected_revision,
+                    control::Applied::End {
+                        connection_id: "connection-1",
+                        ended: true,
+                    },
+                )
+                .unwrap();
+            open.completion(journal, finish::Answer::Control(witness))
         };
         let row = f.rt.block_on(pending.wait()).unwrap().value;
         active.publish(row).unwrap();
@@ -226,7 +261,9 @@ fn current_control_answer_must_agree_with_exact_command_origin_revision_and_gene
     f.rt.block_on(open.begin().wait()).unwrap();
     let (handle, effect) = open.begun().unwrap();
     assert!(f.db.claim_offer(handle, effect).is_err());
+    f.db.control_signal(handle, effect).unwrap();
     active.committing().unwrap();
+    bind_turn(&open, ControlIntent::End);
     assert!(open.stale_revision(f.world.store.clone()).is_err());
     let mut terminal = open
         .settle(f.world.store.clone(), OfferOutcome::Unknown)

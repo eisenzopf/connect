@@ -15,7 +15,7 @@ import type {
 } from "./node_sdk.js";
 import { NodeSdkError, object } from "./sdk_helper.js";
 import { identifier } from "./uctp_wire.js";
-import type { Json, JsonObject } from "./uctp_json.js";
+import { jsonObject, type Json, type JsonObject } from "./uctp_json.js";
 import type { CanonicalRequestOptions } from "./canonical_validation.js";
 
 export type SessionId = SdkId<"session">;
@@ -55,6 +55,8 @@ export interface SdkSessionDecision {
     readonly session: SdkSession;
     readonly state: string;
     readonly topologyRevision: SdkRevision<"topology">;
+    readonly reasonCode: number;
+    readonly reason: string;
 }
 export interface SdkSessionSnapshot {
     readonly id: SessionId;
@@ -414,7 +416,8 @@ export function sessionSnapshot(
         !Array.isArray(value.media) ||
         value.media.some((v) => !medium(v)) ||
         (value.intent !== null && typeof value.intent !== "string") ||
-        value.capabilitiesOffer === undefined ||
+        (value.capabilitiesOffer !== null &&
+            !jsonObject(value.capabilitiesOffer)) ||
         !Array.isArray(value.codecPreferences) ||
         value.codecPreferences.some((v) => typeof v !== "string") ||
         typeof value.isMain !== "boolean" ||

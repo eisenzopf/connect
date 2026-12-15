@@ -1,5 +1,6 @@
 import { validAgent, agentSupported } from "./agent_observations.js";
-import { object, integer } from "./validation.js";
+import { object } from "./validation.js";
+import { text, nil, num, epoch, closed, list, sessionSnapshot, closureReason, departure, } from "./event_session.js";
 const states = [
     "accepted",
     "preparing",
@@ -11,23 +12,7 @@ const states = [
     "interrupted",
     "unknown",
 ];
-const text = (v, max = 512) => typeof v === "string" &&
-    v.length > 0 &&
-    v.length <= max &&
-    !/[\x00-\x1f\x7f]/.test(v);
 const token = (v) => typeof v === "string" && v.length <= 2048 && /^ev1_[A-Za-z0-9_-]+$/.test(v);
-const nil = (v, test) => v === null || test(v);
-const num = (v) => integer(v);
-const epoch = (v) => num(v) && Number(v) > 0;
-function closed(v, keys) {
-    const names = keys.split(" ");
-    return (object(v) &&
-        Object.keys(v).length === names.length &&
-        names.every((k) => k in v));
-}
-function list(v, max, test) {
-    return Array.isArray(v) && v.length <= max && v.every(test);
-}
 function source(v) {
     return (closed(v, "kind correlation_id") &&
         text(v.kind, 128) &&
@@ -84,31 +69,6 @@ function providerCall(v) {
         ["inbound", "outbound"].includes(String(v.direction)) &&
         v.remote_identity_verified === false &&
         v.local_media === false);
-}
-function sessionSnapshot(v) {
-    return (closed(v, "id conversation_id state media intent capabilities_offer codec_preferences is_main revision topology_revision created_at updated_at ended_reason") &&
-        text(v.id) &&
-        text(v.conversation_id) &&
-        text(v.state, 128) &&
-        list(v.media, 16, (x) => text(x)) &&
-        nil(v.intent, (x) => text(x, 128)) &&
-        nil(v.capabilities_offer, object) &&
-        list(v.codec_preferences, 16, (x) => text(x)) &&
-        typeof v.is_main === "boolean" &&
-        num(v.revision) &&
-        num(v.topology_revision) &&
-        num(v.created_at) &&
-        num(v.updated_at) &&
-        nil(v.ended_reason, closureReason));
-}
-function closureReason(v) {
-    return (typeof v === "string" &&
-        !/[\x00-\x1f\x7f-\x9f]/u.test(v) &&
-        Array.from(v).every((c) => {
-            const n = c.codePointAt(0);
-            return n < 0xd800 || n > 0xdfff;
-        }) &&
-        new TextEncoder().encode(v).length <= 512);
 }
 function item(v, validate, depth) {
     if (!closed(v, "kind data") || !object(v.data))
@@ -303,20 +263,7 @@ function journalData(v, validate, depth) {
                 text(d.participant.display_name, 256) &&
                 epoch(d.participant.joined_at));
         case "session_participant_left":
-            return (closed(d, "fact_id session membership_epoch participant_id left_at reason") &&
-                text(d.fact_id) &&
-                sessionSnapshot(d.session) &&
-                epoch(d.membership_epoch) &&
-                text(d.participant_id) &&
-                epoch(d.left_at) &&
-                typeof d.reason === "string" &&
-                [
-                    "explicit-leave",
-                    "all-connections-ended",
-                    "disconnected",
-                    "kicked",
-                    "transferred-out",
-                ].includes(d.reason));
+            return departure(d);
         case "session_started":
             return (closed(d, "session started_at participants_present active_connections negotiated_capabilities") &&
                 sessionSnapshot(d.session) &&

@@ -1,6 +1,7 @@
 import { sdkRevision } from "./node_sdk.js";
 import { NodeSdkError, object } from "./sdk_helper.js";
 import { identifier } from "./uctp_wire.js";
+import { jsonObject } from "./uctp_json.js";
 function invalid() {
     throw new NodeSdkError("validation", "not-submitted");
 }
@@ -192,7 +193,8 @@ export function sessionSnapshot(value, cid, sid) {
         !Array.isArray(value.media) ||
         value.media.some((v) => !medium(v)) ||
         (value.intent !== null && typeof value.intent !== "string") ||
-        value.capabilitiesOffer === undefined ||
+        (value.capabilitiesOffer !== null &&
+            !jsonObject(value.capabilitiesOffer)) ||
         !Array.isArray(value.codecPreferences) ||
         value.codecPreferences.some((v) => typeof v !== "string") ||
         typeof value.isMain !== "boolean" ||

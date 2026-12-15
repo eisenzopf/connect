@@ -26,7 +26,8 @@ test('typed Session controls preserve scoped original operations, topology asser
   for(const [i,input]of [{action:'participant-leave',participantId:'participant'},{action:'role-change',participantId:'participant',role:'observer'},{action:'medium-upgrade',media:{first:'audio',rest:['video']}},{action:'codec-renegotiate',codecPreferences:{first:'g.711-mu',rest:['vp8']}}].entries())
    await (await session.update(input,revision,{...opts,operationId:'update-'+i})).wait(opts);
   const decisionInput={reasonCode:486,reason:'unavailable',expectedTopologyRevision:revision};
-  assert.equal((await (await session.reject(decisionInput,{...opts,operationId:'reject'})).wait(opts)).value.state,'rejected');
+  const rejected=(await (await session.reject(decisionInput,{...opts,operationId:'reject'})).wait(opts)).value;
+  assert.deepEqual([rejected.state,rejected.reasonCode,rejected.reason],['rejected',486,'unavailable']);
   assert.equal((await (await session.cancelInvitation({...decisionInput,reasonCode:487},{...opts,operationId:'cancel'})).wait(opts)).value.state,'cancelled');
   assert.equal((await (await session.end({...decisionInput,reasonCode:1000},{...opts,operationId:'end'})).wait(opts)).value.id,'session');
   const requests=await calls(dir),controls=requests.filter(r=>r.request.action.type==='session'&&r.request.action.action.type!=='refresh');
@@ -52,7 +53,7 @@ test('Session results, current snapshots and decision metadata cannot cross thei
   const p=action==='refresh'?session.refresh(opts):client.operations.restore(reference(),client.operationKinds.session_invite).wait(opts);
   await assert.rejects(p,error('protocol','read-only'));
  });
- await fixture({mode:'wrong-session-decision'},async client=>{
+ for(const mode of ['wrong-session-decision','bad-reason-code','missing-reason','control-reason','long-reason'])await fixture({mode},async client=>{
   const op=client.operations.restore(reference('session.reject'),client.operationKinds.session_reject);
   await assert.rejects(op.wait(opts),error('protocol','read-only'));
  });
@@ -91,5 +92,13 @@ test('consultation rejects changed host records, foreign retained results, dupli
   if(mode==='consult-foreign-record')await assert.rejects(operation.returnToRetained({expectedTopologyRevision:3},{...opts,operationId:'return'}),error('protocol','uncertain'));
   else if(mode==='record-change')await assert.rejects(operation.status(opts),error('protocol','read-only'));
   else await assert.rejects(operation.wait(opts),error('protocol','read-only'));
+ });
+});
+
+test('managed Session capabilities distinguish null from invalid data',async()=>{
+ for(const mode of ['null-offer','bad-offer'])await fixture({mode},async client=>{
+  const current=client.conversations.byId('room').sessions.byId('session').refresh(opts);
+  if(mode==='null-offer')assert.equal((await current).capabilitiesOffer,null);
+  else await assert.rejects(current,error('protocol','read-only'));
  });
 });

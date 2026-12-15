@@ -14,7 +14,7 @@ async fn an_unanswered_offer_loses_its_signer_even_across_first_poll() {
     crate::session_runtime::durable_keys::provision(&store, &db, &world.owner)
         .await
         .unwrap();
-    let (prepared, proof, _, _) = planned(&world);
+    let (prepared, proof, _, _) = planned(&world, &db).await;
     let admission = Admission::from_signed(&prepared, proof.expires_at()).unwrap();
     let Reservation::New(open) = admission.reserve(&db, store.clone()).await.unwrap().value else {
         panic!("new offer")

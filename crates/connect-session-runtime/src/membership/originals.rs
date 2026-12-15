@@ -64,6 +64,12 @@ impl<A, K: Eq + std::hash::Hash + Clone> Originals<A, K> {
         }
     }
 
+    /// Capture only the issuer of the exact decision just published.
+    pub(super) fn scope(&self, id: &K, digest: &str, revision: u64) -> Option<&A> {
+        let (saved, applied, scope) = self.applied.get(id)?;
+        (saved.as_ref() == digest && *applied == revision).then_some(scope)
+    }
+
     /// Forget originals whose writes were refused, so a retry is decided
     /// afresh against the reloaded state.
     pub(super) fn forget_revisions(&mut self, revisions: &std::collections::BTreeSet<u64>) {

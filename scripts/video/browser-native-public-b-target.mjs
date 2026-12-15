@@ -388,7 +388,7 @@ try{
    const opts=()=>{const timeoutMs=Math.floor(cutoff-performance.now());check(timeoutMs>0,'original Native source command cutoff');return {timeoutMs};};
    // Restore the original Rust SDK's authoritative serialized reference using
    // the public typed API. This is observation/target preparation, no new Root.
-   const operation=client.operations.restore(input.reference,client.operationKinds.connectionReplace);
+   const operation=client.operations.restore(input.reference,client.operationKinds.connection_replace);
    const session=client.conversations.byId(input.conversation_id).sessions.byId(input.session_id);
    const prepared=await session.connections.prepareReplacement({operation:operation.reference,audio:'mixed-target-audio',video:{send:'mixed-target-video',receive:'mixed-target-incoming'}},opts());
    audio=new AudioContext({sampleRate:48000});await audio.resume();oscillator=audio.createOscillator();const gain=audio.createGain();oscillator.frequency.value=330;gain.gain.value=.15;oscillator.connect(gain);oscillator.start();

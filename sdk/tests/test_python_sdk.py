@@ -216,3 +216,51 @@ class TypedPythonSdk(PythonSdkFixture):
         self.assertEqual((await operation.status(OPTIONS)).record_id,'record-original')
         for value in [client,operation,operation.reference,await operation.status(OPTIONS),await operation.wait(OPTIONS)]:
             self.assertNotIn('private-body',repr(value));self.assertNotIn(str(self.directory),repr(value))
+
+
+class TypedConversationCommands(PythonSdkFixture):
+    async def test_history_explicit_read_and_close_remain_independent(self):
+        from connect_sdk import ConversationCloseOptions, MessageHistoryQuery, ReceiptAcknowledgement
+        client=self.client()
+        room=client.conversations.by_id('room')
+        page=await room.history(MessageHistoryQuery(since_msg_id='previous',limit=1),OPTIONS)
+        self.assertEqual((page.messages[0].sender,page.messages[0].recipients.first,page.next_cursor),('sender','recipient','next'))
+        self.assertEqual(page.messages[0].payload['extra'],'opaque')
+        with self.assertRaises(TypeError):page.messages[0].payload['extra']='changed'
+        read=await room.report_read('message','2026-01-01T00:00:00Z',mutation('read'))
+        receipt=(await client.operations.restore(read.reference_json(),client.operation_kinds.message_read).wait(OPTIONS)).value
+        self.assertIsInstance(receipt,ReceiptAcknowledgement)
+        self.assertEqual((receipt.recorded,receipt.membership_epoch),(None,2))
+        close=await room.close(ConversationCloseOptions(3,486,'done'),mutation('close'))
+        restored=client.operations.restore(close.reference_json(),client.operation_kinds.conversation_close)
+        self.assertEqual((await restored.wait(OPTIONS)).value.id,'room')
+        actions=[v['request']['action'] for v in self.calls()]
+        self.assertEqual([a['type'] for a in actions],['message_history','message_read','operation','conversation_close','operation'])
+        self.assertEqual(actions[0]['query'],{'limit':1,'since_msg_id':'previous','include_attachments':False})
+        self.assertNotIn('mutation',actions[0])
+        self.assertEqual(actions[3]['input']['expected_revision'],3)
+
+    async def test_invalid_commands_and_saved_scope_fail_locally(self):
+        from connect_sdk import ConversationCloseOptions, MessageHistoryQuery
+        client=self.client()
+        room=client.conversations.by_id('room')
+        for query in [MessageHistoryQuery(limit=128),MessageHistoryQuery(limit=True),MessageHistoryQuery(cursor='bad cursor'),MessageHistoryQuery(since='bad')]:
+            with self.assertRaises(SdkError):await room.history(query,OPTIONS)
+        with self.assertRaises(SdkError):await room.close(ConversationCloseOptions(reason_code=True),mutation())
+        with self.assertRaises(SdkError):await room.report_read('message','invalid',mutation())
+        with self.assertRaises(SdkError):
+            await room.report_read('message','2026-01-01T00:00:00Z',MutationOptions('op',OPTIONS,{'by_participant':'foreign'}))
+        for kind in [client.operation_kinds.conversation_close,client.operation_kinds.message_read]:
+            with self.assertRaises(SdkError):client.operations.restore(saved(kind.command,{'conversation_id':'room','session_id':'session'}),kind)
+        self.assertEqual(self.calls(),[])
+
+    async def test_history_report_and_closure_refuse_inconsistent_observations(self):
+        from connect_sdk import ConversationCloseOptions, MessageHistoryQuery
+        for mode in ['broadcast-history','history-cursor-loop','foreign-closed','wrong-epoch']:
+            client=self.client({'mode':mode})
+            room=client.conversations.by_id('room')
+            with self.assertRaises(SdkError) as caught:
+                if mode=='foreign-closed':await (await room.close(ConversationCloseOptions(),mutation())).wait(OPTIONS)
+                elif mode=='wrong-epoch':await (await room.report_read('message','2026-01-01T00:00:00Z',mutation())).wait(OPTIONS)
+                else:await room.history(MessageHistoryQuery(cursor='old'),OPTIONS)
+            self.assertEqual((caught.exception.kind,caught.exception.certainty),('protocol','read-only'))

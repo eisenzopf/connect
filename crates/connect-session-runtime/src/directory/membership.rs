@@ -2,8 +2,8 @@
 //! shard, monotonic clock and deadline queue. The writer runs between turns.
 use super::*;
 use crate::membership::{
-    ConversationId, Decision, MembershipRequest, MembershipStage, MembershipStamp, MembershipWrite,
-    Owner, Refusal, Revocation, SessionLimits, SessionMembership,
+    ConversationId, Decision, MembershipOriginal, MembershipRequest, MembershipStage,
+    MembershipStamp, MembershipWrite, Owner, Refusal, Revocation, SessionLimits, SessionMembership,
 };
 
 impl Runtime {
@@ -154,24 +154,52 @@ impl Runtime {
         now: u64,
         request: MembershipRequest,
     ) -> Result<MembershipStage, Refusal> {
+        self.stage_membership_with_original(slot, now, request, None)
+    }
+
+    /// A retained receipt can resolve a miss after eviction. It never
+    /// permits another append or substitutes for the caller's admission.
+    pub fn stage_membership_with_original(
+        &self,
+        slot: SlotRef,
+        now: u64,
+        request: MembershipRequest,
+        retained: Option<&MembershipOriginal>,
+    ) -> Result<MembershipStage, Refusal> {
         self.membership_turn(slot, now, |owner, session| {
             if session.closing_epochs.is_some() {
                 return Err(Refusal::Unavailable);
             }
-            owner.stage(slot, session, request)
+            owner.stage(slot, session, request, retained)
         })
     }
 
-    /// Consume the one precommit check immediately before submitting the
-    /// journal append. A failed check discards the unsubmitted proposal.
+    /// Pin the exact proposal under its shard before a grouped writer checks
+    /// authority. The single-use check samples the current tick and authority
+    /// after the last job without waiting on any shard. Every outcome, even a
+    /// skipped check on group rollback, still needs finish_membership.
+    pub fn reserve_membership_commit(
+        &self,
+        stamp: &MembershipStamp,
+        now: u64,
+    ) -> Result<impl FnOnce(u64, bool) -> Result<(), Refusal> + Send + 'static, Refusal> {
+        self.membership_turn(stamp.slot(), now, |owner, session| {
+            owner.reserve_commit(session, stamp)
+        })?;
+        let ticket = stamp.clone();
+        Ok(move |now, authorized| ticket.approve(now, authorized))
+    }
+
+    /// Immediate check for owner turns with no intervening grouped work.
     pub fn precommit_membership(
         &self,
         stamp: &MembershipStamp,
         now: u64,
         authorized: bool,
     ) -> Result<(), Refusal> {
-        self.membership_turn(stamp.slot(), now, |owner, session| {
-            owner.precommit(session, stamp, authorized)
+        let check = self.reserve_membership_commit(stamp, now)?;
+        check(now, authorized).inspect_err(|_| {
+            let _ = self.finish_membership(stamp, now, MembershipWrite::RolledBack);
         })
     }
 

@@ -10714,10 +10714,10 @@
     "alignment": "connect-contract-master.html",
     "findings": "connect-contract-gaps.json",
     "sdk_paths": "connect-sdk-routes.json",
-    "alignment_status": "53 tracked findings. Three verifier or schema findings corrected at source (ALIGN-031, ALIGN-032, ALIGN-044). 50 open including fresh Store startup (ALIGN-053), durable decision identity, live departure replay and shared revision 6 implementations. The four original shape checks pass. No gate change.",
+    "alignment_status": "53 tracked findings. Six corrected at source (ALIGN-031, ALIGN-032, ALIGN-040, ALIGN-044, ALIGN-047, ALIGN-053). 47 still require changes or verification. No gate change.",
     "validation_plan": "connect-journal-validation-plan.md",
     "validation_requirements": "connect-action-expectations.json",
-    "validation_requirements_sha256": "f734a3bca41e15c3ee4ab5737a0cafa844fcb70d507ace9b8e984c5ee46752d9",
+    "validation_requirements_sha256": "43050e9cd514503e9c7c20d24298f535567abb8cfa7f26f5c1f46c0ac0e8e728",
     "checkpoint_view": "connect-contract-master.html#checkpoints",
     "checkpoint_source": "connect-journal-checkpoints.json",
     "checkpoint_export": "connect-journal-checkpoints.csv",
@@ -10726,7 +10726,7 @@
     "cost_comparisons": "connect-contract-master.html#savings",
     "review_input": "connect-transaction-review.json",
     "review_export": "connect-transaction-review.csv",
-    "review_scope": "21 model actions, 28 frozen methods, 27 transaction groups, 205 grouped stages, 1,062 sites. Three methods have a typed specification and canonical routes only. Source estimates do not establish runtime cost.",
+    "review_scope": "21 actions, 28 shared SDK methods, 27 transaction groups, 222 grouped stages and 1,179 source sites. Alternative transports and later observation are separate paths. Site counts do not measure elapsed time.",
     "alignment_check": "python3 -B scripts/check-contract-master.py --self-test",
     "comparison_probe": "python3 -B scripts/probe-contract-alignment.py",
     "product": "950e310f6361258d22dd73e2de8d0ff08b4a01cb",
@@ -10735,7 +10735,10 @@
     "correction_scope": "December 14, 2026. VC-D05 and journal-only contracts, SDK revision 6, HTTP request scope, departure enum, decision receipt fields and YAML v3 selectors. Product baseline SHA names the earlier audit only.",
     "active_rules": 230,
     "superseded_rules": 19,
-    "verification_scope": "Mac arm64, D2. 62 orchestration and 298 Session runtime Rust tests, 27 reference tests, 177 Node and 5 Python SDK tests passed. SDK source verifier passed 23 vectors. Four declaration targets passed isolated checks. Workspace format preflight remains open. The focused service binary passed 12 and failed 12 both concurrently and serially. Eleven snapshot setups require installed membership. One offline provisioning failure reproduced during durable open on Store schema 155. The service build predates the last selector exclusions, which the orchestration and runtime tests cover separately. No gate status changed."
+    "verification_scope": "December 14 follow-up on Mac arm64 with D2. The fresh Store 155 writer regression passed. Focused Rust checks passed for 3 worker, 10 journal, 13 staging, 4 control and 3 close cases. SDK checks passed for 82 Rust, 733 Node and browser, 80 Python and 15 browser admission cases. Expanded service run passed 34 of 40. Six lifetime and receipt fixtures still needed real membership. Baseline and follow-up evidence are in the top-down plan. No gate change.",
+    "master_validation": "connect-top-down-validation.html",
+    "validation_index": "connect-top-down-validation.csv",
+    "validation_check": "python3 -B scripts/check-top-down-validation.py --self-test"
   },
   "runtime_strategy": {
     "status": "selected-for-implementation-planning",

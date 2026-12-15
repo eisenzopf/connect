@@ -164,3 +164,14 @@ new SdkJsonData({typed:true}).value=null;
 // @ts-expect-error A Participant ID does not name a Connection's media owner.
 client.media.connection({conversationId:roomId,sessionId:session.id,connectionId:participant.id});
 void [receivedData,receivedMedia,wrongData,lossyClock,lossyDataCounter];
+
+import type { CanonicalHistoryPage, SdkReceiptAcknowledgement } from '../typescript/dist/index.js';
+const historyRoom=client.conversations.byId(roomId);
+const historyPage:CanonicalHistoryPage=await historyRoom.history({limit:1},{timeoutMs:1000});
+const report:SdkOperation<SdkReceiptAcknowledgement>=await historyRoom.reportRead(historyPage.messages[0].messageId,'2026-01-01T00:00:00Z',{timeoutMs:1000,operationId});
+const closure:SdkOperation<SdkConversation>=await historyRoom.close({reason:'done'},{timeoutMs:1000,operationId});
+// @ts-expect-error Event stream cursors cannot select a message history position.
+historyRoom.history({cursor:cursor},{timeoutMs:1000});
+// @ts-expect-error A topology revision cannot assert the conversation revision.
+historyRoom.close({expectedRevision:topology},{timeoutMs:1000,operationId});
+void [report,closure];

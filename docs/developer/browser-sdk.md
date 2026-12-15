@@ -164,7 +164,7 @@ mutation reply retains the original operation key with uncertain submission.
 await saveOriginalReference(invite.referenceJson());
 await client.reconnect();
 const original = client.operations.restore(
-    await loadOriginalReference(), browserOperationKinds.sessionInvite,
+    await loadOriginalReference(), browserOperationKinds.session_invite,
 );
 const completion = await original.wait(wait);
 // In-memory references retain their invariant result type.
@@ -621,8 +621,8 @@ await reinvite.wait(wait);
 ```
 
 Enrollment must explicitly permit `session.update` or `session.invite` and the
-required observations. `browserOperationKinds.sessionUpdate` restores only the
-original update; `sessionInvite` also restores an existing Session invitation.
+required observations. `browserOperationKinds.session_update` restores only the
+original update; `session_invite` also restores an existing Session invitation.
 
 The pre-alpha façade now follows the frozen collection contract: Conversation
 creation takes Identity IDs, and Connection offers take `{ first, rest }` for
@@ -716,7 +716,7 @@ try {
 }
 ```
 
-`browserOperationKinds.messageSend` restores the original acceptance without
+`browserOperationKinds.message_send` restores the original acceptance without
 sending again. Public operation references name canonical commands:
 `conversation.create` and `message.send`. The SDK validates their existing
 Store records under the recorded `create` and `send` names internally. Old
@@ -794,8 +794,8 @@ await removed.wait(wait);
 ```
 
 Every control returns an original observable Operation. Use
-`browserOperationKinds.participantAdd`, `participantUpdate` or
-`participantRemove` with a saved reference for read-only recovery. No status
+`browserOperationKinds.conversation_participant_add`, `conversation_participant_update` or
+`conversation_participant_remove` with a saved reference for read-only recovery. No status
 read repeats admission/removal, refreshes a stale mutation's asserted revision
 or assigns a replacement operation ID. A revision conflict is an application
 planning decision; uncertainty requires observing the original operation first.
@@ -951,8 +951,8 @@ reconciliation qualification.
 The request asserts the original target's Conversation/Session/Connection scope.
 The decision's saved reference and status queries preserve Conversation/Session
 scope and omit Connection ID, matching the durable decision ledger. A root
-operation produces a root reference. Use `browserOperationKinds.operationCancel`
-or `operationReconcile` with the frozen saved-reference JSON contract to restore
+operation produces a root reference. Use `browserOperationKinds.operation_cancel`
+or `operation_reconcile` with the frozen saved-reference JSON contract to restore
 the decision itself. Recovery reads its original record without resubmission.
 If submission is uncertain before a reference is returned, reconstruct that
 contract from the saved decision ID/command and its Conversation/Session scope,
@@ -1166,7 +1166,7 @@ replacement identity or retries an uncertain mutation.
 
 Strict `handoff` and `replacement` continuations preserve target/role/outgoing
 intent in `connect-operation-reference/1`. Restore with
-`browserOperationKinds.sessionHandoff` or `connectionReplace`, then query or
+`browserOperationKinds.session_handoff` or `connection_replace`, then query or
 wait on the original operation. Status enforces current authority and monotonic
 record observation. Lost ACKs and server 5xx retain uncertainty; explicit
 reconnect and original-ID recovery do not resubmit either mutation. An unknown

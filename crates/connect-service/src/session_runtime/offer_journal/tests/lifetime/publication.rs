@@ -15,7 +15,7 @@ async fn activate(
     db: &Arc<durable::Durable>,
 ) -> (connect_store::SessionOfferLease, PeerAuthorityRequest) {
     let journal = world.store.clone();
-    let (prepared, proof, _, request) = planned(world);
+    let (prepared, proof, _, request) = planned(world, db).await;
     let admission = Admission::from_signed(&prepared, proof.expires_at()).unwrap();
     let Reservation::New(open) = admission.reserve(db, journal.clone()).await.unwrap().value else {
         panic!("new offer")
@@ -138,6 +138,16 @@ async fn a_held_observation_sees_success_only_after_the_stream_or_quality_receip
         let (handle, effect) = open.begun().unwrap();
         slot.dispatch(&plan, handle, effect).unwrap();
         active.committing().unwrap();
+        use connect_session_runtime::connection::ControlIntent;
+        super::super::controls::bind_turn(
+            &open,
+            match command {
+                Command::Update => ControlIntent::Quality,
+                Command::Subscribe => ControlIntent::Subscribe,
+                Command::Unsubscribe => ControlIntent::Unsubscribe,
+                _ => unreachable!(),
+            },
+        );
         let failed = Arc::new(FailAfterInsert(store.clone()));
         let pending = match name {
             "unknown" => open.settle(failed, OfferOutcome::Unknown),

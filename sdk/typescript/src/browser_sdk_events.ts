@@ -1,3 +1,4 @@
+import { boundDeparture } from "./event_session.js";
 import { BrowserDeadline } from "./browser_deadline.js";
 import { fields } from "./browser_sdk_sessions.js";
 import {
@@ -154,6 +155,19 @@ export function journalEvent(
         fields(a, ["participant_id", "membership_epoch"], bad);
         seen.add(a.participant_id);
     }
+    if (
+        !boundDeparture(
+            v.kind,
+            v.data,
+            cid,
+            v.session_id,
+            v.connection_id,
+            v.participant_id,
+            v.revision,
+            v.observed_at,
+        )
+    )
+        return bad();
     const body = v.data.data;
     if (jsonObject(body)) {
         if (body.conversation_id !== undefined && body.conversation_id !== cid)

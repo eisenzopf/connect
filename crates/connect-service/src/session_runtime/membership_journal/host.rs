@@ -81,7 +81,7 @@ impl Host {
         {
             return Err(Refusal::Forbidden);
         }
-        admission.directory.live_actor(&admission.actor)?;
+        admission.directory.live_actor(admission, request)?;
         if owner
             .read(slot, |s| s.staged_end_confirmed(stamp))
             .map_err(|_| Refusal::Unavailable)?
@@ -273,6 +273,11 @@ impl Host {
 }
 
 impl Directory {
+    #[cfg(test)]
+    pub(crate) fn test_provisioned(tenant: &TenantId, input: &Provisioning) -> ApiResult<Self> {
+        Self::from_provisioning(tenant, input)
+    }
+
     fn from_provisioning(tenant: &TenantId, input: &Provisioning) -> ApiResult<Self> {
         let rows = input
             .members
@@ -300,6 +305,13 @@ impl Directory {
             rows,
         )
         .map_err(refused)?;
+        for row in input.members.iter().filter(|r| r.member.active) {
+            if let Some(name) = &row.display_name {
+                directory
+                    .display_names
+                    .insert(row.member.participant_id.clone(), name.clone());
+            }
+        }
         for (sid, identities) in &input.history {
             let readers = identities
                 .iter()
@@ -523,6 +535,7 @@ impl Writer {
             None
         };
         Ok(Admission {
+            closing: None,
             record_retention,
             original_request: None,
             gateway_digest: proof.gateway_digest(),

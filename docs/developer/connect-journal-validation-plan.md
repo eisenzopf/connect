@@ -1,10 +1,10 @@
 # Connect • Top-down validation plan
 
-**December 14, 2026 · Approved design and implementation checkpoints.** [Start with the 21 actions](connect-contract-master.html#actions) · [SDK transactions by method](#sdk-transactions) · [Interactive SDK routes](connect-contract-master.html#sdk) · [27 transaction groups](connect-contract-master.html#checkpoints) · [53 tracked findings](connect-contract-master.html#gaps) · [Checkpoint CSV](connect-journal-checkpoints.csv)
+**December 14, 2026 · Approved design and implementation checkpoints.** [Master validation index](connect-top-down-validation.html) · [Start with the 21 actions](connect-contract-master.html#actions) · [SDK transactions by method](#sdk-transactions) · [Interactive SDK routes](connect-contract-master.html#sdk) · [27 transaction groups](connect-contract-master.html#checkpoints) · [53 tracked findings](connect-contract-master.html#gaps) · [Checkpoint CSV](connect-journal-checkpoints.csv)
 
 The six [VoIP 3 scopes](connect-voip3-uctp-design.html#verbs) and 21 actions are unchanged. The approved [production runtime](connect-voip3-uctp-design.html#VC-D05) owns live state in Rust. The ephemeral test profile has no restart guarantee. The [operations contract](../../contracts/connect-operations.md#L166), [YAML v3](../../orchestration/connect.yaml) and [SDK revision 6](../../contracts/sdk-gate-6-api.json#L69) now carry the decisions below.
 
-**Current verification.** The chart contains 249 rows. The Rust Session runtime excludes 19 superseded rows, leaving 230. All live selectors exclude the five historical invitation, close and solo rules. The three new shared SDK methods have declarations, existing canonical commands and explicit open implementation entries. The four original receipt, departure and HTTP shape checks pass. Of 53 tracked findings, three are corrected at source and 50 remain open. **Fresh Store startup is blocked.** The focused service run passed 12 tests and failed 12, with the same result serially. See the [service verification details](#service-verification). Separate durable cancellation identity, joined Conversation close in the server, control commit ordering and the remaining SQL cutover still need end-to-end evidence. Review [migration progress](session-runtime-migration-status.html) for the test scope.
+**Current verification.** All 28 SDK methods have Rust, Node, browser and Python source links. The 249 chart rows include 230 current selectors and 19 historical rules. Six of 53 findings have source corrections. The other 47 remain open. Read the [service results](#service-verification) before treating any implementation as qualified. Production work still includes independent cancellation identity, explicit close with active children, ordered event replay and eliminating live SQL dependencies.
 
 **Storage decision.** Rust owns live state, grants, capacity, indexes, receipts and in-flight work. SQLite persists one immutable fact batch and, only for addressed events, one batch of recipient rows. No additional writes to domain, operation, outcome, effect, quota or lookup tables. Recovery and history may read the journal. Protected bytes and secrets have their own custody and IO costs. A direct reply alone does not require a delivery row.
 
@@ -15,7 +15,7 @@ The six [VoIP 3 scopes](connect-voip3-uctp-design.html#verbs) and 21 actions are
 | Findings | Approved direction and remaining proof |
 | --- | --- |
 | ALIGN-004 | [Explicit close](connect-voip3-uctp-design.html#state-model) fences new work and joins owned Sessions before closure. Only idle expiry requires an empty set at admission. The server still refuses active children. Bind the new close selectors to the owner and verify restart during release. |
-| ALIGN-013 | Revision 6 keeps the original 25 IDs and adds three methods using existing UCTP commands. Implement the shared handles and test each profile. |
+| ALIGN-013 | Verify the three new shared methods through the normal server and all four SDK bindings. Retain the 25 original method IDs and their command mappings. |
 | ALIGN-035, ALIGN-041 | For each open envelope specify sender, recipient and supported profile. Keep signed target preparation, media callbacks, ICE and transport-specific behavior on their owning adapter or specialized handle. Prove the reachable caller on every claimed platform. |
 
 | Approved shared helper | Existing command and Rust precedent | Required proof |
@@ -59,7 +59,7 @@ Keep [YAML v3](../../orchestration/connect.yaml) as the sole executable transiti
 
 | Findings | Implementation order and exit condition |
 | --- | --- |
-| ALIGN-053 | [Fresh installation](connect-contract-master.html#review=recovery) fails when the durable writer opens a Store database. Resolve the view dependency and prove clean installation, identity provisioning, restart and authorized delivery before testing the normal server path. |
+| ALIGN-053 | The [fresh installation](connect-contract-master.html#review=recovery) writer passes its startup regression. Keep upgrade, stale-epoch denial and recovery checks with the original view semantics. |
 | ALIGN-038, ALIGN-048, ALIGN-052, ALIGN-029 | Establish one scoped original namespace, versioned subject dispatch, complete phase fold and authorized delivery reader first. Recover across eviction, restart, mixed subjects and incomplete batches. Refuse serving on unknown versions or lost evidence. |
 | ALIGN-009, ALIGN-020, ALIGN-027, ALIGN-050 | Move grant epochs and capacity reservations to Rust. Authorize at admission, permit at most one fresh precommit check, fence revocations immediately and restore held capacity before admitting work. Prove no live policy or quota SELECTs. |
 | ALIGN-001, ALIGN-005, ALIGN-006, ALIGN-028 | Migrate cancellation receipts, private ICE, immutable decision links, assistants and telephone custody. Reconcile an uncertain physical attempt from the original rather than redialing. Preserve current denial and joined cleanup. |
@@ -70,7 +70,7 @@ Keep [YAML v3](../../orchestration/connect.yaml) as the sole executable transiti
 
 ### SDK transactions
 
-The [frozen SDK contract, revision 6](../../contracts/sdk-gate-6-api.json#L69) defines 28 shared methods. The original 25 IDs link to Rust, Node, browser and Python sources. The three additions link to their lower-level Rust commands and server routes. Follow a transaction group to its Rust owner and proposed journal checkpoints. The TypeScript column shows the contract target. Shared sources identify existing implementations. Canonical only identifies a lower-level Rust command with declarations for the shared method. A source reference alone cannot establish runtime support.
+The [frozen SDK contract, revision 6](../../contracts/sdk-gate-6-api.json#L69) defines 28 shared methods. Each links to Rust, Node, browser and Python implementations. Follow a transaction group to its Rust owner and proposed journal checkpoints. A route can include alternative transports and a later retry or observation. Count only the path actually taken when measuring cost.
 
 <!-- sdk-transactions:start -->
 
@@ -103,9 +103,9 @@ The [frozen SDK contract, revision 6](../../contracts/sdk-gate-6-api.json#L69) d
 | [`operation.cancel`](connect-contract-master.html#route=operation.cancel) | `Operation.cancel` | `operation.cancel` | [`decision`](connect-contract-master.html#review=decision) | `Operation<DecisionReceipt>` | Shared sources |
 | [`operation.reconcile`](connect-contract-master.html#route=operation.reconcile) | `Operation.reconcile` | `operation.reconcile` | [`decision`](connect-contract-master.html#review=decision) | `Operation<DecisionReceipt>` | Shared sources |
 | [`events`](connect-contract-master.html#route=events) | `Conversation.events` | `conversation.subscribe` | [`history`](connect-contract-master.html#review=history) | `EventStream` | Shared sources |
-| [`conversation.close`](connect-contract-master.html#route=conversation.close) | `Conversation.close` | `conversation.close` | [`room`](connect-contract-master.html#review=room) | `Operation<Conversation>` | Canonical only |
-| [`message.history`](connect-contract-master.html#route=message.history) | `Conversation.history` | `message.history` | [`history`](connect-contract-master.html#review=history) | `CanonicalHistoryPage` | Canonical only |
-| [`message.read`](connect-contract-master.html#route=message.read) | `Conversation.reportRead` | `message.read` | [`receipt`](connect-contract-master.html#review=receipt) | `Operation<ReceiptAcknowledgement>` | Canonical only |
+| [`conversation.close`](connect-contract-master.html#route=conversation.close) | `Conversation.close` | `conversation.close` | [`room`](connect-contract-master.html#review=room) | `Operation<Conversation>` | Shared sources |
+| [`message.history`](connect-contract-master.html#route=message.history) | `Conversation.history` | `message.history` | [`history`](connect-contract-master.html#review=history) | `CanonicalHistoryPage` | Shared sources |
+| [`message.read`](connect-contract-master.html#route=message.read) | `Conversation.reportRead` | `message.read` | [`receipt`](connect-contract-master.html#review=receipt) | `Operation<ReceiptAcknowledgement>` | Shared sources |
 
 <!-- sdk-transactions:end -->
 
@@ -148,7 +148,11 @@ These 10 groups complete the 27-group review. Each link leads to its own sources
 
 ### Service verification
 
-On December 14, the focused service run passed 12 of 24 tests and failed 12. Serial execution of the same binary produced the same failures. This run covered the receipt change before the final historical selector exclusions. The orchestration and Session runtime suites checked those exclusions separately.
+**December 14 follow-up.** The [fresh Store regression](../../crates/connect-store/tests/durable_startup.rs#L82) passes with the [real writer](../../crates/connect-durable/src/schema.rs#L71). A clean install creates the final media column without reparsing the visibility view during a rename. Existing installations keep their upgrade path. The grouped writer, journal, membership staging, control and close suites passed 33 focused cases on the Mac. In the first expanded service run, 34 of 40 passed. Six offer and lifetime fixtures still entered without their Session host. The [shared writer fixture](../../crates/connect-service/src/session_runtime/offer_journal/tests.rs#L52) now admits real membership. Repeat those cases and the new recovery tests before qualification.
+
+**SDK checks.** Focused runs passed 82 Rust, 733 Node and browser, and 80 Python cases. Fifteen browser admission unit checks also passed. Four saved continuation fixtures survived an independent Node, Python and browser round trip. The public close path still needs a complete roster, durable child joins, verified replay and final audience delivery.
+
+**Original failures.** On December 14, the focused service run passed 12 of 24 tests and failed 12. Serial execution of the same binary produced the same failures. This run covered the receipt change before the final historical selector exclusions. The orchestration and Session runtime suites checked those exclusions separately.
 
 | What ran | Result and evidence |
 | --- | --- |
@@ -156,7 +160,7 @@ On December 14, the focused service run passed 12 of 24 tests and failed 12. Ser
 | Offer and control | 11 failed during [snapshot setup](../../crates/connect-service/src/session_runtime/durable_open.rs#L332). The [fixture](../../crates/connect-service/src/session_runtime/offer_journal/tests.rs#L41) asks for a snapshot before loading [current membership](../../crates/connect-store/src/audience.rs#L50). Start the real host with its shared writer and repeat the original signed and HTTP assertions. |
 | Offline identity provisioning | 1 failed at [key provisioning](../../crates/connect-service/src/session_runtime/replace_submit_tests.rs#L523). A separate [direct open check](../../crates/connect-service/src/session_runtime/durable_keys.rs#L71) reproduced the storage failure before key assignment. Neither changing the fixture disk nor serial execution eliminated the failures. |
 
-**Fresh database control.** The writer opened an empty file. Opening a fresh Store at schema 155 failed with and without the transition callback. Bundled SQLite 3.46.0 reparses `visible_journal` during the [migration 012 rename](../../crates/connect-durable/migrations/012_media_reservation.sql#L4). [Durable open](../../crates/connect-durable/src/worker_open.rs#L127) runs migrations before callback registration. An isolated DDL replay failed first on `connect_session_source_v1` and then on `connect_session_original_v1`. Registering both names with their [actual arities](../../crates/connect-store/src/runtime_membership/journal_audience.rs#L14) let the DDL parse without invoking either function. That control only checked parsing. The real writer must preserve current audience checks.
+**Original fresh database control.** The writer opened an empty file. Opening a fresh Store at schema 155 failed with and without the transition callback. Bundled SQLite 3.46.0 reparses `visible_journal` during the [migration 012 rename](../../crates/connect-durable/migrations/012_media_reservation.sql#L4). [Durable open](../../crates/connect-durable/src/worker_open.rs#L127) runs migrations before callback registration. An isolated DDL replay failed first on `connect_session_source_v1` and then on `connect_session_original_v1`. Registering both names with their [actual arities](../../crates/connect-store/src/runtime_membership/journal_audience.rs#L14) let the DDL parse without invoking either function. That control only checked parsing. The real writer must preserve current audience checks.
 
 Reproduce the service checks on isolated Mac fixtures after dependency preparation. The second command adds the direct open diagnostic outside the 24-test run.
 
@@ -174,7 +178,8 @@ python3 -B scripts/check-orchestration-verification.py
 python3 -B scripts/check-orchestration-contract-audit.py
 python3 -B scripts/check-runtime-contract-audit.py
 python3 -B scripts/check-contract-master.py --self-test
-python3 -B scripts/check-contract-master.py --strict
+python3 -B scripts/check-top-down-validation.py --self-test
+python3 -B scripts/check-top-down-validation.py --strict
 python3 -B scripts/probe-contract-alignment.py
 ```
 

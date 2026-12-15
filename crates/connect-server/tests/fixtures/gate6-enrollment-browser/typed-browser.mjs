@@ -56,7 +56,7 @@ globalThis.runBrowserFixture=async cfg=>{try{globalThis.typedUiComplete=false;
    const createId=mutation('room');sessionStorage.setItem('create-'+suffix,JSON.stringify(createId.operationId));
    const create=await caller.conversations.create({policy:'persistent',participants:[sdkId(identities[1])]},createId);
    sessionStorage.setItem('create-reference-'+suffix,JSON.stringify(create.referenceJson()));
-   const room=(await caller.operations.restore(JSON.parse(sessionStorage.getItem('create-reference-'+suffix)),browserOperationKinds.conversationCreate).wait(options)).value;
+   const room=(await caller.operations.restore(JSON.parse(sessionStorage.getItem('create-reference-'+suffix)),browserOperationKinds.conversation_create).wait(options)).value;
    const target=await room.participants.byIdentity(sdkId(identities[1]),options);let incoming=callee.incomingInvitations(options);
    {const other=callee.conversations.byId(room.id),source=await room.participants.byIdentity(sdkId(identities[0]),options),outgoing=room.events({},options),received=other.events({},options);try{
     await outgoing.ready();await received.ready();
@@ -73,12 +73,12 @@ globalThis.runBrowserFixture=async cfg=>{try{globalThis.typedUiComplete=false;
     const first=await change('member-add',{identityId:sdkId(identities[1]),kind,role:'reviewer',expectedRevision:(await members.refresh(options)).revision},members.participants.add);assert(first.value.receiptSnapshot.active&&first.value.receiptSnapshot.role==='reviewer','typed explicit Participant admission');result.membership_adds++;
     const currentPeer=callee.conversations.byId(members.id),originalEpoch=first.value.receiptSnapshot.membershipEpoch,journal=currentPeer.events({},options);let cursor;try{cursor=await journal.ready();}finally{await journal.close();}
     const updated=await change('member-update',{role:'observer',expectedConversationRevision:(await members.refresh(options)).revision},first.value.update.bind(first.value));assert(updated.value.id===first.value.id&&updated.value.receiptSnapshot.role==='observer'&&(await first.value.refresh(options)).role==='observer'&&first.value.receiptSnapshot.role==='reviewer','current role and immutable prior receipt view remain distinct');result.membership_updates++;
-    const restored=(await caller.operations.restore(JSON.parse(sessionStorage.getItem('member-update-reference-'+suffix)),browserOperationKinds.participantUpdate).wait(options)).value;assert(restored.id===first.value.id,'original Participant update recovery does not resubmit');result.membership_recovered++;
+    const restored=(await caller.operations.restore(JSON.parse(sessionStorage.getItem('member-update-reference-'+suffix)),browserOperationKinds.conversation_participant_update).wait(options)).value;assert(restored.id===first.value.id,'original Participant update recovery does not resubmit');result.membership_recovered++;
     const removed=await change('member-remove',{expectedConversationRevision:(await members.refresh(options)).revision},first.value.remove.bind(first.value));assert(removed.value.id===first.value.id&&!removed.value.receiptSnapshot.active,'typed Participant removal');result.membership_removals++;
     let refusal;try{await currentPeer.refresh(options);}catch(error){refusal=error;}assert(refusal?.kind==='authentication','removed membership cannot read the Conversation');result.membership_refusals++;
     const rejoined=await change('member-rejoin',{identityId:sdkId(identities[1]),kind,role:'participant',expectedRevision:(await members.refresh(options)).revision},members.participants.add);assert(rejoined.value.id===first.value.id&&rejoined.value.receiptSnapshot.active&&rejoined.value.receiptSnapshot.membershipEpoch===originalEpoch+1,'rejoin preserves stable Participant ID with successor membership epoch');assert((await currentPeer.participants.byId(first.value.id).refresh(options)).membershipEpoch===originalEpoch+1,'successor membership is freshly authorized');result.membership_rejoins++;
     const stale=currentPeer.events({after:cursor},options);try{let denied;try{await stale.ready();}catch(error){denied=error;}assert(denied?.kind==='authentication','original journal cursor cannot cross membership epochs');result.membership_old_cursor_refusals++;}finally{await stale.close();}
-    let oldReceipt;try{await caller.operations.restore(JSON.parse(sessionStorage.getItem('member-update-reference-'+suffix)),browserOperationKinds.participantUpdate).wait(options);}catch(error){oldReceipt=error;}assert(oldReceipt?.kind==='authentication','original membership receipt cannot borrow the successor target epoch');result.membership_old_receipt_refusals++;
+    let oldReceipt;try{await caller.operations.restore(JSON.parse(sessionStorage.getItem('member-update-reference-'+suffix)),browserOperationKinds.conversation_participant_update).wait(options);}catch(error){oldReceipt=error;}assert(oldReceipt?.kind==='authentication','original membership receipt cannot borrow the successor target epoch');result.membership_old_receipt_refusals++;
    }
 
    try{
@@ -180,11 +180,11 @@ globalThis.runBrowserFixture=async cfg=>{try{globalThis.typedUiComplete=false;
          const wire={v:2,id:'screen-stale-validation',ts:'2026-01-01T00:00:00Z',type:'connection.update',cid:room.id,sid:connection.sessionId,connid:connection.id,operation_id:key.operationId,expected_revision:stale,payload:{action:'resume',streams:[logical.id]}},reference={schema:'connect-operation-reference/1',operation_id:key.operationId,command:'connection.update',scope:{conversation_id:room.id,session_id:connection.sessionId,connection_id:connection.id}};
          sessionStorage.setItem('screen-stale-resume-intent-'+suffix,JSON.stringify(wire));sessionStorage.setItem('screen-stale-resume-reference-'+suffix,JSON.stringify(reference));
          await caller.raw.request(caller.raw.validate(wire),options);
-         const original=caller.operations.restore(JSON.parse(sessionStorage.getItem('screen-stale-resume-reference-'+suffix)),browserOperationKinds.connectionUpdate);let refused;try{await original.wait(options);}catch(error){refused=error;}
+         const original=caller.operations.restore(JSON.parse(sessionStorage.getItem('screen-stale-resume-reference-'+suffix)),browserOperationKinds.connection_update);let refused;try{await original.wait(options);}catch(error){refused=error;}
          const status=await original.status(options);
          trace.push({screen_stale_observation:{requested:stale,observed_before:current,status,refused:refused&&{kind:refused.kind,certainty:refused.certainty}}});
          assert(refused?.kind==='application'&&refused?.certainty==='recorded'&&status.state==='failed'&&status.problem?.code==='conflict'&&status.problem?.message==='Operation intent, revision or execution reservation conflicts','Store admission retains its exact failed stale-revision receipt');result.screen_stale_gate_refused++;
-         const recovered=await caller.operations.restore(reference,browserOperationKinds.connectionUpdate).status(options);assert(recovered.recordId===status.recordId&&recovered.revision===status.revision&&JSON.stringify(recovered.problem)===JSON.stringify(status.problem),'original failed receipt remains unchanged on restore');result.screen_conflict_original_recovered++;
+         const recovered=await caller.operations.restore(reference,browserOperationKinds.connection_update).status(options);assert(recovered.recordId===status.recordId&&recovered.revision===status.revision&&JSON.stringify(recovered.problem)===JSON.stringify(status.problem),'original failed receipt remains unchanged on restore');result.screen_conflict_original_recovered++;
          assert(peerRenderer.diagnostics.video===heldFrames,'failed stale resume cannot unpause Screen');trace.push({screen_stale_refused:{requested:stale,held_revision:heldReceipt.streamRevision,record_id:status.recordId}});
         }
         await update('resume');await waitUntil(()=>peerRenderer.diagnostics.video>heldFrames,'Screen delivery after resume');trace.push({screen_gate_delivery:path,muted_frames:mutedFrames,held_frames:heldFrames,resumed_frames:peerRenderer.diagnostics.video});result.screen_controls++;
@@ -209,18 +209,18 @@ globalThis.runBrowserFixture=async cfg=>{try{globalThis.typedUiComplete=false;
       const latest=await pending.refresh(options),end=await pending.end({reasonCode:200,reason:'Finished',expectedTopologyRevision:latest.topologyRevision},mutation('end'));
       const saved=end.referenceJson();sessionStorage.setItem('end-reference-'+suffix,JSON.stringify(saved));await end.wait(options);
       await caller.reconnect({preferredTransport:path});
-      {const original=caller.operations.restore(JSON.parse(sessionStorage.getItem('typed-message-caller-reference-'+suffix)),browserOperationKinds.messageSend),value=(await original.wait(options)).value;assert(value.messageId===sdkId('typed-message-caller-'+suffix)&&value.boundary==='local-mutation','original typed message acceptance survives physical replacement');result.message_recovered_original++;}
+      {const original=caller.operations.restore(JSON.parse(sessionStorage.getItem('typed-message-caller-reference-'+suffix)),browserOperationKinds.message_send),value=(await original.wait(options)).value;assert(value.messageId===sdkId('typed-message-caller-'+suffix)&&value.boundary==='local-mutation','original typed message acceptance survives physical replacement');result.message_recovered_original++;}
 
       {
        for(const media of ['media','screen']){
-        const historical=(await caller.operations.restore(JSON.parse(sessionStorage.getItem(media+'-reference-'+suffix)),browserOperationKinds.connectionOffer).wait(options)).value;
+        const historical=(await caller.operations.restore(JSON.parse(sessionStorage.getItem(media+'-reference-'+suffix)),browserOperationKinds.connection_offer).wait(options)).value;
         let refused;try{await historical.capture({audio:true},options);}catch(error){refused=error;}
         assert(refused?.kind==='receipt-unavailable','restored historical offer has no new physical media custody');result.restored_media_observation_only++;if(media==='screen')result.screen_recovery_without_custody++;
        }
       }
-      {const saved=JSON.parse(sessionStorage.getItem('session-role-change-reference-'+suffix)),original=caller.operations.restore(saved,browserOperationKinds.sessionUpdate),observed=(await original.wait(options)).value,current=await observed.refresh(options);assert(observed.receiptSnapshot.topologyRevision<current.topologyRevision&&current.state==='ended','historical Session receipt does not replace current state');result.restored_session_updates++;}
-      for(const [name,kind] of [['screen-subscribe',browserOperationKinds.streamSubscribe],['screen-resume',browserOperationKinds.connectionUpdate],['screen-unsubscribe',browserOperationKinds.streamUnsubscribe]]){const restored=(await caller.operations.restore(JSON.parse(sessionStorage.getItem(name+'-reference-'+suffix)),kind).wait(options)).value;assert(restored.connection.id===sdkId('screen-'+suffix),'original control retains its Connection scope');let denied;try{await restored.connection.render({audio:false},options);}catch(error){denied=error;}assert(denied?.kind==='receipt-unavailable','restored control has no new physical custody');result.restored_control_observations++;}
-      const restored=caller.operations.restore(JSON.parse(sessionStorage.getItem('end-reference-'+suffix)),browserOperationKinds.sessionEnd),ended=await restored.wait(options);
+      {const saved=JSON.parse(sessionStorage.getItem('session-role-change-reference-'+suffix)),original=caller.operations.restore(saved,browserOperationKinds.session_update),observed=(await original.wait(options)).value,current=await observed.refresh(options);assert(observed.receiptSnapshot.topologyRevision<current.topologyRevision&&current.state==='ended','historical Session receipt does not replace current state');result.restored_session_updates++;}
+      for(const [name,kind] of [['screen-subscribe',browserOperationKinds.stream_subscribe],['screen-resume',browserOperationKinds.connection_update],['screen-unsubscribe',browserOperationKinds.stream_unsubscribe]]){const restored=(await caller.operations.restore(JSON.parse(sessionStorage.getItem(name+'-reference-'+suffix)),kind).wait(options)).value;assert(restored.connection.id===sdkId('screen-'+suffix),'original control retains its Connection scope');let denied;try{await restored.connection.render({audio:false},options);}catch(error){denied=error;}assert(denied?.kind==='receipt-unavailable','restored control has no new physical custody');result.restored_control_observations++;}
+      const restored=caller.operations.restore(JSON.parse(sessionStorage.getItem('end-reference-'+suffix)),browserOperationKinds.session_end),ended=await restored.wait(options);
       assert(ended.value.receiptSnapshot.state==='ended'&&(await ended.value.refresh(options)).state==='ended','original receipt survives physical replacement');result.recovered_original++;
      }
     }
@@ -239,7 +239,7 @@ globalThis.runBrowserFixture=async cfg=>{try{globalThis.typedUiComplete=false;
  for(const path of ['webtransport','wss-webrtc']){
   const client=await BrowserSdkClient.connect({tenantId:'tnt_default',identityId:identities[0],deviceId:profiles[0].device,endpoints:{webtransport:cfg.wt_url,'wss-webrtc':cfg.wss_url},preferredTransport:path,timeoutMs:5000,attemptTimeoutMs:350,resolveEnrollment:vault.resolveProfiles(profiles[0].byPath)});
   try{
-   const reference=savedCancellations.get(path),original=client.operations.restore(reference,browserOperationKinds.sessionCancelInvitation),options={timeoutMs:5000};
+   const reference=savedCancellations.get(path),original=client.operations.restore(reference,browserOperationKinds.session_cancel),options={timeoutMs:5000};
    await original.status(options);
    const profile=await vault.load(profiles[0].byPath[path].name);
    await post('/revoke',{enrollment_id:profile.offer.enrollment_id,operation_id:'revoke-'+cfg.suffix+'-'+path});

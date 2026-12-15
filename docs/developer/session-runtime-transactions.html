@@ -952,6 +952,11 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "required_scope": "uctp:session",
    "sdk": [
     {
+     "symbol": "Conversation::close",
+     "path": "crates/connect-client/src/sdk/conversation_commands.rs",
+     "line": 185
+    },
+    {
      "symbol": "CanonicalClient::close_conversation",
      "path": "crates/connect-client/src/canonical/calls.rs",
      "line": 140
@@ -1007,7 +1012,9 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     }
    ],
    "notes": "Apply closure policy and append an audience-scoped closure fact.",
-   "gaps": [],
+   "gaps": [
+    "Close after the owner has joined all child Sessions. The public Store still blocks active children. Complete normal server and SDK requalification."
+   ],
    "chart": [
     {
      "event": "conversation.close",
@@ -1121,12 +1128,12 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Conversation::invite",
      "path": "crates/connect-client/src/sdk/sessions.rs",
-     "line": 377
+     "line": 383
     },
     {
      "symbol": "Session::invite_participants",
      "path": "crates/connect-client/src/sdk/sessions.rs",
-     "line": 277
+     "line": 283
     },
     {
      "symbol": "Client::incoming_invitations",
@@ -1268,7 +1275,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Session::accept",
      "path": "crates/connect-client/src/sdk/sessions.rs",
-     "line": 155
+     "line": 161
     },
     {
      "symbol": "CanonicalClient::session_command",
@@ -1371,7 +1378,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Session::reject",
      "path": "crates/connect-client/src/sdk/sessions.rs",
-     "line": 195
+     "line": 201
     },
     {
      "symbol": "CanonicalClient::session_command",
@@ -1479,7 +1486,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Session::cancel_invitation",
      "path": "crates/connect-client/src/sdk/sessions.rs",
-     "line": 213
+     "line": 219
     },
     {
      "symbol": "CanonicalClient::session_command",
@@ -1592,7 +1599,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Session::end",
      "path": "crates/connect-client/src/sdk/sessions.rs",
-     "line": 177
+     "line": 183
     },
     {
      "symbol": "CanonicalClient::session_command",
@@ -1821,7 +1828,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Session::update",
      "path": "crates/connect-client/src/sdk/sessions.rs",
-     "line": 231
+     "line": 237
     },
     {
      "symbol": "CanonicalClient::session_command",
@@ -2997,6 +3004,11 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "required_scope": "uctp:data",
    "sdk": [
     {
+     "symbol": "Conversation::report_read",
+     "path": "crates/connect-client/src/sdk/conversation_commands.rs",
+     "line": 265
+    },
+    {
      "symbol": "CanonicalClient::report_read",
      "path": "crates/connect-client/src/canonical/calls.rs",
      "line": 353
@@ -3077,7 +3089,9 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     }
    ],
    "notes": "Record a client report for the current membership epoch. The projected hint retains its provenance and server observation time.",
-   "gaps": [],
+   "gaps": [
+    "Report an explicit read on behalf of the authenticated participant. The Store still writes mutable receipt state. Complete normal server and SDK requalification."
+   ],
    "chart": [
     {
      "event": "message.read",
@@ -3102,6 +3116,11 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "requires_expected_revision": false,
    "required_scope": "uctp:data",
    "sdk": [
+    {
+     "symbol": "Conversation::history",
+     "path": "crates/connect-client/src/sdk/conversation_commands.rs",
+     "line": 248
+    },
     {
      "symbol": "CanonicalClient::history",
      "path": "crates/connect-client/src/canonical/calls.rs",
@@ -3153,7 +3172,9 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     }
    ],
    "notes": "Page authorized historical messages and their original captured audiences. Return message.send frames and a cursor.",
-   "gaps": [],
+   "gaps": [
+    "Request a bounded page under current authority and the original message audience. The Store still supplies history. Complete normal server and SDK requalification."
+   ],
    "chart": [],
    "flow": "history"
   },
@@ -3968,7 +3989,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Session::refresh",
      "path": "crates/connect-client/src/sdk/sessions.rs",
-     "line": 148
+     "line": 154
     },
     {
      "symbol": "Participant::refresh",
@@ -4339,7 +4360,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Conversation::events",
      "path": "crates/connect-client/src/sdk/events.rs",
-     "line": 475
+     "line": 476
     },
     {
      "symbol": "CanonicalClient::subscribe_conversation",
@@ -4428,7 +4449,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "EventStream::snapshot",
      "path": "crates/connect-client/src/sdk/events.rs",
-     "line": 637
+     "line": 638
     }
    ],
    "service": [
@@ -4477,7 +4498,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "EventStream::next",
      "path": "crates/connect-client/src/sdk/events.rs",
-     "line": 648
+     "line": 649
     },
     {
      "symbol": "page",
@@ -4837,17 +4858,17 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Operation::status",
      "path": "crates/connect-client/src/sdk/operation.rs",
-     "line": 467
+     "line": 516
     },
     {
      "symbol": "Operation::wait",
      "path": "crates/connect-client/src/sdk/operation.rs",
-     "line": 470
+     "line": 519
     },
     {
      "symbol": "Operation::wait_until_ready",
      "path": "crates/connect-client/src/sdk/operation.rs",
-     "line": 496
+     "line": 545
     },
     {
      "symbol": "CanonicalClient::operation_get",
@@ -5090,7 +5111,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Operation::status",
      "path": "crates/connect-client/src/sdk/operation.rs",
-     "line": 467
+     "line": 516
     },
     {
      "symbol": "CanonicalClient::operation_get",

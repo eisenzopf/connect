@@ -117,6 +117,30 @@ impl Views {
             .map(|(receipt, _)| receipt.record.clone())
     }
 
+    /// Reuse the same disclosure checks as operation.get before giving
+    /// the owner an original. This lookup never returns a command result.
+    pub(in crate::session_runtime::membership_journal) fn retained_original(
+        &self,
+        admission: &Admission,
+        operation: &str,
+    ) -> Result<Option<Arc<MembershipOriginal>>, Refusal> {
+        let actor = &admission.actor;
+        if self
+            .state
+            .read()
+            .map_err(|_| Refusal::Unavailable)?
+            .receipt(actor.identity.as_str(), operation)
+            .is_none()
+        {
+            return Ok(None);
+        }
+        let (saved, _) = self.authorized(&admission.directory, actor, operation)?;
+        if saved.key != (admission.directory.tenant_k, admission.session_k) {
+            return Err(Refusal::WrongScope);
+        }
+        Ok(Some(saved.original.clone()))
+    }
+
     pub(crate) fn result(
         &self,
         directory: &Directory,

@@ -132,7 +132,11 @@ for(const path of ['webtransport','wss-webrtc'])test(`typed ${path} target retri
 test('typed source wait and target completion recover the same completed original after a signed503 read refusal',()=>scenario(async f=>{
  const target=await f.session.connections.prepareReplacement({operation:reference,audio:'audio',video:{send:'out',receive:'in'}},{timeoutMs:500});
  f.finish();
- const source=f.client.operations.recover(reference);
+ const restored=f.client.operations.restore({schema:'connect-operation-reference/1',operation_id:reference.operationId,
+  command:reference.command,scope:{conversation_id:'room',session_id:'session',connection_id:'source'},
+  continuation:reference.continuation},f.client.operationKinds.connection_replace);
+ assert.throws(()=>f.client.operations.recover(reference),{kind:'validation'});
+ const source=f.client.operations.recover(restored.reference);
  const [a,b]=await Promise.all([source.wait({timeoutMs:500}),target.completion]);
  assert.equal(a.snapshot.state,'completed');assert.equal(b.snapshot.state,'completed');
  assert.equal(a.snapshot.recordId,b.snapshot.recordId);assert.equal(a.value.connection.id,target.connection.id);

@@ -1,7 +1,7 @@
 import type { SdkHandoffInput, SdkHandoffResult } from "./node_movements.js";
 import type { SdkConnections } from "./node_connections.js";
 import type { ConversationId, ParticipantId, SdkId, SdkRevision, SdkMutationOptions, SdkOperation, SdkOperationKind, SdkConsultInput, SdkConsultationOperation, SdkConsultationResult } from "./node_sdk.js";
-import type { Json, JsonObject } from "./uctp_json.js";
+import { type Json, type JsonObject } from "./uctp_json.js";
 import type { CanonicalRequestOptions } from "./canonical_validation.js";
 export type SessionId = SdkId<"session">;
 export type SdkMedium = "audio" | "video" | "screen" | "data";
@@ -35,6 +35,8 @@ export interface SdkSessionDecision {
     readonly session: SdkSession;
     readonly state: string;
     readonly topologyRevision: SdkRevision<"topology">;
+    readonly reasonCode: number;
+    readonly reason: string;
 }
 export interface SdkSessionSnapshot {
     readonly id: SessionId;

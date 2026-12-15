@@ -1,5 +1,6 @@
 //! The conversation owner: members, membership epochs, roles, pending
 //! invitations, and the Sessions that depend on each open epoch.
+pub mod close;
 use super::originals::Originals;
 use super::{
     Actor, Answer, ConversationId, Decision, Departure, Fact, Grant, IdentityId, Intent,
@@ -71,6 +72,7 @@ pub struct Conversation {
     unconfirmed: BTreeSet<u64>,
     /// The writer refused an intent: commands are refused until reconcile.
     fenced: bool,
+    close: Option<Box<close::Pending>>,
     /// Revisions whose intents the writer refused.
     refused: BTreeSet<u64>,
     /// Live Session owners holding this conversation loaded.
@@ -126,6 +128,7 @@ impl Conversation {
             limits,
             unconfirmed: BTreeSet::new(),
             fenced: false,
+            close: None,
             refused: BTreeSet::new(),
             sessions: 0,
         }
@@ -216,11 +219,13 @@ impl Conversation {
 
     /// No live Session holds the owner and the writer confirmed everything.
     pub fn can_unload(&self) -> bool {
-        self.sessions == 0 && self.unconfirmed.is_empty()
+        self.sessions == 0
+            && self.unconfirmed.is_empty()
+            && self.close.as_ref().is_none_or(|c| c.closed())
     }
 
     pub fn is_fenced(&self) -> bool {
-        self.fenced
+        self.fenced || self.close.is_some()
     }
 
     /// The writer refused the intent of `revision` (its base was stale).
@@ -243,6 +248,10 @@ impl Conversation {
     ) -> Result<Vec<Revocation>, Refusal> {
         if snapshot.conversation != self.id {
             return Err(Refusal::WrongScope);
+        }
+        // Only the close journal can release an outstanding close fence.
+        if self.close.is_some() {
+            return Err(Refusal::Unavailable);
         }
         let fresh = Self::load(snapshot, self.limits)?;
         let mut revocations = Vec::new();
@@ -381,7 +390,7 @@ impl Conversation {
         if let Some(revision) = self.originals.check(&original.id, &original.digest)? {
             return Ok(Some(revision));
         }
-        if self.fenced {
+        if self.is_fenced() {
             return Err(Refusal::Unavailable);
         }
         if expected != self.revision {
@@ -868,7 +877,7 @@ impl Conversation {
                 revision: self.revision,
             };
         };
-        if !self.fenced {
+        if !self.is_fenced() {
             return self.depart(original, participant, Departure::Revoked { cause });
         }
         let member = self.members.get_mut(&participant).expect("active member");
@@ -906,7 +915,7 @@ impl Conversation {
         session: &SessionId,
         participant: &ParticipantId,
     ) -> Result<Grant, Refusal> {
-        if self.fenced {
+        if self.is_fenced() {
             return Err(Refusal::Unavailable);
         }
         let member = self

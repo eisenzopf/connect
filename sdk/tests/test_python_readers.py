@@ -18,6 +18,19 @@ class TypedPythonReaders(PythonSdkFixture):
         with self.assertRaises(SdkError) as error:await action
         self.assertEqual((error.exception.kind,error.exception.certainty),(kind,'read-only'))
 
+    async def test_live_and_resumed_journal_preserve_original_disconnected_epoch(self):
+        client=self.client({'departure':{}})
+        for after in (None,Cursor('original')):
+            stream=self.events(client,after=after)
+            value=await anext(stream)
+            self.assertEqual((value.data['data']['reason'],value.data['data']['membership_epoch']),('disconnected',9))
+            await stream.close()
+
+    async def test_invalid_departure_evidence_fails_before_delivery(self):
+        for departure in [{'reason':'other'},{'reason':['disconnected']},{'membership_epoch':0},{'participant_id':'other'},{'left_at':5}]:
+            client=self.client({'departure':departure})
+            await self.assert_error('protocol',anext(self.events(client)))
+
     async def test_events_baseline_exact_ack_immutable_data_and_independent_control(self):
         client=self.client();stream=self.events(client,after=Cursor('saved.cursor~1'))
         self.assertEqual(await stream.ready(),'saved.cursor~1')

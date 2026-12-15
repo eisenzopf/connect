@@ -3,8 +3,7 @@
 use super::*;
 use durable::OperationAuthority;
 
-fn end(world: &TestStore) -> Admission {
-    let mut request = setup(world);
+fn end(mut request: Admission) -> Admission {
     request.parent = Some(end_binding(&request));
     request.operation = "end-1".into();
     request.source.authority = Some(OperationAuthority::End(
@@ -38,9 +37,8 @@ async fn current_http_scope_captured_before_release_retains_the_exact_committed_
     use connect_protocol::transitions::{OperationAction, OperationState};
     let directory = tempfile::tempdir().unwrap();
     let world = TestStore::create(&directory.path().join("unknown-handoff.sqlite"));
-    let mut request = end(&world);
-    let service = Service::new(world.store.clone());
-    service.install_canonical_runtime().unwrap();
+    let service = activate(&world).await;
+    let mut request = end(setup(&world));
     let runtime = service.canonical_runtime.get().unwrap();
     let key = enroll(&world, &runtime.durable, &mut request).await;
     let open = reserve(&world, &runtime.durable, request).await;
@@ -49,7 +47,13 @@ async fn current_http_scope_captured_before_release_retains_the_exact_committed_
         .register(key.clone(), &open, CancellationToken::new())
         .unwrap();
     open.begin().wait().await.unwrap();
+    let (handle, effect) = open.begun().unwrap();
+    runtime.durable.control_signal(handle, effect).unwrap();
     active.committing().unwrap();
+    super::super::controls::bind_turn(
+        &open,
+        connect_session_runtime::connection::ControlIntent::End,
+    );
     let claim = connect_store::PeerOperationClaim {
         action: OperationAction::Get {
             operation_id: key.operation.clone(),
@@ -88,9 +92,8 @@ async fn current_http_scope_captured_before_release_retains_the_exact_committed_
 async fn signed_end_cancel_is_pending_until_its_original_settles() {
     let directory = tempfile::tempdir().unwrap();
     let world = TestStore::create(&directory.path().join("end-live.sqlite"));
-    let mut request = end(&world);
-    let service = Service::new(world.store.clone());
-    service.install_canonical_runtime().unwrap();
+    let service = activate(&world).await;
+    let mut request = end(setup(&world));
     let runtime = service.canonical_runtime.get().unwrap();
     let key = enroll(&world, &runtime.durable, &mut request).await;
     let open = reserve(&world, &runtime.durable, request).await;
@@ -169,8 +172,8 @@ async fn signed_end_cancel_is_pending_until_its_original_settles() {
 async fn recovered_unknown_end_has_no_retry_or_cancellation_worker() {
     let directory = tempfile::tempdir().unwrap();
     let world = TestStore::create(&directory.path().join("end-restart.sqlite"));
-    let mut request = end(&world);
     let db = Arc::new(durable_open::open_for_store(&world.store, true).unwrap());
+    let mut request = end(setup_on_writer(&world, &db).await);
     let key = enroll(&world, &db, &mut request).await;
     let open = reserve(&world, &db, request).await;
     let id = db.ids().encode(open.op());
@@ -179,8 +182,8 @@ async fn recovered_unknown_end_has_no_retry_or_cancellation_worker() {
     active.committing().unwrap();
     drop((active, open));
     Arc::try_unwrap(db).ok().unwrap().close();
-    let service = Service::new(world.store.clone());
-    service.install_canonical_runtime().unwrap();
+    let world = world.reopen();
+    let service = activate(&world).await;
     let runtime = service.canonical_runtime.get().unwrap();
     let (_, reader) = issue(&world, control_scope("operation.get")).await;
     let (credential, canceller) = issue(&world, control_scope("operation.cancel")).await;

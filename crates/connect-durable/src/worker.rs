@@ -17,6 +17,9 @@
 //! [`Error::Storage`]. No closure is retried. If SQLite can no longer
 //! prove rollback, the worker retires. Only a fresh verified installation
 //! owner can rebuild the counters and reconcile the original receipts.
+//! A Session commit guard runs after the last savepoint. A refusal there
+//! rolls back the entire transaction, including any jobs that may have read
+//! the denied proposal. No sibling is silently reissued.
 //!
 //! Reads, waits and maintenance jobs (purge, retention) never join a group:
 //! a read sees only committed state, and maintenance runs in its own short
@@ -144,12 +147,28 @@ pub struct Tx<'c> {
     pub(crate) pending_control_publications: usize,
     /// One bounded batch per job, including all of its deliveries.
     pub(crate) session_appended: bool,
+    session_guard: Option<Box<dyn FnOnce() -> bool + Send>>,
     pub(crate) appended: Vec<i64>,
     pub(crate) bytes: usize,
     poisoned: Option<Error>,
 }
 
 impl Tx<'_> {
+    /// Require one nonblocking authority witness for this provisional batch.
+    /// It runs on the ordered writer after all jobs, immediately before the
+    /// outer COMMIT. The owner retains its admission fences through delivery
+    /// of the commit or rollback result. Do not perform I/O in the witness.
+    pub fn guard_session_commit(
+        &mut self,
+        current: impl FnOnce() -> bool + Send + 'static,
+    ) -> Result<()> {
+        if !self.session_appended || self.session_guard.is_some() {
+            return self.poison(Error::Conflict("expected one guard after a Session append"));
+        }
+        self.session_guard = Some(Box::new(current));
+        Ok(())
+    }
+
     /// Reads inside this transaction, for example the unfinished rows that
     /// restart recovery judges and then closes in the same transaction.
     pub fn reads(&self) -> Reads<'_> {

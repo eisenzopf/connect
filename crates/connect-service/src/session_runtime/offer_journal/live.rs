@@ -45,6 +45,19 @@ impl Active {
         })
     }
 
+    /// A cancelled or expired preparation cannot activate later. Once the
+    /// adapter is committing, neither condition proves absence of effect.
+    pub(super) fn stopped_before_activation(&self) -> bool {
+        self.state.lock().is_ok_and(|state| {
+            state.state == OperationState::Preparing
+                && (state.cancel_requested
+                    || self.stop.is_cancelled()
+                    || state
+                        .expires_at
+                        .is_some_and(|t| t <= chrono::Utc::now().timestamp()))
+        })
+    }
+
     pub(super) fn activating(&self) -> bool {
         self.state.lock().is_ok_and(|state| {
             !self.released.load(std::sync::atomic::Ordering::Acquire)

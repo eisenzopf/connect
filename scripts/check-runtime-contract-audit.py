@@ -195,7 +195,7 @@ def generate():
     add('</section>')
     add(section('methods','02   Typed entry points',
         ref('contracts/sdk-gate-6-api.json:69','SDK revision 6')+
-        ' specifies 28 methods. The original 25 have shared source bindings. The three additions still require product bindings. Node and Python delegate through the managed Rust helper. '
+        ' specifies 28 methods. All 28 have shared source bindings in Rust, Node, browser and Python. Node and Python delegate through the managed Rust helper. '
         'The frozen contract marks every method as awaiting implementation qualification. Method presence alone cannot establish equivalent behavior.'))
     shared = methods.keys()-{k for action in audit['actions'] for k in action['methods']}
     require(shared=={'operation.status','operation.cancel','operation.reconcile'}, 'Check cross-cutting SDK controls')
@@ -205,7 +205,7 @@ def generate():
         targets = audit['methods'][key]
         verb = row['canonical_type']
         rows.append(('sdk-'+key,[f'<b>{escape(key)}</b>'+para(escape(row['target_typescript'])),anchor('wire-'+verb,verb)+
-                    para(anchor(wire[verb]['flow'])), ref(targets['canonical'],'Canonical Rust only') if 'canonical' in targets else '<br>'.join(ref(targets[k],lang+' · '+targets[k].split('/')[-1])
+                    para(anchor(wire[verb]['flow'])), '<br>'.join(ref(targets[k],lang+' · '+targets[k].split('/')[-1])
                     for lang,k in [('Rust','rust'),('Node','ts'),('Browser','browser'),('Python','python')]),
                     escape(targets['assessment'])]))
     add(table(['Frozen ID / API','Wire / transaction','Source locations','Assessment'],rows))
@@ -265,7 +265,7 @@ def generate():
         'Route suspension and immediate withdrawal already protect important paths. Block the shard and revoke between the check and commit, then verify no stale publication. '+
         refs(['crates/connect-service/src/session_runtime/membership_journal/receipt.rs:179',
               'crates/connect-session-runtime/src/directory/membership.rs:134','crates/connect-durable/src/worker_receipt.rs:29',
-              'crates/connect-durable/src/worker_commit.rs:132','crates/connect-durable/src/worker_commit.rs:257',
+              'crates/connect-durable/src/worker_commit.rs:133','crates/connect-durable/src/worker_commit.rs:272',
               'crates/connect-store/src/authority_writer_boundary/route_changes.rs:163'])))
     add('</section>')
     hits=scan(chart['events'])

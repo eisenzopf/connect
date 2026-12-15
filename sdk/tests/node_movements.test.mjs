@@ -1,3 +1,4 @@
+import {checkContinuations} from './check_continuations.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,readFile,writeFile,rm} from 'node:fs/promises';
@@ -63,3 +64,8 @@ test('changed movement contexts, foreign topology, roles and binding observation
   else{const op=await submit();await assert.rejects(op.wait(opts),error('protocol','read-only'));assert.throws(()=>op.status(opts),error('configuration','read-only'));}
  });
 });
+
+test('portable saved continuations need an independent decoder before any request',()=>fixture({},async(client,dir)=>{
+ checkContinuations(client);
+ assert.deepEqual(await calls(dir),[]);
+}));

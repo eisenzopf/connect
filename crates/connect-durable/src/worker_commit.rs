@@ -8,6 +8,7 @@ use tokio::sync::mpsc;
 
 /// A job that ran and is waiting for its transaction to commit.
 struct Ready {
+    session_guard: Option<Box<dyn FnOnce() -> bool + Send>>,
     charges: crate::transition_capacity::Charges,
     offer_changes: Vec<crate::offer_dispatch::Change>,
     issuance: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
@@ -153,6 +154,7 @@ impl State {
                     finished: Vec::new(),
                     pending_control_publications: 0,
                     session_appended: false,
+                    session_guard: None,
                     appended: Vec::new(),
                     bytes: 0,
                     poisoned: None,
@@ -161,6 +163,7 @@ impl State {
                     continue;
                 };
                 let Tx {
+                    session_guard,
                     charges,
                     offer_changes,
                     issuance,
@@ -199,6 +202,7 @@ impl State {
                         bytes += job_bytes;
                         undo_all.extend(undo);
                         ready.push(Ready {
+                            session_guard,
                             charges,
                             offer_changes,
                             issuance,
@@ -254,11 +258,23 @@ impl State {
                     .suspend(&job.offer_changes, &job.finished, &mut suspended);
             }
             let commit_at = meter::snapshot();
-            let committed = !aborted && Self::execute(db, "COMMIT").is_ok();
+            // All shard waits and later jobs are behind us. A sibling may
+            // depend on any provisional row, so a denied guard invalidates
+            // the group. Never convert an uncertain rollback into a refusal.
+            let denied = if aborted {
+                None
+            } else {
+                ready
+                    .iter_mut()
+                    .position(|job| job.session_guard.take().is_some_and(|current| !current()))
+            };
+            let attempted = !aborted && denied.is_none();
+            let committed = attempted && Self::execute(db, "COMMIT").is_ok();
             #[cfg(test)]
             let committed = committed && !tests::LOSE_COMMIT_ACK.replace(false);
             if !committed {
-                if Self::rollback_proven(db, !aborted) {
+                let rolled_back = Self::rollback_proven(db, attempted);
+                if rolled_back {
                     crate::offer_dispatch::Signals::rollback(suspended);
                     (self.keys, self.tally) = bounds;
                     self.live.undo(undo_all);
@@ -269,9 +285,19 @@ impl State {
                         job.charges.uncertain();
                     }
                 }
-                for job in ready {
+                for (i, job) in ready.into_iter().enumerate() {
                     drop(job.charges);
-                    (job.reply)(Err(Error::Storage));
+                    let error = match denied {
+                        Some(index) if rolled_back && index == i => {
+                            Error::Forbidden("withdrawn Session commit")
+                        }
+                        Some(_) if rolled_back => Error::Busy,
+                        None if rolled_back && aborted && job.session_guard.is_some() => {
+                            Error::Busy
+                        }
+                        _ => Error::Storage,
+                    };
+                    (job.reply)(Err(error));
                 }
                 if let Some(reply) = indeterminate {
                     reply(Err(Error::Storage));
@@ -562,6 +588,19 @@ mod tests {
         }
     }
 
+    fn deny_rollback(ctx: AuthContext<'_>) -> Authorization {
+        if matches!(
+            ctx.action,
+            AuthAction::Transaction {
+                operation: TransactionOperation::Rollback
+            }
+        ) {
+            Authorization::Deny
+        } else {
+            Authorization::Allow
+        }
+    }
+
     #[tokio::test]
     async fn failed_cleanup_cannot_expose_a_tentative_result_to_a_recovery_read() {
         let d = writer();
@@ -570,18 +609,7 @@ mod tests {
         let failed = d
             .try_write(move |tx| {
                 tx.provision_tenant("tentative")?;
-                tx.sql.authorizer(Some(|ctx: AuthContext<'_>| {
-                    if matches!(
-                        ctx.action,
-                        AuthAction::Transaction {
-                            operation: TransactionOperation::Rollback
-                        }
-                    ) {
-                        Authorization::Deny
-                    } else {
-                        Authorization::Allow
-                    }
-                }));
+                tx.sql.authorizer(Some(deny_rollback));
                 enter.send(()).expect("notify");
                 let _ = hold.recv();
                 Err::<(), _>(Error::Forbidden("withdrawn"))
@@ -634,7 +662,9 @@ mod tests {
                 }],
             }
         }
-        for persisted in [false, true] {
+        // An unprovable rollback of a denied final guard must also retire
+        // the worker. Neither an ordinary refusal nor Busy is safe then.
+        for (persisted, failed_rollback) in [(false, false), (true, false), (false, true)] {
             let config = Config {
                 installation_id: [1; 16],
                 id_secret: [2; 32],
@@ -666,7 +696,10 @@ mod tests {
             d.try_write_observed(
                 move |tx| {
                     let seq = tx.append_session_facts(&[change("first")])?;
-                    if persisted {
+                    tx.guard_session_commit(move || !failed_rollback)?;
+                    if failed_rollback {
+                        tx.sql.authorizer(Some(deny_rollback));
+                    } else if persisted {
                         // Actually commit to WAL, but lose the result.
                         LOSE_COMMIT_ACK.set(true);
                     } else {

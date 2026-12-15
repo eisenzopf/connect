@@ -157,7 +157,7 @@
         "orchestration/connect.yaml:5356",
         "orchestration/connect.yaml:5537",
         "contracts/connect-records.md:3",
-        "crates/connect-service/src/session_runtime/membership_journal.rs:525"
+        "crates/connect-service/src/session_runtime/membership_journal.rs:534"
       ],
       "variants": [
         {

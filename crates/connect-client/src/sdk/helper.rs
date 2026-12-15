@@ -121,6 +121,21 @@ pub enum Action {
         policy: ConversationPolicy,
         mutation: Mutation,
     },
+    ConversationClose {
+        conversation_id: ConversationId,
+        input: ConversationCloseOptions,
+        mutation: Mutation,
+    },
+    MessageHistory {
+        conversation_id: ConversationId,
+        query: MessageHistoryQuery,
+    },
+    MessageRead {
+        conversation_id: ConversationId,
+        message_id: MessageId,
+        read_at: String,
+        mutation: Mutation,
+    },
     ConversationSend {
         conversation_id: ConversationId,
         message_id: MessageId,
@@ -187,6 +202,8 @@ pub struct EventAcknowledgement {
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     ConversationCreate,
+    ConversationClose,
+    MessageRead,
     MessageSend,
     DataSend,
     OperationCancel,
@@ -295,6 +312,38 @@ pub async fn execute(client: &Client, request: Request) -> Result<Value> {
             .create_conversation(participants, policy, mutation.options(options))
             .await?
             .reference_json()),
+        Action::ConversationClose {
+            conversation_id,
+            input,
+            mutation,
+        } => Ok(client
+            .conversation_by_id(conversation_id)
+            .close(input, mutation.options(options))
+            .await?
+            .reference_json()),
+        Action::MessageRead {
+            conversation_id,
+            message_id,
+            read_at,
+            mutation,
+        } => Ok(client
+            .conversation_by_id(conversation_id)
+            .report_read(message_id, read_at, mutation.options(options))
+            .await?
+            .reference_json()),
+        Action::MessageHistory {
+            conversation_id,
+            query,
+        } => {
+            let page = client
+                .conversation_by_id(conversation_id)
+                .history(query, options)
+                .await?;
+            Ok(json!({
+                "messages": page.messages.into_iter().map(|v| v.payload).collect::<Vec<_>>(),
+                "nextCursor":page.next_cursor
+            }))
+        }
         Action::ConversationSend {
             conversation_id,
             message_id,
@@ -428,6 +477,10 @@ pub async fn execute(client: &Client, request: Request) -> Result<Value> {
             match kind {
                 Kind::ConversationCreate => run(client.restore(reference, kinds.conversation_create)?, action, options,
                     |room| json!({"id":room.id()})).await,
+                Kind::ConversationClose => run(client.restore(reference, kinds.conversation_close)?, action, options,
+                    |room| json!({"id":room.id()})).await,
+                Kind::MessageRead => run(client.restore(reference, kinds.message_read)?, action, options,
+                    |receipt| json!(receipt)).await,
                 Kind::MessageSend => run(client.restore(reference, kinds.message_send)?, action, options,
                     |message| json!({"messageId":message.message_id,"operation":key_json(&message.operation),"boundary":message.boundary})).await,
                 Kind::DataSend => run(client.restore(reference, kinds.data_send)?, action, options,

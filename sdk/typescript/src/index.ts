@@ -146,3 +146,12 @@ export type {
     SdkVideoFeedback,
     SdkVideoKeyframePermit,
 } from "./node_video_feedback.js";
+
+export type {
+    ConversationCloseOptions,
+    HistoryCursor,
+    MessageHistoryQuery,
+    HistoryMessage,
+    CanonicalHistoryPage,
+    SdkReceiptAcknowledgement,
+} from "./sdk_conversation_commands.js";

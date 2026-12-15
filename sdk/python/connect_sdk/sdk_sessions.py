@@ -52,6 +52,8 @@ class SessionDecision:
     session: Session
     state: str
     topology_revision: TopologyRevision
+    reason_code: int
+    reason: str
 
 
 def session_handle(value: Any, client: Client, key: OperationKey) -> Session:
@@ -62,11 +64,18 @@ def session_handle(value: Any, client: Client, key: OperationKey) -> Session:
 
 
 def session_decision(value: Any, client: Client, key: OperationKey) -> SessionDecision:
-    if (not _object(value, ("session", "state", "topologyRevision"))
+    if (not _object(value, ("session", "state", "topologyRevision", "reasonCode", "reason"))
+            or not _natural(value["reasonCode"]) or value["reasonCode"] > 65535
+            or type(value["reason"]) is not str
+            or any(ord(c) < 32 or 127 <= ord(c) <= 159 or 0xd800 <= ord(c) <= 0xdfff for c in value["reason"])
+            or len(value["reason"].encode("utf-8")) > 256
             or value["state"] != ("rejected" if key.command == "session.reject" else "cancelled")
             or not _natural(value["topologyRevision"])):
         return _bad()
-    return SessionDecision(session_handle(value["session"], client, key), value["state"], TopologyRevision(value["topologyRevision"]))
+    return SessionDecision(
+        session_handle(value["session"], client, key), value["state"],
+        TopologyRevision(value["topologyRevision"]), value["reasonCode"], value["reason"],
+    )
 
 
 def _snapshot(value: Any, cid: ConversationId, sid: SessionId) -> SessionSnapshot:
@@ -74,6 +83,7 @@ def _snapshot(value: Any, cid: ConversationId, sid: SessionId) -> SessionSnapsho
             or value["id"] != sid or value["conversationId"] != cid or type(value["state"]) is not str
             or type(value["media"]) is not list or any(not _medium(v) for v in value["media"])
             or value["intent"] is not None and type(value["intent"]) is not str
+            or value["capabilitiesOffer"] is not None and type(value["capabilitiesOffer"]) is not dict
             or type(value["codecPreferences"]) is not list or any(type(v) is not str for v in value["codecPreferences"])
             or type(value["isMain"]) is not bool or any(not _natural(value[k]) for k in ("revision", "topologyRevision", "createdAt", "updatedAt"))
             or value["endedReason"] is not None and type(value["endedReason"]) is not str):

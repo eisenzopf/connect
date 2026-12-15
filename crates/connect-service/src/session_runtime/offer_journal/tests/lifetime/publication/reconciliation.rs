@@ -54,6 +54,29 @@ impl Issued {
         open.begin().wait().await.unwrap();
         let (handle, effect) = open.begun().unwrap();
         slot.dispatch(&plan, handle, effect).unwrap();
+        if plan.intent().command == Command::Reconcile {
+            let current = plan.subscription_record_id().unwrap();
+            let turn = connect_session_runtime::RuntimeModel::compiled()
+                .reconcile_subscription(
+                    connect_session_runtime::connection::ControlFacts {
+                        current_authority: true,
+                        current_binding: true,
+                        compatible: true,
+                        expected_revision: plan.intent().expected_revision,
+                        stream_revision: plan.stream_revision(),
+                        ..Default::default()
+                    },
+                    current,
+                    Some(current),
+                )
+                .unwrap();
+            open.bind_control_turn(turn).unwrap();
+        } else {
+            super::super::super::controls::bind_turn(
+                &open,
+                connect_session_runtime::connection::ControlIntent::Subscribe,
+            );
+        }
         Self {
             open,
             active,

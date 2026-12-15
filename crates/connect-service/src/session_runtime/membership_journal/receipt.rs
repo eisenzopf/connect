@@ -35,14 +35,11 @@ impl<P> Receipt<P> {
 impl<P> Drop for Receipt<P> {
     fn drop(&mut self) {
         if self.reply.is_some() {
-            let disposition = if self.sequence() == 0 {
-                MembershipWrite::RolledBack
-            } else {
-                MembershipWrite::Unknown
-            };
-            let _ = self
-                .runtime
-                .finish_membership(&self.stamp, tick(self.clock), disposition);
+            let _ = self.runtime.finish_membership(
+                &self.stamp,
+                tick(self.clock),
+                MembershipWrite::Unknown,
+            );
         }
     }
 }
@@ -95,6 +92,12 @@ impl<P: FnOnce(SlotRef, Decision, i64) -> Result<(), Refusal> + Send + 'static> 
                 // handle here so dropping the last Durable cannot join itself.
                 // A cancelled request does not cancel this bounded lookup.
                 handle.spawn(self.resolve(journal));
+            }
+            Err(Storage::Storage | Storage::Closed) => {
+                // Failure of the outer rollback is not a proven denial. Only
+                // the owner can distinguish an unsubmitted proposal from a
+                // reserved job on the retired writer.
+                self.finish(MembershipWrite::Unknown, Err(Refusal::Unavailable));
             }
             Err(error) => {
                 let refusal = match self.precommit.get() {
@@ -178,13 +181,20 @@ pub(super) async fn submit(
             move |tx| {
                 let appended = tx.append_session_facts(std::slice::from_ref(fact.as_ref()))?;
                 let seq = appended.first().copied().ok_or(Storage::Storage)?;
-                // Both INSERTs are still reversible at this point.
-                let authorized = current();
-                let gate = owner
-                    .precommit_membership(&stamp, tick(clock), authorized)
-                    .map(|_| seq);
-                precommit.set(gate).map_err(|_| Storage::Storage)?;
-                gate.map_err(|_| Storage::Forbidden("withdrawn membership"))
+                // Reserve before the final group boundary. Waiting for the
+                // Session shard or a later job cannot age a positive check.
+                let check = owner
+                    .reserve_membership_commit(&stamp, tick(clock))
+                    .map_err(|error| {
+                        let _ = precommit.set(Err(error));
+                        Storage::Forbidden("withdrawn membership")
+                    })?;
+                tx.guard_session_commit(move || {
+                    let authorized = current();
+                    let gate = check(tick(clock), authorized).map(|()| seq);
+                    precommit.set(gate).is_ok() && gate.is_ok()
+                })?;
+                Ok(seq)
             },
             move |outcome| receipt.observe(outcome, journal, handle),
         )

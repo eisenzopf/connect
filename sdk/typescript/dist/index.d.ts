@@ -28,3 +28,4 @@ export type { SdkMedia, SdkMediaConnection, SdkMediaStream, } from "./node_media
 export type { SdkMediaBinding, SdkMediaNegotiation, SdkRtpHeader, SdkMediaPacket, SdkSenderClockReport, SdkLocalMediaSubmission, SdkMediaStats, SdkDataPayload, SdkReceivedData, SdkDataAcceptance, SdkDataStats, } from "./node_media_types.js";
 export type { ReplacementVideo, ReplacementVideoStream, } from "./replacement_video.js";
 export type { SdkVideoReceiveEpoch, SdkVideoFeedback, SdkVideoKeyframePermit, } from "./node_video_feedback.js";
+export type { ConversationCloseOptions, HistoryCursor, MessageHistoryQuery, HistoryMessage, CanonicalHistoryPage, SdkReceiptAcknowledgement, } from "./sdk_conversation_commands.js";

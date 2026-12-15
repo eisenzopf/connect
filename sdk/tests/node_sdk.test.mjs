@@ -253,3 +253,37 @@ test('a helper ignoring graceful termination is force-killed at the original clo
   await assert.rejects(client.close({timeoutMs:30}),error('cleanup-incomplete','read-only'));await client.close(opts);assert.equal((await calls(dir)).length,1);assert.equal(await readFile(join(dir,'drained.json'),'utf8').catch(()=>null),null);
  });
 });
+
+test('Conversation history, explicit read and close use separate helper requests and recover without replay',()=>fixture({},async(client,dir)=>{
+ const room=client.conversations.byId('room');
+ const page=await room.history({limit:1,sinceMsgId:'previous'},opts);
+ assert.equal(page.nextCursor,'next');assert.equal(page.messages[0].sender,'sender');
+ assert.equal(page.messages[0].recipients.first,'recipient');assert.equal(page.messages[0].payload.extra,'opaque');
+ assert.ok(Object.isFrozen(page.messages[0].payload));
+ const read=await room.reportRead('message','2026-01-01T00:00:00Z',{...opts,operationId:'read'});
+ const receipt=(await client.operations.restore(read.referenceJson(),client.operationKinds.message_read).wait(opts)).value;
+ assert.equal(receipt.recorded,null);assert.equal(receipt.membershipEpoch,2);
+ const close=await room.close({reason:'done',reasonCode:486,expectedRevision:3},{...opts,operationId:'close'});
+ assert.equal((await client.operations.restore(close.referenceJson(),client.operationKinds.conversation_close).wait(opts)).value.id,'room');
+ const requests=(await calls(dir)).map(v=>v.request.action);
+ assert.deepEqual(requests.map(v=>v.type),['message_history','message_read','operation','conversation_close','operation']);
+ assert.deepEqual(requests[0].query,{limit:1,since_msg_id:'previous',include_attachments:false});
+ assert.equal(requests[0].mutation,undefined);assert.equal(requests[1].message_id,'message');assert.equal(requests[3].input.expected_revision,3);
+}));
+test('malformed Conversation queries, reports, close and saved scope are refused before I/O',()=>fixture({},async(client,dir)=>{
+ const room=client.conversations.byId('room');
+ for(const query of [{limit:128},{limit:0},{since:'invalid'},{cursor:'has space'},{includeAttachments:null}])
+  assert.throws(()=>room.history(query,opts),error('validation','not-submitted'));
+ assert.throws(()=>room.close({reasonCode:65536},mutation),error('validation','not-submitted'));
+ assert.throws(()=>room.reportRead('message','invalid',mutation),error('validation','not-submitted'));
+ assert.throws(()=>room.reportRead('message','2026-01-01T00:00:00Z',{...mutation,extensions:{by_participant:'other'}}),error('validation','not-submitted'));
+ for(const kind of [client.operationKinds.message_read,client.operationKinds.conversation_close])
+  assert.throws(()=>client.operations.restore({...saved(),command:kind.command,scope:{conversation_id:'room',session_id:'session'}},kind),error('validation','not-submitted'));
+ assert.deepEqual(await calls(dir),[]);
+}));
+for(const mode of ['history-cursor-loop','broadcast-history','wrong-epoch','foreign-closed'])test('Conversation rejects '+mode,()=>fixture({mode},async client=>{
+ const room=client.conversations.byId('room');
+ const promise=mode==='wrong-epoch'?(await room.reportRead('message','2026-01-01T00:00:00Z',mutation)).wait(opts):
+  mode==='foreign-closed'?(await room.close({},mutation)).wait(opts):room.history({cursor:'old'},opts);
+ await assert.rejects(promise,error('protocol','read-only'));
+}));

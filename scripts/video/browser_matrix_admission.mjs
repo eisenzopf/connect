@@ -401,7 +401,7 @@ try{
             const sourceStartup=sources.observation();
             if(spec.stage!=='admission'){
                 window.matrixPhase='four-move-programme';
-                cleanupMoves=browserMatrixCleanupMoves({state,actors,plan,journal:event=>journal(event),operationKind:browserOperationKinds.connectionReplace});
+                cleanupMoves=browserMatrixCleanupMoves({state,actors,plan,journal:event=>journal(event),operationKind:browserOperationKinds.connection_replace});
                 const retirementStatistics=selected==='wss-webrtc'&&spec.rtcSourceFrameWitness===true
                     ?browserMatrixRetirementStatistics(BrowserClient,globalThis.connectPeerDrainPeriodicStatistics):null;
                 try{

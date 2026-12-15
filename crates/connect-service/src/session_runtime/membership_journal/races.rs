@@ -26,6 +26,97 @@ fn active(rows: Vec<Member>) -> Arc<Directory> {
 }
 
 #[tokio::test]
+async fn the_last_job_can_withdraw_a_waiting_membership_before_the_only_fresh_check() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let tmp = tempfile::tempdir().unwrap();
+    let w = writer(&tmp.path().join("group.sqlite"));
+    let d = room();
+    first(&w, &d).await;
+    let checks = Arc::new(AtomicUsize::new(0));
+    let live = Arc::new(AtomicBool::new(true));
+    let seen = checks.clone();
+    let current = live.clone();
+    let (entered, running) = mpsc::channel();
+    let (release, blocked) = mpsc::channel();
+    let blocker = w
+        .journal
+        .try_write(move |_| {
+            entered.send(()).unwrap();
+            blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+            Ok(())
+        })
+        .unwrap();
+    running.recv_timeout(Duration::from_secs(5)).unwrap();
+    // Queue one deterministic group. The shard is held when it starts.
+    let (started, next) = mpsc::channel();
+    let first_job = w
+        .journal
+        .try_write(move |_| {
+            started.send(()).unwrap();
+            Ok(())
+        })
+        .unwrap();
+    let request = req("waiting", Some(0), accept());
+    let mut result = Box::pin(w.execute(
+        admission(&d, 2, false),
+        request.clone(),
+        move || {
+            seen.fetch_add(1, Ordering::AcqRel);
+            current.load(Ordering::Acquire)
+        },
+        |_, _| panic!("withdrawn grant published"),
+    ));
+    poll_fn(|cx| {
+        assert!(result.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    let last = w
+        .journal
+        .try_write(move |tx| {
+            live.store(false, Ordering::Release);
+            tx.provision_tenant("sibling")
+        })
+        .unwrap();
+    w.runtime
+        .read(slot(&w), |_| {
+            release.send(()).unwrap();
+            next.recv_timeout(Duration::from_secs(5)).unwrap();
+        })
+        .unwrap();
+    blocker.wait().await.unwrap();
+    assert!(matches!(result.await, Err(Refusal::Forbidden)));
+    assert_eq!(checks.load(Ordering::Acquire), 1);
+    assert!(matches!(first_job.wait().await, Err(Storage::Busy)));
+    assert!(matches!(last.wait().await, Err(Storage::Busy)));
+    assert!(w
+        .journal
+        .read(|r| r.tenant_by_id("sibling"))
+        .await
+        .unwrap()
+        .value
+        .is_none());
+    assert!(w
+        .journal
+        .read(|r| r.session_original(9, 2, "waiting"))
+        .await
+        .unwrap()
+        .value
+        .is_none());
+    assert_eq!(w.runtime.read_membership(slot(&w), |m| m.revision()), Ok(0));
+    assert!(matches!(
+        w.execute(admission(&d, 2, false), request, || true, |_, _| {})
+            .await,
+        Ok(Outcome::Applied {
+            revision: 1,
+            seq: 2,
+            ..
+        })
+    ));
+}
+
+#[tokio::test]
 async fn submitted_commit_then_two_withdrawals_keep_the_same_order_on_reopen() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("order.sqlite");

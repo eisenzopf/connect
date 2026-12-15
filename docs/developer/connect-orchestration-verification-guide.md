@@ -10,6 +10,8 @@ Do not create another independently edited status tracker.
 
 The Connect UCTP v2 contract governs the server and SDK. COS-01 records completed specifications for VC-D03, VC-D04 and VC-D08. COS-02 and COS-03 carry scoped local component evidence. The chosen handoff strategy now has six prospective work packets for production integration and qualification. Each packet retains its assigned owner, independent reviewer and evidence boundary. [Decision 018](../decisions/018-orchestration-handoff-and-file-contracts.md) · [Selected handoff packets](connect-orchestration-verification.html#handoff-strategy-verification)
 
+Use the [master validation index](connect-top-down-validation.html) for bidirectional links between the design, contracts, YAML rules, SDKs, server, runtime, journal and proof cases. The [numbering and maintenance guide](connect-top-down-validation.md) explains how to update it.
+
 ## What is tracked
 
 - 63 initial design requirements, with stable `CO-Rnnn` IDs.

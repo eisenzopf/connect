@@ -234,6 +234,17 @@ fn validate_conversation(
         .as_ref()
         .is_some_and(|r| r.matches(key.operation_id.as_str(), &room.id))
         || room.tenant_id != client.tenant_id.as_str()
+        || (key.command == "conversation.close"
+            && (!room.closed
+                || room.closed_at.is_none()
+                || room.reason.is_none()
+                || room.reason_code.is_none()
+                || key
+                    .scope
+                    .conversation_id
+                    .as_ref()
+                    .map(ConversationId::as_str)
+                    != Some(room.id.as_str())))
     {
         return Err(Error::request(ErrorKind::Protocol, Some(key), true));
     }

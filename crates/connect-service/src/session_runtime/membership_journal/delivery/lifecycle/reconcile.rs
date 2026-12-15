@@ -17,9 +17,31 @@ impl DeliveryIndex {
     }
 }
 
+struct Accepted {
+    epoch: u64,
+    role: String,
+    display_name: String,
+}
+
+impl Accepted {
+    fn from_member(directory: &Directory, member: &Member, role: &str) -> Self {
+        Self {
+            epoch: member.epoch,
+            role: role.into(),
+            // Only an unnamed profile falls back to the public identity.
+            display_name: directory
+                .display_names
+                .get(&member.participant)
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or(&member.identity)
+                .clone(),
+        }
+    }
+}
+
 struct Snapshot {
     members: Vec<Member>,
-    accepted: BTreeMap<String, String>,
+    accepted: BTreeMap<String, Accepted>,
     actor: i64,
     timer: Option<GraceTimer>,
     flows: Vec<Arc<Flow>>,
@@ -87,6 +109,11 @@ impl Snapshot {
         let by_participant = self
             .flows
             .iter()
+            .filter(|f| {
+                self.accepted
+                    .get(&f.connection.participant_id)
+                    .is_some_and(|p| p.epoch == f.epoch)
+            })
             .map(|f| (&f.connection.participant_id, f))
             .collect::<BTreeMap<_, _>>();
         for (id, epoch) in &self.previous {
@@ -115,8 +142,8 @@ impl Snapshot {
                 participant_id: m.participant.clone(),
                 identity_id: m.identity.clone(),
                 kind: m.kind.clone(),
-                role: self.accepted[&m.participant].clone(),
-                display_name: m.identity.clone(),
+                role: self.accepted[&m.participant].role.clone(),
+                display_name: self.accepted[&m.participant].display_name.clone(),
                 joined_at: flow.at / 1000,
             };
             push(JournalData::SessionParticipantJoined(
@@ -206,7 +233,10 @@ impl Writer {
                     continue;
                 }
                 if p.state == PresenceState::Accepted {
-                    accepted.insert(member.participant.clone(), p.role.as_str().into());
+                    accepted.insert(
+                        member.participant.clone(),
+                        Accepted::from_member(directory, member, p.role.as_str()),
+                    );
                 }
                 members.push(member.clone());
             }
@@ -238,7 +268,10 @@ impl Writer {
                         return false;
                     };
                     f.expires > now / 1000
-                        && state.accepted.contains_key(p.as_str())
+                        && state
+                            .accepted
+                            .get(p.as_str())
+                            .is_some_and(|current| current.epoch == f.epoch)
                         && s.public_devices(&p) > 0
                         && s.attachment(&id).is_some_and(|a| {
                             a.generation == f.generation
@@ -530,4 +563,140 @@ impl Writer {
         }
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn joined_label_is_frozen_per_appearance_across_rename_and_replay() {
+    let member = Member {
+        identity: "id1".into(),
+        principal: 1,
+        participant: "pid1".into(),
+        epoch: 7,
+        role: "participant".into(),
+        kind: connect_protocol::provisioning::IdentityKind::Human,
+    };
+    let mut snapshot = Snapshot {
+        members: vec![member],
+        accepted: BTreeMap::from([(
+            "pid1".into(),
+            Accepted {
+                epoch: 7,
+                role: "host".into(),
+                display_name: "First label".into(),
+            },
+        )]),
+        actor: 1,
+        timer: None,
+        flows: vec![Arc::new(Flow {
+            replaces: None,
+            physical: 1,
+            generation: 2,
+            epoch: 7,
+            at: 3000,
+            expires: 6000,
+            capabilities: json!({}),
+            connection: SessionActiveConnection {
+                connid: "device".into(),
+                participant_id: "pid1".into(),
+                transport: "quic".into(),
+            },
+        })],
+        previous: BTreeMap::new(),
+        held: BTreeSet::new(),
+        started: true,
+        generation: 1,
+    };
+    let view = SessionSnapshot {
+        id: "session".into(),
+        conversation_id: "room".into(),
+        state: "active".into(),
+        media: vec!["audio".into()],
+        intent: None,
+        capabilities_offer: None,
+        codec_preferences: vec![],
+        is_main: true,
+        revision: 1,
+        topology_revision: 1,
+        created_at: 1,
+        updated_at: 2,
+        ended_reason: None,
+    };
+    Arc::get_mut(&mut snapshot.flows[0]).unwrap().epoch = 6;
+    assert!(snapshot.changes(&view, 3000).unwrap().is_empty());
+    Arc::get_mut(&mut snapshot.flows[0]).unwrap().epoch = 7;
+    let joined = snapshot.changes(&view, 3000).unwrap();
+    assert_eq!(joined.len(), 1);
+    let original = serde_json::to_vec(&joined[0]).unwrap();
+    snapshot.accepted.get_mut("pid1").unwrap().display_name = "New label".into();
+    snapshot.previous.insert("pid1".into(), 7);
+    assert!(snapshot.changes(&view, 4000).unwrap().is_empty());
+    let recovered: Published = serde_json::from_slice(&original).unwrap();
+    let payload = crate::canonical_session_lifecycle::participant_payload(&recovered.data).unwrap();
+    assert_eq!(payload["participant"]["display_name"], "First label");
+    assert_eq!(payload["participant"]["identity_id"], "id1");
+    assert_eq!(payload["participant"]["role"], "host");
+    snapshot.flows.clear();
+    let departed = snapshot.changes(&view, 5000).unwrap();
+    assert_eq!(departed.len(), 1);
+    let left = crate::canonical_session_lifecycle::participant_payload(&departed[0].data).unwrap();
+    assert_eq!(left["reason"], "disconnected");
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn joined_label_comes_from_the_authorized_generation() {
+    use crate::session_runtime::{durable_keys, durable_open};
+    use connect_protocol::{
+        provisioning::{IdentityKind, ProvisioningCommand, ProvisioningOutcome},
+        Operation, Outcome,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.sqlite3");
+    let w = durable_open::TestStore::create(&path);
+    let ProvisioningOutcome::Identity { identity_id, .. } = w
+        .store
+        .execute_provisioning(
+            &w.key,
+            ProvisioningCommand::Identity {
+                operation_id: "named".into(),
+                alias: "named".into(),
+                kind: IdentityKind::Human,
+                display_name: Some("Public label".into()),
+            },
+        )
+        .unwrap()
+    else {
+        panic!("named participant")
+    };
+    let Outcome::Conversation(room) = w
+        .store
+        .execute(
+            &w.key,
+            &Operation::Create {
+                request_id: "named-room".into(),
+                request: connect_protocol::conversations::CreateRequest::persistent(vec![
+                    identity_id.clone(),
+                ]),
+            },
+        )
+        .unwrap()
+    else {
+        panic!("conversation")
+    };
+    let db = durable_open::open(&path, false).unwrap();
+    for id in w.store.unprovisioned_session_identities().unwrap() {
+        durable_keys::provision(&w.store, &db, &id).await.unwrap();
+    }
+    let source = w.store.runtime_session_directory(&room.id).unwrap();
+    let tenant =
+        connect_session_runtime::TenantId::new(w.store.installation_id().unwrap()).unwrap();
+    let d = Directory::test_provisioned(&tenant, &source).unwrap();
+    for (id, expected) in [(&identity_id, "Public label"), (&w.owner, w.owner.as_str())] {
+        let member = d.member(id).unwrap();
+        let projected = Accepted::from_member(&d, member, &member.role);
+        assert_eq!(projected.display_name, expected);
+        assert_eq!(projected.epoch, member.epoch);
+    }
+    db.close();
 }

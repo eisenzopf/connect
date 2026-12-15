@@ -1,0 +1,86 @@
+"""Conversation input and response checks. History never publishes a read."""
+from __future__ import annotations
+
+from datetime import datetime
+import re
+from typing import Any, TYPE_CHECKING
+
+from .sdk_types import (
+    CanonicalHistoryPage, ConversationCloseOptions, HistoryMessage, Json,
+    MessageHistoryQuery, NonEmpty, OperationKey, ReceiptAcknowledgement, SdkError,
+    freeze, identifier,
+)
+
+if TYPE_CHECKING:
+    from .client import Client
+
+
+def instant(value: str) -> datetime:
+    if (type(value) is not str or not re.fullmatch(
+            r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt ][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:[Zz]|[+-][0-9]{2}:[0-5][0-9])", value)):
+        raise SdkError("validation", "not-submitted")
+    try:
+        return datetime.fromisoformat(value.upper().replace("Z", "+00:00"))
+    except ValueError:
+        raise SdkError("validation", "not-submitted") from None
+
+
+def _cursor(value: Any) -> bool:
+    return type(value) is str and re.fullmatch(r"[A-Za-z0-9._~-]{1,2048}", value) is not None
+
+
+def close_input(value: ConversationCloseOptions) -> dict:
+    if (type(value) is not ConversationCloseOptions
+            or (value.reason_code is not None and (type(value.reason_code) is not int or not 0 <= value.reason_code <= 65535))
+            or (value.expected_revision is not None and (type(value.expected_revision) is not int or not 0 <= value.expected_revision < 2**53-1))
+            or (value.reason is not None and (type(value.reason) is not str
+                or any(ord(c) < 32 or 127 <= ord(c) <= 159 or 0xd800 <= ord(c) <= 0xdfff for c in value.reason)
+                or len(value.reason.encode("utf-8")) > 512))):
+        raise SdkError("validation", "not-submitted")
+    return {k: v for k, v in vars(value).items() if v is not None}
+
+
+def history_input(query: MessageHistoryQuery) -> dict:
+    if (type(query) is not MessageHistoryQuery
+            or type(query.include_attachments) is not bool
+            or (query.limit is not None and (type(query.limit) is not int or not 1 <= query.limit < 128))
+            or (query.since_msg_id is not None and not identifier(query.since_msg_id))
+            or (query.cursor is not None and not _cursor(query.cursor))):
+        raise SdkError("validation", "not-submitted")
+    since = instant(query.since) if query.since is not None else None
+    until = instant(query.until) if query.until is not None else None
+    if since is not None and until is not None and since > until:
+        raise SdkError("validation", "not-submitted")
+    return {k: v for k, v in vars(query).items() if v is not None}
+
+
+def history_page(value: Any, query: MessageHistoryQuery) -> CanonicalHistoryPage:
+    if (type(value) is not dict or set(value) != {"messages", "nextCursor"}
+            or type(value["messages"]) is not list or len(value["messages"]) > (query.limit or 100)
+            or (value["nextCursor"] is not None and (not _cursor(value["nextCursor"]) or value["nextCursor"] == query.cursor))):
+        raise ValueError()
+    messages = []
+    ids = set()
+    for payload in value["messages"]:
+        if (type(payload) is not dict or not identifier(payload.get("msg_id"))
+                or payload["msg_id"] in ids or not identifier(payload.get("from"))
+                or type(payload.get("body")) is not str or type(payload.get("content_type")) is not str
+                or type(payload.get("to")) is not list or not payload["to"]
+                or not all(identifier(recipient) for recipient in payload["to"])
+                or len(set(payload["to"])) != len(payload["to"])):
+            raise ValueError()
+        ids.add(payload["msg_id"])
+        recipients = NonEmpty(payload["to"][0], payload["to"][1:])
+        messages.append(HistoryMessage(payload["msg_id"], payload["from"], recipients, freeze(payload)))
+    return CanonicalHistoryPage(tuple(messages), value["nextCursor"])
+
+
+def report_result(value: Any, client: Client, key: OperationKey, saved: Json) -> ReceiptAcknowledgement:
+    if (type(value) is not dict or set(value) != {"conversationId", "messageId", "participantId", "membershipEpoch", "recorded"}
+            or value["conversationId"] != key.scope.conversation_id
+            or not identifier(value["messageId"]) or not identifier(value["participantId"])
+            or type(value["membershipEpoch"]) is not int or not 1 <= value["membershipEpoch"] < 2**53
+            or value["recorded"] not in (None, "read", "delivered")):
+        raise ValueError()
+    return ReceiptAcknowledgement(value["conversationId"], value["messageId"], value["participantId"],
+                                  value["membershipEpoch"], value["recorded"])

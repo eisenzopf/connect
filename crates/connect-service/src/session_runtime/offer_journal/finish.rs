@@ -6,7 +6,7 @@ use connect_session_runtime::connection::OfferOutcome;
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum Answer {
     Ready(Arc<[u8]>),
-    Control(Arc<[u8]>),
+    Control(super::control::Witness),
     Cancelled,
     Failed(durable::FailureCode),
     Unknown,
@@ -33,12 +33,15 @@ impl Answer {
         use durable::{Outcome, Settlement};
         let (handle, effect) = open.settlement(tx)?;
         let row = match self {
-            Self::Ready(bytes) | Self::Control(bytes)
+            Self::Ready(bytes)
                 if effect.is_some()
                     && open.attempt.acknowledged()
-                    && matches!(self, Self::Ready(_)) == open.request.ready.is_some() =>
+                    && open.request.ready.is_some() =>
             {
                 tx.finish_kept(handle, Outcome::Succeeded(Some(bytes)))?
+            }
+            Self::Control(witness) if effect.is_some() => {
+                tx.finish_kept(handle, Outcome::Succeeded(Some(witness.bytes())))?
             }
             Self::Cancelled => tx.finish_kept(handle, Outcome::Cancelled(None))?,
             Self::Failed(code) => tx.finish_kept(
@@ -85,7 +88,8 @@ impl Answer {
     fn matches(&self, row: &durable::OperationRecord) -> bool {
         use durable::OperationState as S;
         let (state, code, payload) = match self {
-            Self::Ready(bytes) | Self::Control(bytes) => (S::Succeeded, None, Some(bytes.as_ref())),
+            Self::Ready(bytes) => (S::Succeeded, None, Some(bytes.as_ref())),
+            Self::Control(witness) => (S::Succeeded, None, Some(witness.bytes())),
             Self::Cancelled => (S::Cancelled, None, None),
             Self::Failed(code) => (S::Failed, Some(*code), None),
             Self::Unknown => (S::Unknown, None, None),
@@ -139,11 +143,12 @@ impl Open {
         if !self.writer.ptr_eq(&Arc::downgrade(writer)) {
             return Err(durable::Error::Conflict("foreign offer writer"));
         }
-        if self.committed.get().is_some()
-            || self.attempt.answer.get_or_init(|| answer.clone()) != &answer
-        {
+        if self.committed.get().is_some() {
             return Err(durable::Error::Conflict("offer terminal already selected"));
         }
+        // Validate before selecting the immutable retry answer or asking the
+        // writer for a unit. A rejected observation cannot become a receipt.
+        self.select_answer(&answer)?;
         let guard = journal.unit().map_err(|_| durable::Error::Storage)?;
         let id = writer.ids().encode(self.op());
         let ids = writer.ids().clone();

@@ -90,6 +90,8 @@ pub struct OperationKinds {
     pub connection_end: OperationKind<Connection>,
     pub connection_offer: OperationKind<Connection>,
     pub conversation_create: OperationKind<Conversation>,
+    pub conversation_close: OperationKind<Conversation>,
+    pub message_read: OperationKind<ReceiptAcknowledgement>,
     pub message_send: OperationKind<MessageAcceptance>,
     pub operation_cancel: OperationKind<DecisionReceipt>,
     pub operation_reconcile: OperationKind<DecisionReceipt>,
@@ -201,11 +203,26 @@ impl OperationKinds {
                 conversations::decode_conversation,
                 |s| s == &OperationScope::default(),
             ),
-            message_send: OperationKind::new("message.send", conversations::decode_message, |s| {
-                s.conversation_id.is_some() && s.session_id.is_none() && s.connection_id.is_none()
-            }),
+            conversation_close: OperationKind::new(
+                "conversation.close",
+                conversations::decode_conversation,
+                conversation_scope,
+            ),
+            message_read: OperationKind::new(
+                "message.read",
+                conversation_commands::decode_receipt,
+                conversation_scope,
+            ),
+            message_send: OperationKind::new(
+                "message.send",
+                conversations::decode_message,
+                conversation_scope,
+            ),
         }
     }
+}
+fn conversation_scope(scope: &OperationScope) -> bool {
+    scope.conversation_id.is_some() && scope.session_id.is_none() && scope.connection_id.is_none()
 }
 pub struct OperationReference<T> {
     pub(super) key: OperationKey,
@@ -227,6 +244,19 @@ impl<T> OperationReference<T> {
             .map_err(|_| Error::local(ErrorKind::Validation))?
             .len()
             > 4096
+        {
+            return Err(Error::local(ErrorKind::Validation));
+        }
+        // Serde otherwise accepts explicitly null optional fields. Cross-SDK
+        // references omit absent IDs. Only the handoff candidate is nullable.
+        if value.get("continuation").is_some_and(Value::is_null)
+            || value
+                .pointer("/continuation/record_id")
+                .is_some_and(Value::is_null)
+            || value
+                .get("scope")
+                .and_then(Value::as_object)
+                .is_some_and(|scope| scope.values().any(Value::is_null))
         {
             return Err(Error::local(ErrorKind::Validation));
         }
@@ -380,6 +410,25 @@ impl<T> Operation<T> {
                     .map_err(|_| Error::request(ErrorKind::Protocol, None, false))?,
             )
             .map_err(|_| Error::request(ErrorKind::Protocol, None, false))?;
+            let expected = match key.command.as_str() {
+                "conversation.close" => Some("close"),
+                "message.read" => Some("message_receipt"),
+                _ => None,
+            };
+            if expected.is_some()
+                && state != OperationState::Unknown
+                && (update.command_type.as_deref() != expected
+                    || frame.scope(rvoip_uctp::v2::Scope::Conversation)
+                        != key
+                            .scope
+                            .conversation_id
+                            .as_ref()
+                            .map(ConversationId::as_str)
+                    || frame.scope(rvoip_uctp::v2::Scope::Session).is_some()
+                    || frame.scope(rvoip_uctp::v2::Scope::Connection).is_some())
+            {
+                return Err(Error::request(ErrorKind::Protocol, Some(key), false));
+            }
             if administration::is_command(&key.command)
                 && state != OperationState::Unknown
                 && raw_payload
@@ -574,9 +623,67 @@ impl<T> std::fmt::Debug for Operation<T> {
     }
 }
 
-fn conversation_scope(scope: &OperationScope) -> bool {
-    scope.conversation_id.is_some() && scope.session_id.is_none() && scope.connection_id.is_none()
-}
 fn session_scope(scope: &OperationScope) -> bool {
     scope.conversation_id.is_some() && scope.session_id.is_some() && scope.connection_id.is_none()
+}
+
+#[cfg(test)]
+mod continuation_contract {
+    use super::*;
+    use serde_json::json;
+
+    fn check<T>(value: &Value, kind: OperationKind<T>) {
+        let reference = OperationReference::parse(value.clone(), kind).unwrap();
+        assert_eq!(reference.to_json(), *value);
+        let restarted = OperationReference::parse(reference.to_json(), kind).unwrap();
+        assert_eq!(restarted.to_json(), *value);
+
+        let mut missing = value.clone();
+        missing.as_object_mut().unwrap().remove("continuation");
+        assert!(OperationReference::parse(missing, kind).is_err());
+        for (pointer, bad) in [
+            ("/scope/connection_id", Value::Null),
+            ("/continuation/retained_connection_id", json!("controller")),
+            ("/continuation/kind", json!("unknown")),
+            ("/command", json!("connection.end")),
+        ] {
+            let mut invalid = value.clone();
+            *invalid.pointer_mut(pointer).unwrap() = bad;
+            assert!(OperationReference::parse(invalid, kind).is_err());
+        }
+        let mut null = value.clone();
+        null["continuation"]["record_id"] = Value::Null;
+        assert!(OperationReference::parse(null, kind).is_err());
+    }
+
+    #[test]
+    fn portable_continuations_have_exact_commands_and_scopes_before_io() {
+        let cases: Vec<Value> = serde_json::from_str(include_str!(
+            "../../../../sdk/tests/saved_continuations.json"
+        ))
+        .unwrap();
+        let kinds = OperationKinds::new();
+        assert_eq!(cases.len(), 4);
+        check(&cases[0], kinds.session_consult);
+        check(&cases[1], kinds.session_consult_return);
+        check(&cases[2], kinds.session_handoff);
+        check(&cases[3], kinds.connection_replace);
+        let rejected = json!({
+            "schema": "connect-operation-reference/1",
+            "operation_id": "original",
+            "command": "session.reject",
+            "scope": {"conversation_id":"room","session_id":"session"},
+        });
+        assert!(OperationReference::parse(rejected.clone(), kinds.session_reject).is_ok());
+        assert!(OperationReference::parse(rejected, kinds.session_cancel).is_err());
+        let mut plain = json!({
+            "schema": "connect-operation-reference/1",
+            "operation_id": "original",
+            "command": "conversation.create",
+            "scope": {},
+        });
+        assert!(OperationReference::parse(plain.clone(), kinds.conversation_create).is_ok());
+        plain["continuation"] = Value::Null;
+        assert!(OperationReference::parse(plain, kinds.conversation_create).is_err());
+    }
 }

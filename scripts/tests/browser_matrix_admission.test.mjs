@@ -67,8 +67,11 @@ function initialMediaAdmissionFixture() {
                 return conversation.refresh();
             }
         })};
-        client.operations={restore:()=>operation(conversation)};
-        client.operationKinds={conversationCreate:'conversation-create'};
+        client.operationKinds={conversation_create:'conversation-create'};
+        client.operations={restore:(_saved,kind)=>{
+            assert.equal(kind,client.operationKinds.conversation_create);
+            return operation(conversation);
+        }};
         client.raw={validate:value=>value,request:async()=>[
             {value:{type:'ack',payload:{next_cursor:null}}},
             ...(sent.has(plan.messages.included)

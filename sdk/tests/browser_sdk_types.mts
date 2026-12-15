@@ -5,7 +5,7 @@ declare const client:BrowserSdkClient;
 declare const cid:ConversationId;
 declare const saved:ReturnType<BrowserOperation<BrowserSession>['referenceJson']>;
 const room=client.conversations.byId(cid);
-const restored=client.operations.restore(saved,browserOperationKinds.sessionInvite);
+const restored=client.operations.restore(saved,browserOperationKinds.session_invite);
 const recovered:BrowserOperation<BrowserSession>=client.operations.recover(restored.reference);
 const operationId:OperationId=restored.reference.operationId;
 const topology:SdkRevision<'topology'>=sdkRevision<'topology'>(0);
@@ -221,3 +221,14 @@ retired.audioGraph='closed';
 // @ts-expect-error A renderer-local receipt contains no Connection readiness.
 const ready:boolean=retired.ready;
 void [rendererOwner,graphState,ready];
+
+import type { CanonicalHistoryPage, SdkReceiptAcknowledgement } from '../typescript/dist/browser.js';
+const historyRoom=room;
+const historyPage:CanonicalHistoryPage=await historyRoom.history({limit:1},{timeoutMs:1000});
+const report:BrowserOperation<SdkReceiptAcknowledgement>=await historyRoom.reportRead(historyPage.messages[0].messageId,'2026-01-01T00:00:00Z',{timeoutMs:1000,operationId});
+const closure:BrowserOperation<BrowserConversation>=await historyRoom.close({reason:'done'},{timeoutMs:1000,operationId});
+// @ts-expect-error Event stream cursors cannot select a message history position.
+historyRoom.history({cursor:browserCursor('event')},{timeoutMs:1000});
+// @ts-expect-error A topology revision cannot assert the conversation revision.
+historyRoom.close({expectedRevision:topology},{timeoutMs:1000,operationId});
+void [report,closure];

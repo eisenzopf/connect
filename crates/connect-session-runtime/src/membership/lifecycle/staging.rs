@@ -65,6 +65,10 @@ pub struct MembershipRequest {
 
 #[derive(Debug)]
 struct Ticket {
+    // A reservation may wait behind other jobs on the ordered writer. Only
+    // the final check can authorize publication. A prior fence wins this race.
+    approval: std::sync::OnceLock<Result<(), Refusal>>,
+    confirmed: std::sync::OnceLock<Arc<MembershipOriginal>>,
     slot: SlotRef,
     deadline: u64,
     issuer: IdentityId,
@@ -78,6 +82,23 @@ struct Ticket {
 pub struct MembershipStamp(Arc<Ticket>);
 
 impl MembershipStamp {
+    /// Only a successfully published decision can supply a retained original.
+    pub fn confirmed_original(&self) -> Option<Arc<MembershipOriginal>> {
+        self.0.confirmed.get().cloned()
+    }
+
+    pub(crate) fn approve(&self, now: u64, authorized: bool) -> Result<(), Refusal> {
+        let check = if !authorized {
+            Err(Refusal::Forbidden)
+        } else if now >= self.deadline() {
+            Err(Refusal::Unavailable)
+        } else {
+            Ok(())
+        };
+        self.0.approval.set(check).map_err(|_| Refusal::Forbidden)?;
+        check
+    }
+
     pub(crate) fn slot(&self) -> SlotRef {
         self.0.slot
     }
@@ -186,6 +207,7 @@ impl Owner {
         slot: SlotRef,
         session: &Session,
         request: MembershipRequest,
+        retained: Option<&MembershipOriginal>,
     ) -> Result<MembershipStage, Refusal> {
         self.current()?;
         let now = session.owner_tick();
@@ -193,6 +215,9 @@ impl Owner {
             return Err(Refusal::Unavailable);
         }
         if let Some(old) = self.pending.as_mut().filter(|old| old.end_fence.is_some()) {
+            if retained.is_some() {
+                return Err(Refusal::Unavailable);
+            }
             // Reissue custody, never the physical operation. Only the same
             // authenticated original with proven rollback may resume a join.
             if old.stamp.issuer() != &request.actor.identity
@@ -225,6 +250,8 @@ impl Owner {
                 return Err(Refusal::StaleRevision);
             }
             let stamp = MembershipStamp(Arc::new(Ticket {
+                approval: Default::default(),
+                confirmed: Default::default(),
                 slot,
                 deadline: request.deadline,
                 issuer: request.actor.identity,
@@ -248,9 +275,13 @@ impl Owner {
             self.pending = None;
         }
         let (mut roster, mut preview) = self.live.preview(session)?;
+        if let Some(saved) = retained {
+            saved.supply(&self.live, &mut roster, &request)?;
+        }
         let answer = request.decide(&mut roster, &mut preview)?;
         let mut decision = match answer {
             Answer::Replay { revision } => return Ok(MembershipStage::Replay { revision }),
+            Answer::Applied(_) if retained.is_some() => return Err(Refusal::Conflict),
             Answer::Applied(decision) => decision,
         };
         if session.fenced_for_end() || decision.revision > 9_007_199_254_740_991 {
@@ -265,6 +296,8 @@ impl Owner {
             .ok_or(Refusal::Unavailable)?
             .clone();
         let stamp = MembershipStamp(Arc::new(Ticket {
+            approval: Default::default(),
+            confirmed: Default::default(),
             slot,
             deadline: request.deadline,
             issuer: request.actor.identity,
@@ -291,11 +324,10 @@ impl Owner {
             .ok_or(Refusal::Unavailable)
     }
 
-    pub(crate) fn precommit(
+    pub(crate) fn reserve_commit(
         &mut self,
         session: &Session,
         stamp: &MembershipStamp,
-        authorized: bool,
     ) -> Result<(), Refusal> {
         let proposal = self.exact(stamp)?;
         if proposal.submitted
@@ -304,7 +336,7 @@ impl Owner {
         {
             return Err(Refusal::Conflict);
         }
-        let checked = if !authorized || proposal.revoked {
+        let checked = if proposal.revoked {
             Err(Refusal::Forbidden)
         } else if session.owner_tick() >= stamp.deadline() {
             Err(Refusal::Unavailable)
@@ -330,7 +362,13 @@ impl Owner {
         result: MembershipWrite,
     ) -> Result<Option<Decision>, Refusal> {
         let pending = self.exact(stamp)?;
-        if result == MembershipWrite::RolledBack {
+        // A dropped queue item that never reserved the owner could not
+        // commit. After reservation, a failed cleanup must stay fenced.
+        if result == MembershipWrite::RolledBack
+            || (result == MembershipWrite::Unknown && !pending.submitted)
+        {
+            // A skipped group check cannot grant an already released proposal.
+            let _ = stamp.0.approval.set(Err(Refusal::Forbidden));
             if pending.end_confirmed {
                 pending.submitted = false;
                 pending.retryable = true;
@@ -342,19 +380,31 @@ impl Owner {
         if !pending.submitted {
             return Err(Refusal::WrongState);
         }
+        if !matches!(stamp.0.approval.get(), Some(Ok(()))) {
+            if result == MembershipWrite::Unknown {
+                self.reload = true;
+                return Err(Refusal::Unavailable);
+            }
+            return Err(Refusal::WrongState);
+        }
         if result == MembershipWrite::Unknown {
             return Ok(None);
         }
         // An acknowledgement can legitimately arrive after the deadline.
         // A confirmed durable change may never be retried as a fresh write.
         let proposal = self.pending.take().ok_or(Refusal::Unavailable)?;
-        match proposal.publish(session, &mut self.live) {
-            Ok(decision) => Ok(Some(decision)),
-            Err(error) => {
-                self.reload = true;
-                Err(error)
-            }
-        }
+        proposal
+            .publish(session, &mut self.live)
+            .and_then(|decision| {
+                let original = MembershipOriginal::capture(&self.live, stamp, decision.revision)?;
+                stamp
+                    .0
+                    .confirmed
+                    .set(original)
+                    .map_err(|_| Refusal::Conflict)?;
+                Ok(Some(decision))
+            })
+            .inspect_err(|_| self.reload = true)
     }
 
     /// Physical closure also applies while the roster needs recovery.
@@ -372,6 +422,18 @@ impl Owner {
             return Err(Refusal::WrongScope);
         }
         let id = &revocation.participant;
+        if let Some(proposal) = &self.pending {
+            if proposal
+                .stamp
+                .audience()
+                .iter()
+                .any(|member| &member.participant == id && member.epoch <= revocation.epoch)
+            {
+                // A committed result still needs its exact receipt. Physical
+                // use is fenced below regardless of which side won.
+                let _ = proposal.stamp.0.approval.set(Err(Refusal::Forbidden));
+            }
+        }
         let epoch = session
             .closing_epochs
             .get_or_insert_with(Default::default)
@@ -425,6 +487,9 @@ impl Owner {
                     .iter()
                     .any(|m| &m.participant == id && m.epoch <= revocation.epoch);
                 proposal.revoked |= decision.intent.is_some() || staged || addressed;
+                if proposal.revoked {
+                    let _ = proposal.stamp.0.approval.set(Err(Refusal::Forbidden));
+                }
                 proposal.roster.closed.insert(id.clone(), revocation.epoch);
             }
         }

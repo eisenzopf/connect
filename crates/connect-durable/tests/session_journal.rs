@@ -482,6 +482,103 @@ async fn observed_guard_rejection_rolls_back_both_writes_and_does_not_spend_a_se
 }
 
 #[tokio::test]
+async fn final_group_guard_prevents_a_later_job_from_committing_a_withdrawn_fact() {
+    use std::sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc,
+    };
+    let d = open(&db("session-guard-group"));
+    for revoke in [true, false] {
+        let checks = Arc::new(AtomicUsize::new(0));
+        let valid = Arc::new(AtomicBool::new(true));
+        let observed = checks.clone();
+        let witness = valid.clone();
+        let (release, blocker) = running_blocker(&d);
+        let first = d
+            .try_write(move |tx| {
+                let seq = tx.append_session_facts(&[immediate("first", 3)])?;
+                tx.guard_session_commit(move || {
+                    observed.fetch_add(1, Ordering::AcqRel);
+                    witness.load(Ordering::Acquire)
+                })?;
+                Ok(seq)
+            })
+            .unwrap();
+        let second = d
+            .try_write(move |tx| {
+                let seq = tx.append_session_facts(&[immediate("second", 1)])?;
+                valid.store(!revoke, Ordering::Release);
+                Ok(seq)
+            })
+            .unwrap();
+        release.send(()).unwrap();
+        blocker.wait().await.unwrap();
+        let (first, second) = (first.wait().await, second.wait().await);
+        assert_eq!(checks.load(Ordering::Acquire), 1);
+        if revoke {
+            assert!(matches!(first, Err(Error::Forbidden(_))));
+            assert!(matches!(second, Err(Error::Busy)));
+            assert!(d
+                .read(|r| r.session_recovery(0, 10))
+                .await
+                .unwrap()
+                .value
+                .is_empty());
+        } else {
+            let (first, second) = (first.unwrap(), second.unwrap());
+            assert_eq!((first.group, second.group), (2, 2));
+            assert_eq!((first.value, second.value), (vec![1], vec![2]));
+            assert_eq!(first.cost.data_statements(), 2);
+            assert_eq!(second.cost.data_statements(), 2);
+        }
+    }
+    assert!(matches!(
+        d.write(|tx| {
+            tx.append_session_facts(&[immediate("duplicate-guard", 1)])?;
+            tx.guard_session_commit(|| true)?;
+            let _ = tx.guard_session_commit(|| true);
+            Ok(())
+        })
+        .await,
+        Err(Error::Conflict(_))
+    ));
+    d.close();
+}
+
+#[tokio::test]
+async fn a_later_guard_denial_rolls_back_earlier_approvals_and_skips_remaining_checks() {
+    let d = open(&db("session-guard-order"));
+    let (release, blocker) = running_blocker(&d);
+    let (observed, checks) = std::sync::mpsc::channel();
+    let pending = ["allowed", "denied", "skipped"].map(|id| {
+        let observed = observed.clone();
+        d.try_write(move |tx| {
+            tx.append_session_facts(&[immediate(id, 1)])?;
+            tx.guard_session_commit(move || {
+                observed.send(id).unwrap();
+                id != "denied"
+            })
+        })
+        .unwrap()
+    });
+    drop(observed);
+    release.send(()).unwrap();
+    blocker.wait().await.unwrap();
+    let [allowed, denied, skipped] = pending;
+    assert!(matches!(allowed.wait().await, Err(Error::Busy)));
+    assert!(matches!(denied.wait().await, Err(Error::Forbidden(_))));
+    assert!(matches!(skipped.wait().await, Err(Error::Busy)));
+    assert_eq!(checks.try_iter().collect::<Vec<_>>(), ["allowed", "denied"]);
+    assert!(d
+        .read(|r| r.session_recovery(0, 10))
+        .await
+        .unwrap()
+        .value
+        .is_empty());
+    d.close();
+}
+
+#[tokio::test]
 async fn corrupted_phase_never_appears_as_an_authorized_result_or_an_empty_recovery() {
     for (name, damage) in [
         (

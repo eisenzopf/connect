@@ -24,6 +24,15 @@ pub struct ControlSignal {
 }
 
 impl Accepted {
+    /// Check the existing one-use claim without claiming it again. A
+    /// committed BEGIN alone is insufficient evidence of device dispatch.
+    pub fn control_dispatched(&self, effect: EffectKey) -> bool {
+        self.committing
+            && self.device_signal == Some(effect)
+            && self.issuance.load(Ordering::Acquire)
+            && self.control().is_some_and(|original| original.dispatched())
+    }
+
     /// The writer publishes this job's ticket only after the containing
     /// transaction commits. A reservation may use this fact on rollback.
     /// Dispatch still requires the original writer's one-use ControlSignal.

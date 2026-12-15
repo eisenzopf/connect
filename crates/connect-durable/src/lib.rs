@@ -96,8 +96,8 @@ mod schema;
 pub mod statement_probe;
 mod transition;
 mod transition_capacity;
-pub use transition_capacity::TransitionCapacity;
 pub use transition::TransitionJournal;
+pub use transition_capacity::TransitionCapacity;
 
 pub mod blocks;
 pub mod call_records;
@@ -105,13 +105,13 @@ pub mod codes;
 pub mod external_effects;
 pub mod ids;
 pub mod journal;
-pub mod session_journal;
 pub mod keys;
 pub mod membership;
 mod operation_source;
 mod session_invitation_turn;
 pub mod session_invitations;
 mod session_invitees;
+pub mod session_journal;
 mod session_receipt;
 mod session_target;
 mod stream_reconcile;
@@ -179,8 +179,9 @@ pub enum Error {
     /// longer the conversation's current one. The owner fences and reloads.
     #[error("durable conversation revision is stale (current {current})")]
     Stale { current: u64 },
-    /// The queue is full and the caller asked not to wait.
-    #[error("durable queue is full")]
+    /// Transient contention. The job was refused or its group provably
+    /// rolled back after a sibling lost authority. No receipt was committed.
+    #[error("durable writer is busy")]
     Busy,
     #[error("durable worker is closed")]
     Closed,

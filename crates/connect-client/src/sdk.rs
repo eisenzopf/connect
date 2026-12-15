@@ -33,6 +33,7 @@ pub(crate) mod connection_updates;
 mod connections;
 mod consultations;
 mod control;
+mod conversation_commands;
 mod conversations;
 mod data;
 mod decisions;
@@ -73,6 +74,10 @@ pub use connections::{
 };
 pub use consultations::{
     ConsultInput, ConsultationResult, ConsultationReturnReceipt, Hold, TopologyChange,
+};
+pub use conversation_commands::{
+    CanonicalHistoryPage, ConversationCloseOptions, HistoryCursor, HistoryMessage,
+    MessageHistoryQuery, ReceiptAcknowledgement,
 };
 pub use conversations::{
     Conversation, ConversationSnapshot, MessageAcceptance, ParticipantSnapshot,

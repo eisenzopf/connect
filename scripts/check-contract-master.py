@@ -22,8 +22,8 @@ SERVICE = 'crates/connect-service/src/'
 DURABLE = 'crates/connect-durable/src/'
 FROZEN = 'contracts/sdk-gate-6-api.json'
 SUPERSEDED = 'orchestration/superseded-v2-rows.json'
-# Contract targets with a lower-level command but no shared product binding yet.
-CANONICAL_ONLY = {'conversation.close':'Conversation.close',
+# Verify the exact declarations added in SDK revision 6.
+REVISION_SIX = {'conversation.close':'Conversation.close',
                   'message.history':'Conversation.history',
                   'message.read':'Conversation.report_read'}
 
@@ -245,17 +245,10 @@ def graph():
         binding=audit['methods'][key]
         route=routes[key]
         flow=wires[m['canonical_type']]['flow']
-        canonical=key in CANONICAL_ONLY
-        if canonical:
-            require(binding['handle']==CANONICAL_ONLY[key] and route['managed'] is None and
-                    route['chain'][0]['ref']==binding['canonical'] and
-                    binding['canonical'].startswith(CLIENT+'canonical/'), 'Check lower-level binding '+key)
-            public=[binding['canonical']]
-        else:
-            public=[binding[k] for k in ('rust','ts','browser','python')]
-            candidates=[name for name,source in signatures.items() if source==binding['rust']]
-            require(len(candidates)==1, f'Unresolved Rust handle {key} {candidates}')
-            direct[candidates[0]]=key
+        public=[binding[k] for k in ('rust','ts','browser','python')]
+        candidates=[name for name,source in signatures.items() if source==binding['rust']]
+        require(len(candidates)==1, f'Unresolved Rust handle {key} {candidates}')
+        direct[candidates[0]]=key
         for source in public:
             location(source)
         require(set(x['layer'] for x in route['chain']) & {'runtime','durable','store'},key+' has no owner')
@@ -263,26 +256,25 @@ def graph():
         require(route['gap'] and all(x['fn'] and x['note'] for x in route['chain']), key+' lacks edge detail')
         src=FROZEN+'#/methods/'+str(n)
         add('SDK/'+key,'SDK method',m['target_typescript']+' → '+m['canonical_type'],src,[key],[flow],
-            'Open' if canonical else 'Source',binding['assessment'] if canonical else
-            binding['assessment']+' '+route['gap'],public)
-        rows['SDK/'+key].update(canonical_only=canonical,target=m['target_typescript'],wire=m['canonical_type'],
+            'Source',' '.join(dict.fromkeys([binding['assessment'],route['gap']])),public)
+        rows['SDK/'+key].update(target=m['target_typescript'],wire=m['canonical_type'],
                                 await_result=m['await_result'],logical_id=m['logical_operation_id_required'])
-        if not canonical:
-            bridge=[route['managed']]
-            if key=='session.invite':
-                bridge.append(SDK+'helper/session.rs:169')
-            if key=='events':
-                bridge.extend([SDK+'helper/managed.rs:110',SDK+'helper/managed.rs:130'])
-            add('Bridge/'+key,'Managed wrapper',key,route['managed'],[key],[flow],'Source',
-                'Default Node and Python route through sdk-stdio. Browser uses its own peer. See separate runtime boundaries.',bridge)
+        bridge=[route['managed']]
+        if key=='session.invite':
+            bridge.append(SDK+'helper/session.rs:169')
+        if key=='events':
+            bridge.extend([SDK+'helper/managed.rs:110',SDK+'helper/managed.rs:130'])
+        add('Bridge/'+key,'Managed wrapper',key,route['managed'],[key],[flow],'Source',
+            'Default Node and Python route through sdk-stdio. Browser uses its own peer. See separate runtime boundaries.',bridge)
         for i,x in enumerate(route['chain'],1):
             add(f'{key}/{i:02d}','Call · '+x['layer'],x['fn'],x['ref'],[key],[flow],
                 'Source',x['note'],[x['ref']])
     for label,refs in [
-        ('Node managed',['sdk/typescript/src/node_sdk.ts:872','sdk/typescript/src/sdk_helper.ts:102']),
-        ('Python managed',['sdk/python/connect_sdk/client.py:545','sdk/python/connect_sdk/_sdk_helper.py:131']),
-        ('Managed IPC',['crates/connect-server/src/cli/sdk_stdio.rs:96',SDK+'helper/managed.rs:67',SDK+'helper/managed.rs:242',SDK+'helper.rs:231']),
-        ('Browser peer',['sdk/typescript/src/browser_sdk.ts:2040','sdk/typescript/src/browser_sdk.ts:2065','sdk/typescript/src/browser_sdk.ts:1133']),
+        ('Node managed',['sdk/typescript/src/node_sdk.ts:915','sdk/typescript/src/sdk_helper.ts:102']),
+        ('Python managed',['sdk/python/connect_sdk/client.py:577','sdk/python/connect_sdk/_sdk_helper.py:131']),
+        ('Managed IPC',['crates/connect-server/src/cli/sdk_stdio.rs:96',SDK+'helper/managed.rs:67',SDK+'helper/managed.rs:242',SDK+'helper.rs:248']),
+        ('Browser peer',['sdk/typescript/src/browser_sdk.ts:2106','sdk/typescript/src/browser_sdk.ts:2131','sdk/typescript/src/browser_sdk.ts:1179']),
+        ('Local wait and transport close',['sdk/python/connect_sdk/client.py:603','sdk/typescript/src/browser_sdk.ts:3691']),
         ('Explicit Python HTTP',['sdk/python/connect_sdk/sdk_http.py:103'])]:
         add('Adapter/'+label,'SDK transport',label,refs[0],[],['transport'],'Boundary',
             'Check transport-specific support before using the signed native path as evidence.',refs)
@@ -329,7 +321,7 @@ def graph():
         'Stream.receive_data':('notice',[(SDK+'worker/data.rs:357','receive_data')]),
         'Client.connect':('transport',[(CLIENT+'canonical.rs:184','CanonicalClient::open')]),
         'Client.connect_configured':('transport',[(SDK[:-1]+'.rs:152','Client::connect')]),
-        'Client.restore':('read',[(SDK+'operation.rs:225','OperationReference::parse')])
+        'Client.restore':('read',[(SDK+'operation.rs:242','OperationReference::parse')])
     })
     shared_alias={
         'Client.operations':'Client.recover','Client.conversations':'Client.conversation_by_id',
@@ -383,14 +375,7 @@ def graph():
         if owner=='OperationKinds':
             alias='Client.operation_kinds'
         dest=rows.get('Rust/'+alias)
-        if key in CANONICAL_ONLY.values():
-            target=next(k for k,handle in CANONICAL_ONLY.items() if handle==key)
-            bound=[target]
-            flows=rows['SDK/'+target]['flows']
-            refs=rows['SDK/'+target]['refs']
-            state='Open'
-            note='Revision 6 declaration. Verify this language binding against the canonical call.'
-        elif dest:
+        if dest:
             note='Counterpart '+alias+'. '+dest['note']
             if alias!=key:
                 note='Language collection or property. '+note
@@ -401,26 +386,21 @@ def graph():
             if owner=='OperationKinds':
                 bound=[by_wire[name.replace('_','.')]] if name.replace('_','.') in by_wire else []
                 flows=rows['SDK/'+bound[0]]['flows'] if bound else []
-                if bound and bound[0] in CANONICAL_ONLY:
-                    state='Open'
-                    refs=rows['SDK/'+bound[0]]['refs']
-                    note='Revision 6 operation kind declaration. Shared implementation pending.'
-                else:
-                    note='Saved command descriptor on Client.operation_kinds. No command is issued by reading this property.'
+                note='Saved command descriptor on Client.operation_kinds. No command is issued by reading this property.'
         elif owner=='Cancellation':
             note='CancellationToken is re-exported by the Rust crate. Cancelling a local wait cannot cancel a durable operation.'
-            refs=[CLIENT+'sdk.rs:112']
+            refs=[CLIENT+'sdk.rs:117']
             bound,flows,state=[],[],'Local'
         elif name=='__aenter__':
             note='Python context-manager entry has no independent wire command.'
-            refs=['sdk/python/connect_sdk/client.py:589']
+            refs=['sdk/python/connect_sdk/client.py:621']
             bound,flows,state=[],[],'Local'
         else:
             note='No verified counterpart in the Rust handle index.'
             refs=[]
             bound,flows,state=[],[],'Open'
         add('Decl/'+path+'.'+name,'SDK declaration',owner+'.'+name,ref,bound,flows,state,note,refs)
-    for name,ref in [('BrowserConnection','browser_sdk.ts:3582'),('BrowserVoiceSession','browser_voice.ts:488'),
+    for name,ref in [('BrowserConnection','browser_sdk.ts:3716'),('BrowserVoiceSession','browser_voice.ts:488'),
                      ('BrowserVideoSession','browser_video.ts:34')]:
         add('ICE/'+name,'SDK variant',name+'.restartIce',FROZEN+'#/webrtc_ice_restart',[],['repair'],'Boundary',
             'Browser adapter signals a restart. Historical result decoding in other bindings does not grant restart capability.',
@@ -463,10 +443,10 @@ def graph():
                 refs=audit['actions'][9]['refs']
             elif group=='webrtc_ice_restart':
                 flows=['repair']
-                refs=['sdk/typescript/src/browser_sdk.ts:3582']
+                refs=['sdk/typescript/src/browser_sdk.ts:3716']
             elif group in ('saved_reference','operation_states','operation_semantics','operation_scope'):
                 bound=['operation.status','operation.cancel','operation.reconcile']
-                refs=[SDK+'operation.rs:225',SDK+'operation.rs:467',SDK+'decisions.rs:56']
+                refs=[SDK+'operation.rs:242',SDK+'operation.rs:516',SDK+'decisions.rs:56']
             elif group=='rules':
                 dest=rows.get('Rust/'+policy.get(k,''))
                 if dest:
@@ -648,7 +628,7 @@ def graph():
             '. Candidate SQL sites only. A branch or shared helper can mention unrelated tables. Absence cannot prove disuse.',sorted(sites))
     findings=DOC/'connect-contract-gaps.json'
     gaps=read(findings)
-    require({g['id'] for g in gaps if g.get('source_corrected')}=={'ALIGN-031','ALIGN-032','ALIGN-044'},
+    require({g['id'] for g in gaps if g.get('source_corrected')}=={'ALIGN-031','ALIGN-032','ALIGN-040','ALIGN-044','ALIGN-047','ALIGN-053'},
             'Review finding dispositions and their evidence')
     for n,g in enumerate(gaps):
         require(g['id']==f'ALIGN-{n+1:03d}', 'Keep finding IDs stable')
@@ -685,21 +665,18 @@ def verify(rows):
         require({'SDK declaration','Wire','Call · client','Call · service'}<=types and
                 bool(types & {'Call · store','Call · durable','Call · runtime'}),'Broken route '+key)
         require(len(api['flows'])==1,'Missing primary flow '+key)
-        if key in CANONICAL_ONLY:
+        if key in REVISION_SIX:
             # A declaration of a different Conversation method is insufficient.
             for language in ('rust','python','typescript'):
-                handle=api['target'] if language=='typescript' else CANONICAL_ONLY[key]
+                handle=api['target'] if language=='typescript' else REVISION_SIX[key]
                 declaration=rows.get(f'Decl/{language}/{handle}')
                 require(declaration and declaration['methods']==[key] and declaration['flows']==api['flows'],
                         'Wrong declaration '+key+' in '+language)
-            declarations={r['id'].split('/')[1] for r in targets if r['kind']=='SDK declaration'
-                          and r['id'].split('/')[2].startswith('Conversation.') and r['status']=='Open'}
-            require(declarations=={'rust','python','typescript'} and api['status']=='Open' and
-                    api['canonical_only'] and 'Bridge/'+key not in rows and
-                    api['refs']==[rows[key+'/01']['source']], 'Invalid revision 6 coverage '+key)
-        else:
-            require({'Rust SDK','Managed wrapper'}<=types and len(api['refs'])==4,'Missing public bindings '+key)
-            require(any(r['source']==api['refs'][0] for r in targets if r['kind']=='Rust SDK'),'Rust owner mismatch '+key)
+        require({'Rust SDK','Managed wrapper'}<=types and len(api['refs'])==4 and api['status']=='Source',
+                'Missing public bindings '+key)
+        require(any(r['source']==api['refs'][0] for r in targets if r['kind']=='Rust SDK'),'Rust owner mismatch '+key)
+        require(rows['Bridge/'+key]['methods']==[key] and rows['Bridge/'+key]['source'].startswith(SDK+'helper'),
+                'Wrong managed owner '+key)
         expect=[k for k in index[key] if rows[k]['kind'].startswith('Call · ')]
         require(sorted(expect)==[f'{key}/{n:02d}' for n in range(1,len(expect)+1)],'Non-contiguous route '+key)
         for k in expect:
@@ -718,7 +695,7 @@ def verify(rows):
                 node=node[int(token)] if isinstance(node,list) else node[token]
     counts=Counter(q['kind'] for q in rows.values())
     for kind,n in {'SDK declaration':240,'SDK method':28,'SDK type':278,'Wire':70,'SQL table':168,
-                   'Rust SDK':138,'Action':21,'Requirement':63,'YAML v3':230,'Historical rule':19,'Artifact':168,
+                   'Rust SDK':142,'Action':21,'Requirement':63,'YAML v3':230,'Historical rule':19,'Artifact':168,
                    'UCTP clause':207,'HTTP variant':100,'Transaction':27,'Contract section':164}.items():
         require(counts[kind]==n,f'Review {kind} count {counts[kind]} vs {n}')
     return counts
@@ -728,7 +705,7 @@ def negative_checks(rows):
     # Use isolated copies. Fail closed if a broken association is accepted.
     for key,change in [('SDK/session.accept',{'refs':[]}),('SDK/participant.add',{'flows':['unowned']}),
                        ('session.end/01',{'methods':['session.accept']}),('Bridge/events',{'refs':['missing.rs:1']}),
-                       ('SDK/message.history',{'status':'Source'}),('Decl/python/Conversation.close',None),
+                       ('SDK/message.history',{'status':'Open'}),('Decl/python/Conversation.close',None),
                        ('UCTP/session.end',None),('SDK/message.private',None)]:
         altered=rows.copy()
         if change is None:
@@ -1049,7 +1026,7 @@ def sdk_index(rows):
     for m in methods:
         route=link('route',m['methods'][0])
         group=link('review',m['flows'][0])
-        coverage='Canonical only' if m['canonical_only'] else 'Shared sources'
+        coverage='Shared sources'
         lines.append(f"| {route} | `{m['target']}` | `{m['wire']}` | {group} | `{m['await_result']}` | {coverage} |")
     return '\n'.join(lines)
 

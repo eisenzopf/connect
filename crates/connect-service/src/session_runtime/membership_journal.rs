@@ -32,6 +32,8 @@ mod routed;
 mod topology;
 pub(crate) use catalog::Catalog;
 
+#[path = "membership_journal/close_journal.rs"]
+mod close_journal;
 #[path = "membership_journal/grants.rs"]
 mod grants;
 #[path = "membership_journal/withdrawal.rs"]
@@ -64,6 +66,9 @@ pub(crate) struct Directory {
     revoked: std::sync::RwLock<std::collections::HashSet<String>>,
     tenant_label: String,
     history: HashMap<String, Vec<Member>>,
+    // Live profile data is private to this generation. Only the joined
+    // observation freezes a label, never each command's whole audience.
+    display_names: HashMap<String, String>,
     conversation_revision: u64,
     closed: bool,
     pub conversation_k: i64,
@@ -130,6 +135,7 @@ impl Directory {
             revoked: Default::default(),
             tenant_label: tenant.as_str().to_owned(),
             history: HashMap::new(),
+            display_names: HashMap::new(),
             conversation_revision: revision,
             closed: false,
             owner: Arc::new(Mutex::new(owner)),
@@ -198,6 +204,9 @@ impl Directory {
 /// An authenticated issuer, deadline and generation guard travel together.
 #[derive(Clone)]
 pub(crate) struct Admission {
+    // Never deserialized. Only the local owner of an admitted explicit close
+    // can attach this exact in-process child reservation.
+    closing: Option<connect_session_runtime::membership::close::Ticket>,
     pub actor: Actor,
     pub session_k: i64,
     pub directory: Arc<Directory>,
@@ -470,7 +479,7 @@ impl Writer {
             .clone()
             .try_read_owned()
             .map_err(|_| Refusal::Unavailable)?;
-        directory.live_actor(&admission.actor)?;
+        directory.live_actor(&admission, &request)?;
         let address = SessionId::new(&request.session_id).map_err(|_| Refusal::InvalidRequest)?;
         self.activate_if_cold(&admission, &address, generation)
             .await?;
@@ -533,6 +542,7 @@ impl Writer {
                             );
                         })?;
                 }
+                let confirmed = stamp.clone();
                 receipt::submit(
                     self,
                     slot,
@@ -542,7 +552,7 @@ impl Writer {
                     move |slot, decision, seq| {
                         held.committed(&decision.releases);
                         let result = (|| {
-                            views.commit(proposal, seq)?;
+                            views.commit(proposal, seq, &confirmed)?;
                             host.publish(&views, &directory, session_k)?;
                             delivery.apply(&directory, &body, &decision, &views, occurred_ms)?;
                             Ok(())
@@ -660,7 +670,18 @@ impl Turn {
                 digest: hex::encode(digest),
             },
         };
-        let (stamp, intent) = match runtime.stage_membership(slot, tick(self.clock), draft)? {
+        let original = match writer {
+            Some(w) => w
+                .views
+                .retained_original(&admission, &request.operation_id)?,
+            None => None,
+        };
+        let (stamp, intent) = match runtime.stage_membership_with_original(
+            slot,
+            tick(self.clock),
+            draft,
+            original.as_deref(),
+        )? {
             MembershipStage::Replay { revision } => return Ok(Stage::Replay(slot, revision)),
             MembershipStage::Write { stamp, intent } => (stamp, intent),
         };

@@ -82,13 +82,42 @@ pub(super) fn introduced(fact: Change) -> Vec<(ParticipantId, u64)> {
 }
 
 impl Directory {
-    pub(super) fn live_actor(&self, actor: &Actor) -> Result<(), Refusal> {
+    pub(super) fn live_actor(
+        &self,
+        admission: &Admission,
+        request: &Request,
+    ) -> Result<(), Refusal> {
+        let actor = &admission.actor;
         let member = self.member(actor.identity.as_str())?;
         let owner = self.owner.lock().map_err(|_| Refusal::Unavailable)?;
         let participant = owner
             .participant_of(&actor.identity)
             .ok_or(Refusal::Forbidden)?;
-        if owner.is_fenced()
+        let allowed = if let Some(ticket) = &admission.closing {
+            let scope = &ticket.plan().scope;
+            let child = connect_session_runtime::membership::close::Child {
+                session: SessionId::new(&request.session_id)
+                    .map_err(|_| Refusal::InvalidRequest)?,
+                generation: admission
+                    .session_k
+                    .try_into()
+                    .map_err(|_| Refusal::WrongScope)?,
+                operation: OriginalId::new(&request.operation_id)
+                    .map_err(|_| Refusal::InvalidRequest)?,
+            };
+            !admission.initial
+                && matches!(request.action, Action::End { .. })
+                && self.tenant == scope.tenant
+                && self.conversation == scope.conversation
+                && request.conversation_id == self.conversation.as_str()
+                && self.conversation_k == scope.conversation_key
+                && member.epoch == scope.epoch
+                && actor.identity == scope.actor
+                && owner.joining_child(ticket, &child)
+        } else {
+            !owner.is_fenced()
+        };
+        if !allowed
             || participant.as_str() != member.participant
             || !owner.member(participant).is_some_and(|m| {
                 m.active && m.epoch == member.epoch && m.identity == actor.identity

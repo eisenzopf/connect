@@ -170,6 +170,7 @@ pub(in crate::sdk) fn parse(
         return Err(bad());
     }
     rvoip_uctp::v2::Identifier::try_from(event.event_id.clone()).map_err(|_| bad())?;
+    validate_departure(&event)?;
     let body = &raw["data"]["data"];
     for nested in [
         body.get("conversation_id"),
@@ -709,9 +710,91 @@ impl EventStream {
     }
 }
 
+// The epoch belongs to the original departing appearance. The current
+// recipient audience may contain a different set of members and epochs.
+fn validate_departure(event: &connect_protocol::events::JournalEvent) -> Result<()> {
+    let left = event.kind == "session_participant_left";
+    let connect_protocol::events::JournalData::SessionParticipantLeft(fact) = &event.data else {
+        return if left { Err(bad()) } else { Ok(()) };
+    };
+    if !left
+        || event.connection_id.is_some()
+        || event.session_id.as_deref() != Some(fact.session.id.as_str())
+        || event.participant_id.as_deref() != Some(fact.participant_id.as_str())
+        || fact.session.revision != event.revision
+        || fact.fact_id.is_empty()
+        || fact.fact_id.chars().count() > 512
+        || fact.fact_id.chars().any(|c| c.is_ascii_control())
+        || !(1..=9_007_199_254_740_991).contains(&fact.membership_epoch)
+        || !(1..=9_007_199_254_740_991).contains(&fact.left_at)
+        || fact.left_at > event.observed_at
+        || !matches!(
+            fact.reason.as_str(),
+            "explicit-leave"
+                | "all-connections-ended"
+                | "disconnected"
+                | "kicked"
+                | "transferred-out"
+        )
+    {
+        return Err(bad());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod helper_delivery_tests {
     use super::*;
+    #[test]
+    fn journal_departure_preserves_original_epoch_and_rejects_foreign_evidence() {
+        use serde_json::json;
+        // The negative vectors include intentionally unpaired surrogate escapes.
+        #[derive(serde::Deserialize)]
+        struct Matrix {
+            valid: Vec<Value>,
+        }
+        let matrix: Matrix =
+            serde_json::from_str(include_str!("../../../../sdk/tests/events_matrix.json")).unwrap();
+        let mut event = matrix
+            .valid
+            .iter()
+            .find(|v| v["name"] == "session_participant_left original readiness appearance")
+            .unwrap()["outcome"]["data"]["events"][0]
+            .clone();
+        event["cursor"] = json!("cursor-1");
+        event["data"]["data"]["membership_epoch"] = json!(9);
+        let cid = event["conversation_id"].as_str().unwrap().parse().unwrap();
+        let read = |value: &Value| {
+            let frame=crate::canonical::Envelope::from_value(json!({
+                "v":2,"type":"conversation.event","ts":"2026-01-01T00:00:00Z","id":"frame",
+                "cid":value["conversation_id"],"sid":value["session_id"],
+                "payload":{"event_id":value["event_id"],"cursor":value["cursor"],"kind":value["kind"],
+                "revision":value["revision"],"data":value}
+            })).unwrap();
+            parse(&frame, &cid)
+        };
+        for reason in [
+            "explicit-leave",
+            "all-connections-ended",
+            "disconnected",
+            "kicked",
+            "transferred-out",
+        ] {
+            event["data"]["data"]["reason"] = json!(reason);
+            assert_eq!(read(&event).unwrap().event.data, event["data"]);
+        }
+        for (k, v) in [
+            ("reason", json!("unrecognized")),
+            ("reason", json!(["disconnected"])),
+            ("membership_epoch", json!(0)),
+            ("participant_id", json!("other")),
+            ("left_at", json!(5)),
+        ] {
+            let mut wrong = event.clone();
+            wrong["data"]["data"][k] = v;
+            assert!(read(&wrong).is_err());
+        }
+    }
     fn inbox() -> Inbox {
         let inbox = Inbox::new(
             "room".parse().unwrap(),

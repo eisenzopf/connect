@@ -13,7 +13,7 @@ async fn reallocation_cannot_take_the_registered_physical_retirement_token() {
     crate::session_runtime::durable_keys::provision(&store, &db, &world.owner)
         .await
         .unwrap();
-    let (_, _, _, mut request) = planned(&world);
+    let (_, _, _, mut request) = planned(&world, &db).await;
     let base = crate::canonical_native::base_profile().unwrap();
     let PeerCommand::NativeConnectionOffer(offer) = &mut request.command else {
         panic!()

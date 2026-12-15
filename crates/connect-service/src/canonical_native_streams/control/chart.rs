@@ -32,9 +32,6 @@ impl Armed {
         adapter: ControlEffect,
         read: Option<&NativeReconciliationRead>,
     ) -> Result<ControlTurn> {
-        if self.turn.is_some() {
-            return Err(Error::forbidden());
-        }
         let plan = &self.prepared;
         let wire = plan.intent();
         let revision = plan.stream_revision();
@@ -65,22 +62,5 @@ impl Armed {
             return Err(Error::forbidden());
         }
         Ok(turn)
-    }
-
-    pub(super) fn observe_applied(&mut self, record: &durable::OperationRecord) -> Result<()> {
-        if record.state != durable::OperationState::Succeeded {
-            return Ok(());
-        }
-        let turn = self.turn.take().ok_or_else(Error::storage)?;
-        let original = self.open.observed_control(record);
-        let witnessed = record.outcome.is_some();
-        let binding = self.prepared.reference().is_ok_and(|parent| {
-            record.source.as_ref().is_some_and(|source| {
-                source.connection_id.as_deref() == Some(parent.connection_id.as_str())
-                    && source.expected_revision == self.prepared.intent().expected_revision
-            })
-        });
-        turn.applied(original, witnessed, binding)
-            .map_err(|_| Error::storage())
     }
 }

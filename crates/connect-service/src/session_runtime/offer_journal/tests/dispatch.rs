@@ -157,12 +157,19 @@ async fn reserve(world: &TestStore, db: &Arc<durable::Durable>, request: Admissi
     open
 }
 
+async fn activate(world: &TestStore) -> Arc<Service> {
+    let service = Service::new(world.store.clone());
+    service.install_canonical_runtime().unwrap();
+    service.activate_session_journal().await.unwrap();
+    service
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn both_dispatchers_read_the_original_offer_after_restart_without_a_replace_grant() {
     let directory = tempfile::tempdir().unwrap();
     let world = TestStore::create(&directory.path().join("cold.sqlite"));
-    let mut request = setup(&world);
     let db = Arc::new(durable_open::open_for_store(&world.store, true).unwrap());
+    let mut request = setup_on_writer(&world, &db).await;
     let key = enroll(&world, &db, &mut request).await;
     let open = reserve(&world, &db, request).await;
     let record = db.ids().encode(open.op());
@@ -180,10 +187,10 @@ async fn both_dispatchers_read_the_original_offer_after_restart_without_a_replac
         .unwrap()
         .value;
     active.publish(done.clone()).unwrap();
-    drop(active);
+    drop((active, open));
     Arc::try_unwrap(db).ok().unwrap().close();
-    let service = Service::new(world.store.clone());
-    service.install_canonical_runtime().unwrap();
+    let world = world.reopen();
+    let service = activate(&world).await;
     let runtime = service.canonical_runtime.get().unwrap();
     let before = runtime.durable.counters().live_operations;
     let (credential, reader) = issue(&world, Scope::collaboration(vec!["*".into()])).await;
@@ -251,9 +258,8 @@ async fn both_dispatchers_read_the_original_offer_after_restart_without_a_replac
 async fn current_signed_cancel_reaches_only_the_registered_offer_and_its_terminal_is_durable() {
     let directory = tempfile::tempdir().unwrap();
     let world = TestStore::create(&directory.path().join("live.sqlite"));
+    let service = activate(&world).await;
     let mut request = setup(&world);
-    let service = Service::new(world.store.clone());
-    service.install_canonical_runtime().unwrap();
     let runtime = service.canonical_runtime.get().unwrap();
     let key = enroll(&world, &runtime.durable, &mut request).await;
     let open = reserve(&world, &runtime.durable, request).await;
@@ -309,13 +315,13 @@ async fn current_signed_cancel_reaches_only_the_registered_offer_and_its_termina
 fn the_shared_lookup_reads_once_when_cold_and_never_on_the_live_path() {
     let directory = tempfile::tempdir().unwrap();
     let world = TestStore::create(&directory.path().join("meter.sqlite"));
-    let mut request = setup(&world);
     let db = Arc::new(durable_open::open_for_store(&world.store, true).unwrap());
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
         .build()
         .unwrap();
+    let mut request = rt.block_on(setup_on_writer(&world, &db));
     let key = rt.block_on(enroll(&world, &db, &mut request));
     let open = rt.block_on(reserve(&world, &db, request));
     let sink = DurableBinding::new(db.clone(), world.store.clone(), rt.handle().clone());

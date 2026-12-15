@@ -26,7 +26,7 @@ export async function browserMatrixSelection({Sdk,Client,enrollment,endpoints,un
         endpoints:contacts,preferredTransport:'webtransport',allowFallback:true,...options(),attemptTimeoutMs:3000,
         resolveEnrollment:async context=>{attempts.push({phase,transport:context.transport});return enrollment;}});
     const recover=async()=>{
-        const result=await fallback.operations.restore(reference,fallback.operationKinds.conversationCreate).wait(options());
+        const result=await fallback.operations.restore(reference,fallback.operationKinds.conversation_create).wait(options());
         check(result.snapshot.state==='completed'&&result.value.id===conversationId,'Fallback must recover the same original conversation');
         report.original_reference_recovered++;
         await journal({kind:'selection-original-recovered',phase,operationId:reference.operation_id,reference});

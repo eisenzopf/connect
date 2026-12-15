@@ -24,6 +24,7 @@ EndpointId = NewType("EndpointId", str)
 DeviceId = NewType("DeviceId", str)
 IdentityId = NewType("IdentityId", str)
 Cursor = NewType("Cursor", str)
+HistoryCursor = NewType("HistoryCursor", str)
 ConversationRevision = NewType("ConversationRevision", int)
 SessionRevision = NewType("SessionRevision", int)
 TopologyRevision = NewType("TopologyRevision", int)
@@ -172,6 +173,46 @@ class DecisionReceipt:
     observed_state: OperationState
     disposition: str
     evidence_id: str | None
+
+
+@dataclass(frozen=True, repr=False)
+class ConversationCloseOptions:
+    expected_revision: ConversationRevision | None = None
+    reason_code: int | None = None
+    reason: str | None = None
+
+
+@dataclass(frozen=True, repr=False)
+class MessageHistoryQuery:
+    since: str | None = None
+    until: str | None = None
+    since_msg_id: MessageId | None = None
+    cursor: HistoryCursor | None = None
+    limit: int | None = None
+    include_attachments: bool = False
+
+
+@dataclass(frozen=True, repr=False)
+class HistoryMessage:
+    message_id: MessageId
+    sender: ParticipantId
+    recipients: NonEmpty[ParticipantId]
+    payload: Json
+
+
+@dataclass(frozen=True, repr=False)
+class CanonicalHistoryPage:
+    messages: Sequence[HistoryMessage]
+    next_cursor: HistoryCursor | None
+
+
+@dataclass(frozen=True, repr=False)
+class ReceiptAcknowledgement:
+    conversation_id: ConversationId
+    message_id: MessageId
+    participant_id: ParticipantId
+    membership_epoch: int
+    recorded: DeliveryState | None
 
 
 @dataclass(frozen=True, repr=False)

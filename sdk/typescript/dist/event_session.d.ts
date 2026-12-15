@@ -1,0 +1,12 @@
+type Obj = Record<string, unknown>;
+export declare const text: (v: unknown, max?: number) => v is string;
+export declare const nil: (v: unknown, test: (v: unknown) => boolean) => boolean;
+export declare const num: (v: unknown) => boolean;
+export declare const epoch: (v: unknown) => boolean;
+export declare function closed(v: unknown, keys: string): v is Obj;
+export declare function list(v: unknown, max: number, test: (v: unknown) => boolean): v is unknown[];
+export declare function sessionSnapshot(v: unknown): v is Obj;
+export declare function closureReason(v: unknown): v is string;
+export declare function departure(d: unknown): d is Obj;
+export declare function boundDeparture(kind: unknown, data: unknown, cid: unknown, sid: unknown, connection: unknown, participant: unknown, revision: unknown, observedAt: unknown): boolean;
+export {};

@@ -6,7 +6,7 @@ const opts={timeoutMs:300},id=sdkId,one=first=>({first,rest:[]});
 const reference=(command='session.invite',extra={})=>({schema:'connect-operation-reference/1',operation_id:'original',command,scope:{conversation_id:'room',session_id:'session'},...extra});
 function scenario(run,{path='wss-webrtc',algorithm='EdDSA',fault}={}) {
  let revision=0,state='invited',recordOverride,revisionOverride,mode=fault,snapshotHook;const records=new Map();
- const view=(sid='session')=>({id:sid,conversation_id:'room',state,media:['data'],intent:'synthetic',capabilities_offer:{data:['reliable-ordered']},codec_preferences:[],is_main:true,revision,topology_revision:revision,created_at:1,updated_at:2,ended_reason:null});
+ const view=(sid='session')=>({id:sid,conversation_id:'room',state,media:['data'],intent:'synthetic',capabilities_offer:mode==='null-offer'?null:mode==='bad-offer'?[]:{data:['reliable-ordered']},codec_preferences:[],is_main:true,revision,topology_revision:revision,created_at:1,updated_at:2,ended_reason:null});
  const items=()=>[{kind:'conversation',data:{conversation_id:'room',revision,closed:false,policy:'persistent'}},...['caller','callee'].map((pid,i)=>({kind:'participant',data:{participant_id:pid,conversation_id:'room',identity_id:i?'wss_identity':'other',kind:'human',role:'participant',membership_epoch:1,active:mode!=='removed'||i===0,removal_reason:null}})),{kind:'connection',data:{connection_id:mode==='foreign-connection'?'other':'connection',session_id:mode==='foreign-parent'?'other':'session',participant_id:'callee',membership_epoch:1,endpoint_id:'endpoint',device_id:'device',generation:1,revision:3,...(mode==='missing-control'?{}:{stream_revision:mode==='observed-control'?9:mode==='bad-control'?0:null}),state:'ready',replaces:null}},
  {kind:'stream',data:{stream_id:'source',session_id:'session',participant_id:'callee',connection_id:'connection',medium:'video',state:'active',revision:7}},
  ...(mode==='scoped-streams'?[{kind:'connection',data:{connection_id:'subscriber',session_id:'session',participant_id:'caller',membership_epoch:1,endpoint_id:'endpoint',device_id:'device',generation:1,revision:4,stream_revision:null,state:'ready',replaces:null}}]:[]),
@@ -44,7 +44,7 @@ function scenario(run,{path='wss-webrtc',algorithm='EdDSA',fault}={}) {
 for(const path of ['webtransport','wss-webrtc'])test(`typed browser ${path} mutations return observable operations and restore status without resubmitting`,()=>scenario(async({f,client})=>{
  const room=client.conversations.byId(id('room')),operation=await room.sessions.invite({sessionId:id('session'),to:[id('callee')],medium:'text-chat',intent:'synthetic',capabilities:{data:['reliable-ordered']}},{...opts,operationId:id('original')});
  assert.equal(operation.reference.operationId,'original');assert.equal(f.sent.filter(x=>x.type==='operation.get').length,0);
- const restored=client.operations.restore(operation.referenceJson(),browserOperationKinds.sessionInvite);const completion=await restored.wait(opts);assert.equal(completion.value.id,'session');assert.equal(completion.value.conversationId,'room');assert.equal(completion.snapshot.state,'completed');assert.equal(completion.value.receiptSnapshot.state,'invited');
+ const restored=client.operations.restore(operation.referenceJson(),browserOperationKinds.session_invite);const completion=await restored.wait(opts);assert.equal(completion.value.id,'session');assert.equal(completion.value.conversationId,'room');assert.equal(completion.snapshot.state,'completed');assert.equal(completion.value.receiptSnapshot.state,'invited');
  assert.equal((await completion.value.refresh(opts)).id,'session');assert.equal(f.sent.filter(x=>x.type==='session.invite').length,1);assert.throws(()=>restored.reference.scope.sessionId='foreign');
 },{path}));
 for(const action of ['accept','reject'])test(`typed incoming invitation supplies scoped Session for ${action} after current-authorized refresh`,()=>scenario(async({f,client,peer})=>{
@@ -52,18 +52,20 @@ for(const action of ['accept','reject'])test(`typed incoming invitation supplies
  const hint=(await incoming.next()).value;assert.equal(hint.session.id,'session');assert.equal(hint.session.conversationId,'room');assert.equal(hint.to,'callee');assert.equal(hint.source.correlationId,'original-invite');assert.throws(()=>hint.capabilities.data.push('foreign'));
  assert.equal(f.sent.filter(v=>v.type==='conversation.get').length,1);const current=await hint.session.refresh(opts);
  const operation=action==='accept'?await hint.session.accept({capabilities:{data:['reliable-ordered']},expectedTopologyRevision:current.topologyRevision},{...opts,operationId:id('decision')}):await hint.session.reject({reasonCode:486,reason:'Unavailable',expectedTopologyRevision:current.topologyRevision},{...opts,operationId:id('decision')});
- const result=await operation.wait(opts);assert.equal(action==='accept'?result.value.id:result.value.session.id,'session');assert.equal(f.sent.filter(v=>v.type==='session.'+action).length,1);await incoming.close();assert.deepEqual(await incoming.next(),{done:true,value:undefined});
+ const result=await operation.wait(opts);
+ if(action==='reject')assert.deepEqual([result.value.reasonCode,result.value.reason],[486,'Unavailable']);
+ assert.equal(action==='accept'?result.value.id:result.value.session.id,'session');assert.equal(f.sent.filter(v=>v.type==='session.'+action).length,1);await incoming.close();assert.deepEqual(await incoming.next(),{done:true,value:undefined});
 }));
 test('operation references refuse foreign kinds, scopes and unsupported continuation without IO',()=>scenario(async({f,client})=>{
  const n=f.sent.length;
- for(const value of [reference('session.accept'),reference('session.invite',{extra:'x'}),reference('session.invite',{scope:{conversation_id:'room'}}),reference('session.invite',{scope:{conversation_id:'room',session_id:'session',connection_id:'foreign'}})])assert.throws(()=>client.operations.restore(value,browserOperationKinds.sessionInvite),e=>e instanceof BrowserSdkError&&e.kind==='validation');
+ for(const value of [reference('session.accept'),reference('session.invite',{extra:'x'}),reference('session.invite',{scope:{conversation_id:'room'}}),reference('session.invite',{scope:{conversation_id:'room',session_id:'session',connection_id:'foreign'}})])assert.throws(()=>client.operations.restore(value,browserOperationKinds.session_invite),e=>e instanceof BrowserSdkError&&e.kind==='validation');
  assert.throws(()=>client.operations.recover({operationId:'original',command:'session.invite',scope:{conversationId:'room',sessionId:'session',connectionId:'foreign'}}),{kind:'validation'});assert.equal(f.sent.length,n);
 }));
 for(const fault of ['record','revision'])test(`operation ${fault} rollback/rebinding refuses and retires its physical`,()=>scenario(async({client,setRecord,setRevision})=>{
- const op=client.operations.restore(reference(),browserOperationKinds.sessionInvite);await op.status(opts);if(fault==='record')setRecord('foreign-record');else setRevision(0);await assert.rejects(()=>op.status(opts),{kind:'protocol'});assert.equal(client.transport.state,'disconnected');
+ const op=client.operations.restore(reference(),browserOperationKinds.session_invite);await op.status(opts);if(fault==='record')setRecord('foreign-record');else setRevision(0);await assert.rejects(()=>op.status(opts),{kind:'protocol'});assert.equal(client.transport.state,'disconnected');
 }));
 test('cancelled operation wait preserves original reference and never dispatches cancellation/mutation',()=>scenario(async({client,f})=>{
- const op=client.operations.restore(reference(),browserOperationKinds.sessionInvite),abort=new AbortController();const pending=op.wait({timeoutMs:200,signal:abort.signal});setTimeout(()=>abort.abort(),10);await assert.rejects(()=>pending,{kind:'cancelled'});assert.equal(op.reference.operationId,'original');assert.equal(f.sent.filter(v=>!v.type.startsWith('auth.')&&v.type!=='operation.get').length,0);
+ const op=client.operations.restore(reference(),browserOperationKinds.session_invite),abort=new AbortController();const pending=op.wait({timeoutMs:200,signal:abort.signal});setTimeout(()=>abort.abort(),10);await assert.rejects(()=>pending,{kind:'cancelled'});assert.equal(op.reference.operationId,'original');assert.equal(f.sent.filter(v=>!v.type.startsWith('auth.')&&v.type!=='operation.get').length,0);
 },{fault:'pending'}));
 test('snapshot pagination cannot combine different authorized revisions',()=>scenario(async({client,f})=>{
  await assert.rejects(()=>client.conversations.byId(id('room')).refresh(opts),{kind:'resync-required'});assert.equal(f.sent.filter(v=>v.type==='conversation.get').length,2);
@@ -83,7 +85,7 @@ test('uncertain malformed mutation response retains the submitted original opera
  assert.equal(f.sent.filter(f=>f.type==='session.invite').length,1);
 },{fault:'foreign-ack'}));
 test('recover keeps the typed result and reads only the original operation',()=>scenario(async({client,f})=>{
- const restored=client.operations.restore(reference(),browserOperationKinds.sessionInvite),operation=client.operations.recover(restored.reference);
+ const restored=client.operations.restore(reference(),browserOperationKinds.session_invite),operation=client.operations.recover(restored.reference);
  assert.equal((await operation.wait(opts)).value.id,'session');assert.equal(f.sent.filter(f=>f.type==='session.invite').length,0);
 }));
 for(const forbidden of [{connid:'foreign'},{in_reply_to:'unknown'},{expected_revision:0}])test('incoming invitation refuses foreign scope '+Object.keys(forbidden)[0],()=>scenario(async({client,peer})=>{
@@ -142,7 +144,7 @@ for(const path of ['webtransport','wss-webrtc']) {
   const body=structuredClone(input),operation=await session.update(body,sdkRevision(0),{...opts,operationId:id('session-update')});
   if(body.codecPreferences)body.codecPreferences.first='changed';if(body.media)body.media.first='video';
   assert.equal(f.sent.filter(v=>v.type==='operation.get').length,0);assert.equal(operation.reference.command,'session.update');
-  const restored=client.operations.restore(operation.referenceJson(),browserOperationKinds.sessionUpdate),completed=await restored.wait(opts);
+  const restored=client.operations.restore(operation.referenceJson(),browserOperationKinds.session_update),completed=await restored.wait(opts);
   assert.equal(completed.value.id,'session');assert.equal(completed.value.receiptSnapshot.topologyRevision,1);assert.equal(f.sent.filter(v=>v.type==='session.update').length,1);
   const wire=f.sent.find(v=>v.type==='session.update');assert.equal(wire.expected_revision,0);
   const expected=input.action==='participant-leave'?{action:input.action,participant_id:'callee'}:input.action==='role-change'?{action:input.action,participant_id:'callee',role:'observer'}:input.action==='medium-upgrade'?{action:input.action,media:['audio','screen']}:{action:input.action,codec_preferences:['opus','vp8']};assert.deepEqual(JSON.parse(JSON.stringify(wire.payload)),{kind:expected.action,details:Object.fromEntries(Object.entries(expected).filter(([key])=>key!=='action'))});
@@ -241,3 +243,9 @@ for(const path of ['webtransport','wss-webrtc'])test(`typed ${path} Connection e
 for(const fault of ['bad-control','missing-control'])test(`typed Connection rejects ${fault} snapshot control revision`,()=>scenario(async({client})=>{
  await assert.rejects(()=>client.conversations.byId(id('room')).sessions.byId(id('session')).connections.byId(id('connection')).refresh(opts),{kind:'protocol'});
 },{fault}));
+
+test('signed Session capabilities distinguish null from invalid data',()=>scenario(async({client,setMode})=>{
+ const session=client.conversations.byId('room').sessions.byId('session');
+ setMode('null-offer');assert.equal((await session.refresh(opts)).capabilitiesOffer,null);
+ setMode('bad-offer');await assert.rejects(session.refresh(opts),{kind:'protocol'});
+}));

@@ -1,4 +1,18 @@
 import {
+    type ConversationCloseOptions,
+    type MessageHistoryQuery,
+    type CanonicalHistoryPage,
+    type SdkReceiptAcknowledgement,
+    closeInput,
+    historyInput,
+    historyPage,
+    reportInput,
+    reportOutcome,
+    closedConversation,
+    verifyMutation,
+    verifyReplies,
+} from "./sdk_conversation_commands.js";
+import {
     createBrowserRaw,
     type BrowserRawCanonical,
 } from "./browser_sdk_raw.js";
@@ -322,6 +336,12 @@ interface Kind<T> {
     ) => T;
 }
 const kinds = new WeakMap<object, Kind<unknown>>();
+// An in-process reference must retain its independently checked decoder.
+// Portable JSON uses restore(saved, expectedKind) after restart.
+const referenceKinds = new WeakMap<
+    object,
+    { kind: BrowserOperationKind<unknown>; record?: string }
+>();
 function kind<T>(
     command: string,
     scope: Kind<T>["scope"],
@@ -367,6 +387,8 @@ export interface BrowserSessionDecision {
     readonly session: BrowserSession;
     readonly state: "rejected" | "cancelled";
     readonly topologyRevision: SdkRevision<"topology">;
+    readonly reasonCode: number;
+    readonly reason: string;
 }
 function numeric(v: unknown): v is number {
     return Number.isSafeInteger(v) && Number(v) >= 0;
@@ -479,6 +501,8 @@ function decisionResult(
             .byId(d.conversation_id as ConversationId)
             .sessions.byId(d.session_id as SessionId),
         state: d.state as "rejected" | "cancelled",
+        reasonCode: d.reason_code as number,
+        reason: d.reason,
         topologyRevision: d.revision as SdkRevision<"topology">,
     });
 }
@@ -683,25 +707,25 @@ function moveResult(
     });
 }
 export const browserOperationKinds = Object.freeze({
-    sessionHandoff: kind("session.handoff", "connection", handoffResult),
-    connectionReplace: kind("connection.replace", "connection", moveResult),
-    sessionConsult: kind("session.consult", "connection", consultationResult),
-    sessionConsultReturn: kind(
+    session_handoff: kind("session.handoff", "connection", handoffResult),
+    connection_replace: kind("connection.replace", "connection", moveResult),
+    session_consult: kind("session.consult", "connection", consultationResult),
+    session_consult_return: kind(
         "session.consult.return",
         "connection",
         consultationReturnResult,
     ),
-    operationCancel: kind("operation.cancel", "decision", (v, c, key) =>
+    operation_cancel: kind("operation.cancel", "decision", (v, c, key) =>
         operationDecisionResult(v, key, () =>
             current(c).malformed(key, "recorded"),
         ),
     ),
-    operationReconcile: kind("operation.reconcile", "decision", (v, c, key) =>
+    operation_reconcile: kind("operation.reconcile", "decision", (v, c, key) =>
         operationDecisionResult(v, key, () =>
             current(c).malformed(key, "recorded"),
         ),
     ),
-    connectionUpdate: kind("connection.update", "connection", (v, c, k) =>
+    connection_update: kind("connection.update", "connection", (v, c, k) =>
         observedControl(
             updateResult(v, k, controlConnection(v, c, k), () =>
                 current(c).malformed(k, "recorded"),
@@ -710,7 +734,7 @@ export const browserOperationKinds = Object.freeze({
             k,
         ),
     ),
-    streamSubscribe: kind("stream.subscribe", "connection", (v, c, k) =>
+    stream_subscribe: kind("stream.subscribe", "connection", (v, c, k) =>
         observedControl(
             selectionResult(v, k, controlConnection(v, c, k), () =>
                 current(c).malformed(k, "recorded"),
@@ -719,7 +743,7 @@ export const browserOperationKinds = Object.freeze({
             k,
         ),
     ),
-    streamUnsubscribe: kind("stream.unsubscribe", "connection", (v, c, k) =>
+    stream_unsubscribe: kind("stream.unsubscribe", "connection", (v, c, k) =>
         observedControl(
             selectionResult(v, k, controlConnection(v, c, k), () =>
                 current(c).malformed(k, "recorded"),
@@ -728,9 +752,9 @@ export const browserOperationKinds = Object.freeze({
             k,
         ),
     ),
-    connectionOffer: kind("connection.offer", "connection", connectionResult),
-    connectionEnd: kind("connection.end", "connection", connectionResult),
-    conversationCreate: kind("conversation.create", "root", (v, c, k) => {
+    connection_offer: kind("connection.offer", "connection", connectionResult),
+    connection_end: kind("connection.end", "connection", connectionResult),
+    conversation_create: kind("conversation.create", "root", (v, c, k) => {
         if (
             !object(v) ||
             v.kind !== "conversation" ||
@@ -742,30 +766,52 @@ export const browserOperationKinds = Object.freeze({
             return current(c).malformed(k, "recorded");
         return c.conversations.byId(v.data.id as ConversationId);
     }),
-    participantAdd: kind(
+    conversation_participant_add: kind(
         "conversation.participant.add",
         "conversation",
         participantResult,
     ),
-    participantUpdate: kind(
+    conversation_participant_update: kind(
         "conversation.participant.update",
         "conversation",
         participantResult,
     ),
-    participantRemove: kind(
+    conversation_participant_remove: kind(
         "conversation.participant.remove",
         "conversation",
         participantResult,
     ),
-    messageSend: kind("message.send", "conversation", (v, c, k) =>
+    conversation_close: kind(
+        "conversation.close",
+        "conversation",
+        (v, c, k) => {
+            const bad = () => current(c).malformed(k, "recorded");
+            if (!object(v) || v.kind !== "conversation") return bad();
+            const cid = k.scope.conversationId as ConversationId;
+            closedConversation(
+                v.data,
+                cid,
+                k.operationId,
+                current(c).tenant,
+                bad,
+            );
+            return c.conversations.byId(cid);
+        },
+    ),
+    message_read: kind("message.read", "conversation", (v, c, k) =>
+        reportOutcome(v, k.scope.conversationId as ConversationId, () =>
+            current(c).malformed(k, "recorded"),
+        ),
+    ),
+    message_send: kind("message.send", "conversation", (v, c, k) =>
         messageResult(v, k, () => current(c).malformed(k, "recorded")),
     ),
-    sessionInvite: kind("session.invite", "session", sessionResult),
-    sessionAccept: kind("session.accept", "session", sessionResult),
-    sessionUpdate: kind("session.update", "session", sessionResult),
-    sessionEnd: kind("session.end", "session", sessionResult),
-    sessionReject: kind("session.reject", "session", decisionResult),
-    sessionCancelInvitation: kind("session.cancel", "session", decisionResult),
+    session_invite: kind("session.invite", "session", sessionResult),
+    session_accept: kind("session.accept", "session", sessionResult),
+    session_update: kind("session.update", "session", sessionResult),
+    session_end: kind("session.end", "session", sessionResult),
+    session_reject: kind("session.reject", "session", decisionResult),
+    session_cancel: kind("session.cancel", "session", decisionResult),
 });
 function descriptor<T>(k: BrowserOperationKind<T>): Kind<T> {
     const d = kinds.get(k);
@@ -1311,6 +1357,9 @@ export class BrowserOperation<T> {
             referenceJson(ref),
             kind,
         ) as BrowserSdkOperationReference<T>;
+        referenceKinds.set(this.reference, {
+            kind: kind as BrowserOperationKind<unknown>,
+        });
         if (this.reference.continuation?.kind === "consultation")
             this.#record = this.reference.continuation.record_id;
         Object.freeze(this);
@@ -1341,7 +1390,11 @@ export class BrowserOperation<T> {
                             ? "create"
                             : this.reference.command === "message.send"
                               ? "send"
-                              : this.reference.command,
+                              : this.reference.command === "conversation.close"
+                                ? "close"
+                                : this.reference.command === "message.read"
+                                  ? "message_receipt"
+                                  : this.reference.command,
                 },
                 new Budget(options).options(),
             );
@@ -1367,6 +1420,8 @@ export class BrowserOperation<T> {
                     ),
             );
         this.#record = value.record_id as string;
+        if (this.reference.continuation?.kind === "consultation")
+            referenceKinds.get(this.reference)!.record = this.#record;
         this.#revision = Number(value.revision);
         if (
             value.native_replacement_prepared !== undefined &&
@@ -1546,7 +1601,7 @@ export class BrowserOperation<T> {
             expected_revision: expectedTopologyRevision,
         };
         return this.client[submit](
-            browserOperationKinds.sessionConsultReturn,
+            browserOperationKinds.session_consult_return,
             {
                 consultation_record_id: record!,
                 retained_connid: context!.retained_connection_id,
@@ -1566,7 +1621,7 @@ export class BrowserOperation<T> {
         options: BrowserSdkMutationOptions,
     ): Promise<BrowserOperation<BrowserDecisionReceipt>> {
         return this.decide(
-            browserOperationKinds.operationCancel,
+            browserOperationKinds.operation_cancel,
             undefined,
             options,
         );
@@ -1585,7 +1640,7 @@ export class BrowserOperation<T> {
         )
             invalid();
         return this.decide(
-            browserOperationKinds.operationReconcile,
+            browserOperationKinds.operation_reconcile,
             { outcome: input.outcome, evidence_id: input.evidenceId },
             options,
         );
@@ -1818,7 +1873,7 @@ export class BrowserSdkClient {
             )
                 invalid();
             return this[submit](
-                browserOperationKinds.conversationCreate,
+                browserOperationKinds.conversation_create,
                 {
                     tenant_id: current(this).tenant,
                     policy: input.policy,
@@ -1837,19 +1892,30 @@ export class BrowserSdkClient {
         restore: <T>(saved: Json, k: BrowserOperationKind<T>) => {
             let captured: Json;
             try {
-                captured = copy(saved);
+                captured = parseCanonicalJson(
+                    new TextEncoder().encode(canonicalJson(saved, 4096)),
+                    4096,
+                );
             } catch {
                 return invalid();
             }
             return new BrowserOperation(this, reference(captured, k), k);
         },
-        recover: <T>(ref: BrowserSdkOperationReference<T>) => {
-            if (!ref) invalid();
-            const k = Object.values(browserOperationKinds).find(
-                (k) => k.command === ref.command,
-            ) as BrowserOperationKind<T> | undefined;
-            if (!k) invalid();
-            return new BrowserOperation(this, ref, k);
+        recover: <T>(
+            ref: BrowserSdkOperationReference<T>,
+        ): BrowserOperation<T> => {
+            const provenance = referenceKinds.get(ref);
+            if (!provenance) invalid();
+            const saved = referenceJson(ref);
+            if (provenance.record !== undefined)
+                saved.continuation = {
+                    ...(saved.continuation as JsonObject),
+                    record_id: provenance.record,
+                };
+            return this.operations.restore(
+                saved,
+                provenance.kind as BrowserOperationKind<T>,
+            );
         },
     };
     private constructor(s: State) {
@@ -2072,7 +2138,19 @@ export class BrowserSdkClient {
             const updates = frames.filter(
                 (f) => f.type === "operation.updated",
             );
-            if (d.command === "message.send") {
+            if (
+                d.command === "message.read" ||
+                d.command === "conversation.close"
+            ) {
+                verifyMutation(
+                    frames,
+                    key.scope.conversationId as ConversationId,
+                    key.operationId,
+                    s.tenant,
+                    d.command === "message.read" ? captured.msg_id : undefined,
+                    () => s.malformed(key, "uncertain"),
+                );
+            } else if (d.command === "message.send") {
                 const ack = frames.find((f) => f.type === "ack");
                 if (
                     !ack ||
@@ -2253,7 +2331,7 @@ export class BrowserParticipant {
     ): Promise<BrowserOperation<BrowserParticipant>> {
         fields(input, ["role", "expectedConversationRevision"], invalid);
         return this.client[submit](
-            browserOperationKinds.participantUpdate,
+            browserOperationKinds.conversation_participant_update,
             {
                 participant_id: this.id,
                 role: membershipRole(input.role, invalid),
@@ -2276,7 +2354,7 @@ export class BrowserParticipant {
     ): Promise<BrowserOperation<BrowserParticipant>> {
         fields(input, ["expectedConversationRevision"], invalid);
         return this.client[submit](
-            browserOperationKinds.participantRemove,
+            browserOperationKinds.conversation_participant_remove,
             { participant_id: this.id },
             {
                 cid: this.conversationId,
@@ -2321,7 +2399,7 @@ export class BrowserConversation {
             if (!identifier(input.identityId) || !identityKind(input.kind))
                 invalid();
             return this.client[submit](
-                browserOperationKinds.participantAdd,
+                browserOperationKinds.conversation_participant_add,
                 {
                     identity_id: input.identityId,
                     kind: input.kind,
@@ -2376,7 +2454,7 @@ export class BrowserConversation {
             if (!identifier(input.sessionId)) invalid();
             const body = sessionInviteBody(input, invalid);
             return this.client[submit](
-                browserOperationKinds.sessionInvite,
+                browserOperationKinds.session_invite,
                 body,
                 { cid: this.id, sid: input.sessionId },
                 options,
@@ -2389,6 +2467,62 @@ export class BrowserConversation {
     ) {
         Object.freeze(this);
     }
+    close(
+        input: ConversationCloseOptions,
+        options: BrowserSdkMutationOptions,
+    ): Promise<BrowserOperation<BrowserConversation>> {
+        const { expected_revision, ...body } = closeInput(input, invalid);
+        return this.client[submit](
+            browserOperationKinds.conversation_close,
+            body,
+            {
+                cid: this.id,
+                ...(expected_revision === undefined
+                    ? {}
+                    : { expected_revision: expected_revision as number }),
+            },
+            options,
+        );
+    }
+    async history(
+        query: MessageHistoryQuery,
+        options: BrowserSdkRequestOptions,
+    ): Promise<CanonicalHistoryPage> {
+        const body = historyInput(query, invalid),
+            state = current(this.client),
+            bad = () => state.malformed();
+        const frames = await state.request(
+            "message.history",
+            body,
+            { cid: this.id },
+            new Budget(options).options(),
+        );
+        const ack = verifyReplies(frames, this.id, undefined, bad);
+        const messages = frames
+            .slice(0, -1)
+            .map((frame) =>
+                frame.type === "message.send" ? frame.payload : bad(),
+            );
+        return freeze(
+            historyPage(
+                { messages, nextCursor: ack.next_cursor ?? null },
+                body,
+                bad,
+            ),
+        );
+    }
+    reportRead(
+        messageId: MessageId,
+        readAt: string,
+        options: BrowserSdkMutationOptions,
+    ): Promise<BrowserOperation<SdkReceiptAcknowledgement>> {
+        return this.client[submit](
+            browserOperationKinds.message_read,
+            reportInput(messageId, readAt, invalid),
+            { cid: this.id },
+            options,
+        );
+    }
     send(
         input: {
             readonly messageId: MessageId;
@@ -2398,7 +2532,7 @@ export class BrowserConversation {
         options: BrowserSdkMutationOptions,
     ): Promise<BrowserOperation<BrowserMessageAcceptance>> {
         return this.client[submit](
-            browserOperationKinds.messageSend,
+            browserOperationKinds.message_send,
             messageBody(input, invalid),
             { cid: this.id },
             options,
@@ -2484,7 +2618,7 @@ export class BrowserSession {
             fields(options, ["timeoutMs", "signal"], invalid);
             const key = reference(
                 referenceJson(input.operation),
-                browserOperationKinds.connectionReplace,
+                browserOperationKinds.connection_replace,
             );
             const context = key.continuation;
             if (
@@ -2513,7 +2647,7 @@ export class BrowserSession {
             const operation = new BrowserOperation(
                 this.client,
                 key,
-                browserOperationKinds.connectionReplace,
+                browserOperationKinds.connection_replace,
             );
             let snapshot: BrowserOperationSnapshot;
             const moved = news(this.client, key);
@@ -2825,7 +2959,7 @@ export class BrowserSession {
                         connectionId: input.connectionId,
                     },
                 }),
-                browserOperationKinds.connectionOffer,
+                browserOperationKinds.connection_offer,
             );
             if (
                 s.local.has(connectionId) ||
@@ -2930,7 +3064,7 @@ export class BrowserSession {
                 return new BrowserOperation(
                     this.client,
                     key,
-                    browserOperationKinds.connectionOffer,
+                    browserOperationKinds.connection_offer,
                 );
             } catch (error) {
                 throw translated(
@@ -2991,7 +3125,7 @@ export class BrowserSession {
                 if (!(input.consultation instanceof BrowserOperation)) bad();
                 const parent = this.client.operations.restore(
                         input.consultation.referenceJson(),
-                        browserOperationKinds.sessionConsult,
+                        browserOperationKinds.session_consult,
                     ),
                     saved = parent.reference;
                 if (
@@ -3035,7 +3169,7 @@ export class BrowserSession {
             expected_revision: intent!.expected,
         };
         return this.client[submit](
-            browserOperationKinds.sessionHandoff,
+            browserOperationKinds.session_handoff,
             intent!.body,
             scope,
             mutationRemainder(budget!, key),
@@ -3056,7 +3190,7 @@ export class BrowserSession {
                 expected_revision: input.expectedTopologyRevision,
             };
         return this.client[submit](
-            browserOperationKinds.sessionConsult,
+            browserOperationKinds.session_consult,
             body,
             scope,
             options,
@@ -3090,7 +3224,7 @@ export class BrowserSession {
             invalid,
         );
         return this.client[submit](
-            browserOperationKinds.sessionInvite,
+            browserOperationKinds.session_invite,
             body,
             {
                 cid: this.conversationId,
@@ -3106,7 +3240,7 @@ export class BrowserSession {
         options: BrowserSdkMutationOptions,
     ): Promise<BrowserOperation<BrowserSession>> {
         return this.client[submit](
-            browserOperationKinds.sessionUpdate,
+            browserOperationKinds.session_update,
             sessionUpdateBody(input, invalid),
             {
                 cid: this.conversationId,
@@ -3126,7 +3260,7 @@ export class BrowserSession {
         fields(input, ["capabilities", "expectedTopologyRevision"], invalid);
         sessionCapabilities(input.capabilities, invalid);
         return this.client[submit](
-            browserOperationKinds.sessionAccept,
+            browserOperationKinds.session_accept,
             { capabilities_answer: input.capabilities },
             {
                 cid: this.conversationId,
@@ -3172,7 +3306,7 @@ export class BrowserSession {
         },
         options: BrowserSdkMutationOptions,
     ) {
-        return this.decide(browserOperationKinds.sessionReject, input, options);
+        return this.decide(browserOperationKinds.session_reject, input, options);
     }
     cancelInvitation(
         input: {
@@ -3183,7 +3317,7 @@ export class BrowserSession {
         options: BrowserSdkMutationOptions,
     ) {
         return this.decide(
-            browserOperationKinds.sessionCancelInvitation,
+            browserOperationKinds.session_cancel,
             input,
             options,
         );
@@ -3196,7 +3330,7 @@ export class BrowserSession {
         },
         options: BrowserSdkMutationOptions,
     ) {
-        return this.decide(browserOperationKinds.sessionEnd, input, options);
+        return this.decide(browserOperationKinds.session_end, input, options);
     }
 }
 export interface BrowserIncomingInvitation {
@@ -3646,7 +3780,7 @@ export class BrowserConnection {
         ): Promise<BrowserOperation<BrowserStreamSelectionReceipt>> => {
             if (!input) invalid();
             return this.client[submit](
-                browserOperationKinds.streamSubscribe,
+                browserOperationKinds.stream_subscribe,
                 subscribeBody(input.selectors, invalid),
                 {
                     cid: this.conversationId,
@@ -3668,7 +3802,7 @@ export class BrowserConnection {
         ): Promise<BrowserOperation<BrowserStreamSelectionReceipt>> => {
             if (!input) invalid();
             return this.client[submit](
-                browserOperationKinds.streamUnsubscribe,
+                browserOperationKinds.stream_unsubscribe,
                 unsubscribeBody(input.streams, invalid),
                 {
                     cid: this.conversationId,
@@ -3762,7 +3896,7 @@ export class BrowserConnection {
         options: BrowserSdkMutationOptions,
     ): Promise<BrowserOperation<BrowserConnectionUpdateReceipt>> {
         return this.client[submit](
-            browserOperationKinds.connectionUpdate,
+            browserOperationKinds.connection_update,
             updateBody(input, invalid),
             {
                 cid: this.conversationId,
@@ -3786,7 +3920,7 @@ export class BrowserConnection {
                 expected_revision: intent.expected,
             };
         return this.client[submit](
-            browserOperationKinds.connectionReplace,
+            browserOperationKinds.connection_replace,
             intent.body,
             scope,
             options,
@@ -3811,7 +3945,7 @@ export class BrowserConnection {
         )
             invalid();
         return this.client[submit](
-            browserOperationKinds.connectionEnd,
+            browserOperationKinds.connection_end,
             { reason_code: input.reasonCode, reason: input.reason },
             {
                 cid: this.conversationId,

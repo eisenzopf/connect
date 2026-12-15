@@ -1,3 +1,4 @@
+import { boundDeparture } from "./event_session.js";
 import { randomUUID } from "node:crypto";
 import { inspect } from "node:util";
 import { NodeSdkError, object } from "./sdk_helper.js";
@@ -76,6 +77,8 @@ function event(value, cid) {
             return bad();
         seen.add(member.participantId);
     }
+    if (!boundDeparture(value.kind, value.data, cid, value.sessionId, value.connectionId, value.participantId, value.revision, value.observedAt))
+        return bad();
     const body = value.data !== null &&
         typeof value.data === "object" &&
         !Array.isArray(value.data)

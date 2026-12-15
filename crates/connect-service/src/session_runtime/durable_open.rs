@@ -294,6 +294,7 @@ impl TestStore {
     fn from_store(store: connect_store::Store) -> Self {
         use connect_protocol::{Operation, Outcome};
         let store = std::sync::Arc::new(store);
+        store.load_runtime_memberships().unwrap();
         let owner = store.create_identity("owner").unwrap().id;
         let peer = store.create_identity("peer").unwrap().id;
         let expiry = chrono::Utc::now().timestamp() + 3600;
@@ -320,6 +321,17 @@ impl TestStore {
             key,
             conversation: conversation.id,
             conversation_k,
+        }
+    }
+
+    /// Keep only public fixture IDs and keys across the simulated restart.
+    pub(crate) fn reopen(self) -> Self {
+        let path = self.store.path().to_owned();
+        drop(self.store);
+        let store = connect_store::Store::open(&path, connect_protocol::Limits::default()).unwrap();
+        Self {
+            store: std::sync::Arc::new(store),
+            ..self
         }
     }
 

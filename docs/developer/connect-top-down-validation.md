@@ -1,0 +1,77 @@
+# Connect master validation index
+
+[Review every numbered item](connect-top-down-validation.html) · [Download the cross-reference](connect-top-down-validation.csv) · [Implementation plan](connect-journal-validation-plan.md) · [Evidence ledger](connect-orchestration-state-machine-plan.json)
+
+Start at a VoIP 3 action, follow the governing contract and selected YAML rule, then check the SDK request and observed result through the real server. Start at a Rust function or SQL operation to audit the same path in reverse. Scope links identify what to inspect. A passing case needs a real execution trace, its refusal or recovery case and independent review.
+
+## Reading the identifiers
+
+Use the same identifier in a review comment, a test description or a link. A document code identifies the authority and a number identifies the item. The [ID register](connect-validation-ids.json) retains each published number across edits and reordering. Use the existing contract, gate, rule and failure identifiers alongside these codes. Source line numbers only help navigation.
+
+| Code | Source and responsibility |
+| --- | --- |
+| NOUN, DES, VC-D, ADR | The model nouns, design sections and approved decisions explain scope. |
+| VOIP | [VoIP 3 actions](connect-voip3-uctp-design.html#verbs) define what a participant can do. Preserve the existing VC decisions and proofs. |
+| CO-R, COS | [Requirements, owners, tests and independent review](connect-orchestration-verification.html) govern acceptance. |
+| C001 … | Each file under [contracts](../../contracts/) has its own code. The second number identifies an indexed clause, section, declaration, schema, vector or fixture. |
+| WIRE, U6-REQ, HTTP | [UCTP](../../contracts/connect-uctp.md) and the [server endpoint inventory](../../contracts/http-endpoints.json) govern wire scope, correlation and refusals. |
+| YAML, EVT, GRD, EFF | [YAML v3](../../orchestration/connect.yaml) alone defines executable rules, signals, guards and effects. Preserve retired rows for history and exclude them from runtime selection. |
+| REG, FACT, TYPE, BIND | State regions, facts, types and wire binding metadata describe the chart inputs. |
+| SDK | [Shared SDK specification](../../contracts/sdk-gate-6-api.json) defines methods, command types, mutation IDs and results. Verify per-language and specialized paths independently. |
+| TX, JRN | [Transaction groups](connect-contract-master.html#transactions) and [journal paths](connect-contract-master.html#checkpoints) define the Rust owner, append boundaries, evidence and SQL budget. |
+| RUST, VAR, ADP, BRG | Rust SDK handles, specialized variants, transports and managed adapters. |
+| STEP, RS, TS, PY | Reviewed route positions and actual Rust, TypeScript and Python functions. A historical name points at its replacement. |
+| SQL, DDL | Referenced tables and the migration or inventory that declares each one. A table without a traced caller still requires a writer audit. |
+| PROD, EVID, FAIL | Production bindings, evidence and original failures in the verification ledger. |
+| OPS | [Runtime ownership and journal checkpoints](../../contracts/connect-operations.md#L166) govern every transaction, including internal workers and adapters. |
+| G1 … G6 | Gate acceptance items retain their original IDs and historical evidence limits. Require requalification for changed paths. |
+| ALIGN | [Findings](connect-contract-master.html#gaps) point to the earliest layer to correct. Priority and evidence come from the existing review register and orchestration ledger. |
+
+## Required checks for every applicable path
+
+| Item | Invariant | Counterexample to exercise |
+| --- | --- | --- |
+| [OPS-001](../../contracts/connect-operations.md#L173) | Rust owns live state and indexes. | Remove access to legacy tables during a live read. No result cache may mask a dependency. |
+| [OPS-002](../../contracts/connect-operations.md#L180) | One immutable fact INSERT plus at most one batched delivery INSERT per append, including trigger work. | Fail the second INSERT. Neither batch may persist. Compare one recipient with many. |
+| [OPS-003](../../contracts/connect-operations.md#L191) | Publish the Rust change and issue the receipt after confirmed commit. | Lose the commit acknowledgement and retry the same logical ID. |
+| [OPS-004](../../contracts/connect-operations.md#L198) | Split only at distinct decision or physical evidence boundaries. | Interrupt between issue and observation. Recover without a second dispatch. |
+| [OPS-005](../../contracts/connect-operations.md#L208) | Validate the correlated physical witness and YAML disposition before commit. | Deliver a stale generation, refusal or unknown outcome. |
+| [OPS-006](../../contracts/connect-operations.md#L218) | Authorize at admission, allow at most one fresh precommit check and fence revocation immediately. | Withdraw authority while jobs share a pending commit. |
+| [OPS-007](../../contracts/connect-operations.md#L229) | Rebuild from the ordered journal before admission. | Reopen after eviction, missing evidence or an unsupported version. |
+| [OPS-008](../../contracts/connect-operations.md#L239) | Keep protected bytes out of general journal fields. | Inspect retained facts, receipts and logs after restart. |
+| [OPS-009](../../contracts/connect-operations.md#L247) | Record Sessions, recipients, elapsed time, reads, writes, trigger work and VM steps per append and for the full operation. | Vary fanout and compare distinct paths without summing alternatives. |
+| [OPS-010](../../contracts/connect-operations.md#L157) | Wait on registered wakes and actual deadlines. | Drop a hint or race subscription with publication. No periodic probes or lost completion. |
+
+## Validation order
+
+Review an item's approved meaning and all affected variants before editing the downstream owner. Correct P1 findings before P2 except for dependencies needed to exercise a P1. Preserve the original failure, bind the positive and counterexample cases and compare precommit, publication, restart and SDK observations. A source edit alone leaves behavior unqualified. Gate 6 matrix execution and publication require separate approval.
+
+## Linked chapters
+
+[Model](validation/model.html) · [Contract library](validation/contracts.html) · [UCTP and HTTP](validation/wire.html) · [YAML v3](validation/rules.html) · [SDK](validation/sdk.html) · [Transactions](validation/storage.html) · [Source functions](validation/code.html) · [Verification](validation/proof.html)
+
+For a complete example, follow [VOIP-007](validation/model.html#VOIP-007), [WIRE-013](validation/wire.html#WIRE-013) and [SDK-007](validation/sdk.html#SDK-007). Inspect the same invitation from [Rust](validation/code.html#RS-053), [Node](validation/code.html#TS-013), [browser](validation/code.html#TS-014) or [Python](validation/code.html#PY-007).
+
+The three revision 6 additions have separate routes for [close](validation/sdk.html#SDK-026), [history](validation/sdk.html#SDK-027) and [reporting a read](validation/sdk.html#SDK-028). An ordered route includes conditional branches. A browser call does not pass through the Node helper. History does not generate a read receipt.
+
+For a change review, look up the requirement and its counterexample, inspect the active YAML selector and the exact SDK or service entry point, then open its primary transaction. Check each journal path independently. Follow the function links back to the same method and action. Read the [latest recorded results](connect-journal-validation-plan.md#service-verification) before deciding whether the case has behavioral evidence.
+
+## Maintenance
+
+Run from the repository root. The normal integrity check uses the committed function index and verifies its source fingerprints. The first command checks references and deliberately breaks sample mappings in memory. The strict command also checks qualification and will fail while findings and planned cases remain open.
+
+```sh
+python3 -B scripts/check-top-down-validation.py --self-test
+python3 -B scripts/check-top-down-validation.py --strict
+```
+
+For regeneration after reviewing the existing [master links and source references](connect-orchestration-verification-guide.md), first regenerate the underlying contract register. A new canonical item needs an explicit number allocation. Review additions to the number register before committing. Never recycle an issued number.
+
+```sh
+python3 -m pip install -r scripts/validation-requirements.txt
+python3 -B scripts/index-validation-functions.py --write
+python3 -B scripts/check-top-down-validation.py --write --allocate
+python3 -B scripts/check-top-down-validation.py --self-test
+```
+
+The syntax index covers the reviewed references, including the shared SDK and server routes. It records enclosing definitions and calls at the cited lines. It does not infer runtime dispatch from matching names. Implementation steps, document pointers and shared scope remain separate from executable behavior. The strict check follows the ledger and rejects unqualified work.

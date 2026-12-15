@@ -14,47 +14,39 @@ use connect_session_runtime::{
     connection::{ConnectionFact, ConnectionState, EndpointId},
     ConnectionId, ParticipantId,
 };
-use connect_store::{AuthorityWait, PeerAuthorityRequest, PeerCommand, PeerDeviceClaim, Scope};
+use connect_store::{AuthorityWait, PeerAuthorityRequest, PeerCommand, PeerDeviceClaim};
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use serde_json::json;
 mod pending;
 mod publication;
 mod registration;
 
-fn planned(
+async fn planned(
     world: &TestStore,
+    db: &Arc<durable::Durable>,
 ) -> (
     connect_store::PreparedOffer,
     connect_store::PeerAuthorityGuard,
     String,
     PeerAuthorityRequest,
 ) {
-    let initial = setup(world);
-    let guest = initial
-        .subjects
-        .iter()
-        .find(|name| *name != &world.owner)
-        .unwrap();
     let now = chrono::Utc::now().timestamp();
     let store = &world.store;
-    let key = store.issue(guest, Scope::operator(), now + 600).unwrap().id;
-    store
-        .execute(
-            &key,
-            &Operation::SessionControl {
-                request: Request {
-                    operation_id: "accept".into(),
-                    conversation_id: world.conversation.clone(),
-                    session_id: "session".into(),
-                    by_participant: None,
-                    expected_revision: Some(0),
-                    action: Action::Accept {
-                        capabilities: json!({"audio":["opus"]}),
-                    },
-                },
+    setup_with_reply(
+        world,
+        db,
+        Some(Request {
+            operation_id: "accept".into(),
+            conversation_id: world.conversation.clone(),
+            session_id: "session".into(),
+            by_participant: None,
+            expected_revision: Some(0),
+            action: Action::Accept {
+                capabilities: json!({"audio":["opus"]}),
             },
-        )
-        .unwrap();
+        }),
+    )
+    .await;
     let device = DeviceSpec {
         id: "device-1".into(),
         kind: "desktop".into(),
@@ -97,7 +89,6 @@ fn planned(
         expires_at: now + 300,
         expected_revision: None,
     });
-    store.load_runtime_memberships().unwrap();
     let request = PeerAuthorityRequest {
         credentials: vec![world.key.clone()],
         device: PeerDeviceClaim {
@@ -121,11 +112,12 @@ fn planned(
     };
     let start = world.cursor();
     let proof = store
-        .admit_peer_authority(
+        .admit_session_offer_peer(
             &request,
             &AuthorityWait::new(std::time::Duration::from_secs(2)),
         )
         .unwrap();
+    assert!(proof.admitted_session_offer());
     (
         store.plan_session_offer(&world.key, &proof).unwrap(),
         proof,
@@ -143,7 +135,7 @@ async fn exercise(registered: bool, outcome: OfferOutcome) {
     crate::session_runtime::durable_keys::provision(&journal, &db, &world.owner)
         .await
         .unwrap();
-    let (prepared, proof, start, _) = planned(&world);
+    let (prepared, proof, start, _) = planned(&world, &db).await;
     let events = || {
         journal
             .conversation_events(

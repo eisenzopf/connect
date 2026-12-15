@@ -83,6 +83,13 @@ createInterface({input:process.stdin}).on('line',line=>{
   else {
    if(a.acknowledged?.event_id==='event-1'&&a.acknowledged?.cursor==='cursor-1')reader.index=1;
    const fact={eventId:reader.index?'event-2':'event-1',cursor:reader.index?'cursor-2':'cursor-1',conversationId:a.conversation_id,sessionId:'session',connectionId:'connection',operationId:'original',participantId:'participant',audience:[{participantId:'participant',membershipEpoch:2}],kind:'operation_updated',revision:3,source:{kind:'operation',correlationId:'original'},observedAt:1,data:{data:{conversation_id:a.conversation_id,session_id:'session',connection_id:'connection',operation_id:'original',resource_kind:'operation',resource_id:'original',record_id:'record-original'},private:'synthetic'}};
+   if(config.departure){
+    const departure=JSON.parse(readFileSync(new URL('../events_matrix.json', import.meta.url))).valid.find(v=>v.name==='session_participant_left original readiness appearance').outcome.data.events[0];
+    const data=departure.data;
+    data.data.session.conversation_id=a.conversation_id;
+    Object.assign(data.data,{reason:'disconnected',membership_epoch:9,...config.departure});
+    Object.assign(fact,{kind:departure.kind,connectionId:null,sessionId:departure.session_id,participantId:departure.participant_id,revision:departure.revision,observedAt:departure.observed_at,data});
+   }
    if(config.eventSize)fact.data.private='x'.repeat(config.eventSize);
    if(config.eventNodes)fact.data.private=Array(config.eventNodes).fill(false);
    if(config.mode==='events-foreign')fact.conversationId='foreign';
@@ -170,6 +177,13 @@ createInterface({input:process.stdin}).on('line',line=>{
  }
  else if(a.type==='consultation_return')result={Ok:reference(a.mutation.operation_id,'session.consult.return',a.reference.scope,{kind:'consultation-return',retained_connection_id:a.reference.continuation.retained_connection_id,consultation_record_id:a.reference.continuation.record_id??'record-original'})};
  else if(a.type==='conversation_create')result={Ok:reference(a.mutation.operation_id,'conversation.create')};
+ else if(a.type==='conversation_close')result={Ok:reference(a.mutation.operation_id,'conversation.close',{conversation_id:a.conversation_id})};
+ else if(a.type==='message_read')result={Ok:reference(a.mutation.operation_id,'message.read',{conversation_id:a.conversation_id})};
+ else if(a.type==='message_history'){
+  const message={msg_id:'message',from:'sender',to:['recipient'],body:'text',content_type:'text/plain',extra:'opaque'};
+  if(config.mode==='broadcast-history')message.to='all';
+  result={Ok:{messages:[message],nextCursor:config.mode==='history-cursor-loop'?a.query.cursor:'next'}};
+ }
  else if(a.type==='conversation_send')result={Ok:reference(a.mutation.operation_id,'message.send',{conversation_id:a.conversation_id})};
  else if(a.type.startsWith('participant_')&&a.type!=='participant_refresh')result={Ok:reference(a.mutation.operation_id,'conversation.participant.'+a.type.slice(12),{conversation_id:a.conversation_id})};
  else if(a.type==='participant_refresh')result={Ok:{id:a.participant_id,conversationId:a.conversation_id,identityId:'identity',kind:'human',role:'participant',membershipEpoch:1,active:true,removalReason:null}};
@@ -182,7 +196,7 @@ createInterface({input:process.stdin}).on('line',line=>{
  else if(a.type==='session') {
   const act=a.action;
   if(act.type==='consult')result={Ok:reference(act.mutation.operation_id,'session.consult',{conversation_id:a.conversation_id,session_id:a.session_id,connection_id:act.via},{kind:'consultation',retained_connection_id:act.retain,record_id:'record-original'})};
-  else if(act.type==='refresh')result={Ok:{id:a.session_id,conversationId:a.conversation_id,state:'accepted',media:['audio'],intent:'synthetic',capabilitiesOffer:{audio:['g.711-mu']},codecPreferences:[],isMain:true,revision:1,topologyRevision:2,createdAt:1,updatedAt:2,endedReason:null}};
+  else if(act.type==='refresh')result={Ok:{id:a.session_id,conversationId:a.conversation_id,state:'accepted',media:['audio'],intent:'synthetic',capabilitiesOffer:config.mode==='null-offer'?null:config.mode==='bad-offer'?[]:{audio:['g.711-mu']},codecPreferences:[],isMain:true,revision:1,topologyRevision:2,createdAt:1,updatedAt:2,endedReason:null}};
   else result={Ok:reference(act.mutation.operation_id,'session.'+act.type,{conversation_id:a.conversation_id,session_id:a.session_id})};
  }
  else if(a.type==='message_receipts'){
@@ -204,8 +218,10 @@ createInterface({input:process.stdin}).on('line',line=>{
    const snap={key:key(a.reference),state:config.state??'completed',revision:1,recordId:'record-original',cancelRequested:null,expiresAt:null,problem:null};
    if(a.action.type==='wait') {
      const value=a.kind==='administrative'?{kind:'identity',identity_id:'created',created:true}:a.kind==='message_send'?{messageId:'message',operation:key(a.reference),boundary:'local-mutation'}:
+       a.kind==='message_read'?{messageId:'message',participantId:'recipient',conversationId:a.reference.scope.conversation_id,membershipEpoch:config.mode==='wrong-epoch'?0:2,recorded:null}:
+       a.kind==='conversation_close'?{id:config.mode==='foreign-closed'?'foreign':a.reference.scope.conversation_id}:
        a.kind==='conversation_create'?{id:'room'}:a.kind.startsWith('conversation_participant_')?{id:'participant',conversationId:a.reference.scope.conversation_id}:
-       a.kind==='session_consult'?{session:{id:a.reference.scope.session_id,conversationId:a.reference.scope.conversation_id},retained:[{...conn(a),id:a.reference.continuation.retained_connection_id}],admitted:[{...conn(a),id:'private'}],retired:[],topologyRevision:3,conversationRevision:null}:a.kind==='session_reject'||a.kind==='session_cancel'?{session:{id:a.reference.scope.session_id,conversationId:a.reference.scope.conversation_id},state:a.kind==='session_reject'?'rejected':'cancelled',topologyRevision:2}:
+       a.kind==='session_consult'?{session:{id:a.reference.scope.session_id,conversationId:a.reference.scope.conversation_id},retained:[{...conn(a),id:a.reference.continuation.retained_connection_id}],admitted:[{...conn(a),id:'private'}],retired:[],topologyRevision:3,conversationRevision:null}:a.kind==='session_reject'||a.kind==='session_cancel'?{session:{id:a.reference.scope.session_id,conversationId:a.reference.scope.conversation_id},state:a.kind==='session_reject'?'rejected':'cancelled',topologyRevision:2,reasonCode:a.kind==='session_reject'?486:487,reason:a.kind==='session_reject'?'unavailable':'cancelled'}:
        a.kind.startsWith('session_')?{id:a.reference.scope.session_id,conversationId:a.reference.scope.conversation_id}:{decision:key(a.reference),target:'original',observedState:'completed',disposition:'already-terminal',evidenceId:a.kind==='operation_reconcile'?'evidence':null};
      let actual=value;
      if(a.kind==='session_handoff'||a.kind==='connection_replace'){
@@ -254,6 +270,12 @@ createInterface({input:process.stdin}).on('line',line=>{
  if(config.mode==='wrong-participant') { const p=result.Ok?.value??result.Ok;if(p?.conversationId)p.conversationId='foreign'; }
  if(config.mode==='wrong-session') { const v=result.Ok?.value??result.Ok; const h=v?.session??v;if(h?.conversationId)h.conversationId='foreign'; }
  if(config.mode==='wrong-session-decision'&&result.Ok?.value?.session)result.Ok.value.state='not-the-decision';
+ if(result.Ok?.value?.session){
+  if(config.mode==='bad-reason-code')result.Ok.value.reasonCode=65536;
+  if(config.mode==='missing-reason')delete result.Ok.value.reason;
+  if(config.mode==='control-reason')result.Ok.value.reason='x\u007f';
+  if(config.mode==='long-reason')result.Ok.value.reason='é'.repeat(129);
+ }
  if(config.mode==='wrong-connection') {const v=result.Ok?.value??result.Ok;if(v?.connection)v.connection.id='foreign';else if(v?.id)v.id='foreign';}
  if(config.mode==='missing-bindings'&&result.Ok?.value)delete result.Ok.value.bindings;
  if(config.mode==='binding-generation'&&result.Ok?.value?.bindings?.[0])result.Ok.value.bindings[0].connectionGeneration=2;

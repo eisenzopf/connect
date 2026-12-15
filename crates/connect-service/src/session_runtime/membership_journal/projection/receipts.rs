@@ -39,7 +39,11 @@ pub(crate) fn control(record: &OperationRecord) -> connect_protocol::Result<Cont
 }
 
 impl Proposal {
-    pub(super) fn receipt(&self, seq: i64) -> Result<Receipt, Refusal> {
+    pub(super) fn receipt(
+        &self,
+        seq: i64,
+        original: Arc<MembershipOriginal>,
+    ) -> Result<Receipt, Refusal> {
         let r = &self.request;
         let outcome = match &r.action {
             Action::Cancel {
@@ -104,6 +108,7 @@ impl Proposal {
             events_omitted: 0,
         };
         Ok(Receipt {
+            original,
             decision_session: matches!(&r.action, Action::Reject { .. } | Action::Cancel { .. })
                 .then(|| Box::new(self.session.clone())),
             key: self.key,

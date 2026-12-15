@@ -35,20 +35,18 @@ fn cancelled_waiter_preserves_the_exact_issuer_and_one_commit() {
     let other = dir.path().join("foreign.sqlite");
     let world = TestStore::create(&path);
     let foreign = TestStore::create(&other);
-    let request = setup(&world);
-    let alternate = setup(&foreign);
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
         .build()
         .unwrap();
-    let writer = |path: &std::path::Path, owner: &str| {
-        let db = Arc::new(durable::Durable::open(path, durable_open::test_config(7)).unwrap());
-        durable_open::test_provision_as(&db, &rt, owner);
-        db
+    let writer = |path: &std::path::Path| {
+        Arc::new(durable::Durable::open(path, durable_open::test_config(7)).unwrap())
     };
-    let db = writer(&path, &world.owner);
-    let second = writer(&other, &foreign.owner);
+    let db = writer(&path);
+    let second = writer(&other);
+    let request = rt.block_on(setup_on_writer(&world, &db));
+    let alternate = rt.block_on(setup_on_writer(&foreign, &second));
     let before = world.cursor();
     rt.block_on(async {
         let mut issued = request.clone().acceptance(&db, world.store.clone());

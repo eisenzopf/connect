@@ -10,6 +10,8 @@ use connect_store::{PreparedControl, RuntimeConnectionCommand as Kind};
 use durable::{Command, OperationAuthority as Authority};
 use serde_json::Value;
 mod catalog;
+mod witness;
+pub(super) use witness::{Applied, Witness};
 mod update;
 
 pub(super) fn issuer(
@@ -211,26 +213,24 @@ impl Open {
         &self,
         journal: Arc<dyn JournalWriter>,
         plan: &PreparedControl,
-        outcome: &impl serde::Serialize,
+        outcome: Applied<'_>,
     ) -> Result<Pending<durable::OperationRecord>> {
-        if !self.attempt.activating()
-            || !self.attempt.acknowledged()
-            || self.request.ready.is_some()
-            || self
-                .request
-                .parent
-                .as_ref()
-                .is_none_or(|p| plan.reference().as_ref().ok() != Some(&p.origin))
-            || self
-                .request
-                .audience
-                .as_ref()
-                .is_none_or(|a| !Arc::ptr_eq(a, plan.audience()))
+        if self
+            .request
+            .audience
+            .as_ref()
+            .is_none_or(|a| !Arc::ptr_eq(a, plan.audience()))
         {
             return Err(Error::forbidden());
         }
-        let bytes = serde_json::to_vec(outcome).map_err(|_| Error::storage())?;
-        Ok(self.completion(journal, Answer::Control(bytes.into())))
+        let wire = plan.intent();
+        let witness = self.control_witness(
+            &plan.reference()?,
+            &wire.operation_id,
+            wire.expected_revision,
+            outcome,
+        )?;
+        Ok(self.completion(journal, Answer::Control(witness)))
     }
 
     pub(crate) fn selection(
@@ -240,7 +240,7 @@ impl Open {
         observed: &SelectionObservation,
     ) -> Result<Pending<durable::OperationRecord>> {
         plan.require_selection(observed)?;
-        self.control_result(journal, plan, observed)
+        self.control_result(journal, plan, Applied::Selection(observed))
     }
 
     pub(crate) fn ended(
@@ -271,8 +271,8 @@ impl Open {
         self.control_result(
             journal,
             plan,
-            &Ended {
-                connection_id: parent.connection_id,
+            Applied::End {
+                connection_id: &parent.connection_id,
                 ended: true,
             },
         )

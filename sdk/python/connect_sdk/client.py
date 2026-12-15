@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 import os
 import asyncio
 import re
+from weakref import WeakKeyDictionary
 from typing import TYPE_CHECKING, Any, Callable, Generic, Literal, TypeVar, cast
 
 if TYPE_CHECKING:
@@ -31,6 +32,8 @@ from .sdk_types import (
 )
 
 from .sdk_data_types import DataAcceptance
+from .sdk_types import CanonicalHistoryPage, ConversationCloseOptions, MessageHistoryQuery, ReceiptAcknowledgement
+from .sdk_conversation_commands import close_input, history_input, history_page, instant, report_result
 
 T = TypeVar("T")
 R = TypeVar("R")
@@ -241,7 +244,8 @@ def _data(value: Any, client: Client, key: OperationKey, saved: Json) -> DataAcc
 
 
 def _conversation(value: Any, client: Client, key: OperationKey, saved: Json) -> Conversation:
-    if not _object(value, ("id",)) or not identifier(value["id"]):
+    if (not _object(value, ("id",)) or not identifier(value["id"])
+            or (key.command == "conversation.close" and value["id"] != key.scope.conversation_id)):
         return _bad()
     return client.conversations.by_id(value["id"])
 
@@ -295,6 +299,8 @@ def _move(value: Any, client: Client, key: OperationKey, saved: Json) -> MoveRes
 @dataclass(frozen=True)
 class OperationKinds:
     conversation_create: OperationKind[Conversation] = field(default_factory=lambda:OperationKind("conversation.create", "conversation_create", _conversation, _PROOF))
+    conversation_close: OperationKind[Conversation] = field(default_factory=lambda:OperationKind("conversation.close", "conversation_close", _conversation, _PROOF))
+    message_read: OperationKind[ReceiptAcknowledgement] = field(default_factory=lambda:OperationKind("message.read", "message_read", report_result, _PROOF))
     data_send: OperationKind[DataAcceptance] = field(default_factory=lambda:OperationKind("message.send", "data_send", _data, _PROOF))
     message_send: OperationKind[MessageAcceptance] = field(default_factory=lambda:OperationKind("message.send", "message_send", _message, _PROOF))
     conversation_participant_add: OperationKind[Participant] = field(default_factory=lambda:OperationKind("conversation.participant.add", "conversation_participant_add", _participant, _PROOF))
@@ -321,6 +327,9 @@ class OperationKinds:
 
 
 _KINDS = OperationKinds()
+# Only restore() can issue a typed reference. Dataclass copies can retain a
+# private token while replacing their command, scope or decoder.
+_REFERENCE_KINDS: WeakKeyDictionary[OperationReference[Any], OperationKind[Any]] = WeakKeyDictionary()
 
 
 @dataclass(frozen=True, repr=False)
@@ -345,7 +354,8 @@ class Operations:
                 return _invalid()
             if expected is _KINDS.data_send and scope.connection_id is None:
                 return _invalid()
-            if expected is _KINDS.message_send or expected.command.startswith("conversation.participant."):
+            if (expected in (_KINDS.message_send, _KINDS.message_read, _KINDS.conversation_close)
+                    or expected.command.startswith("conversation.participant.")):
                 if scope.conversation_id is None or scope.session_id is not None:
                     return _invalid()
             if expected.command.startswith("operation.") and scope.connection_id is not None:
@@ -359,14 +369,20 @@ class Operations:
                 if scope.connection_id is None or not valid_context(value["continuation"], expected.command, scope.connection_id):
                     return _invalid()
             key = OperationKey(value["operation_id"], value["command"], scope)
-            return Operation(self._client, OperationReference(key, expected, freeze(value), _PROOF))
+            reference = OperationReference(key, expected, freeze(value), _PROOF)
+            _REFERENCE_KINDS[reference] = expected
+            return Operation(self._client, reference)
         except (ValueError, TypeError, UnicodeError, RecursionError):
             return _invalid()
 
     def recover(self, reference: OperationReference[T]) -> Operation[T]:
         if type(reference) is not OperationReference or reference._proof is not _PROOF:
             return _invalid()
+        if _REFERENCE_KINDS.get(reference) is not reference._kind:
+            return _invalid()
         operation = self.restore(reference._saved, reference._kind)
+        if operation.reference._key != reference._key:
+            return _invalid()
         object.__setattr__(operation.reference, "_decision_target", reference._decision_target)
         return operation
 
@@ -475,6 +491,22 @@ class Conversation:
                 participants.append(_participant_snapshot(p, self.id, p["id"]))
             return ConversationSnapshot(self.id, ConversationRevision(value["revision"]), tuple(participants), value["closed"])
         return await self._client._helper.request({"type":"conversation_refresh", "conversation_id":self.id}, options, decode)
+
+    async def close(self, input: ConversationCloseOptions, options: MutationOptions) -> Operation[Conversation]:
+        action = {"type": "conversation_close", "conversation_id": self.id, "input": close_input(input)}
+        return await self._client._submit(action, self._client.operation_kinds.conversation_close, Scope(self.id), options)
+
+    async def history(self, query: MessageHistoryQuery, options: RequestOptions) -> CanonicalHistoryPage:
+        action = {"type": "message_history", "conversation_id": self.id, "query": history_input(query)}
+        return await self._client._helper.request(action, options, lambda value: history_page(value, query))
+
+    async def report_read(self, message_id: MessageId, read_at: str, options: MutationOptions) -> Operation[ReceiptAcknowledgement]:
+        if (type(options) is not MutationOptions
+                or (options.extensions and "by_participant" in options.extensions)):
+            return _invalid()
+        instant(read_at)
+        action = {"type": "message_read", "conversation_id": self.id, "message_id": _id(message_id), "read_at": read_at}
+        return await self._client._submit(action, self._client.operation_kinds.message_read, Scope(self.id), options)
 
     async def send(self, message_id: MessageId, to: NonEmpty[ParticipantId], text: str, options: MutationOptions) -> Operation[MessageAcceptance]:
         if type(to) is not NonEmpty or len(to.rest) >= 65536 or type(text) is not str:

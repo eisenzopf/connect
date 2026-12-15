@@ -1,3 +1,14 @@
+import {
+    type ConversationCloseOptions,
+    type MessageHistoryQuery,
+    type CanonicalHistoryPage,
+    type SdkReceiptAcknowledgement,
+    closeInput,
+    historyInput,
+    historyPage,
+    reportInput,
+    reportResult,
+} from "./sdk_conversation_commands.js";
 import { createMedia, type SdkMedia } from "./node_media.js";
 import type { SdkDataAcceptance } from "./node_media_types.js";
 import {
@@ -250,6 +261,8 @@ export type SdkParticipantSnapshot =
 type KindName =
     | "administrative"
     | "conversation_create"
+    | "conversation_close"
+    | "message_read"
     | "message_send"
     | "data_send"
     | "operation_cancel"
@@ -284,9 +297,10 @@ type Kind<T> = {
 };
 const runOperation = Symbol("operation");
 const sendMessage = Symbol("send");
+const readHistory = Symbol("message-history");
 const refreshConversation = Symbol("refresh");
 const readReceipts = Symbol("receipts");
-const mutateParticipant = Symbol("participant-mutation");
+const mutateConversation = Symbol("conversation-mutation");
 const readParticipant = Symbol("participant-read");
 const mutateSession = Symbol("session-mutation");
 const readSession = Symbol("session-read");
@@ -632,7 +646,7 @@ function validConsultationContext(
         return false;
     return returning
         ? identifier(value.consultation_record_id)
-        : value.record_id == null || identifier(value.record_id);
+        : !("record_id" in value) || identifier(value.record_id);
 }
 function sessionDecision(
     value: Json,
@@ -640,7 +654,19 @@ function sessionDecision(
     key: OperationKey,
 ): SdkSessionDecision {
     if (
-        !object(value, ["session", "state", "topologyRevision"]) ||
+        !object(value, [
+            "session",
+            "state",
+            "topologyRevision",
+            "reasonCode",
+            "reason",
+        ]) ||
+        !Number.isInteger(value.reasonCode) ||
+        Number(value.reasonCode) < 0 ||
+        Number(value.reasonCode) > 65535 ||
+        typeof value.reason !== "string" ||
+        Buffer.byteLength(value.reason) > 256 ||
+        /[\u0000-\u001f\u007f-\u009f]/.test(value.reason) ||
         value.state !==
             (key.command === "session.reject" ? "rejected" : "cancelled") ||
         !Number.isSafeInteger(value.topologyRevision) ||
@@ -649,6 +675,8 @@ function sessionDecision(
         return protocol();
     return Object.freeze({
         session: session(value.session, client, key),
+        reasonCode: value.reasonCode as number,
+        reason: value.reason,
         state: value.state as string,
         topologyRevision: value.topologyRevision as SdkRevision<"topology">,
     });
@@ -806,6 +834,21 @@ const operationKinds = Object.freeze({
                 return protocol();
             return client.conversations.byId(value.id as ConversationId);
         },
+    ),
+    conversation_close: kind<SdkConversation>(
+        "conversation_close",
+        "conversation.close",
+        (value, client, key) => {
+            if (!object(value, ["id"]) || value.id !== key.scope.conversationId)
+                return protocol();
+            return client.conversations.byId(value.id as ConversationId);
+        },
+    ),
+    message_read: kind<SdkReceiptAcknowledgement>(
+        "message_read",
+        "message.read",
+        (value, _client, key) =>
+            reportResult(value, key.scope.conversationId!, protocol),
     ),
     message_send: kind<SdkMessageAcceptance>(
         "message_send",
@@ -1036,6 +1079,8 @@ export class NodeClient {
                   : k.name.startsWith("session_")
                     ? !s.conversation_id || !s.session_id || !!s.connection_id
                     : k.name === "message_send" ||
+                        k.name === "message_read" ||
+                        k.name === "conversation_close" ||
                         k.name.startsWith("conversation_participant_")
                       ? !s.conversation_id ||
                         !!s.session_id ||
@@ -1209,12 +1254,23 @@ export class NodeClient {
             },
         );
     }
-    [mutateParticipant](
+    [readHistory](
+        cid: ConversationId,
+        query: JsonObject,
+        options: CanonicalRequestOptions,
+    ): Promise<CanonicalHistoryPage> {
+        return this.helper.request(
+            { type: "message_history", conversation_id: cid, query },
+            options,
+            (value) => freeze(historyPage(value, query, protocol)),
+        );
+    }
+    [mutateConversation]<T>(
         cid: ConversationId,
         action: JsonObject,
-        kind: SdkOperationKind<SdkParticipant>,
+        kind: SdkOperationKind<T>,
         options: SdkMutationOptions,
-    ): Promise<SdkOperation<SdkParticipant>> {
+    ): Promise<SdkOperation<T>> {
         const key = makeKey(options?.operationId, kind.command, {
             conversationId: cid,
         });
@@ -1568,7 +1624,7 @@ export class SdkConversation {
                 )
                     invalid();
                 sdkRevision<"conversation">(input.expectedRevision);
-                return client[mutateParticipant](
+                return client[mutateConversation](
                     this.id,
                     {
                         type: "participant_add",
@@ -1601,6 +1657,49 @@ export class SdkConversation {
     ): Promise<readonly SdkDeliveryObservation[]> {
         return this.client[readReceipts](this.id, messageId, options);
     }
+    close(
+        input: ConversationCloseOptions,
+        options: SdkMutationOptions,
+    ): Promise<SdkOperation<SdkConversation>> {
+        return this.client[mutateConversation](
+            this.id,
+            { type: "conversation_close", input: closeInput(input, invalid) },
+            this.client.operationKinds.conversation_close,
+            options,
+        );
+    }
+    history(
+        query: MessageHistoryQuery,
+        options: CanonicalRequestOptions,
+    ): Promise<CanonicalHistoryPage> {
+        return this.client[readHistory](
+            this.id,
+            historyInput(query, invalid),
+            options,
+        );
+    }
+    reportRead(
+        messageId: MessageId,
+        readAt: string,
+        options: SdkMutationOptions,
+    ): Promise<SdkOperation<SdkReceiptAcknowledgement>> {
+        if (
+            options?.extensions &&
+            Object.hasOwn(options.extensions, "by_participant")
+        )
+            invalid();
+        const body = reportInput(messageId, readAt, invalid);
+        return this.client[mutateConversation](
+            this.id,
+            {
+                type: "message_read",
+                message_id: body.msg_id,
+                read_at: body.read_at,
+            },
+            this.client.operationKinds.message_read,
+            options,
+        );
+    }
     send(
         input: Parameters<NodeClient[typeof sendMessage]>[1],
         options: SdkMutationOptions,
@@ -1632,7 +1731,7 @@ export class SdkParticipant {
     ): Promise<SdkOperation<SdkParticipant>> {
         if (!input || typeof input.role !== "string") invalid();
         sdkRevision<"conversation">(input.expectedConversationRevision);
-        return this.client[mutateParticipant](
+        return this.client[mutateConversation](
             this.conversationId,
             {
                 type: "participant_update",
@@ -1652,7 +1751,7 @@ export class SdkParticipant {
     ): Promise<SdkOperation<SdkParticipant>> {
         if (!input) invalid();
         sdkRevision<"conversation">(input.expectedConversationRevision);
-        return this.client[mutateParticipant](
+        return this.client[mutateConversation](
             this.conversationId,
             {
                 type: "participant_remove",

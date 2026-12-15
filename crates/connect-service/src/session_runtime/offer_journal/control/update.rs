@@ -63,12 +63,7 @@ impl Open {
         {
             return Err(Error::forbidden());
         }
-        observed.validate(
-            plan.origin().connection_id(),
-            Some(plan.origin().generation()),
-            plan.stream_revision(),
-        )?;
-        self.control_result(journal, plan, observed)
+        self.control_result(journal, plan, Applied::Codecs(observed))
     }
 
     pub(crate) fn gates(
@@ -78,7 +73,7 @@ impl Open {
         observed: &GateObservation,
     ) -> Result<Pending<durable::OperationRecord>> {
         plan.require_gate(observed)?;
-        self.control_result(journal, plan, observed)
+        self.control_result(journal, plan, Applied::Gates(observed))
     }
 
     pub(crate) fn quality_conflict(
@@ -111,8 +106,7 @@ impl Open {
             resources_changed: false,
             quality_interval_ms: interval_ms,
         };
-        observed.validate()?;
-        self.control_result(journal, plan, &observed)
+        self.control_result(journal, plan, Applied::Quality(&observed))
     }
 }
 

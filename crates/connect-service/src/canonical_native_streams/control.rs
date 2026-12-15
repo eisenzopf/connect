@@ -50,7 +50,6 @@ pub(crate) struct Armed {
     pub(crate) registered: Registered,
     pub(crate) stop: CancellationToken,
     slot: ControlSlot,
-    turn: Option<ControlTurn>,
     capacity: StreamHold,
 }
 
@@ -188,13 +187,15 @@ impl Armed {
     fn dispatch(&mut self, turn: ControlTurn, awaiting_answer: bool) -> Result<()> {
         let (handle, effect) = self.open.begun()?;
         self.slot.dispatch(&self.prepared, handle, effect)?;
+        // Even a cancellation that wins registration after this claim
+        // must settle under the original chart turn as a definite refusal.
+        self.open.bind_control_turn(turn)?;
         if !awaiting_answer {
             if let Err(error) = self.registered.committing() {
                 self.slot.no_effect();
                 return Err(error);
             }
         }
-        self.turn = Some(turn);
         Ok(())
     }
 
@@ -226,7 +227,6 @@ impl Armed {
         catalog: Option<PreparedNativeCapability>,
     ) -> Result<(Reply, Option<NativeCapabilityDeclaration>)> {
         let committed = finish_journal(runtime, &self.open, pending).await?;
-        self.observe_applied(&committed)?;
         let mut installed = None;
         if let Some(prepared) = catalog {
             self.registered
@@ -416,7 +416,6 @@ impl Runtime {
             registered,
             stop,
             slot,
-            turn: None,
             capacity,
         };
         if !armed.prepared.revision_matches() {

@@ -2,7 +2,7 @@
 //! The operation digest describes intent. It cannot prove who's asking now.
 use super::*;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Verb {
     Open,
     Invite,
@@ -40,13 +40,77 @@ impl<'a> Command<'a> {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(super) struct Issuer {
     identity: IdentityId,
     member: Option<(ParticipantId, u64)>,
     manager: bool,
     verb: Verb,
     source: Option<Arc<InvitationSource>>,
+}
+
+/// Kept with the confirmed response, never with an uncommitted candidate.
+/// The weak route identity excludes a replacement owner, even if public
+/// names, epochs and sequence numbers are reused. Recovery regenerates it.
+#[derive(Debug)]
+pub struct MembershipOriginal {
+    owner: std::sync::Weak<crate::RouteView>,
+    original: Original,
+    revision: u64,
+    issuer: Issuer,
+}
+
+impl MembershipOriginal {
+    pub(super) fn capture(
+        live: &SessionMembership,
+        stamp: &MembershipStamp,
+        revision: u64,
+    ) -> Result<Arc<Self>, Refusal> {
+        let original = stamp.original();
+        let key = (Some(stamp.issuer().clone()), original.id.clone());
+        let issuer = live
+            .originals
+            .scope(&key, &original.digest, revision)
+            .ok_or(Refusal::Unavailable)?;
+        Ok(Arc::new(Self {
+            owner: live.routes.clone(),
+            original: original.clone(),
+            revision,
+            issuer: issuer.clone(),
+        }))
+    }
+
+    /// Restore a miss only to the isolated decision preview. The normal
+    /// command checks still decide its issuer, grant, invitation and digest.
+    pub(super) fn supply(
+        &self,
+        live: &SessionMembership,
+        preview: &mut SessionMembership,
+        request: &MembershipRequest,
+    ) -> Result<(), Refusal> {
+        if !self.owner.ptr_eq(&live.routes)
+            || self.revision > live.revision()
+            || self.issuer.identity != request.actor.identity
+            || self.original.id != request.original.id
+        {
+            return Err(Refusal::WrongScope);
+        }
+        let key = live.operation_key(&request.actor, &request.original);
+        match live
+            .originals
+            .check_with(&key, &self.original.digest, |_| Ok(()))?
+        {
+            None => preview.originals.record_with(
+                &key,
+                &self.original.digest,
+                self.revision,
+                self.issuer.clone(),
+            ),
+            Some(revision) if revision == self.revision => {}
+            Some(_) => return Err(Refusal::Conflict),
+        }
+        Ok(())
+    }
 }
 
 impl Issuer {

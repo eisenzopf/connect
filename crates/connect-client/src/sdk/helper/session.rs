@@ -257,7 +257,8 @@ pub(super) fn handle_json(value: Session) -> Value {
     json!({"id":value.id(),"conversationId":value.conversation_id()})
 }
 pub(super) fn decision_json(value: SessionDecision) -> Value {
-    json!({"session":handle_json(value.session),"state":value.state,"topologyRevision":value.topology_revision})
+    json!({"session":handle_json(value.session),"state":value.state,
+        "reasonCode": value.reason_code, "reason":value.reason,"topologyRevision":value.topology_revision})
 }
 fn snapshot_json(value: SessionSnapshot) -> Value {
     json!({"id":value.id,"conversationId":value.conversation_id,"state":value.state,"media":value.media,

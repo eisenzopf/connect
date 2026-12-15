@@ -52,7 +52,7 @@ footer{padding:20px 0 55px;color:var(--sub)}.hint{max-width:100ch}#table{margin-
 <div><div class="kicker">CONNECT &nbsp; / &nbsp; ENGINEERING REVIEW &nbsp; · &nbsp; 14 DEC 2026</div>
 <h1>Contract and SDK alignment</h1>
 <p>Trace a command from a public method through Rust to its state owner. Look up a function or table to see which obligations depend on it.</p>
-<a href="connect-runtime-contract-audit.html">Audit and SQL measurements</a> &nbsp; · &nbsp; <a href="connect-voip3-uctp-design.html#verbs">21 actions</a> &nbsp; · &nbsp; <a href="connect-contract-master.csv" download>All rows as CSV</a> &nbsp; · &nbsp; <a href="connect-contract-gaps.json">Review data</a>
+<a href="connect-top-down-validation.html">Master validation index</a> &nbsp; · &nbsp; <a href="connect-runtime-contract-audit.html">Audit and SQL measurements</a> &nbsp; · &nbsp; <a href="connect-voip3-uctp-design.html#verbs">21 actions</a> &nbsp; · &nbsp; <a href="connect-contract-master.csv" download>All rows as CSV</a> &nbsp; · &nbsp; <a href="connect-contract-gaps.json">Review data</a>
 </div>
 <div class="stats" id="stats"></div>
 </div></header>
@@ -297,14 +297,13 @@ function actionCells(r){
   requirementLinks(r.requirements)+'<p>'+controls+'</p></details>'];
 }
 function bindings(r){
- if(r.canonical_only)return tag('Shared binding pending','p1')+'<p>'+L(r.refs[0],'Canonical Rust')+' · '+site(r.refs[0])+'</p>';
  return r.refs.map((p,i)=>L(p,['Rust','Node','Browser','Python'][i])+' · '+site(p)).join('<br>');
 }
 function sdkIntro(){
  const primary=new Set(sdk.flatMap(r=>r.flows));
  const extra=tx.filter(t=>!primary.has(t.flows[0]));
  return '<p>'+L('contracts/sdk-gate-6-api.json','Frozen SDK contract')+' · '+jump('bindings','','SDK declarations')+jump('checkpoints','','Journal checkpoints')+'</p>'+
- '<p>'+sdk.length+' methods map to '+primary.size+' primary groups. Follow a method to inspect its server and Rust call sites. Select a group for its journal plan. Revision 6 adds close, history and read reporting. These three routes show lower-level Rust commands. The shared bindings remain open. The transaction filter uses the primary group.</p>'+
+ '<p>'+sdk.length+' methods map to '+primary.size+' primary groups. Follow a method to inspect its server and Rust call sites. Select a group for its journal plan. Revision 6 adds close, history and read reporting. All 28 methods link to Rust, Node, browser and Python source. Behavior qualification remains open. The transaction filter uses the primary group.</p>'+
  '<details><summary>'+extra.length+' groups without a dedicated frozen method</summary><p>'+extra.map(t=>jump('review',t.flows[0],t.title)).join('')+'</p>Some use specialized SDK calls or share a command. Others are adapter or server work.</details>';
 }
 function sdkCells(r){
@@ -356,7 +355,7 @@ function navigate(){
  else if(view==='route'&&byId.has('SDK/'+arg)){
    const s=byId.get('SDK/'+arg);title=E(arg)+' &nbsp; → &nbsp; '+E(s.title);
    list=steps.filter(x=>x.methods.includes(arg));
-   note=E(s.note)+'<p>'+bindings(s)+(s.canonical_only?'':' · '+L(byId.get('Bridge/'+arg).source,'Managed Rust helper'))+'</p>'+
+   note=E(s.note)+'<p>'+bindings(s)+' · '+L(byId.get('Bridge/'+arg).source,'Managed Rust helper')+'</p>'+
      reviewLink(s.flows[0])+jump('related',arg,'Related obligations')+jump('issues',arg,'Review items')+jump('sdk','','All methods')+
      '<p class="small">Steps are source evidence for the normal path and identified branches. Conditional steps, setup and response paths do not all run in one request. Select ↩ to find users of a source location.</p>';limit=120;
  }else if(view==='related'||view==='issues'){title=E(arg);list=(view==='issues'?gaps:rows).filter(r=>r.methods.includes(arg)&&!r.kind.startsWith('Call · '));note=jump('route',arg,'Open traced steps')+' Related items include indirect transaction associations.'}

@@ -218,3 +218,12 @@ export type {
 } from "./browser_native_activation.js";
 
 export { nativeMembership } from "./browser_native_activation.js";
+
+export type {
+    ConversationCloseOptions,
+    HistoryCursor,
+    MessageHistoryQuery,
+    HistoryMessage,
+    CanonicalHistoryPage,
+    SdkReceiptAcknowledgement,
+} from "./sdk_conversation_commands.js";

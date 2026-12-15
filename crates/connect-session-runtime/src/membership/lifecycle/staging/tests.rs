@@ -4,6 +4,10 @@ use crate::membership::tests::{a, cid, grant, orig, p, sid};
 use crate::{Runtime, SessionKey, TenantId};
 
 fn setup() -> (Runtime, SlotRef) {
+    setup_with(SessionLimits::default())
+}
+
+fn setup_with(limits: SessionLimits) -> (Runtime, SlotRef) {
     let runtime = Runtime::new(1, 8);
     let slot = runtime
         .open(SessionKey {
@@ -11,9 +15,7 @@ fn setup() -> (Runtime, SlotRef) {
             session: sid("s1"),
         })
         .unwrap();
-    runtime
-        .reserve_membership(slot, cid("c1"), SessionLimits::default())
-        .unwrap();
+    runtime.reserve_membership(slot, cid("c1"), limits).unwrap();
     (runtime, slot)
 }
 
@@ -58,6 +60,151 @@ fn commit(r: &Runtime, slot: SlotRef, request: MembershipRequest) -> Decision {
     r.finish_membership(&stamp, 3, MembershipWrite::Committed)
         .unwrap()
         .unwrap()
+}
+
+#[test]
+fn an_evicted_reply_requires_its_committed_owner_source_and_current_appearance() {
+    let (r, slot) = setup_with(SessionLimits {
+        originals: 1,
+        ..Default::default()
+    });
+    commit(&r, slot, open(&["guest", "other"]));
+    let pending = |who| {
+        r.read_membership(slot, |m| m.pending_invitation(&a(who)))
+            .unwrap()
+            .unwrap()
+    };
+    let other = pending("other");
+    let accepted = command(
+        "guest",
+        "accept",
+        0,
+        MembershipAction::Reply {
+            target: pending("guest"),
+            reject: None,
+        },
+    );
+    let stamp = write(&r, slot, accepted.clone());
+    assert!(stamp.confirmed_original().is_none());
+    r.precommit_membership(&stamp, 2, true).unwrap();
+    assert!(stamp.confirmed_original().is_none());
+    r.finish_membership(&stamp, 3, MembershipWrite::Committed)
+        .unwrap();
+    let original = stamp.confirmed_original().unwrap();
+    let latest = command("other", "later", 1, MembershipAction::Accept);
+    commit(&r, slot, latest.clone());
+    assert!(matches!(
+        r.stage_membership(slot, 4, accepted.clone()),
+        Err(Refusal::StaleRevision)
+    ));
+    let retry = |request| r.stage_membership_with_original(slot, 5, request, Some(&original));
+    assert!(matches!(
+        retry(accepted.clone()),
+        Ok(MembershipStage::Replay { revision: 1 })
+    ));
+    let mut changed = accepted.clone();
+    changed.action = MembershipAction::Reply {
+        target: other,
+        reject: None,
+    };
+    assert!(matches!(retry(changed), Err(Refusal::Conflict)));
+    assert!(matches!(
+        r.stage_membership(slot, 6, latest),
+        Ok(MembershipStage::Replay { revision: 2 })
+    ));
+    let (other, reused) = setup();
+    commit(&other, reused, open(&["guest", "other"]));
+    commit(
+        &other,
+        reused,
+        command("guest", "accept", 0, MembershipAction::Accept),
+    );
+    assert!(matches!(
+        other.stage_membership_with_original(reused, 6, accepted.clone(), Some(&original)),
+        Err(Refusal::WrongScope)
+    ));
+    r.revoke_membership(
+        slot,
+        7,
+        &Revocation {
+            original: orig("removed").id,
+            conversation: cid("c1"),
+            participant: p("host"),
+            epoch: 1,
+            sessions: vec![sid("s1")],
+        },
+    )
+    .unwrap();
+    assert!(matches!(retry(accepted), Err(Refusal::Forbidden)));
+}
+
+#[test]
+fn uncertain_cleanup_after_a_denied_check_fences_the_owner() {
+    let (r, slot) = setup();
+    commit(&r, slot, open(&["guest"]));
+    let request = command("guest", "accept", 0, MembershipAction::Accept);
+    let stamp = write(&r, slot, request.clone());
+    let check = r.reserve_membership_commit(&stamp, 4).unwrap();
+    assert_eq!(check(5, false), Err(Refusal::Forbidden));
+    assert_eq!(
+        r.finish_membership(&stamp, 6, MembershipWrite::Unknown),
+        Err(Refusal::Unavailable)
+    );
+    assert!(matches!(
+        r.stage_membership(slot, 7, request),
+        Err(Refusal::Unavailable)
+    ));
+    assert_eq!(
+        r.read_membership(slot, |m| m.revision()),
+        Err(Refusal::Unavailable)
+    );
+    assert!(stamp.confirmed_original().is_none());
+}
+
+#[test]
+fn a_reservation_cannot_publish_without_a_timely_unfenced_group_check() {
+    let (r, slot) = setup();
+    commit(&r, slot, open(&["guest"]));
+    let request = command("guest", "accept", 0, MembershipAction::Accept);
+    let skipped = write(&r, slot, request.clone());
+    let check = r.reserve_membership_commit(&skipped, 3).unwrap();
+    r.finish_membership(&skipped, 3, MembershipWrite::RolledBack)
+        .unwrap();
+    assert_eq!(check(3, true), Err(Refusal::Forbidden));
+    let expired = write(&r, slot, request.clone());
+    let check = r.reserve_membership_commit(&expired, 3).unwrap();
+    assert_eq!(
+        r.finish_membership(&expired, 4, MembershipWrite::Committed),
+        Err(Refusal::WrongState)
+    );
+    assert_eq!(check(expired.deadline(), true), Err(Refusal::Unavailable));
+    r.finish_membership(&expired, 5, MembershipWrite::RolledBack)
+        .unwrap();
+    let stale = write(&r, slot, request);
+    let check = r.reserve_membership_commit(&stale, 6).unwrap();
+    r.fence_membership(
+        slot,
+        7,
+        &Revocation {
+            original: orig("withdraw").id,
+            conversation: cid("c1"),
+            participant: p("guest"),
+            epoch: 2,
+            sessions: vec![sid("s1")],
+        },
+    )
+    .unwrap();
+    assert_eq!(check(8, true), Err(Refusal::Forbidden));
+    assert_eq!(
+        r.finish_membership(&stale, 9, MembershipWrite::Committed),
+        Err(Refusal::WrongState)
+    );
+    r.finish_membership(&stale, 10, MembershipWrite::RolledBack)
+        .unwrap();
+    assert!(r
+        .read(slot, |s| s.permit_of(&p("guest")))
+        .unwrap()
+        .is_none());
 }
 
 #[test]

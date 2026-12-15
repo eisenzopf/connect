@@ -48,7 +48,7 @@ test('local capability support never supplies cached server permission after rev
 test('local capability checks do not consume the sixteen occupied canonical control slots',()=>{
  const ready=Promise.withResolvers();let seen=0;
  return scenario(async({client,f})=>{
-  const operation=client.operations.restore({schema:'connect-operation-reference/1',operation_id:'saved',command:'conversation.create',scope:{}},client.operationKinds.conversationCreate),pending=Array.from({length:16},()=>operation.status({timeoutMs:5000})),settled=Promise.allSettled(pending);let timer;
+  const operation=client.operations.restore({schema:'connect-operation-reference/1',operation_id:'saved',command:'conversation.create',scope:{}},client.operationKinds.conversation_create),pending=Array.from({length:16},()=>operation.status({timeoutMs:5000})),settled=Promise.allSettled(pending);let timer;
   try{await Promise.race([ready.promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('sixteen requests not observed')),300);})]);}finally{clearTimeout(timer);}
   assert.equal(f.sent.filter(v=>v.type==='operation.get').length,16);const before=f.sent.length;await client.capabilities.require(browserSdkFeatures.originalIdOperations,opts);assert.equal(f.sent.length,before);await client.close({timeoutMs:500});assert((await settled).every(v=>v.status==='rejected'));
  },{handler:async({frame})=>{if(frame.type!=='operation.get')return false;if(++seen===16)ready.resolve();return true;}});
