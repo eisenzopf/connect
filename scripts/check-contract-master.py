@@ -154,16 +154,16 @@ def supplemental():
            (SERVICE+'lib.rs:1187','Service::execute'),(STORE+'operations/reads.rs:17','Operation::MessageReceipts'),
            (STORE+'recipient_receipts.rs:153','recipient_receipts::page')]),
        'AdministrativeClient.provision':('identity',[(CLIENT+'application/administration.rs:15','provision_with_cancel'),
-           (SERVICE+'provisioning.rs:7','Service::execute_provisioning'),(STORE+'provisioning.rs:190','execute_provisioning_with_authority')]),
-       'RawCanonical.request':('transport',[(SDK+'raw.rs:88','raw::intent'),(SDK+'worker.rs:694','request')]),
+           (SERVICE+'provisioning.rs:7','Service::execute_provisioning'),(STORE+'provisioning.rs:211','execute_provisioning_with_authority')]),
+       'RawCanonical.request':('transport',[(SDK+'raw.rs:88','raw::intent'),(SDK+'worker.rs:698','request')]),
        'Client.incoming_invitations':('notice',[(SDK+'invitations.rs:160','frame'),(SDK+'invitations.rs:319','InvitationStream::next')]),
        'InvitationStream.next':('notice',[(SDK+'invitations.rs:262','receive')]),
-       'Client.close':('transport',[(SDK+'worker.rs:788','close')]),
-       'Stream.send_rtp':('notice',[(SDK+'worker.rs:536','send_media')]),
-       'Stream.send_clock':('notice',[(SDK+'worker.rs:536','send_media')]),
-       'Stream.request_keyframe':('notice',[(SDK+'worker.rs:553','request_keyframe')]),
-       'Stream.receive_video_feedback':('notice',[(SDK+'worker.rs:568','receive_video_feedback')]),
-       'Stream.receive_packet':('notice',[(SDK+'worker.rs:512','receive_media')]),
+       'Client.close':('transport',[(SDK+'worker.rs:792','close')]),
+       'Stream.send_rtp':('notice',[(SDK+'worker.rs:540','send_media')]),
+       'Stream.send_clock':('notice',[(SDK+'worker.rs:540','send_media')]),
+       'Stream.request_keyframe':('notice',[(SDK+'worker.rs:557','request_keyframe')]),
+       'Stream.receive_video_feedback':('notice',[(SDK+'worker.rs:572','receive_video_feedback')]),
+       'Stream.receive_packet':('notice',[(SDK+'worker.rs:516','receive_media')]),
     }
 
 
@@ -469,7 +469,7 @@ def graph():
         add('ICE/'+name,'SDK variant',name+'.restartIce',FROZEN+'#/webrtc_ice_restart',[],['repair'],'Boundary',
             'Browser adapter signals a restart. Historical result decoding in other bindings does not grant restart capability.',
             ['sdk/typescript/src/'+ref,'sdk/typescript/src/browser_webrtc_signaling.ts:252',
-             STORE+'transitions/native_streams/ice.rs:43',STORE+'transitions/native_streams/ice.rs:592'])
+             STORE+'transitions/native_streams/ice.rs:43',STORE+'transitions/native_streams/ice.rs:589'])
     # Two public inputs share the same operation kind and wire command.
     variants=routes['session.invite']['variants']
     require(set(variants)=={'open','extend'} and master['methods'][6]['id']=='session.invite'
@@ -725,13 +725,13 @@ def graph():
                         record(filename+':'+str(pos+1),item['methods'])
                 break
     for t,ref,targets in [
-        ('durable_journal_facts',DURABLE+'session_journal.rs:933',['invite','reply','change','handoff','consult','decision']),
-        ('durable_journal_deliveries',DURABLE+'session_journal.rs:991',['invite','reply','change','handoff','consult']),
+        ('durable_journal_facts',DURABLE+'session_journal.rs:936',['invite','reply','change','handoff','consult','decision']),
+        ('durable_journal_deliveries',DURABLE+'session_journal.rs:994',['invite','reply','change','handoff','consult']),
         ('durable_operations',DURABLE+'operations.rs:649',['offer','control','select','replace']),
         ('durable_operation_outcomes',DURABLE+'operations.rs:311',['offer','control','select','replace']),
         ('durable_external_effects',DURABLE+'external_effects.rs:231',['offer','control','select','replace']),
         ('journal',STORE+'journal_append.rs:73',['member','room','message','handoff','consult','offer','control','select','replace']),
-        ('journal',STORE+'transitions/rows.rs:711',['decision'])]:
+        ('journal',STORE+'transitions/rows.rs:722',['decision'])]:
         require(t in location(ref),'Lost SQL binding '+ref)
         record(ref,related(targets)+(['session.end'] if t.startswith('durable_journal_') else
                                      ['connection.end'] if t=='journal' and 'append.rs' in ref else []))
@@ -750,7 +750,7 @@ def graph():
                    'sdk/tests/reference_cases.json','contracts/application-http-dispatch.json'])
     findings=DOC/'connect-contract-gaps.json'
     gaps=read(findings)
-    require({g['id'] for g in gaps if g.get('source_corrected')}=={'ALIGN-001','ALIGN-002','ALIGN-003','ALIGN-004','ALIGN-005','ALIGN-006','ALIGN-007','ALIGN-008','ALIGN-009','ALIGN-010','ALIGN-013','ALIGN-014','ALIGN-015','ALIGN-016','ALIGN-017','ALIGN-018','ALIGN-021','ALIGN-022','ALIGN-023','ALIGN-024','ALIGN-025','ALIGN-026','ALIGN-028','ALIGN-030','ALIGN-031','ALIGN-032','ALIGN-033','ALIGN-035','ALIGN-036','ALIGN-038','ALIGN-039','ALIGN-040','ALIGN-042','ALIGN-043','ALIGN-044','ALIGN-045','ALIGN-046','ALIGN-047','ALIGN-048','ALIGN-049','ALIGN-050','ALIGN-052','ALIGN-053'},
+    require({g['id'] for g in gaps if g.get('source_corrected')}=={'ALIGN-001','ALIGN-002','ALIGN-003','ALIGN-004','ALIGN-005','ALIGN-006','ALIGN-007','ALIGN-008','ALIGN-009','ALIGN-010','ALIGN-011','ALIGN-012','ALIGN-013','ALIGN-014','ALIGN-015','ALIGN-016','ALIGN-017','ALIGN-018','ALIGN-019','ALIGN-021','ALIGN-022','ALIGN-023','ALIGN-024','ALIGN-025','ALIGN-026','ALIGN-028','ALIGN-030','ALIGN-031','ALIGN-032','ALIGN-033','ALIGN-034','ALIGN-035','ALIGN-036','ALIGN-037','ALIGN-038','ALIGN-039','ALIGN-040','ALIGN-041','ALIGN-042','ALIGN-043','ALIGN-044','ALIGN-045','ALIGN-046','ALIGN-047','ALIGN-048','ALIGN-049','ALIGN-050','ALIGN-051','ALIGN-052','ALIGN-053'},
             'Review finding dispositions and their evidence')
     for n,g in enumerate(gaps):
         require(g['id']==f'ALIGN-{n+1:03d}', 'Keep finding IDs stable')

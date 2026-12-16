@@ -19,6 +19,7 @@ use sha2::{Digest, Sha256};
 use std::sync::{Arc, Mutex};
 
 mod movement;
+mod native_finish;
 mod registration;
 pub(super) use registration::{native_pair, CodecPair};
 
@@ -58,6 +59,7 @@ enum RoomKind {
     CodecPair,
     Movement,
     Device,
+    Handoff,
 }
 
 struct Room {
@@ -91,6 +93,9 @@ fn open_room(kind: RoomKind, transport: EndpointTransport) -> Room {
         "operation.cancel".into(),
         "dtmf.send".into(),
     ]);
+    if matches!(kind, RoomKind::Handoff) {
+        scope.operations.push("session.handoff".into());
+    }
     if matches!(kind, RoomKind::CodecPair) {
         scope.operations.retain(|op| {
             !matches!(
@@ -241,6 +246,14 @@ impl Fixture {
         let owner = restore(store, &self.signal_history);
         (writer, owner)
     }
+    pub(in crate::connection_control::tests) fn snapshot_room(sdp: &str) -> (Arc<Self>, String) {
+        let Setup { f, request, .. } = setup_installed_offer(RoomKind::Device, Some(sdp));
+        let PeerCommand::NativeConnectionOffer(intent) = request.command else {
+            panic!("expected native offer");
+        };
+        (f, intent.connection_id)
+    }
+
     // Keep the real Session roster and installed observer for cursor checks.
     // The fixture issues no physical offer or control.
     pub(in crate::connection_control::tests) fn device_journal_room() -> Arc<Self> {
@@ -254,6 +267,10 @@ impl Fixture {
 }
 
 fn setup_offer(telephone: bool, original_sdp: Option<&str>) -> Setup {
+    setup_installed_offer(RoomKind::Signal { telephone }, original_sdp)
+}
+
+fn setup_installed_offer(kind: RoomKind, original_sdp: Option<&str>) -> Setup {
     let transport = if original_sdp.is_some() {
         EndpointTransport::Webrtc
     } else {
@@ -265,7 +282,7 @@ fn setup_offer(telephone: bool, original_sdp: Option<&str>) -> Setup {
         invite,
         phone,
         ..
-    } = open_room(RoomKind::Signal { telephone }, transport);
+    } = open_room(kind, transport);
     let writer = f.signal_writer.as_ref().unwrap();
     if let Some(sdp) = original_sdp {
         let PeerCommand::NativeConnectionOffer(offer) = &mut request.command else {

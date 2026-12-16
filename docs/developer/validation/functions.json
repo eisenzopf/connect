@@ -426,44 +426,44 @@
   }
  },
  "crates/connect-client/src/canonical/native.rs": {
-  "sha256": "0594405d06f69477b81013c2c1685bedb9d6426fb6e58f38d1395e63ccf85e0d",
+  "sha256": "054b414e6938de6d28f9c11ab637003e42f7f5422b2ad816a0212dcc73cce3de",
   "sites": {
-   "95": [
+   "99": [
     [
-     95,
-     127,
+     99,
+     131,
      "CanonicalClient::decline_connection_offer"
     ],
     []
    ],
-   "132": [
+   "136": [
     [
-     132,
-     157,
+     136,
+     162,
      "CanonicalClient::allocate_native_replacement_target"
     ],
     []
    ],
-   "164": [
+   "169": [
     [
-     164,
-     206,
+     169,
+     212,
      "CanonicalClient::begin_native_replacement_media"
     ],
     []
    ],
-   "211": [
+   "217": [
     [
-     211,
-     241,
+     217,
+     247,
      "CanonicalClient::answer_connection_offer"
     ],
     []
    ],
-   "493": [
+   "499": [
     [
-     493,
-     533,
+     499,
+     563,
      "neither_replacement_phase_can_borrow_a_different_command_or_purpose"
     ],
     []
@@ -471,12 +471,12 @@
   }
  },
  "crates/connect-client/src/canonical/native_readiness.rs": {
-  "sha256": "2ab8a9022a51f23a2b12b2f76698ceb5e84f30b96fc20fe9458e63cd2dd869e7",
+  "sha256": "96ba630d343e74ce943aa869421fec64697ad86ca29232d5032e094f2075dc75",
   "sites": {
-   "487": [
+   "540": [
     [
-     487,
-     509,
+     540,
+     566,
      "CanonicalClient::confirm_native_replacement_ready"
     ],
     []
@@ -497,20 +497,20 @@
   }
  },
  "crates/connect-client/src/canonical/private_audio.rs": {
-  "sha256": "1cc8f891988f531e41fc9997ca054c7f84fa93c127c34ccb0f878f5a229f5b60",
+  "sha256": "ef6fe2407e24d556672110c49ab6923e0254c347c8a2cd65eba4382cf9b149c3",
   "sites": {
-   "243": [
+   "289": [
     [
-     243,
-     260,
+     289,
+     306,
      "CanonicalClient::prepare_private_native_audio"
     ],
     []
    ],
-   "523": [
+   "558": [
     [
-     523,
-     568,
+     558,
+     624,
      "only_a_correlated_unsolicited_notice_can_advance_the_preparation_wait"
     ],
     []
@@ -2571,7 +2571,7 @@
   }
  },
  "crates/connect-client/src/sdk/sessions.rs": {
-  "sha256": "d88624ef2308dd30999cf0c01ba793c6a51f52d0eb3129723c9311794b1de20f",
+  "sha256": "96a639e8151609c9dcceeedd75676ec8c3a919a21914c6fb470726896d6a4cd9",
   "sites": {
    "48": [
     null,
@@ -2772,7 +2772,7 @@
    "501": [
     [
      501,
-     528,
+     537,
      "every_session_snapshot_field_has_a_type_counterexample"
     ],
     []
@@ -2992,12 +2992,12 @@
   }
  },
  "crates/connect-client/src/sdk/worker.rs": {
-  "sha256": "488c9a74bd06a6ca0fb6ee16a5888b5aa69b8c18414c46bf594b61eb6d9761c7",
+  "sha256": "2281b62813708c51a36863f271f03aedb2811225289a4cc91b1beefc1c9f2e99",
   "sites": {
    "324": [
     [
      169,
-     479,
+     483,
      "Shared::start"
     ],
     []
@@ -3005,81 +3005,81 @@
    "393": [
     [
      169,
-     479,
+     483,
      "Shared::start"
     ],
     []
    ],
-   "512": [
+   "516": [
     [
-     512,
-     535,
+     516,
+     539,
      "Shared::receive_media"
     ],
     []
    ],
-   "536": [
+   "540": [
     [
-     536,
-     552,
+     540,
+     556,
      "Shared::send_media"
     ],
     []
    ],
-   "553": [
+   "557": [
     [
-     553,
-     567,
+     557,
+     571,
      "Shared::request_keyframe"
     ],
     []
    ],
-   "568": [
+   "572": [
     [
-     568,
-     579,
+     572,
+     583,
      "Shared::receive_video_feedback"
     ],
     []
    ],
-   "694": [
+   "698": [
     [
-     694,
-     704,
+     698,
+     708,
      "Shared::request"
     ],
     []
    ],
-   "705": [
+   "709": [
     [
-     705,
-     714,
+     709,
+     718,
      "Shared::native_offer"
     ],
     []
    ],
-   "715": [
+   "719": [
     [
-     715,
-     787,
+     719,
+     791,
      "Shared::request_inner"
     ],
     []
    ],
-   "769": [
+   "773": [
     [
-     715,
-     787,
+     719,
+     791,
      "Shared::request_inner"
     ],
     [
      "permit.send"
     ]
    ],
-   "788": [
+   "792": [
     [
-     788,
-     815,
+     792,
+     819,
      "Shared::close"
     ],
     []
@@ -3160,7 +3160,7 @@
   }
  },
  "crates/connect-client/tests/sdk_contract.rs": {
-  "sha256": "f198ac7e435848dbefb8e45f5482606f911cdccf496a5663a7de251e3569be93",
+  "sha256": "0de0fdf0d9ea1d5ed82f3678fa011de25394fdeda9e9e5e7d8784f68a1a86758",
   "sites": {
    "20": [
     [
@@ -3298,52 +3298,52 @@
   }
  },
  "crates/connect-durable/src/movement.rs": {
-  "sha256": "3129001f604c1b8e6cd116f45ef7343cfdf89b2d78c509c06a28f15d58d77815",
+  "sha256": "45d15d90bd909d1d3338fbebb303c203d5ab1e77b6fc89ecd8ec79d4c38951e9",
   "sites": {
-   "41": [
+   "66": [
     [
-     41,
-     47,
+     66,
+     72,
      "Sequence::head"
     ],
     []
    ],
-   "51": [
+   "76": [
     [
-     51,
-     65,
+     76,
+     90,
      "Sequence::adopt"
     ],
     []
    ],
-   "67": [
+   "92": [
     [
-     67,
-     90,
+     92,
+     115,
      "Sequence::commit_group"
     ],
     []
    ],
-   "128": [
+   "153": [
     [
-     128,
-     146,
+     153,
+     171,
      "MovementTransaction<'c>::commit"
     ],
     []
    ],
-   "152": [
+   "177": [
     [
-     152,
-     158,
+     177,
+     183,
      "Durable::append_confirmed_movement"
     ],
     []
    ],
-   "305": [
+   "334": [
     [
-     305,
-     549,
+     334,
+     622,
      "Durable::append_store_group"
     ],
     []
@@ -3514,7 +3514,7 @@
   }
  },
  "crates/connect-durable/src/movement_ledger/fold.rs": {
-  "sha256": "38e7224eefbf693b9ea2559a11ff51070ac1c4165a433d4c7642f7035706fa79",
+  "sha256": "32b2b77180ecb20bcab0eae3bd0d1ac41901b94908051c185fc1c62a18161ff2",
   "sites": {
    "8": [
     [
@@ -3535,15 +3535,15 @@
    "447": [
     [
      447,
-     764,
+     774,
      "Ledger::restore"
     ],
     []
    ],
-   "770": [
+   "780": [
     [
-     770,
-     793,
+     780,
+     803,
      "Reads<'_>::verify_movement"
     ],
     []
@@ -4100,7 +4100,7 @@
   }
  },
  "crates/connect-durable/src/session_journal.rs": {
-  "sha256": "d8ddde55856797d9bd36c1ea2da8e9b120047d6c8757c2cdcf130e7ed179a7d3",
+  "sha256": "93b6c02ea93b5047a47205a45050b0723ca3e2b02d4f4788a65c2b078d6f3c9c",
   "sites": {
    "87": [
     [
@@ -4112,96 +4112,96 @@
      "map_err"
     ]
    ],
-   "205": [
+   "207": [
     [
-     205,
-     218,
+     207,
+     220,
      "expiry_key"
     ],
     []
    ],
-   "249": [
+   "251": [
     [
-     249,
-     261,
+     251,
+     263,
      "verify_expiry"
     ],
     []
    ],
-   "267": [
+   "269": [
     [
-     267,
-     357,
+     269,
+     359,
      "restore_names"
     ],
     []
    ],
-   "683": [
+   "685": [
     null,
     []
    ],
-   "738": [
+   "740": [
     [
-     738,
-     786,
+     740,
+     789,
      "Tx<'_>::append_session_facts"
     ],
     []
    ],
-   "788": [
+   "791": [
     [
-     788,
-     806,
+     791,
+     809,
      "Tx<'_>::append_session_batch"
     ],
     []
    ],
-   "808": [
+   "811": [
     [
-     808,
-     835,
+     811,
+     838,
      "Tx<'_>::append_expiries"
     ],
     []
    ],
-   "837": [
+   "840": [
     [
-     837,
-     864,
+     840,
+     867,
      "Tx<'_>::write_batch"
     ],
     []
    ],
-   "867": [
+   "870": [
     [
-     867,
-     1005,
+     870,
+     1008,
      "append"
     ],
     []
    ],
-   "926": [
+   "929": [
     [
-     867,
-     1005,
+     870,
+     1008,
      "append"
     ],
     []
    ],
-   "933": [
+   "936": [
     [
-     867,
-     1005,
+     870,
+     1008,
      "append"
     ],
     [
      "String::from"
     ]
    ],
-   "985": [
+   "988": [
     [
-     867,
-     1005,
+     870,
+     1008,
      "append"
     ],
     [
@@ -4210,18 +4210,18 @@
      "rows.len"
     ]
    ],
-   "991": [
+   "994": [
     [
-     867,
-     1005,
+     870,
+     1008,
      "append"
     ],
     []
    ],
-   "1002": [
+   "1005": [
     [
-     867,
-     1005,
+     870,
+     1008,
      "append"
     ],
     [
@@ -4229,26 +4229,26 @@
      "params_from_iter"
     ]
    ],
-   "1138": [
+   "1141": [
     [
-     1138,
-     1180,
+     1141,
+     1183,
      "Reads<'_>::session_lookup"
     ],
     []
    ],
-   "1205": [
+   "1208": [
     [
-     1205,
-     1238,
+     1208,
+     1241,
      "Reads<'_>::session_subject"
     ],
     []
    ],
-   "1286": [
+   "1289": [
     [
-     1286,
      1289,
+     1292,
      "application_recovery"
     ],
     []
@@ -4620,7 +4620,7 @@
   }
  },
  "crates/connect-protocol/src/session_control.rs": {
-  "sha256": "3d18b9fb6e35190bcf7ca8006b213c0c959868dc4c232949eda6156efbf2fdff",
+  "sha256": "57e985704a8dcc522323f4e30494419b743da9449f6ef530f02cb7ea246ea903",
   "sites": {
    "226": [
     null,
@@ -4638,31 +4638,7 @@
     null,
     []
    ],
-   "230": [
-    null,
-    []
-   ],
    "231": [
-    null,
-    []
-   ],
-   "232": [
-    null,
-    []
-   ],
-   "233": [
-    null,
-    []
-   ],
-   "234": [
-    null,
-    []
-   ],
-   "235": [
-    null,
-    []
-   ],
-   "236": [
     null,
     []
    ],
@@ -4672,6 +4648,46 @@
    ],
    "238": [
     null,
+    []
+   ],
+   "239": [
+    null,
+    []
+   ],
+   "240": [
+    null,
+    []
+   ],
+   "241": [
+    null,
+    []
+   ],
+   "242": [
+    null,
+    []
+   ],
+   "243": [
+    null,
+    []
+   ],
+   "245": [
+    null,
+    []
+   ],
+   "250": [
+    [
+     250,
+     256,
+     "required_nullable"
+    ],
+    []
+   ],
+   "261": [
+    [
+     261,
+     265,
+     "required_offer"
+    ],
     []
    ]
   }
@@ -5348,28 +5364,28 @@
   }
  },
  "crates/connect-server/tests/behaviour/session_end/public_contracts.rs": {
-  "sha256": "1ee0b900793261b89d11ec4c8134030af9e61b104596eba32fd20c205d14b20c",
+  "sha256": "88d2e160f19b004723ab74e5e170b69ece020a8fcde9ecd0cf7038c07e2c86fc",
   "sites": {
    "172": [
     [
      172,
-     298,
+     303,
      "one_accept_or_cancel_survives_a_restart_before_the_next_observation"
     ],
     []
    ],
-   "376": [
+   "381": [
     [
-     376,
-     541,
+     381,
+     546,
      "solo_is_one_present_issuer_until_addressed_join_and_close_replays_after_restart"
     ],
     []
    ],
-   "544": [
+   "549": [
     [
-     544,
-     609,
+     549,
+     614,
      "history_and_explicit_read_share_no_mutation_and_revoke_the_earlier_appearance"
     ],
     []
@@ -8549,72 +8565,72 @@
   }
  },
  "crates/connect-service/src/session_runtime/membership_journal.rs": {
-  "sha256": "50247a6efde763430b231e3df560063e2fdeeff6be5d5001cd4aa1c4014c7a20",
+  "sha256": "d2aa37d0d562fc19f2eeff8d8ebaa951e58778f0d5bf7478b10d2189298c0e3a",
   "sites": {
-   "309": [
+   "315": [
     [
-     309,
-     346,
+     315,
+     352,
      "check_policy"
     ],
     []
    ],
-   "349": [
+   "355": [
     [
-     349,
-     442,
+     355,
+     448,
      "Admission::prepare"
     ],
     []
    ],
-   "391": [
+   "397": [
     [
-     349,
-     442,
+     355,
+     448,
      "Admission::prepare"
     ],
     []
    ],
-   "474": [
+   "480": [
     [
-     474,
-     485,
+     480,
+     491,
      "Writer::execute"
     ],
     []
    ],
-   "487": [
+   "493": [
     [
-     487,
-     666,
+     493,
+     705,
      "Writer::execute_ordered"
     ],
     []
    ],
-   "549": [
+   "586": [
     [
-     487,
-     666,
+     493,
+     705,
      "Writer::execute_ordered"
     ],
     [
      "Ok"
     ]
    ],
-   "594": [
+   "631": [
     [
-     487,
-     666,
+     493,
+     705,
      "Writer::execute_ordered"
     ],
     [
      "Cost::default"
     ]
    ],
-   "632": [
+   "671": [
     [
-     487,
-     666,
+     493,
+     705,
      "Writer::execute_ordered"
     ],
     [
@@ -8622,10 +8638,10 @@
      "held.committed"
     ]
    ],
-   "634": [
+   "673": [
     [
-     487,
-     666,
+     493,
+     705,
      "Writer::execute_ordered"
     ],
     [
@@ -8633,26 +8649,26 @@
      "views.commit"
     ]
    ],
-   "678": [
+   "717": [
     [
-     678,
-     849,
+     717,
+     888,
      "Turn::stage"
     ],
     []
    ],
-   "779": [
+   "818": [
     [
-     678,
-     849,
+     717,
+     888,
      "Turn::stage"
     ],
     []
    ],
-   "783": [
+   "822": [
     [
-     678,
-     849,
+     717,
+     888,
      "Turn::stage"
     ],
     [
@@ -8662,7 +8678,7 @@
   }
  },
  "crates/connect-service/src/session_runtime/membership_journal/catalog.rs": {
-  "sha256": "7c9743e093cd5d5eca482ee270baf56225523bee75824cabe9023a5031af7288",
+  "sha256": "089ae5643dfb4d59d76cb510b489b1f70e1523fa181068783b9f3a232d930bb8",
   "sites": {
    "63": [
     null,
@@ -8695,15 +8711,15 @@
    "129": [
     [
      129,
-     448,
+     453,
      "Catalog::scan"
     ],
     []
    ],
-   "399": [
+   "404": [
     [
      129,
-     448,
+     453,
      "Catalog::scan"
     ],
     [
@@ -8711,10 +8727,10 @@
      "Storage::Invalid"
     ]
    ],
-   "579": [
+   "584": [
     [
-     579,
-     632,
+     584,
+     637,
      "Writer::activate_if_cold"
     ],
     []
@@ -9316,12 +9332,12 @@
   }
  },
  "crates/connect-service/src/session_runtime/membership_journal/projection.rs": {
-  "sha256": "1460c38d80b703edf677861fc4a088c4a51317a1c2db1e8ccc927780a80ef5fa",
+  "sha256": "81a92f8829a2d1be1d3070e36c183e2c56137352743fe06deddde1632c4abef3",
   "sites": {
-   "260": [
+   "293": [
     [
-     260,
-     359,
+     293,
+     393,
      "Views::commit"
     ],
     []
@@ -9329,20 +9345,20 @@
   }
  },
  "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs": {
-  "sha256": "c91f0b257644d5c0ecb08c6322876735b1ef761c50e8458631254709c4a874ee",
+  "sha256": "2ce018a702e0492dee03db3f180ee647cbc835c6aa82cad8c28d11aef0171868",
   "sites": {
-   "160": [
+   "161": [
     [
-     160,
-     191,
+     161,
+     192,
      "Views::validate_media"
     ],
     []
    ],
-   "171": [
+   "172": [
     [
-     160,
-     191,
+     161,
+     192,
      "Views::validate_media"
     ],
     [
@@ -9350,18 +9366,18 @@
      "receipt"
     ]
    ],
-   "193": [
+   "194": [
     [
-     193,
-     461,
+     194,
+     462,
      "Views::stage"
     ],
     []
    ],
-   "214": [
+   "215": [
     [
-     193,
-     461,
+     194,
+     462,
      "Views::stage"
     ],
     [
@@ -9369,10 +9385,10 @@
      "receipt"
     ]
    ],
-   "445": [
+   "446": [
     [
-     193,
-     461,
+     194,
+     462,
      "Views::stage"
     ],
     [
@@ -9413,7 +9429,7 @@
   }
  },
  "crates/connect-service/src/session_runtime/membership_journal/projection/receipts.rs": {
-  "sha256": "c2b47f88860c3e7514a0d2d30485fa4ac65871d94055b0535d804bc71ba70a9e",
+  "sha256": "c2e4e341ad47716a1641698e5e7e0713516a2a16b153da1fd6d5dd295fd342fa",
   "sites": {
    "42": [
     [
@@ -9443,10 +9459,10 @@
      "self.codec.clone"
     ]
    ],
-   "219": [
+   "226": [
     [
-     219,
-     252,
+     226,
+     259,
      "Views::allows"
     ],
     []
@@ -9592,7 +9608,7 @@
   }
  },
  "crates/connect-service/src/session_runtime/membership_journal/tests/retained_original.rs": {
-  "sha256": "d658e09fab08ad10b829ece030c51ea587980f906e0f74afa12c00d9d14244b8",
+  "sha256": "59f86c7c5b569cb65651d69fe3b58672314de8ce6dbfa1a9fbac61a37b4fb865",
   "sites": {
    "1": [
     null,
@@ -11269,12 +11285,12 @@
   }
  },
  "crates/connect-store/src/assistant_lifecycle.rs": {
-  "sha256": "a9d6364045c8a5a0a03e1c5efd64847b2197f4214e75aaa13776b6e0236826dc",
+  "sha256": "58fdba2cdd13bdc6d8b583044cf31b37a3211afabeafc6bda9b77874515ac05b",
   "sites": {
-   "361": [
+   "367": [
     [
-     361,
-     402,
+     367,
+     406,
      "recover"
     ],
     []
@@ -11386,12 +11402,12 @@
   }
  },
  "crates/connect-store/src/connection_control/preparation.rs": {
-  "sha256": "2188b25afe2972ad3dd8a8dc45438640f50be0a4b45ef586a4ae315f65da7ff1",
+  "sha256": "ffe9bd4f9d5b22b3b9ae7afddf6d516b23c37556f656d92668f42973c6d72ad4",
   "sites": {
-   "429": [
+   "496": [
     [
-     429,
-     570,
+     496,
+     637,
      "stage"
     ],
     []
@@ -11399,7 +11415,7 @@
   }
  },
  "crates/connect-store/src/connection_control/private_consultation.rs": {
-  "sha256": "c6665a53a5dfaba9e51e179054111c4234d92c0ef7e57e5e1e61c9cf82c8a76d",
+  "sha256": "37bd34ecb1903c87aa41886663b37d5bac5f58dccf83fd2e726e2982a3062c7a",
   "sites": {
    "37": [
     [
@@ -11768,12 +11784,12 @@
   }
  },
  "crates/connect-store/src/ephemeral_journal.rs": {
-  "sha256": "dbe2a8e5579f9c1110aa60aecce935842434ae91456f98d93a5459ded1f6aa52",
+  "sha256": "2b2302c0217399ea19d1c3930a0d8b978c002bac620aec09c08084ab7c729cc1",
   "sites": {
-   "121": [
+   "122": [
     [
-     121,
-     125,
+     122,
+     126,
      "Store::transition_database"
     ],
     []
@@ -11802,7 +11818,7 @@
   }
  },
  "crates/connect-store/src/events/device_inbox.rs": {
-  "sha256": "e9008b1b8261bbd0e4e299b0c034fc407cd25ee6b911894d5a8411f22470fa05",
+  "sha256": "2080282f09907a5ff2cf8d744ef403a72f8cbd40c59acd3d4442ef9eed6e1e19",
   "sites": {
    "31": [
     [
@@ -11815,7 +11831,7 @@
    "186": [
     [
      186,
-     242,
+     217,
      "authorized"
     ],
     []
@@ -12050,78 +12066,78 @@
   }
  },
  "crates/connect-store/src/events/snapshots.rs": {
-  "sha256": "dbeaf95c95b7cb1db94e3d865c1fcc987e2fe20437648b90be6684743412e7d2",
+  "sha256": "36a1acb59ca7d3ad13b05635204468c359d51364888e5d61edc76c12c74e00f1",
   "sites": {
-   "56": [
+   "57": [
     [
-     56,
-     104,
+     57,
+     105,
      "create_captured"
     ],
     []
    ],
-   "108": [
+   "109": [
     [
-     108,
-     173,
+     109,
+     174,
      "publish"
     ],
     []
    ],
-   "405": [
+   "450": [
     [
-     405,
-     407,
+     450,
+     452,
      "capture"
     ],
     []
    ],
-   "409": [
+   "454": [
     [
-     409,
-     507,
+     454,
+     557,
      "read_sources"
     ],
     []
    ],
-   "418": [
+   "463": [
     [
-     409,
-     507,
+     454,
+     557,
      "read_sources"
     ],
     []
    ],
-   "476": [
+   "525": [
     [
-     409,
-     507,
+     454,
+     557,
      "read_sources"
     ],
     [
      "crate::authority_facts::all"
     ]
    ],
-   "563": [
+   "613": [
     [
-     563,
      613,
+     663,
      "roster"
     ],
     []
    ],
-   "615": [
+   "665": [
     [
-     615,
-     652,
+     665,
+     702,
      "read_topology"
     ],
     []
    ],
-   "622": [
+   "672": [
     [
-     615,
-     652,
+     665,
+     702,
      "read_topology"
     ],
     [
@@ -12166,7 +12182,7 @@
   }
  },
  "crates/connect-store/src/identity/direct.rs": {
-  "sha256": "d52e234adc69e17833e9a70876b2902a1831ebb048985527bf7764b69295dacd",
+  "sha256": "e9c923d69d7d6d7d6cda66ccd698e65243f19e3dd411a1ec8a477424dcee9daa",
   "sites": {
    "86": [
     [
@@ -12184,26 +12200,26 @@
     ],
     []
    ],
-   "497": [
+   "543": [
     [
-     497,
-     527,
+     543,
+     573,
      "Directory::signed"
     ],
     []
    ],
-   "532": [
+   "578": [
     [
-     532,
-     568,
+     578,
+     614,
      "Directory::session_signatures"
     ],
     []
    ],
-   "598": [
+   "644": [
     [
-     598,
-     619,
+     644,
+     665,
      "Directory::session_caller"
     ],
     []
@@ -12218,6 +12234,19 @@
      134,
      164,
      "Credentials::issue"
+    ],
+    []
+   ]
+  }
+ },
+ "crates/connect-store/src/incoming_contacts.rs": {
+  "sha256": "7fd26d87e260cb72e96eddb9287101738cfb9b677819d93aab2ceb7b0bc01457",
+  "sites": {
+   "245": [
+    [
+     245,
+     259,
+     "capture_voice"
     ],
     []
    ]
@@ -13214,30 +13243,30 @@
   }
  },
  "crates/connect-store/src/operations/receipts.rs": {
-  "sha256": "6814957c4de39fbd920668246fc9243d881b3001ec987d4b11229f9a95b43f11",
+  "sha256": "6c000925c1d2b3a8667e4d393bff4c4ea5c1e62367cbc0336f160961bf0cf591",
   "sites": {
-   "243": [
+   "248": [
     [
-     243,
-     396,
+     248,
+     401,
      "save"
     ],
     []
    ],
-   "341": [
+   "346": [
     [
-     243,
-     396,
+     248,
+     401,
      "save"
     ],
     [
      "map_err"
     ]
    ],
-   "360": [
+   "365": [
     [
-     243,
-     396,
+     248,
+     401,
      "save"
     ],
     [
@@ -13245,10 +13274,10 @@
      "optional"
     ]
    ],
-   "383": [
+   "388": [
     [
-     243,
-     396,
+     248,
+     401,
      "save"
     ],
     [
@@ -13986,12 +14015,12 @@
   }
  },
  "crates/connect-store/src/protected_sdp/journal.rs": {
-  "sha256": "367fe1485d53a03d8ec882716b67408b4730cbfa6e19812248c5ec211334a401",
+  "sha256": "619a0a9a581da13c877bdac11a5cc1ccead80205bf475b3fc6a183993c2519bc",
   "sites": {
-   "343": [
+   "351": [
     [
-     343,
-     382,
+     351,
+     390,
      "Index::admit"
     ],
     []
@@ -13999,12 +14028,12 @@
   }
  },
  "crates/connect-store/src/protected_sdp/parent.rs": {
-  "sha256": "c807cb4d92040ff54da594049e182596d006fed08e9e1c4895d8f108a56d4f50",
+  "sha256": "4fda81ce6cf00d1fcf2f91e12d47fbe1b5252147ec14852f961e8bd7c41fb906",
   "sites": {
-   "421": [
+   "423": [
     [
-     421,
-     443,
+     423,
+     445,
      "commit"
     ],
     []
@@ -14012,7 +14041,7 @@
   }
  },
  "crates/connect-store/src/protected_sdp/replacement.rs": {
-  "sha256": "d6e75c5e82230b97b9eb6c4b373d01ef059951a28c6390c8f459dc3e63a26459",
+  "sha256": "66152eb1bb3f691352bfc6717d3930c9f5609867cb187eb7bf9afe64cc0cce13",
   "sites": {
    "174": [
     [
@@ -14033,15 +14062,15 @@
    "249": [
     [
      249,
-     279,
+     271,
      "restore"
     ],
     []
    ],
-   "281": [
+   "273": [
     [
-     281,
-     290,
+     273,
+     282,
      "destination"
     ],
     []
@@ -14070,12 +14099,12 @@
   }
  },
  "crates/connect-store/src/provisioning.rs": {
-  "sha256": "54ff1560c8a390c0b6eb32836fa479f4f14a402b7a4b9d7c329b48e1b951a1f4",
+  "sha256": "5ca36f4fac0dc744f71acfb0f10dad58a32517b7a5bd57d2e5c291021e9efd0c",
   "sites": {
-   "190": [
+   "211": [
     [
-     190,
-     197,
+     211,
+     218,
      "Store::execute_provisioning_with_authority"
     ],
     []
@@ -14096,12 +14125,12 @@
   }
  },
  "crates/connect-store/src/provisioning/resources.rs": {
-  "sha256": "b7af18d5687d6440d09e85e3fc7d25280ebff00f7bbfcb333fc9058cc8501f10",
+  "sha256": "7904ee30d3ed00ad5a932ffbfd95d08bed24917da88a8c457d4409975dc50684",
   "sites": {
-   "728": [
+   "765": [
     [
-     728,
-     804,
+     765,
+     841,
      "Directory::enrollment"
     ],
     []
@@ -14554,12 +14583,12 @@
   }
  },
  "crates/connect-store/src/runtime_membership/topology/attempts/control.rs": {
-  "sha256": "0d58e78d75f7bd7580a6fb6969b73a59739e7911dd785fdf792484492c7d9dbb",
+  "sha256": "82d8fed92fa06585e30dc97a38c8deee6ff0d1db1f336a58f7a5d8b0afce9546",
   "sites": {
-   "847": [
+   "889": [
     [
-     847,
-     873,
+     889,
+     931,
      "admit"
     ],
     []
@@ -14588,7 +14617,7 @@
   }
  },
  "crates/connect-store/src/session_admission/access.rs": {
-  "sha256": "048a1f64f023f82384212de149096c2613c76c350431f57d26b1899a2a62bdcf",
+  "sha256": "6ac269cafd7e13b4d2725d54fd367b6dcfa9758c4cd903cfc8b3f6138e358d91",
   "sites": {
    "62": [
     [
@@ -15227,7 +15256,7 @@
   }
  },
  "crates/connect-store/src/transitions/actions.rs": {
-  "sha256": "c2df716060c1a641a7e07218ca053a24edc1bec84e4ab95c979e50a17f53ece3",
+  "sha256": "830a27c5b2e8dbca1680827cdc88c6814fd86172dc98e32d95e4cb6f24f52c02",
   "sites": {
    "78": [
     [
@@ -15256,7 +15285,7 @@
    "247": [
     [
      247,
-     802,
+     805,
      "Store::execute_operation_action_inner"
     ],
     []
@@ -15264,7 +15293,7 @@
    "482": [
     [
      247,
-     802,
+     805,
      "Store::execute_operation_action_inner"
     ],
     [
@@ -15274,7 +15303,7 @@
    "501": [
     [
      247,
-     802,
+     805,
      "Store::execute_operation_action_inner"
     ],
     [
@@ -15287,35 +15316,35 @@
    "509": [
     [
      247,
-     802,
+     805,
      "Store::execute_operation_action_inner"
     ],
     []
    ],
-   "628": [
+   "631": [
     [
      247,
-     802,
+     805,
      "Store::execute_operation_action_inner"
     ],
     [
      "received_dtmf::cancel"
     ]
    ],
-   "643": [
+   "646": [
     [
      247,
-     802,
+     805,
      "Store::execute_operation_action_inner"
     ],
     [
      "map_err"
     ]
    ],
-   "685": [
+   "688": [
     [
      247,
-     802,
+     805,
      "Store::execute_operation_action_inner"
     ],
     [
@@ -15324,10 +15353,10 @@
      "Error::storage"
     ]
    ],
-   "721": [
+   "724": [
     [
      247,
-     802,
+     805,
      "Store::execute_operation_action_inner"
     ],
     [
@@ -15339,10 +15368,10 @@
      "Error::storage"
     ]
    ],
-   "745": [
+   "748": [
     [
      247,
-     802,
+     805,
      "Store::execute_operation_action_inner"
     ],
     [
@@ -15352,10 +15381,10 @@
      "Error::storage"
     ]
    ],
-   "756": [
+   "759": [
     [
      247,
-     802,
+     805,
      "Store::execute_operation_action_inner"
     ],
     [
@@ -15364,36 +15393,36 @@
      "Some"
     ]
    ],
-   "765": [
+   "768": [
     [
      247,
-     802,
+     805,
      "Store::execute_operation_action_inner"
     ],
     []
    ],
-   "766": [
+   "769": [
     [
      247,
-     802,
+     805,
      "Store::execute_operation_action_inner"
     ],
     []
    ],
-   "773": [
+   "776": [
     [
      247,
-     802,
+     805,
      "Store::execute_operation_action_inner"
     ],
     [
      "map_err"
     ]
    ],
-   "785": [
+   "788": [
     [
      247,
-     802,
+     805,
      "Store::execute_operation_action_inner"
     ],
     []
@@ -15401,12 +15430,12 @@
   }
  },
  "crates/connect-store/src/transitions/handoff_control.rs": {
-  "sha256": "6e83d66e8ca3d7ff16f5ff2a169f83bccf2ed9f3db744434631173510ef9f066",
+  "sha256": "48e815bee19964d4710a85b8da67a54ac1bcd69ad12dda367c4b08e9723b62a7",
   "sites": {
-   "205": [
+   "168": [
     [
-     205,
-     257,
+     168,
+     220,
      "recover_batch"
     ],
     []
@@ -15502,7 +15531,7 @@
   }
  },
  "crates/connect-store/src/transitions/mod.rs": {
-  "sha256": "5987da15c55d8a2d95c268c2d086773c5c2d8c3710d4f5964d12ef27dbb1a07b",
+  "sha256": "67bdc141561fadbd31114db31fdbb240f077a6b49bcfc80c2f24f3bf3c92c8d4",
   "sites": {
    "246": [
     [
@@ -15515,23 +15544,23 @@
    "279": [
     [
      279,
-     508,
+     537,
      "Store::admit_transition_inner"
     ],
     []
    ],
-   "474": [
+   "503": [
     [
      279,
-     508,
+     537,
      "Store::admit_transition_inner"
     ],
     []
    ],
-   "487": [
+   "516": [
     [
      279,
-     508,
+     537,
      "Store::admit_transition_inner"
     ],
     [
@@ -15543,12 +15572,12 @@
   }
  },
  "crates/connect-store/src/transitions/native_command.rs": {
-  "sha256": "b3f311c02754a5b1b686a69beffbf99700fe8e89bb310ec5c1ca16431e348bc1",
+  "sha256": "9d4fb4ff85ce90e8310bf7582574ea0e1755d302ab179c07ac38a430b41b71a1",
   "sites": {
-   "883": [
+   "889": [
     [
-     883,
-     893,
+     889,
+     899,
      "commit"
     ],
     []
@@ -15569,12 +15598,12 @@
   }
  },
  "crates/connect-store/src/transitions/native_consultations.rs": {
-  "sha256": "430b8e9e29d967fa27194140455f66eca60fea2b558b5747ab08c4429857cd0b",
+  "sha256": "675dacad93754788c1bb61c11a5d071fb3c98b56cf5874559bf9d972770c04e5",
   "sites": {
-   "344": [
+   "345": [
     [
-     222,
-     406,
+     223,
+     407,
      "Store::complete_native_consultation"
     ],
     [
@@ -15584,70 +15613,58 @@
      "Error::storage"
     ]
    ],
-   "382": [
+   "383": [
     [
-     222,
-     406,
+     223,
+     407,
      "Store::complete_native_consultation"
     ],
     [
      "ok_or_else"
     ]
    ],
-   "392": [
+   "393": [
     [
-     222,
-     406,
+     223,
+     407,
      "Store::complete_native_consultation"
     ],
     [
      "self.stage_confirmed_topology"
     ]
    ],
-   "404": [
+   "405": [
     [
-     222,
-     406,
+     223,
+     407,
      "Store::complete_native_consultation"
     ],
     [
      "pending.commit"
     ]
    ],
-   "535": [
+   "536": [
     [
-     535,
-     628,
+     536,
+     629,
      "Store::prepare_native_consultation"
     ],
     []
    ],
-   "586": [
+   "587": [
     [
-     535,
-     628,
+     536,
+     629,
      "Store::prepare_native_consultation"
     ],
     [
      "execution::stage"
     ]
    ],
-   "606": [
-    [
-     535,
-     628,
-     "Store::prepare_native_consultation"
-    ],
-    [
-     "map_err",
-     "tx.execute",
-     "Error::storage"
-    ]
-   ],
    "607": [
     [
-     535,
-     628,
+     536,
+     629,
      "Store::prepare_native_consultation"
     ],
     [
@@ -15656,10 +15673,10 @@
      "Error::storage"
     ]
    ],
-   "610": [
+   "608": [
     [
-     535,
-     628,
+     536,
+     629,
      "Store::prepare_native_consultation"
     ],
     [
@@ -15668,18 +15685,30 @@
      "Error::storage"
     ]
    ],
-   "692": [
+   "611": [
     [
-     692,
-     770,
+     536,
+     629,
+     "Store::prepare_native_consultation"
+    ],
+    [
+     "map_err",
+     "tx.execute",
+     "Error::storage"
+    ]
+   ],
+   "693": [
+    [
+     693,
+     771,
      "Store::begin_native_consultation"
     ],
     []
    ],
-   "739": [
+   "740": [
     [
-     692,
-     770,
+     693,
+     771,
      "Store::begin_native_consultation"
     ],
     [
@@ -15689,10 +15718,10 @@
      "Error::storage"
     ]
    ],
-   "750": [
+   "751": [
     [
-     692,
-     770,
+     693,
+     771,
      "Store::begin_native_consultation"
     ],
     [
@@ -15704,12 +15733,12 @@
   }
  },
  "crates/connect-store/src/transitions/native_handoffs.rs": {
-  "sha256": "278cd1003a3b0a30e722775ac8b652c9a68c210572bd829cfc36a90998ade226",
+  "sha256": "8aced2dc940e1f3e7c906e819888b120a35f2ef5abc60d3a587b96344052fc94",
   "sites": {
-   "550": [
+   "551": [
     [
-     427,
-     685,
+     428,
+     686,
      "Store::complete_native_handoff"
     ],
     [
@@ -15718,48 +15747,48 @@
      "Error::storage"
     ]
    ],
-   "674": [
+   "675": [
     [
-     427,
-     685,
+     428,
+     686,
      "Store::complete_native_handoff"
     ],
     [
      "self.stage_confirmed_topology"
     ]
    ],
-   "682": [
+   "683": [
     [
-     427,
-     685,
+     428,
+     686,
      "Store::complete_native_handoff"
     ],
     [
      "pending.result"
     ]
    ],
-   "683": [
+   "684": [
     [
-     427,
-     685,
+     428,
+     686,
      "Store::complete_native_handoff"
     ],
     [
      "pending.commit"
     ]
    ],
-   "922": [
+   "923": [
     [
-     922,
-     1045,
+     923,
+     1046,
      "Store::record_native_handoff_reservation"
     ],
     []
    ],
-   "1165": [
+   "1166": [
     [
-     1165,
-     1187,
+     1166,
+     1188,
      "Store::begin_native_handoff_in"
     ],
     []
@@ -15947,7 +15976,7 @@
   }
  },
  "crates/connect-store/src/transitions/native_streams/ice.rs": {
-  "sha256": "2a1ec3f11d43e4b52b2857d459b9e4d8431a55fcdec74a419225ca60a3d28b65",
+  "sha256": "bef41fbc34e10693223048f89b4be14478c9371559ddf7b9e57c638d186df170",
   "sites": {
    "43": [
     null,
@@ -15956,39 +15985,39 @@
    "128": [
     [
      128,
-     308,
+     305,
      "admit"
     ],
     []
    ],
-   "468": [
+   "465": [
     [
-     468,
-     511,
+     465,
+     508,
      "settle"
     ],
     []
    ],
-   "514": [
+   "511": [
     [
-     514,
-     528,
+     511,
+     525,
      "Store::capture_native_ice_baseline"
     ],
     []
    ],
-   "529": [
+   "526": [
     [
-     529,
-     541,
+     526,
+     538,
      "Store::capture_native_ice_answer"
     ],
     []
    ],
-   "592": [
+   "589": [
     [
-     592,
-     605,
+     589,
+     602,
      "Store::native_ice_answer_with_peer"
     ],
     []
@@ -16046,7 +16075,7 @@
   }
  },
  "crates/connect-store/src/transitions/private_execution.rs": {
-  "sha256": "5e3f798a10ec709d0aaf76da9045bea9c686bb4d3c1796bdcab88689a43a21c0",
+  "sha256": "c4f460cfa20a30de3d57f3522b94b097f17082e083f3507e23351631dc08ba16",
   "sites": {
    "597": [
     [
@@ -16059,20 +16088,20 @@
   }
  },
  "crates/connect-store/src/transitions/private_execution/sip.rs": {
-  "sha256": "33d5332a5628015e8b66ef17f8892e892f099424ad2921f5599419f84e6a4043",
+  "sha256": "65a04cc39c684498751ab5a28b22166644ffcea99755aa7638732c11d0184cb3",
   "sites": {
-   "1368": [
+   "1504": [
     [
-     1368,
-     1396,
+     1504,
+     1532,
      "Start::on_invitation"
     ],
     []
    ],
-   "1532": [
+   "1668": [
     [
-     1532,
-     1540,
+     1668,
+     1676,
      "reserved"
     ],
     []
@@ -16080,13 +16109,26 @@
   }
  },
  "crates/connect-store/src/transitions/provider_sessions/journal.rs": {
-  "sha256": "2371e6ef31b894f2c3fb9ae3aa515323e7867add8e6596b69d57fbef1a00cf5e",
+  "sha256": "0204f5d89806b3d3a1018065dcfe828be66500bb215d9bb4323abf794558f1db",
   "sites": {
-   "286": [
+   "291": [
     [
-     286,
-     334,
+     291,
+     358,
      "recover"
+    ],
+    []
+   ]
+  }
+ },
+ "crates/connect-store/src/transitions/provider_sessions/journal/contacts.rs": {
+  "sha256": "e9944bb30a5e78a6ce04289b950ab4ba97155f78d35f285a3c48b87db8ba431a",
+  "sites": {
+   "52": [
+    [
+     52,
+     78,
+     "Store::check_incoming_contact"
     ],
     []
    ]
@@ -16116,36 +16158,36 @@
   }
  },
  "crates/connect-store/src/transitions/rows.rs": {
-  "sha256": "73aeb8f41aee04b00512851ef168e0148466272becc8e109c57d0f8cb4920a4e",
+  "sha256": "7f9b84eab74b6fb27d509c5f86613162c28702a3ab50b51733eb48ade8a72edd",
   "sites": {
-   "84": [
+   "95": [
     [
-     84,
-     88,
+     95,
+     99,
      "find"
     ],
     []
    ],
-   "520": [
+   "531": [
     [
-     520,
-     564,
+     531,
+     575,
      "snapshot_source"
     ],
     []
    ],
-   "658": [
+   "669": [
     [
-     658,
-     660,
+     669,
+     671,
      "event"
     ],
     []
    ],
-   "711": [
+   "722": [
     [
-     662,
-     727,
+     673,
+     738,
      "event_linked"
     ],
     [

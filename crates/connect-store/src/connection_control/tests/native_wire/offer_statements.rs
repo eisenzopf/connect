@@ -14,7 +14,10 @@ use std::sync::{Arc, Mutex};
 /// program, not each body statement.
 const BUDGET: u64 = 827;
 
-struct RuntimeReady(NativeReadyObservation, CodecBinding);
+pub(in crate::connection_control::tests) struct RuntimeReady(
+    pub(in crate::connection_control::tests) NativeReadyObservation,
+    pub(in crate::connection_control::tests) CodecBinding,
+);
 impl NativeOfferRuntimeObservation for RuntimeReady {
     fn observe(&self) -> connect_protocol::Result<NativeOfferObservation> {
         Ok(NativeOfferObservation::Ready(self.0.clone()))
@@ -92,12 +95,28 @@ pub(in crate::connection_control::tests) fn complete_offer(
         .store
         .native_media_read_with_peer(&origin, None, &writer)
         .unwrap();
-    let target = read.target();
+    let ready = runtime_ready(&attempt, read.target());
+    step("complete");
+    let completed = f
+        .store
+        .complete_native_offer_with_peer(&f.keys[actor], &attempt, &writer, &ready)
+        .unwrap();
+    assert_eq!(completed.state, OperationState::Completed);
+    step("end");
+    drop(read);
+    drop(writer);
+    (attempt, origin)
+}
+
+pub(in crate::connection_control::tests) fn runtime_ready(
+    attempt: &crate::NativeOfferLease,
+    target: &crate::PeerConnectionProjection,
+) -> RuntimeReady {
     let stream = target.offer["streams_offered"][0]["id"]
         .as_str()
         .unwrap()
         .to_owned();
-    let ready = RuntimeReady(
+    RuntimeReady(
         NativeReadyObservation {
             private_consultation: target.private_consultation.clone(),
             handoff_preparation: target.handoff_preparation,
@@ -122,17 +141,7 @@ pub(in crate::connection_control::tests) fn complete_offer(
             stream_generation: 1,
             connection_generation: attempt.generation(),
         },
-    );
-    step("complete");
-    let completed = f
-        .store
-        .complete_native_offer_with_peer(&f.keys[actor], &attempt, &writer, &ready)
-        .unwrap();
-    assert_eq!(completed.state, OperationState::Completed);
-    step("end");
-    drop(read);
-    drop(writer);
-    (attempt, origin)
+    )
 }
 
 static FIRED: Mutex<Vec<String>> = Mutex::new(Vec::new());

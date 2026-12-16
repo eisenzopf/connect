@@ -174,7 +174,14 @@ pub(super) fn resources(
                 .filter(|p| {
                     p.member.epoch == actor.epoch
                         && p.member.identity == actor.identity
-                        && p.state == "invited"
+                        // An exact target racing a committed cancellation may
+                        // still reach the owner's stale-revision refusal. Keep
+                        // the original issuer, epoch and recipient checks below.
+                        && (p.state == "invited"
+                            || (p.cancelled_pending && live.is_some_and(|s| {
+                                request.expected_revision.and_then(|r| r.checked_add(1))
+                                    == Some(s.session.topology_revision)
+                            })))
                 })
                 .ok_or(Refusal::WrongState)?;
             let source = target.invitation.as_ref().ok_or(Refusal::Forbidden)?;

@@ -90,7 +90,7 @@ fn current_scopes(
         super::visit_source(&mut seen, &current.record.record_id)?;
         if matches!(&claim.action, OperationAction::Get { .. }) {
             if current.record.record_id == row.record.record_id {
-                sources.extend(admission::status_scopes(current)?);
+                sources.extend(admission::status_scopes(c, current)?);
             } else {
                 sources.extend(admission::row_scopes(current)?);
             }

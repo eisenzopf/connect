@@ -24,7 +24,7 @@
       "crates/connect-service/src/session_runtime/replace_submit.rs:485",
       "crates/connect-service/src/session_runtime/offer_journal/observation.rs:263",
       "crates/connect-service/src/canonical.rs:286",
-      "crates/connect-store/src/transitions/actions.rs:765",
+      "crates/connect-store/src/transitions/actions.rs:768",
       "scripts/probe-contract-alignment.py:125",
       "crates/connect-service/src/session_runtime/replace_submit_tests.rs:186",
       "crates/connect-service/src/session_runtime/offer_journal/tests/dispatch.rs:263",
@@ -69,7 +69,7 @@
       "contracts/openapi-canonical-http.json:282",
       "crates/connect-protocol/src/session_codecs.rs:4",
       "crates/connect-session-runtime/src/membership/lifecycle/staging/proposal.rs:107",
-      "crates/connect-service/src/session_runtime/membership_journal.rs:309",
+      "crates/connect-service/src/session_runtime/membership_journal.rs:315",
       "crates/connect-service/src/session_runtime/membership_journal/projection/receipts.rs:70",
       "crates/connect-service/src/canonical_sessions.rs:964",
       "crates/connect-service/src/canonical_session_codecs/aggregate/coordinator.rs:244",
@@ -143,7 +143,7 @@
       "crates/connect-store/src/events/admission.rs:13",
       "crates/connect-store/src/events/journal.rs:125",
       "crates/connect-store/src/events/session_inbox.rs:19",
-      "crates/connect-durable/src/session_journal.rs:867",
+      "crates/connect-durable/src/session_journal.rs:870",
       "crates/connect-durable/migrations/014_installation_order.sql:1",
       "crates/connect-store/src/events/admission.rs:251",
       "crates/connect-store/src/runtime_membership/snapshots.rs:76",
@@ -158,8 +158,8 @@
       "crates/connect-store/src/events/mod.rs:353",
       "crates/connect-store/src/events/mod.rs:192",
       "crates/connect-store/src/events/mod.rs:130",
-      "crates/connect-store/src/events/snapshots.rs:56",
-      "crates/connect-store/src/events/snapshots.rs:108",
+      "crates/connect-store/src/events/snapshots.rs:57",
+      "crates/connect-store/src/events/snapshots.rs:109",
       "crates/connect-store/src/peer_authority/subscriptions.rs:184",
       "crates/connect-service/src/canonical_subscriptions.rs:562",
       "crates/connect-service/src/canonical_subscriptions/session_updates.rs:50",
@@ -263,8 +263,8 @@
       "crates/connect-store/src/protected_sdp/ice.rs:126",
       "crates/connect-store/src/transitions/native_streams/ice.rs:128",
       "crates/connect-store/src/transitions/native_streams/ice.rs:128",
-      "crates/connect-store/src/transitions/native_streams/ice.rs:514",
-      "crates/connect-store/src/transitions/native_streams/ice.rs:529",
+      "crates/connect-store/src/transitions/native_streams/ice.rs:511",
+      "crates/connect-store/src/transitions/native_streams/ice.rs:526",
       "crates/connect-store/migrations/158_protected_ice.sql:1"
     ],
     "first": "Server",
@@ -288,9 +288,9 @@
     "refs": [
       "contracts/connect-operations.md:101",
       "crates/connect-store/src/transitions/actions.rs:509",
-      "crates/connect-store/src/transitions/actions.rs:785",
-      "crates/connect-store/src/transitions/rows.rs:711",
-      "crates/connect-store/src/transitions/rows.rs:658",
+      "crates/connect-store/src/transitions/actions.rs:788",
+      "crates/connect-store/src/transitions/rows.rs:722",
+      "crates/connect-store/src/transitions/rows.rs:669",
       "crates/connect-store/migrations/156_immutable_journal_decisions.sql:1",
       "crates/connect-service/src/session_runtime/replace/decisions.rs:159",
       "crates/connect-service/src/session_runtime/replace/decisions.rs:419"
@@ -363,7 +363,7 @@
       "crates/connect-store/src/peer_authority/session_admission.rs:231",
       "crates/connect-session-runtime/src/membership/lifecycle/ending.rs:109",
       "crates/connect-service/src/session_runtime/membership_journal/host.rs:80",
-      "crates/connect-service/src/session_runtime/membership_journal.rs:594",
+      "crates/connect-service/src/session_runtime/membership_journal.rs:631",
       "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:206",
       "crates/connect-service/src/canonical_sessions.rs:977",
       "crates/connect-service/src/canonical_native_streams/end.rs:1",
@@ -418,7 +418,7 @@
       "crates/connect-durable/src/worker.rs:166",
       "crates/connect-durable/src/worker_commit.rs:108",
       "crates/connect-store/src/peer_authority/runtime_replacement.rs:225",
-      "crates/connect-service/src/session_runtime/membership_journal.rs:487",
+      "crates/connect-service/src/session_runtime/membership_journal.rs:493",
       "crates/connect-store/src/peer_credentials/lookup.rs:25",
       "crates/connect-store/src/peer_credentials/signing.rs:27",
       "crates/connect-store/src/peer_authority/admission/checks.rs:53"
@@ -490,7 +490,7 @@
       "stream.subscribe",
       "stream.unsubscribe"
     ],
-    "observation": "Signed subject 40 owns handoff control and 34 records reservation, dispatch and observed streams. The incumbent stays active until duplex confirmation. Subject 41 pairs native Data admission with message history 21 in one append. Subject 47 binds each writer reservation to its target and recovers pending writes as uncertain. DTMF uses signed Session capture. Exercise signed native and WebRTC paths, failed admission, crossed recipient epochs, restart and late observations. Measure the two-insert ceiling for each append and verify incumbent continuity.",
+    "observation": "Signed subject 40 owns handoff control and 34 records reservation, dispatch and observed streams. The incumbent stays active until duplex confirmation. Subject 41 pairs native Data admission with message history 21 in one append. Subject 47 binds each writer reservation to its target and recovers pending writes as uncertain. DTMF uses signed Session capture. Retired connection events and snapshots now resolve verified endpoints in the installed provisioning owner and check the original participant and epoch. The WebRTC meter checks individual journal batches and the rollback path. Current grants, purpose and connection revision gate replay. A Store trace of one WebRTC offer counted one fact and one delivery INSERT at each of preparation, admission, dispatch, Ready and retirement. A lost Ready guard rolled back its two INSERTs and a replay wrote nothing. The trace separates recursive ancestry reads from data changes. Repeat through the signed server and real adapters. Remove remaining SQL reads on the installed path, including the private ancestry lookup.",
     "review": "Agree on budgets per phase and the end-to-end trace. Count controls, reads, top-level writes, trigger bodies, VM steps and elapsed time for each branch.",
     "refs": [
       "crates/connect-durable/src/operations.rs:649",
@@ -517,8 +517,8 @@
       "crates/connect-durable/src/movement_ledger/fold.rs:447",
       "crates/connect-durable/src/transition.rs:107",
       "crates/connect-durable/src/worker_commit.rs:108",
-      "crates/connect-durable/src/session_journal.rs:837",
-      "crates/connect-durable/src/session_journal.rs:867",
+      "crates/connect-durable/src/session_journal.rs:840",
+      "crates/connect-durable/src/session_journal.rs:870",
       "crates/connect-service/src/session_runtime/replace_setup.rs:9",
       "crates/connect-service/src/session_runtime/replace_setup.rs:31",
       "crates/connect-service/src/canonical_media/owner_setup.rs:75",
@@ -573,15 +573,16 @@
       "crates/connect-service/src/session_runtime/replace/settlement.rs:23",
       "crates/connect-service/src/session_runtime/replace/observation.rs:123",
       "crates/connect-service/src/session_runtime.rs:148",
-      "crates/connect-store/src/transitions/handoff_control.rs:205",
-      "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:847",
+      "crates/connect-store/src/transitions/handoff_control.rs:168",
+      "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:889",
       "crates/connect-store/src/runtime_membership/topology/attempts.rs:289",
-      "crates/connect-store/src/transitions/native_command.rs:883",
+      "crates/connect-store/src/transitions/native_command.rs:889",
       "crates/connect-store/src/transitions/native_command/writes.rs:285",
       "crates/connect-durable/src/movement/history.rs:46"
     ],
     "first": "Contract",
-    "alignment": "Define append and whole-command budgets independently. Instrument every branch including effects before changing projections."
+    "alignment": "Define append and whole-command budgets independently. Instrument every branch including effects before changing projections.",
+    "source_corrected": true
   },
   {
     "id": "ALIGN-012",
@@ -597,29 +598,30 @@
       "session.consult.return",
       "session.handoff"
     ],
-    "observation": "Installed consultation and return commands use signed control admissions, private observations, scoped resource links and ordered topology completion. Rust restores issuer events, leases, cancellation, provider release, initial SIP calls and receiver revisions from their original evidence. Run clean and interrupted admission, replay, cancellation, credential withdrawal and provider-release cases. Measure adapter scans, statement counts and startup work. Historical SQL readers still bridge earlier rows.",
+    "observation": "Installed consultation and return commands use signed control admissions, private observations, scoped resource links and ordered topology completion. Rust restores issuer events, leases, cancellation, provider release, initial SIP calls and receiver revisions from their original evidence. Activation imports historical resource generations once. Admission checks the live reservation and the initial generation. Added a signed move that cancels before duplex acknowledgement. The signed move trace recorded ten appends and twelve journal INSERTs with zero other writes. Cancellation before duplex acknowledgement preserved the original route even when readiness arrived late. A mounted movement that lacks its signed private attempt now stops for reconciliation before applying a handoff, consultation or return. Historical movement receipts remain readable after activation. Cancellation, worker claims and recovery cannot rewrite them. Startup filters them before limiting its batch. A missing signed reservation fences historical effect evidence and cleanup. Unsettled history exposes uncertainty under the original revision. Verify production consultation and SIP release across failure and restart. Historical SQL readers still bridge prior resource generations.",
     "review": "Define the atomic ownership and order across all facts. Do not infer transaction cost from the two bounded movement INSERTs.",
     "refs": [
-      "crates/connect-durable/src/movement.rs:152",
+      "crates/connect-durable/src/movement.rs:177",
       "crates/connect-durable/src/session_journal.rs:87",
-      "crates/connect-store/src/transitions/native_handoffs.rs:682",
-      "crates/connect-store/src/transitions/native_consultations.rs:392",
+      "crates/connect-store/src/transitions/native_handoffs.rs:683",
+      "crates/connect-store/src/transitions/native_consultations.rs:393",
       "crates/connect-store/src/transitions/native_returns/custody.rs:1018",
       "crates/connect-store/src/events/session_journal.rs:57",
-      "crates/connect-durable/src/movement.rs:51",
-      "crates/connect-durable/src/movement.rs:67",
-      "crates/connect-durable/src/movement.rs:41",
-      "crates/connect-durable/src/movement.rs:128",
+      "crates/connect-durable/src/movement.rs:76",
+      "crates/connect-durable/src/movement.rs:92",
+      "crates/connect-durable/src/movement.rs:66",
+      "crates/connect-durable/src/movement.rs:153",
       "crates/connect-store/src/runtime_membership/topology.rs:299",
       "crates/connect-service/src/session_runtime/membership_journal/topology.rs:208",
       "crates/connect-store/src/runtime_journal.rs:173",
       "crates/connect-store/src/journal_append.rs:128",
       "crates/connect-store/src/transitions/private_execution.rs:597",
-      "crates/connect-durable/src/movement.rs:305",
-      "crates/connect-store/src/transitions/private_execution/sip.rs:1368"
+      "crates/connect-durable/src/movement.rs:334",
+      "crates/connect-store/src/transitions/private_execution/sip.rs:1504"
     ],
     "first": "Contract",
-    "alignment": "Define a single atomic order and audience for movement and ordinary events. Preserve v3 decisions in both read paths and SDK replay."
+    "alignment": "Define a single atomic order and audience for movement and ordinary events. Preserve v3 decisions in both read paths and SDK replay.",
+    "source_corrected": true
   },
   {
     "id": "ALIGN-013",
@@ -739,7 +741,7 @@
     "refs": [
       "contracts/connect-operations.md:144",
       "contracts/connect-operations.md:167",
-      "crates/connect-service/src/session_runtime/membership_journal.rs:634",
+      "crates/connect-service/src/session_runtime/membership_journal.rs:673",
       "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle.rs:291",
       "crates/connect-client/src/sdk/operation.rs:584",
       "crates/connect-client/src/sdk/helper/managed/events.rs:98",
@@ -858,7 +860,7 @@
       "session.handoff",
       "connection.replace"
     ],
-    "observation": "The typed v3 selector checks consultation, return and handoff commands and private phase effects. Replacement and handoff workers wait on metadata releases, commits, adapter retirement, duplex evidence and original cutoffs. Incumbent retirement follows confirmed cutover. SIP prompt timing follows the preparation audio cadence. Exercise each allowed route, late and failed joins, publication races, stop and revocation while waiting. Check source and replacement overlap through the committed duplex cut and run independent reviews.",
+    "observation": "The typed v3 selector checks consultation, return and handoff commands and private phase effects. Replacement and handoff workers wait on metadata releases, commits, adapter retirement, duplex evidence and original cutoffs. Incumbent retirement follows confirmed cutover. SIP prompt timing follows the preparation audio cadence. The cancellation case withholds duplex confirmation and checks that late readiness cannot displace the incumbent. All ten selected server connection replacements and four native Mac checks passed. A signed move proved cancellation cannot transfer the incumbent to a late candidate. SIP fixture setup provisions its route owner and observes the original subject 39 child through commit notifications. Controller visibility now requires a confirmed effect in the original Session and the exact signed membership epoch. The controller-withdrawal check observes a fixed 300 ms tail after signaling, enough for ten 20 ms frames plus the allowed 100 ms gap. It checks silence at both ends as well as between frames. The selected device and cancellation paths passed. Check each additional transport, failed consultation, delayed acknowledgement and release in the full profile matrix. The incumbent must remain connected until duplex is confirmed.",
     "review": "Exercise each branch, preserve the retained leg and show one physical switch. Include failed preparation and late recovery.",
     "refs": [
       "contracts/connect-transitions.md:56",
@@ -867,18 +869,19 @@
       "crates/connect-service/src/canonical_handoff/managed_final/publication.rs:104",
       "crates/connect-service/src/canonical_handoff/managed_final/publication.rs:190",
       "crates/connect-store/src/transitions/native_handoffs/owned_journal.rs:148",
-      "crates/connect-store/src/transitions/native_handoffs.rs:674",
+      "crates/connect-store/src/transitions/native_handoffs.rs:675",
       "contracts/private-consultation.md:54",
       "orchestration/connect.yaml:4760",
       "orchestration/connect.yaml:4843",
       "crates/connect-service/src/canonical_consultation.rs:458",
-      "crates/connect-store/src/transitions/native_consultations.rs:586",
-      "crates/connect-store/src/transitions/native_consultations.rs:382",
+      "crates/connect-store/src/transitions/native_consultations.rs:587",
+      "crates/connect-store/src/transitions/native_consultations.rs:383",
       "crates/connect-store/src/transitions/native_returns/custody.rs:1009",
-      "crates/connect-store/src/transitions/private_execution/sip.rs:1532"
+      "crates/connect-store/src/transitions/private_execution/sip.rs:1668"
     ],
     "first": "YAML",
-    "alignment": "Trace each allowed consultation and handoff variant to a selected rule. Require matching adapter proof and client result for every branch."
+    "alignment": "Trace each allowed consultation and handoff variant to a selected rule. Require matching adapter proof and client result for every branch.",
+    "source_corrected": true
   },
   {
     "id": "ALIGN-020",
@@ -893,7 +896,7 @@
       "operation.status",
       "conversation.snapshot"
     ],
-    "observation": "Direct, enrolled and delegated HTTP admissions resolve from Rust. Delegation tracks both the issuer and child. Device, key and credential generations bound signed lookups. Signed and HTTP close status use the pinned room and committed event. Signed admissions resolve both credentials under the same read guard and validate their original generations after pinning. Live HTTP replacement and offer grants retain their generation and request historical proof only when necessary. Historical Session-end authorization now uses a Rust audience staged until commit and rebuilt at activation. Only end admissions decode the audience. Verify rollback, missing rosters, signed offer, replacement and refreshed callers through the installed server.",
+    "observation": "Direct, enrolled and delegated HTTP admissions resolve from Rust. Delegation tracks both the issuer and child. Device, key and credential generations bound signed lookups. Signed and HTTP close status use the pinned room and committed event. Signed admissions resolve both credentials under the same read guard and validate their original generations after pinning. Live HTTP replacement and offer grants retain their generation and request historical proof only when necessary. Historical Session-end authorization now uses a Rust audience staged until commit and rebuilt at activation. Only end admissions decode the audience. Native preparation replay checks the current named handoff permission before disclosing the original result. The participant router now resolves the registered device and endpoint from the installed directory. Address disclosure rechecks the original selection after verification and revocation. Operation status resolves the tenant from the current credential generation without copying the actor’s permissions. A mismatched identity or withdrawn grant cannot borrow the tenant. Snapshot capture and continuation now check the same connection generation, participant epoch and verified device. Withdrawing an endpoint hides its streams even when the bootstrap table still says verified. Session and connection indexes isolate each snapshot from unrelated SIP and prepared slots. Status checks resolve resident bootstrap grants inside deferred reads. An active writer retains its view of uncommitted changes. Private audience lookup uses the candidate connection ID and only the reserving thread can see a staged binding. Measure snapshot capture and continuation under load. Initial capture still reads bootstrap connections. Some views, private checks and the participant router still read installation and Conversation metadata.",
     "review": "Read the same resident receipt twice over HTTP. Measure reads and controls including admission. Revoke before a third read and check denial. Compare cold activation separately.",
     "refs": [
       "contracts/connect-operations.md:14",
@@ -913,15 +916,15 @@
       "crates/connect-store/src/peer_authority/connection_media/session_offer/control.rs:272",
       "crates/connect-store/src/peer_authority/connection_media/session_offer/control.rs:117",
       "crates/connect-store/src/events/mod.rs:192",
-      "crates/connect-store/src/events/snapshots.rs:409",
-      "crates/connect-store/src/events/snapshots.rs:563",
-      "crates/connect-store/src/events/snapshots.rs:615",
-      "crates/connect-store/src/transitions/rows.rs:520",
+      "crates/connect-store/src/events/snapshots.rs:454",
+      "crates/connect-store/src/events/snapshots.rs:613",
+      "crates/connect-store/src/events/snapshots.rs:665",
+      "crates/connect-store/src/transitions/rows.rs:531",
       "crates/connect-store/src/peer_authority/runtime_replacement.rs:326",
       "crates/connect-store/src/peer_authority/admission.rs:22",
       "crates/connect-store/src/peer_authority/runtime_replacement/controller.rs:143",
-      "crates/connect-store/src/identity/direct.rs:598",
-      "crates/connect-store/src/identity/direct.rs:532",
+      "crates/connect-store/src/identity/direct.rs:644",
+      "crates/connect-store/src/identity/direct.rs:578",
       "crates/connect-store/src/peer_authority/admission.rs:579",
       "crates/connect-store/src/session_admission/access.rs:336",
       "crates/connect-store/src/identity/direct.rs:86",
@@ -1111,7 +1114,7 @@
       "identity"
     ],
     "methods": [],
-    "observation": "Approval, claim and revocation decisions are private journal references. New administrative signing bindings are installed from the signed grant. Current proofs include child, issuer, device and key generations. Added signed credential issuance and withdrawal plus Rust device, endpoint and signing-key indexes for provisioned identities. Installed enrollment approval, attempt limits, completion and revocation now fold into the Rust registries. Bootstrap devices, endpoints and signing keys load once before replay. New grants, human consent and identity withdrawals publish through the signed decisions. Endpoint verification refreshes valid callers after retiring their previous proof. Check rotation, current authority after verification, wrong devices, failed claims, offline refusal and recovery. Initial identity creation and allocation of principal keys still use the installation tables.",
+    "observation": "Approval, claim and revocation decisions are private journal references. New administrative signing bindings are installed from the signed grant. Current proofs include child, issuer, device and key generations. Added signed credential issuance and withdrawal plus Rust device, endpoint and signing-key indexes for provisioned identities. Installed enrollment approval, attempt limits, completion and revocation now fold into the Rust registries. Bootstrap devices, endpoints and signing keys load once before replay. New grants, human consent and identity withdrawals publish through the signed decisions. Endpoint verification refreshes valid callers after retiring their previous proof. Credential rotation fixtures use an authorized current signing-key revision from the provisioning owner. Check rotation, current authority after verification, wrong devices, failed claims, offline refusal and recovery. Initial identity creation and allocation of principal keys still use the installation tables.",
     "review": "Revoke during a blocked group commit and while an adapter is active. Check immediate media denial, no later stale publication and no regrant on replay with a reused identity.",
     "refs": [
       "contracts/gate6-authority-writers.json:4",
@@ -1126,12 +1129,12 @@
       "crates/connect-store/src/enrollment/journal.rs:662",
       "crates/connect-store/src/peer_credentials.rs:128",
       "crates/connect-store/src/peer_credentials/bindings.rs:23",
-      "crates/connect-store/src/identity/direct.rs:497",
+      "crates/connect-store/src/identity/direct.rs:543",
       "crates/connect-store/src/provisioning/journal.rs:172",
       "crates/connect-store/src/identity/direct.rs:183",
       "crates/connect-store/src/identity/grants.rs:134",
       "crates/connect-store/src/enrollment/installed.rs:150",
-      "crates/connect-store/src/provisioning/resources.rs:728",
+      "crates/connect-store/src/provisioning/resources.rs:765",
       "crates/connect-store/src/provisioning/resources/bootstrap.rs:6",
       "crates/connect-store/src/user_delegation.rs:145"
     ],
@@ -1196,21 +1199,23 @@
     "methods": [
       "operation.status"
     ],
-    "observation": "Bounded withdrawals and interrupted end recovery now include encrypted provider custody. Rust restores incoming and outbound calls, scan cursors, assistant preparations, context updates and outstanding releases. Interrupted provider IO retains its original attempt and recipient epochs. Initial SIP recovery uses the private execution journal. Incoming contact audit, delivery and rejection verify the current account owner against the exact journal-issued or bootstrap credential. Added coverage for missing, mismatched, expired and revoked grants. Measure two restarts, audience, cursor order and bounded startup cost. Separate SQL writers still include incoming_contacts.rs capture, record and reject_incoming_contact, transitions/provider_sessions/ingress/custody.rs bind, context.rs begin_context_delivery and finish_context_delivery, and the older voice.rs recover_voice_calls worker.",
+    "observation": "Bounded withdrawals and interrupted end recovery now include encrypted provider custody. Rust restores incoming and outbound calls, scan cursors, assistant preparations, context updates and outstanding releases. Interrupted provider IO retains its original attempt and recipient epochs. Initial SIP recovery uses the private execution journal. Incoming contact audit, delivery and rejection verify the current account owner against the exact journal-issued or bootstrap credential. Added coverage for missing, mismatched, expired and revoked grants. Generic Session and Vapi context deliveries now share the encrypted journal, original audience and immutable cursor order. Recovery withholds unresolved selections from provider export. Mounted inbound voice stages private account holds and immutable decisions in Rust. Encrypted subject 48 carries private evidence in the same append as the corresponding call or scan cursor. A routed invitation requires a private capture before issue. Installed scans now check follow-up fact and byte budgets before issuing invitations. Fresh and replayed voice contacts passed the Store checks for private rejection, authorized resolution and rollback. All five assistant cases passed, including removal and recovery. Check restart ordering and rollback for the remaining writers. SMS contact custody, standalone setup and the separate voice_calls worker still use ordinary tables.",
     "review": "Restart with pending invitation, withdrawn assistant, interrupted join and unknown external attempt. Check exact cursor and audience, one repair per dependency, no revived grant or duplicate attempt. Measure pages and elapsed startup.",
     "refs": [
       "contracts/connect-operations.md:106",
       "contracts/connect-events.md:20",
       "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:63",
-      "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:579",
+      "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:584",
       "crates/connect-service/src/session_runtime/membership_journal/recovery.rs:72",
       "crates/connect-service/src/session_runtime/membership_journal/recovery.rs:99",
       "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:116",
       "crates/connect-store/src/external_effects.rs:112",
       "crates/connect-store/src/messages/journal.rs:317",
-      "crates/connect-store/src/assistant_lifecycle.rs:361",
-      "crates/connect-store/src/transitions/provider_sessions/journal.rs:286",
-      "crates/connect-store/src/runtime_membership/releases.rs:328"
+      "crates/connect-store/src/assistant_lifecycle.rs:367",
+      "crates/connect-store/src/transitions/provider_sessions/journal.rs:291",
+      "crates/connect-store/src/runtime_membership/releases.rs:328",
+      "crates/connect-store/src/transitions/provider_sessions/journal/contacts.rs:52",
+      "crates/connect-store/src/incoming_contacts.rs:245"
     ],
     "first": "Server",
     "alignment": "Build and recheck an ordered fold with idempotent repairs. Compare live and recovered status and event cursors."
@@ -1239,7 +1244,7 @@
       "crates/connect-service/src/session_runtime/membership_journal/delivery.rs:40",
       "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle.rs:229",
       "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:203",
-      "crates/connect-service/src/session_runtime/membership_journal.rs:391",
+      "crates/connect-service/src/session_runtime/membership_journal.rs:397",
       "crates/connect-session-runtime/src/membership/lifecycle/cancellation.rs:70",
       "docs/developer/session-decisions.md:6"
     ],
@@ -1337,14 +1342,14 @@
       "replace"
     ],
     "methods": [],
-    "observation": "Replaced the obsolete Store assertions with checks at the current Session owners. The migration map names 41 invitation and decision cases and 36 native and codec cases. A fanout now assigns targets directly to available workers, including the last slot. Review the replaced assertions, full Store build and installed SDK behavior. Check receipt replay with all notification workers busy.",
+    "observation": "Replaced the obsolete Store assertions with checks at the current Session owners. The migration map names 41 invitation and decision cases and 36 native and codec cases. A fanout now assigns targets directly to available workers, including the last slot. Admission and replay use the same provisioned codec identity. Invitation restarts seed the ordered catalog before hydration. Session receipts now account for private grant facts. The installed invitation fixture now restores the main Session catalog before rebuilding held receipts. The large-fanout fixture installs the 50-seat budget before and after recovery. The refusal must reach the guard and each attempt gets one check. Competing invitation decisions share one turn per Session through publication or rollback. A waiter rechecks withdrawal and failed publication after it acquires the turn and at the original commit check. An invitation decision also waits for any queued lifecycle writer before reading the receipt. The two waits share the original deadline, with withdrawal and publication checks on both sides. The public two-party race passed in the combined run and five repetitions. Still exercise a third concurrent participant invitation while accept and cancel compete. A different pending proposal can return unavailable before stale-revision classification. Gate 6 qualification remains open.",
     "review": "Start the real membership host and its single writer before the fixture invites anyone. Preserve restart isolation, current grants and each original assertion. Repeat both dispatchers and the corresponding SDK reads. Keep gate and failure IDs and obtain independent reviews.",
     "refs": [
       "contracts/gate6-transport-matrix.json:107",
       "docs/developer/session-runtime-migration-status.html:147",
       "crates/connect-service/src/session_runtime/durable_open.rs:426",
       "crates/connect-service/src/session_runtime/offer_journal/tests.rs:41",
-      "crates/connect-store/src/events/snapshots.rs:622",
+      "crates/connect-store/src/events/snapshots.rs:672",
       "crates/connect-store/src/audience.rs:55",
       "crates/connect-service/src/canonical_runtime.rs:380",
       "crates/connect-service/src/session_runtime/replace_audio.rs:83",
@@ -1364,7 +1369,8 @@
       "crates/connect-service/src/canonical_invitations/delivery/queue.rs:12"
     ],
     "first": "Evidence",
-    "alignment": "Keep original failure IDs. Compare server, adapter and SDK behavior with independent positive and negative evidence."
+    "alignment": "Keep original failure IDs. Compare server, adapter and SDK behavior with independent positive and negative evidence.",
+    "source_corrected": true
   },
   {
     "id": "ALIGN-035",
@@ -1430,14 +1436,17 @@
       "transport"
     ],
     "methods": [],
-    "observation": "Added bidirectional field and variant references, schema comparisons and malformed-field counterexamples in the Rust, browser, Node and Python clients. Local probes cover 5,823 schema fields. Seventeen accept arbitrary JSON. Field witnesses identify concrete JSON paths and Rust decoder checks. Linked Session codec reconciliation fields to their Rust producers, policy rules and encoders. Exercise producer and decoder links, YAML references and crossed producer controls.",
+    "observation": "Added bidirectional field and variant references, schema comparisons and malformed-field counterexamples in the Rust, browser, Node and Python clients. Local probes cover 5,824 schema fields, including 16 explicitly open JSON values. Field witnesses identify concrete JSON paths and Rust decoder checks. Linked Session codec reconciliation fields to their Rust producers, policy rules and encoders. The tracker now links each Session snapshot decoder’s field-by-field counterexamples and paired continuation checks. Both Session schemas require 13 keys. Rust now distinguishes an omitted key from explicit null. Each SDK exercises key omission and type errors. The field checker compares the two required sets and verifies Rust nullable annotations. HTTP and nested Session events now share the object-or-null decoder for capability offers. The generated HTTP output schema reflects that restriction. Verify the linked Rust, browser, Node and Python decoders, the producer and YAML cross-checks, and any arbitrary JSON boundaries. Schema probes alone cannot qualify live transports.",
     "review": "Review Boundary and Scope items, verify type and result shapes on each supported transport, and bind each expected behavior to a positive and counter-test.",
     "refs": [
       "contracts/sdk-api/README.md:3",
-      "docs/developer/connect-orchestration-verification-guide.md:14"
+      "docs/developer/connect-orchestration-verification-guide.md:14",
+      "crates/connect-protocol/src/session_control.rs:250",
+      "crates/connect-protocol/src/session_control.rs:261"
     ],
     "first": "Evidence",
-    "alignment": "Bind fields and variants to assertions. Compare contract, rule, producer and all supported decoders in both directions."
+    "alignment": "Bind fields and variants to assertions. Compare contract, rule, producer and all supported decoders in both directions.",
+    "source_corrected": true
   },
   {
     "id": "ALIGN-038",
@@ -1460,7 +1469,7 @@
     "review": "Require one atomic namespace decision without an extra journal write. Try the same ID for different intents in both orders and concurrently, then retry after restart and credential rotation. Expect one owner and conflict for every different intent.",
     "refs": [
       "contracts/connect-operations.md:60",
-      "crates/connect-service/src/session_runtime/membership_journal.rs:779",
+      "crates/connect-service/src/session_runtime/membership_journal.rs:818",
       "crates/connect-durable/migrations/013_session_journal.sql:23",
       "crates/connect-store/src/operations/namespace.rs:73",
       "crates/connect-durable/src/operations.rs:278",
@@ -1469,7 +1478,7 @@
       "crates/connect-durable/src/originals.rs:116",
       "crates/connect-durable/src/operations.rs:195",
       "crates/connect-durable/src/operations.rs:335",
-      "crates/connect-durable/src/session_journal.rs:267",
+      "crates/connect-durable/src/session_journal.rs:269",
       "crates/connect-store/src/operations/namespace.rs:29"
     ],
     "first": "Server",
@@ -1568,16 +1577,17 @@
       "session.consult",
       "connection.replace"
     ],
-    "observation": "Typed correlation and signed notifications bind preparation to the original operation. Seven profiles map to SDK and adapter entry points. The WebRTC map separates allocation from media offer. Data publication checks the committed stream label, generation and revision. Verify each producer against its YAML rule and test stale, crossed and delayed notices across seven profiles, including the exact generation after handoff.",
+    "observation": "Typed correlation and signed notifications bind preparation to the original operation. Seven profiles map to SDK and adapter entry points. The WebRTC map separates allocation from media offer. Data publication checks the committed stream label, generation and revision. The Rust adapter verifies the original muted stream and rejects crossed or delayed Ready responses. The SDK rejects contradictory states at one revision while allowing preparation to reach Ready at the same revision. A Ready observation also requires redaction of both result and problem. Client tests verify the original protocol error reaches both terminal and Ready waiters after the physical peer closes. Verify each producer against its YAML rule and test stale, crossed and delayed notices across seven profiles, including the exact generation after handoff.",
     "review": "Identify the supported public preparation methods per transport and test each from its real entry point. Keep adapter-only inputs out of ordinary application calls.",
     "refs": [
       "crates/connect-client/src/sdk/connections.rs:226",
       "crates/connect-client/src/sdk/connections.rs:242",
       "contracts/native-activation-profile.md:16",
-      "crates/connect-store/src/connection_control/preparation.rs:429"
+      "crates/connect-store/src/connection_control/preparation.rs:496"
     ],
     "first": "Model",
-    "alignment": "Separate application actions from adapter preparation. Assign a supported route for each public variant and verify the SDK calls it."
+    "alignment": "Separate application actions from adapter preparation. Assign a supported route for each public variant and verify the SDK calls it.",
+    "source_corrected": true
   },
   {
     "id": "ALIGN-042",
@@ -1738,9 +1748,9 @@
       "crates/connect-durable/src/originals.rs:102",
       "crates/connect-durable/src/operations.rs:814",
       "crates/connect-durable/src/operations.rs:953",
-      "crates/connect-durable/src/session_journal.rs:205",
-      "crates/connect-durable/src/session_journal.rs:808",
-      "crates/connect-durable/src/session_journal.rs:249",
+      "crates/connect-durable/src/session_journal.rs:207",
+      "crates/connect-durable/src/session_journal.rs:811",
+      "crates/connect-durable/src/session_journal.rs:251",
       "crates/connect-service/src/session_runtime/durable_mapping.rs:40",
       "crates/connect-service/src/session_runtime/replace/dispatch.rs:91",
       "crates/connect-service/src/session_runtime/replace_submit.rs:299",
@@ -1791,8 +1801,8 @@
       "crates/connect-durable/src/movement_ledger/receipt/write.rs:99",
       "crates/connect-durable/src/movement_ledger/receipt/write.rs:165",
       "crates/connect-durable/src/movement_ledger/receipt/write.rs:132",
-      "crates/connect-durable/src/session_journal.rs:1205",
-      "crates/connect-durable/src/session_journal.rs:1138",
+      "crates/connect-durable/src/session_journal.rs:1208",
+      "crates/connect-durable/src/session_journal.rs:1141",
       "crates/connect-durable/src/operations.rs:335",
       "contracts/connect-operations.md:259",
       "crates/connect-durable/migrations/016_receipt_indexes.sql:11"
@@ -1853,8 +1863,8 @@
       "crates/connect-session-runtime/src/membership/originals.rs:42",
       "crates/connect-session-runtime/src/membership/originals.rs:60",
       "crates/connect-session-runtime/src/membership/lifecycle/state.rs:108",
-      "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:171",
-      "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:214",
+      "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:172",
+      "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:215",
       "crates/connect-service/src/canonical_sessions.rs:126",
       "crates/connect-service/src/canonical_sessions.rs:215",
       "crates/connect-service/src/session_runtime/membership_journal/projection/read.rs:110",
@@ -1949,7 +1959,7 @@
       "crates/connect-store/src/session_control/ending/budget.rs:147",
       "crates/connect-store/src/session_control/ending/budget.rs:131",
       "crates/connect-store/src/session_control/ending/budget.rs:91",
-      "crates/connect-store/src/ephemeral_journal.rs:121",
+      "crates/connect-store/src/ephemeral_journal.rs:122",
       "crates/connect-durable/src/worker_commit.rs:108",
       "crates/connect-durable/src/transition_capacity.rs:102",
       "crates/connect-durable/src/worker_open.rs:202",
@@ -1996,7 +2006,7 @@
       "stream.subscribe",
       "stream.unsubscribe"
     ],
-    "observation": "Protected setup, capture and restart bind the sealed operation, Connection generation and Ready lineage. Installed server and library replacements dispatch to the Session owner. A recovered writer with no route rejects admission. Mounting the owner fences standalone preparation reads and reserved attempts. Backup checks the sealed parent and rejects missing or crossed references. Exercise restore at issue, cut and adoption. Verify the pre-mount refusal, stale handle cases, duplex retirement and SQL costs. Standalone Store fixture paths still use ordinary replacement rows.",
+    "observation": "Protected setup, capture and restart bind the sealed operation, Connection generation and Ready lineage. Installed server and library replacements dispatch to the Session owner. A recovered writer with no route rejects admission. Mounting the owner fences standalone preparation reads and reserved attempts. Backup checks the sealed parent and rejects missing or crossed references. Direct ICE binds protected admission to the original prepared parent, command issue, Ready evidence and audience. Unanchored direct entries fail recovery. Cleanup runs after provider and assistant restoration. The Store tests reject unanchored direct ICE admissions, partial or crossed evidence and missing recipients. Older pre-alpha direct ICE entries that omit origin now fail recovery. Exercise restore at issue, cut and adoption. Verify the pre-mount refusal, stale handle cases, duplex retirement and SQL costs. Standalone Store fixture paths still use ordinary replacement rows.",
     "alignment": "Verify exact authorized recovery of protected originals and unresolved attempts before retiring old writers.",
     "review": "Crash before and after issue, answer capture, cut and adoption. Check exact evidence and audience after restart, with no second physical submission or general exposure of private bytes.",
     "refs": [
@@ -2013,7 +2023,7 @@
       "crates/connect-store/src/protected_sdp/replacement.rs:174",
       "crates/connect-store/src/protected_sdp/replacement.rs:213",
       "crates/connect-store/src/protected_sdp/replacement.rs:249",
-      "crates/connect-store/src/protected_sdp/replacement.rs:281",
+      "crates/connect-store/src/protected_sdp/replacement.rs:273",
       "crates/connect-durable/src/movement_ledger/evidence.rs:33",
       "crates/connect-durable/src/movement_ledger/evidence.rs:50",
       "crates/connect-store/src/session_signal/evidence.rs:66",
@@ -2023,9 +2033,10 @@
       "crates/connect-store/src/session_signal.rs:535",
       "crates/connect-store/src/session_signal.rs:582",
       "crates/connect-store/src/session_signal.rs:462",
-      "crates/connect-store/src/protected_sdp/journal.rs:343",
-      "crates/connect-store/src/protected_sdp/parent.rs:421"
-    ]
+      "crates/connect-store/src/protected_sdp/journal.rs:351",
+      "crates/connect-store/src/protected_sdp/parent.rs:423"
+    ],
+    "source_corrected": true
   },
   {
     "id": "ALIGN-052",
@@ -2054,10 +2065,10 @@
     "alignment": "Install subject and version dispatch before enabling new writers. Restore original indexes, every pending effect, grant epochs and authorized projections from one ordered history. Fail closed on unsupported evidence.",
     "review": "Replay mixed subjects with duplicate originals, a terminal result, a sibling unknown attempt, credentials and epochs. Corrupt a version and omit a delivery. Require refusal before serving, without a duplicate effect or an unauthorized page.",
     "refs": [
-      "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:399",
+      "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:404",
       "crates/connect-service/src/session_runtime/membership_journal/recovery.rs:198",
       "crates/connect-store/src/events/session_inbox.rs:45",
-      "crates/connect-durable/src/session_journal.rs:683",
+      "crates/connect-durable/src/session_journal.rs:685",
       "crates/connect-service/src/session_runtime/membership_journal/close_journal/ordered.rs:381",
       "crates/connect-store/src/events/movement_inbox.rs:7",
       "crates/connect-store/src/events/movement_inbox.rs:21",
@@ -2065,7 +2076,7 @@
       "crates/connect-store/src/events/journal.rs:198",
       "crates/connect-durable/src/movement_ledger/history.rs:9",
       "crates/connect-durable/src/movement_ledger/history.rs:71",
-      "crates/connect-durable/src/movement_ledger/fold.rs:770",
+      "crates/connect-durable/src/movement_ledger/fold.rs:780",
       "crates/connect-service/src/session_runtime/membership_journal/close_journal/ordered.rs:264",
       "crates/connect-service/src/session_runtime/replace_recovery.rs:112",
       "crates/connect-durable/src/movement_ledger/device/write.rs:4",
@@ -2091,7 +2102,7 @@
       "crates/connect-service/src/session_runtime/replace_recovery_lifetimes.rs:9",
       "crates/connect-durable/src/movement_ledger/device/recovery.rs:17",
       "crates/connect-durable/src/movement_ledger/device/recovery.rs:91",
-      "crates/connect-durable/src/session_journal.rs:1286",
+      "crates/connect-durable/src/session_journal.rs:1289",
       "crates/connect-store/src/messages/journal.rs:317"
     ],
     "source_corrected": true

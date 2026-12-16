@@ -261,6 +261,11 @@ impl Catalog {
                         .map_err(|_| Storage::Invalid("invalid assistant lifecycle"))?;
                     continue;
                 }
+                if f.subject_kind == connect_durable::session_journal::SUBJECT_INCOMING_CONTACT {
+                    connect_store::Store::check_incoming_contact(&entry)
+                        .map_err(|_| Storage::Invalid("invalid incoming contact"))?;
+                    continue;
+                }
                 if f.subject_kind == connect_durable::session_journal::SUBJECT_PROVIDER_EFFECT {
                     connect_store::Store::check_provider_effect(&entry)
                         .map_err(|_| Storage::Invalid("invalid provider effect"))?;

@@ -89,6 +89,12 @@ impl F {
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
+        if p.source.kind == IncomingContactKind::Voice {
+            let mut batch = incoming::Batch::decisions(&tx)?;
+            let id = capture_voice(&tx, p, &self.s, &mut batch)?;
+            batch.commit(&self.s, tx, || true)?;
+            return Ok(id);
+        }
         let id = capture(&tx, p, &self.s)?;
         tx.commit().map_err(|_| Error::storage())?;
         Ok(id)
@@ -115,10 +121,47 @@ fn incoming_voice_binds_the_current_journal_credential_to_the_account_owner() {
     let mut capture = f.proof("incoming-voice", "call");
     capture.source.kind = IncomingContactKind::Voice;
     capture.source.provider = "vapi";
-    capture.payload = json!({"kind":"voice","provider_id":"call"});
+    let tenant = tenant(&f.s.connection().unwrap(), &f.owner).unwrap();
+    let hash = voice::test_capture(&f.owner, &tenant, &mut capture);
+    capture.event_digest = &hash;
+    let base = f.count("durable_journal_facts");
+    let deliveries = f.count("durable_journal_deliveries");
+    let before = f.count("operations");
+    {
+        let mut c = f.s.connection().unwrap();
+        let tx = c
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        let mut batch = incoming::Batch::decisions(&tx).unwrap();
+        let hold = capture_voice(&tx, &capture, &f.s, &mut batch).unwrap();
+        let guard = std::cell::Cell::new(0);
+        assert!(batch
+            .commit(&f.s, tx, || {
+                guard.set(guard.get() + 1);
+                guard.get() == 1
+            })
+            .is_err());
+        assert_eq!(guard.get(), 2);
+        drop(c);
+        assert!(f.s.incoming_contact(&f.root, &hold).is_err());
+        assert_eq!(f.count("durable_journal_facts"), base);
+    }
     let hold = f.save(&capture).unwrap();
     assert_eq!(f.save(&capture).unwrap(), hold);
-    assert_eq!(f.count("incoming_contact_audit"), 1);
+    assert_eq!(f.count("durable_journal_facts"), base + 1);
+    assert_eq!(f.count("incoming_contact_audit"), 0);
+    assert!(f.s.incoming_contact(&wrong, &hold).is_err());
+    assert!(f.s.incoming_contact("missing", &hold).is_err());
+    assert!(crate::identity::actor_from_connection_at(
+        &f.s.connection().unwrap(),
+        &f.root,
+        crate::now() + 601
+    )
+    .is_err());
+    assert_eq!(
+        f.s.incoming_contact(&f.root, &hold).unwrap().state,
+        IncomingContactState::Held
+    );
     assert_eq!(f.count("main.credentials"), 0);
     let audit = |actor: &str, credential: &str, at: i64| {
         f.s.connection().unwrap().execute(
@@ -133,12 +176,31 @@ fn incoming_voice_binds_the_current_journal_credential_to_the_account_owner() {
     assert!(audit(&f.owner, &f.root, crate::now() + 601).is_err());
     f.s.reject_incoming_contact(&f.root, "decline", &hold, 0, "Unresolved ambiguity")
         .unwrap();
+    let replay =
+        f.s.reject_incoming_contact(&f.root, "decline", &hold, 0, "Unresolved ambiguity")
+            .unwrap();
+    assert_eq!(replay.state, IncomingContactState::Rejected);
+    assert!(f
+        .s
+        .reject_incoming_contact(&f.root, "decline", &hold, 0, "Changed")
+        .is_err());
+    assert_eq!(f.count("durable_journal_facts"), base + 2);
+    assert_eq!(f.count("durable_journal_deliveries"), deliveries);
+    assert_eq!(f.count("operations"), before);
     let actor = f.s.revalidate(&f.root).unwrap();
     f.s.revoke(&actor, &f.root).unwrap();
     assert!(audit(&f.owner, &f.root, crate::now()).is_err());
     assert!(f.save(&capture).is_err());
-    assert_eq!(f.count("incoming_contact_rejections"), 1);
-    assert_eq!(f.count("incoming_contact_audit"), 2);
+    assert!(f.s.incoming_contact(&f.root, &hold).is_err());
+    for table in [
+        "incoming_contact_resources",
+        "incoming_contact_holds",
+        "incoming_contact_receipts",
+        "incoming_contact_rejections",
+        "incoming_contact_audit",
+    ] {
+        assert_eq!(f.count(table), 0, "{table}");
+    }
 }
 #[test]
 fn account_custody_holding_is_private_and_does_not_create_communication() {

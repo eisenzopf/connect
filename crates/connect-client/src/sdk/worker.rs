@@ -405,9 +405,13 @@ impl Shared {
                 }
                 tokio::task::consume_budget().await;
             }}).await;
-            // A parked operation has no in-flight request to fail. Fence this
-            // peer's generation immediately, before waiting for media teardown.
-            owned_operations.end(work.as_ref().copied().unwrap_or(ErrorKind::Protocol));
+            // Fence a definitive control failure immediately. The media reader
+            // also cancels this token to interrupt a blocked write, so cancellation
+            // alone cannot establish the failure retained for late waiters.
+            let control_failure = work.as_ref().copied().unwrap_or(ErrorKind::Protocol);
+            if control_failure != ErrorKind::Cancelled {
+                owned_operations.end(control_failure);
+            }
             // Every path, including a caught control panic, retains the SAME
             // child until its queue is settled and original handle joined.
             peer.close();
@@ -423,12 +427,12 @@ impl Shared {
                     }
                 }
             };
-            let failure = match &work {
-                Ok(ErrorKind::Cancelled) => media_failure
-                    .filter(|kind| *kind != ErrorKind::Cancelled)
-                    .unwrap_or(ErrorKind::Cancelled),
-                Ok(kind) => *kind,
-                Err(_) => ErrorKind::Protocol,
+            let failure = if control_failure == ErrorKind::Cancelled {
+                let cause = media_failure.unwrap_or(control_failure);
+                owned_operations.end(cause);
+                cause
+            } else {
+                control_failure
             };
             owned_closed.store(true, Ordering::Release);
             owned_media.end();

@@ -181,7 +181,18 @@ fn readiness_needs_original_effect_bound_generation_and_frozen_audience() {
         };
         let mut updated = state.media["candidate"].as_ref().clone();
         updated.audience.clear();
-        updated.revision += 1;
+        let mut crossed = updated.clone();
+        crossed.revision += 1;
+        assert!(crossed
+            .validate(&stream, Some(&state.media["candidate"]))
+            .is_err());
+        assert!(updated.validate(&stream, None).is_err());
+        // Stream changes keep the connection revision and Ready address.
+        updated.readiness.as_mut().unwrap()["stream_revision"] = json!(2);
+        updated.snapshot = None;
+        updated
+            .validate(&stream, Some(&state.media["candidate"]))
+            .unwrap();
         state.apply(stream, Some(updated), success.seq + 1);
         assert_eq!(state.media_sequence["candidate"], success.seq);
     }
@@ -205,6 +216,95 @@ fn readiness_needs_original_effect_bound_generation_and_frozen_audience() {
         state.records["native-root"].record.state,
         OperationState::Completed
     );
+}
+#[test]
+fn muted_preparation_replay_binds_purpose_parent_and_exact_connection_revision() {
+    for (field, marker) in [
+        (
+            "handoff_preparation",
+            json!({"profile":"connect-handoff-preparation-v1"}),
+        ),
+        (
+            "private_consultation",
+            json!({"profile":"connect-private-audio-v1","operation_record_id":"consult"}),
+        ),
+    ] {
+        let mut index = fresh();
+        let mut admission = admit();
+        let Change::Admit { admission: a, .. } = &mut admission.change else {
+            unreachable!()
+        };
+        a.intent = json!({"offer":{(field):marker}}).to_string();
+        replay(&mut index, admission);
+        let start = step(&index, begin(), None);
+        replay(&mut index, start);
+        let cmd = index.entries.read().unwrap().records["native-root"].clone();
+        assert_eq!(cmd.requires_handoff(), field == "handoff_preparation");
+        let mut details = json!({"stream_revision":1,"streams":["audio"],(field):marker});
+        details[field]["prepared_muted"] = json!(true);
+        let snapshot = json!({"stream_metadata_revision":1,"stream_metadata_generation":1,"stream_metadata":[],"stream_metadata_counter":1});
+        let candidate = |index: &Index, value: Value, prior: u64| {
+            let media = Media::ready(&cmd, prior, value.clone(), snapshot.clone());
+            step(
+                index,
+                finish(OperationState::Completed, Some(value)),
+                Some(media),
+            )
+        };
+        for altered in [
+            json!({"stream_revision":1,"streams":["audio"]}),
+            {
+                let mut changed = details.clone();
+                changed[field]["prepared_muted"] = json!(false);
+                changed
+            },
+            {
+                let mut changed = details.clone();
+                changed[field]["operation_record_id"] = json!("crossed");
+                changed
+            },
+        ] {
+            let wrong = candidate(&index, altered, 0);
+            assert!(index.replay(&entry(&index, wrong)).is_err());
+        }
+        let skipped = candidate(&index, details.clone(), 1);
+        assert!(index.replay(&entry(&index, skipped)).is_err());
+        let success = candidate(&index, details, 0);
+        replay(&mut index, success);
+        let stale = step(
+            &index,
+            Change::Retire {
+                effect: "effect".into(),
+            },
+            Some(Media::retired(&cmd, 0)),
+        );
+        assert!(index.replay(&entry(&index, stale)).is_err());
+        assert_eq!(
+            index.entries.read().unwrap().media["candidate"].state,
+            "ready"
+        );
+    }
+}
+#[test]
+fn refused_handoff_keeps_its_original_read_ceiling() {
+    let mut index = fresh();
+    let mut admission = admit();
+    let Change::Admit { admission: a, .. } = &mut admission.change else {
+        unreachable!()
+    };
+    a.generation = 0;
+    a.intent =
+        json!({"offer":{"handoff_preparation":{"profile":"connect-handoff-preparation-v1"}}})
+            .to_string();
+    a.source = Source::Refused {
+        preparation: "prepare".into(),
+        problem: json!({"code":"unsupported-media-profile"}),
+    };
+    replay(&mut index, admission);
+    let cmd = index.entries.read().unwrap().records["native-root"].clone();
+    assert!(cmd.requires_handoff());
+    assert_eq!(cmd.record.state, OperationState::Failed);
+    assert!(cmd.record.effects.is_empty());
 }
 #[test]
 fn cancellation_after_dispatch_cannot_prove_clean_release() {

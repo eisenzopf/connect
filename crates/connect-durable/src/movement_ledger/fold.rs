@@ -501,6 +501,16 @@ impl Ledger {
                         }
                         return Ok(());
                     }
+                    crate::session_journal::SUBJECT_INCOMING_CONTACT => {
+                        if !crate::movement::private_contact(f) {
+                            return Err(BAD);
+                        }
+                        if f.revision == Some(2) {
+                            application_receipts =
+                                application_receipts.checked_add(1).ok_or(BAD)?;
+                        }
+                        return Ok(());
+                    }
                     crate::session_journal::SUBJECT_PRIVATE_CONSULTATION
                     | crate::session_journal::SUBJECT_NATIVE_CONTROL
                     | crate::session_journal::SUBJECT_ASSISTANT_LIFECYCLE

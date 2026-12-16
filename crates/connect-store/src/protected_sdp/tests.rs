@@ -342,6 +342,132 @@ fn protected_offer_inventory_does_not_require_a_live_participant_projection() {
 }
 
 #[test]
+fn protected_sdp_interrupted_ice_prefix_keeps_one_issue_without_early_cut_or_reissue() {
+    use connect_durable::session_journal::SUBJECT_ICE;
+    use connect_protocol::transitions::OperationState;
+
+    let (source, ids, record) = committed_ice();
+    let db = source.path().join("state.sqlite3");
+    let store = Store::open(&db, connect_protocol::Limits::default()).unwrap();
+    let open =
+        || Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let sequence: Vec<i64> = open()
+        .prepare("SELECT seq FROM main.durable_journal_facts WHERE subject_kind=?1 ORDER BY seq")
+        .unwrap()
+        .query_map([SUBJECT_ICE], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(sequence.len(), 5);
+    let mut issued = None;
+    for (i, last) in sequence.iter().enumerate() {
+        let c = open();
+        // Restore the exact snapshot visible at each durability boundary.
+        // Keep the original files to prove a staged future answer or cut
+        // cannot be adopted before its corresponding journal fact.
+        c.execute_batch(&format!(
+            "CREATE TEMP VIEW durable_journal_facts AS SELECT * FROM main.durable_journal_facts WHERE seq <= {last};
+             CREATE TEMP VIEW participants AS SELECT * FROM main.participants WHERE 0;"
+        )).unwrap();
+        let activation = Vault::begin_activation(&store, &ids, &c).unwrap();
+        let v = &activation.vault;
+        let receipt = v.ice.by_record(&record).unwrap();
+        assert!(matches!(&receipt.source.origin, journal::Origin::Direct(_)));
+        let b = &receipt.source.binding;
+        let held = receipt.evidence(v).unwrap();
+        assert_eq!(
+            held.local,
+            (i >= 2).then(|| description(1, "baseline", true))
+        );
+        assert_eq!(
+            held.answer,
+            (i >= 3).then(|| description(2, "answer", true))
+        );
+        assert_eq!(v.ice.occupied(&b.parent).unwrap(), (1..4).contains(&i));
+        assert_eq!(v.ice.head(&b.parent).unwrap().is_some(), i == 4);
+        let view = receipt.view().unwrap();
+        assert_eq!(
+            view.state,
+            match i {
+                0 => OperationState::Interrupted,
+                4 => OperationState::Completed,
+                _ => OperationState::Unknown,
+            }
+        );
+        assert_eq!(view.result.is_some(), i == 4);
+        let state = receipt.lock().unwrap();
+        assert_eq!(state.attempt_seq, (i > 0).then_some(sequence[1]));
+        assert_eq!(view.effects.len(), usize::from(i > 0));
+        if i > 0 {
+            let pair = (
+                state.binding.attempt.clone().unwrap(),
+                state.binding.effect.clone().unwrap(),
+            );
+            assert_eq!(view.effects[0].id, pair.1);
+            let first_pair = issued.get_or_insert_with(|| pair.clone());
+            assert_eq!(&pair, &*first_pair);
+        }
+    }
+}
+
+#[test]
+fn protected_sdp_direct_ice_requires_the_exact_preparation_issue_ready_and_audience() {
+    use connect_durable::session_journal::{
+        SUBJECT_CONNECTION_PREPARATION, SUBJECT_ICE, SUBJECT_NATIVE_COMMAND,
+    };
+    let (source, ids, record) = committed_ice();
+    let db = source.path().join("state.sqlite3");
+    let store = Store::open(&db, connect_protocol::Limits::default()).unwrap();
+    let open =
+        || Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let full = Vault::begin_activation(&store, &ids, &open()).unwrap();
+    let receipt = full.vault.ice.by_record(&record).unwrap();
+    let first = receipt.original;
+    let origins: Vec<i64> = open().prepare(
+        "SELECT seq FROM main.durable_journal_facts WHERE subject_kind IN (?1,?2) AND seq<?3 ORDER BY seq"
+    ).unwrap().query_map([SUBJECT_CONNECTION_PREPARATION, SUBJECT_NATIVE_COMMAND, first], |r| r.get(0))
+        .unwrap().collect::<rusqlite::Result<_>>().unwrap();
+    assert_eq!(origins.len(), 4);
+    let ready = origins[3];
+    let orphan = inventory::root(&db).join(
+        full.vault
+            .stage(&json!(["uncommitted", "during-recovery"]), DESCRIPTION)
+            .unwrap(),
+    );
+    drop(full);
+    // Remove one fact from each causal link. An otherwise valid committed
+    // result must not license a missing parent, attempt or observation.
+    let mut omitted = origins;
+    let c = open();
+    let mut statement = c.prepare(
+        "SELECT seq FROM main.durable_journal_facts WHERE subject_kind=?1 AND revision BETWEEN 2 AND 4 ORDER BY seq"
+    ).unwrap();
+    omitted.extend(
+        statement
+            .query_map([SUBJECT_ICE], |r| r.get::<_, i64>(0))
+            .unwrap()
+            .map(|n| n.unwrap()),
+    );
+    assert_eq!(omitted.len(), 7);
+    for seq in omitted {
+        let c = open();
+        c.execute_batch(&format!(
+            "CREATE TEMP VIEW durable_journal_facts AS SELECT * FROM main.durable_journal_facts WHERE seq <> {seq}"
+        )).unwrap();
+        assert!(Vault::activate(&store, &ids, &c).is_err());
+        assert!(orphan.exists());
+    }
+    c.execute_batch(&format!(
+        "CREATE TEMP VIEW durable_journal_deliveries AS SELECT * FROM main.durable_journal_deliveries WHERE seq <> {ready}"
+    )).unwrap();
+    assert!(Vault::activate(&store, &ids, &c).is_err());
+    assert!(orphan.exists());
+    let reopened = Vault::activate(&store, &ids, &open()).unwrap();
+    assert!(!orphan.exists());
+    assert_committed_ice(&open(), &reopened, &record);
+}
+
+#[test]
 fn protected_sdp_committed_ice_backup_restores_exact_proposal_and_answer_and_cleans_orphans() {
     let (source, ids, record) = committed_ice();
     let database = source.path().join("state.sqlite3");

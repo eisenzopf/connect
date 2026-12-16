@@ -144,6 +144,43 @@ impl Directory {
     pub(crate) fn device(&self, id: &str) -> Result<Option<Device>> {
         Ok(self.state.read().map_err(err)?.devices.get(id).cloned())
     }
+    /// Include unverified candidates so routing can report their actual
+    /// status. Limit the live inventory before filtering by transport.
+    pub(crate) fn participant_endpoints(
+        &self,
+        identity: &str,
+        limit: usize,
+    ) -> Result<Vec<Endpoint>> {
+        let state = self.state.read().map_err(err)?;
+        let mut rows = Vec::new();
+        for id in state.by_identity.get(identity).into_iter().flatten() {
+            let device = state.devices.get(id).ok_or_else(Error::storage)?;
+            if device.identity != identity || device.spec.id != *id {
+                return Err(Error::storage());
+            }
+            if device.revoked {
+                continue;
+            }
+            for key in state.by_device.get(id).into_iter().flatten() {
+                let endpoint = state.endpoints.get(key).ok_or_else(Error::storage)?;
+                if endpoint.revoked {
+                    continue;
+                }
+                if endpoint.device != *device || endpoint.id != *key {
+                    return Err(Error::storage());
+                }
+                if rows.len() == limit {
+                    return Err(Error::new(
+                        "capacity-exceeded",
+                        "Participant endpoint inventory exceeds its bound",
+                    ));
+                }
+                rows.push(endpoint.clone());
+            }
+        }
+        rows.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+        Ok(rows)
+    }
     pub(crate) fn signing(&self, id: &str) -> Result<Option<Signing>> {
         Ok(self.state.read().map_err(err)?.keys.get(id).cloned())
     }

@@ -48,6 +48,8 @@ impl StoreChangeSignal for Notices {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn local_and_authenticated_session_end_share_one_runtime_record_without_a_store_bypass() {
+    use connect_durable::session_journal::{Phase, SUBJECT_CREDENTIAL_GRANT};
+
     let directory = tempfile::tempdir().unwrap();
     let world = TestStore::create(&directory.path().join("local.sqlite"));
     let service = Service::new(world.store.clone());
@@ -133,9 +135,8 @@ async fn local_and_authenticated_session_end_share_one_runtime_record_without_a_
     );
     assert_eq!(completed.session.ended_reason.as_deref(), Some("done"));
     let owner = durable::PrincipalKey::new(durable::TenantKey::new(keys.tenant), keys.principal);
-    // No physical attempt is needed in this solo Session. End publishes one
-    // immediate membership outcome. There is no public committing interval
-    // and no second operation-table original to notify or to recover.
+    // The private issue pair precedes the single public settlement even for
+    // a solo Session. There is no second operation-table original.
     let saved = runtime
         .session_operation(&world.owner, &end.operation_id)
         .unwrap();
@@ -174,18 +175,37 @@ async fn local_and_authenticated_session_end_share_one_runtime_record_without_a_
     assert!(matches!(conflict, Err(error) if error.code == "conflict"));
     let admin = world.store.revalidate(&world.key).unwrap();
     world.store.revoke(&admin, &token.id).unwrap();
-    assert!(service.execute(token.id, operation).await.is_err());
+    assert!(service.execute(token.id.clone(), operation).await.is_err());
     assert!(
         notices.try_recv().is_err(),
         "a replay or refusal sent another notice"
     );
-    let (legacy, facts) = runtime
+    let (legacy, mut facts) = runtime
         .durable
         .read(move |r| Ok((r.operation(owner, b"same-end")?, r.session_recovery(0, 8)?)))
         .await
         .unwrap()
         .value;
     assert!(legacy.is_none(), "second receipt in durable_operations");
+    // Both credential issues and the final withdrawal share the journal.
+    // Pin their positions so a refusal, retry or conflict cannot hide a write.
+    assert_eq!(facts.len(), 7);
+    for (index, credential, revision) in [
+        (1_usize, &reader.id, 1),
+        (2, &token.id, 1),
+        (6, &token.id, 2),
+    ] {
+        let grant = &facts[index].fact;
+        assert_eq!(grant.subject_kind, SUBJECT_CREDENTIAL_GRANT);
+        assert_eq!(grant.tenant_k, keys.tenant);
+        assert_eq!(grant.actor_k, keys.principal);
+        assert_eq!(grant.revision, Some(revision));
+        assert!(grant.conversation_k.is_none() && grant.session_k.is_none());
+        assert!(grant.deliveries.is_empty());
+        assert!(matches!(&grant.phase, Phase::Immediate { mutation_id, .. }
+            if mutation_id == &format!("grant_{revision}_{credential}")));
+    }
+    facts.retain(|row| row.fact.subject_kind != SUBJECT_CREDENTIAL_GRANT);
     verify_one_end(&facts, &end.operation_id, world.conversation_k);
     assert_eq!(
         runtime

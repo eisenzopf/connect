@@ -15,7 +15,9 @@ use std::{
     sync::{Arc, RwLock},
 };
 mod projection;
+pub(crate) mod session_context;
 pub(crate) use projection::{contexts, event, merge};
+use session_context::Staged;
 mod apply;
 
 fn err<T>(_: T) -> Error {
@@ -72,6 +74,9 @@ pub(crate) struct Admission {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Change {
+    SessionContext {
+        action: Box<session_context::Action>,
+    },
     Prepare {
         admission: Box<Admission>,
     },
@@ -237,6 +242,7 @@ impl Row {
 type Scope = (String, String, u64);
 #[derive(Default)]
 struct Rows {
+    sessions: BTreeMap<String, session_context::Receipt>,
     by_id: BTreeMap<String, Arc<Row>>,
     operations: BTreeMap<(String, String), String>,
     children: BTreeMap<String, Vec<String>>,
@@ -384,17 +390,15 @@ pub(crate) fn recover(c: &Connection, vault: &Vault) -> Result<Arc<Index>> {
             if d.seq != entry.seq || installation.as_ref() != Some(&d.installation) {
                 return Err(Error::storage());
             }
-            let (mut next, event) = rows.apply(&d).map_err(err)?.ok_or_else(Error::storage)?;
-            let ds = if event {
-                next.deliveries()?
-            } else {
-                Vec::new()
-            };
+            let next = rows
+                .stage(&d, true)
+                .map_err(err)?
+                .ok_or_else(Error::storage)?;
+            let ds = next.deliveries()?;
             if entry.fact != fact(&d, entry.fact.body.clone(), ds)? {
                 return Err(Error::storage());
             }
-            next.digest = Sha256::digest(&entry.fact.body).into();
-            rows.publish(next, entry.seq, d.at, event);
+            next.publish(&mut rows, &d, Sha256::digest(&entry.fact.body).into());
             after = entry.seq;
         }
     }
@@ -414,7 +418,9 @@ fn append(
     let durable = writer.durable.upgrade().ok_or_else(Error::storage)?;
     let mut rows = writer.assistants.0.write().map_err(err)?;
     let old = rows.by_id.get(id);
+    let receipt = rows.sessions.get(id);
     let (tenant, actor, room) = scope
+        .or_else(|| receipt.map(|p| p.keys))
         .or_else(|| old.map(|p| (p.tenant, p.actor, p.room)))
         .ok_or_else(Error::storage)?;
     let (installation, seq): (String, i64) = tx
@@ -430,7 +436,7 @@ fn append(
         seq,
         id: id.into(),
         version: old
-            .map_or(0, |c| c.version)
+            .map_or_else(|| receipt.map_or(0, |r| r.version), |c| c.version)
             .checked_add(1)
             .ok_or_else(Error::storage)?,
         at: crate::now(),
@@ -438,38 +444,48 @@ fn append(
         tenant,
         actor,
         room,
-        previous: old.map(|p| p.digest),
+        previous: old.map(|p| p.digest).or_else(|| receipt.map(|r| r.digest)),
         change,
     };
-    let Some((mut next, event)) = rows.apply(&d)? else {
+    let Some(next) = rows.stage(&d, false)? else {
         return Ok(false);
     };
     let body = writer
         .sdp
         .seal_provider(serde_json::to_vec(&d).map_err(err)?)?;
-    next.digest = Sha256::digest(&body).into();
-    let f = fact(&d, body, if event { next.deliveries()? } else { vec![] })?;
+    let digest = Sha256::digest(&body).into();
+    let f = fact(&d, body, next.deliveries()?)?;
     let tx = MovementTransaction::new(tx);
     let debit = store.reserve_journal_deliveries(&tx, f.deliveries.len())?;
     durable.append_application(&tx, &f).map_err(err)?;
-    let opening = matches!(d.change, Change::Create { .. });
-    let closing = old.is_some_and(|v| v.held()) && !next.held();
-    let t = &next.seed.target;
-    if opening {
+    let provider = match &next {
+        Staged::Assistant(row, _) => Some(row),
+        Staged::Session(_) => None,
+    };
+    let opening = provider
+        .filter(|_| matches!(d.change, Change::Create { .. }))
+        .map(|r| &r.seed.target);
+    if let Some(t) = opening {
         store.hold_assistant_provider(&t.conversation, &t.session, id)?;
     }
     if !owner.current() || !valid() {
-        if opening {
+        if let Some(t) = opening {
             store.release_assistant_provider(&t.conversation, &t.session, id)?;
         }
         return Err(Error::forbidden());
     }
     // A commit error may follow durable issuance. Keep custody on uncertainty.
-    let release: Option<(String, String)> =
-        closing.then(|| (t.conversation.clone(), t.session.clone()));
-    let seq = tx.commit().map_err(err)?;
+    let release = provider
+        .filter(|row| old.is_some_and(|v| v.held()) && !row.held())
+        .map(|row| {
+            (
+                row.seed.target.conversation.clone(),
+                row.seed.target.session.clone(),
+            )
+        });
+    tx.commit().map_err(err)?;
     debit.committed();
-    rows.publish(next, seq, d.at, event);
+    next.publish(&mut rows, &d, digest);
     drop(rows);
     if let Some((cid, sid)) = release {
         store.release_assistant_provider(&cid, &sid, id)?;
@@ -502,6 +518,18 @@ fn scope(tx: &Connection, source: &Target) -> Result<(i64, i64, i64, Vec<i64>)> 
     Ok((tenant, actor, room, principals))
 }
 
+fn context_anchor(c: &Connection) -> Result<i64> {
+    let last: i64 = c
+        .query_row(
+            "SELECT COALESCE(MAX(sequence),0) FROM context_deliveries",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(err)?;
+    last.checked_add(crate::messages::journal::providers::context_count(c)?)
+        .ok_or_else(Error::storage)
+}
+
 pub(crate) fn prepare(
     store: &Store,
     tx: rusqlite::Transaction<'_>,
@@ -510,16 +538,7 @@ pub(crate) fn prepare(
     valid: impl FnOnce() -> bool,
 ) -> Result<()> {
     let (tenant, actor, room, principals) = scope(&tx, &seed.target)?;
-    let last: i64 = tx
-        .query_row(
-            "SELECT COALESCE(MAX(sequence),0) FROM context_deliveries",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(err)?;
-    let anchor = last
-        .checked_add(crate::messages::journal::providers::context_count(&tx)?)
-        .ok_or_else(Error::storage)?;
+    let anchor = context_anchor(&tx)?;
     let until = seed.expires;
     let admission = Box::new(Admission {
         seed,

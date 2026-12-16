@@ -7,7 +7,11 @@ const opts={timeoutMs:300},id=sdkId,one=first=>({first,rest:[]});
 const reference=(command='session.invite',extra={})=>({schema:'connect-operation-reference/1',operation_id:'original',command,scope:{conversation_id:'room',session_id:'session'},...extra});
 function scenario(run,{path='wss-webrtc',algorithm='EdDSA',fault}={}) {
  let revision=0,state='invited',recordOverride,revisionOverride,mode=fault,snapshotHook;const records=new Map();
- const view=(sid='session')=>({id:sid,conversation_id:'room',state,media:['data'],intent:'synthetic',capabilities_offer:mode==='null-offer'?null:mode==='bad-offer'?[]:{data:['reliable-ordered']},codec_preferences:[],is_main:true,revision,topology_revision:revision,created_at:1,updated_at:2,ended_reason:null,...(typeof mode==='object'?mode:{})});
+ const view=(sid='session')=>{
+  const value={id:sid,conversation_id:'room',state,media:['data'],intent:'synthetic',capabilities_offer:mode==='null-offer'?null:mode==='bad-offer'?[]:{data:['reliable-ordered']},codec_preferences:[],is_main:true,revision,topology_revision:revision,created_at:1,updated_at:2,ended_reason:null,...(typeof mode==='object'?mode:{})};
+  if(typeof mode==='function')mode(value);
+  return value;
+ };
  const items=()=>[{kind:'conversation',data:{conversation_id:'room',revision,closed:false,policy:'persistent'}},...['caller','callee'].map((pid,i)=>({kind:'participant',data:{participant_id:pid,conversation_id:'room',identity_id:i?'wss_identity':'other',kind:'human',role:'participant',membership_epoch:1,active:mode!=='removed'||i===0,removal_reason:null}})),{kind:'connection',data:{connection_id:mode==='foreign-connection'?'other':'connection',session_id:mode==='foreign-parent'?'other':'session',participant_id:'callee',membership_epoch:1,endpoint_id:'endpoint',device_id:'device',generation:1,revision:3,...(mode==='missing-control'?{}:{stream_revision:mode==='observed-control'?9:mode==='bad-control'?0:null}),state:'ready',replaces:null}},
  {kind:'stream',data:{stream_id:'source',session_id:'session',participant_id:'callee',connection_id:'connection',medium:'video',state:'active',revision:7}},
  ...(mode==='scoped-streams'?[{kind:'connection',data:{connection_id:'subscriber',session_id:'session',participant_id:'caller',membership_epoch:1,endpoint_id:'endpoint',device_id:'device',generation:1,revision:4,stream_revision:null,state:'ready',replaces:null}}]:[]),
@@ -524,11 +528,26 @@ test('existing invitation rejects stale skipped or missing topology revisions',a
 test('every Session snapshot field has a type counterexample in the browser and event decoders',async()=>{
  const {sessionSnapshot}=await import('../typescript/dist/event_session.js');
  let fields;
- await scenario(async({client,view})=>{
+ await scenario(async({client,view,setMode})=>{
+  const session=client.conversations.byId('room').sessions.byId('session');
   assert.ok(sessionSnapshot(view()));
-  assert.equal((await client.conversations.byId('room').sessions.byId('session').refresh(opts)).id,'session');
+  assert.equal((await session.refresh(opts)).id,'session');
+  setMode({intent:null,capabilities_offer:null,ended_reason:null});
+  assert.ok(sessionSnapshot(view()));
+  const snapshot=await session.refresh(opts);
+  assert.equal(snapshot.id,'session');
+  assert.deepEqual([snapshot.intent,snapshot.capabilitiesOffer,snapshot.endedReason],[null,null,null]);
   fields=Object.keys(view());
+  assert.equal(fields.length,13);
  });
+ for(const key of fields){
+  await scenario(async({client,view,setMode})=>{
+   setMode(value=>{delete value[key];});
+   assert.equal(Object.hasOwn(view(),key),false,key);
+   assert.equal(sessionSnapshot(view()),false,`missing ${key}`);
+   await assert.rejects(client.conversations.byId('room').sessions.byId('session').refresh(opts),{kind:'protocol'},`missing ${key}`);
+  });
+ }
  for(const key of [...fields,'participants']){
   await scenario(async({client,view,setMode})=>{
    setMode({[key]:key==='is_main'?1:false});

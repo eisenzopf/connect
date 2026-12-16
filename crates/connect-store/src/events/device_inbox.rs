@@ -213,30 +213,5 @@ fn authorized(
     {
         return Ok(false);
     }
-    c.prepare_cached(
-        "SELECT EXISTS(SELECT 1 FROM participants p
-         JOIN identities i ON i.id=p.identity_id AND i.tenant_id=p.tenant_id
-             AND i.revoked=0 AND i.durable_principal_k=?1
-         JOIN endpoints e ON e.identity_id=p.identity_id AND e.tenant_id=p.tenant_id
-             AND e.id=?2 AND e.device_id=?3 AND e.verification_state='verified'
-         JOIN devices d ON d.id=e.device_id AND d.identity_id=p.identity_id
-             AND d.tenant_id=p.tenant_id AND d.revoked=0
-         WHERE p.conversation_id=?4 AND p.participant_id=?5
-             AND p.identity_id=?6 AND p.membership_epoch=?7 AND p.active=1)",
-    )
-    .and_then(|mut q| {
-        q.query_row(
-            params![
-                owner,
-                v.endpoint_id,
-                v.device_id,
-                cid,
-                v.participant_id,
-                details.identity_id,
-                v.membership_epoch
-            ],
-            |r| r.get(0),
-        )
-    })
-    .map_err(|_| Error::storage())
+    publications::endpoint_visible(c, actor, cid, v, Some((&details.identity_id, owner)))
 }

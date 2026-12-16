@@ -1,9 +1,7 @@
 //! Behaviour of the assistant path: an AI member joins a call through its
 //! provider, hears it, leaves, and leaves receipts behind.
 //!
-//! Assistant receipts are boundary exception 8 (the Store still writes the
-//! receipt at acceptance). These tests are the safety net for moving them:
-//! they use only the signed client, the HTTP clients, the receipt page a
+//! These tests use only the signed client, the HTTP clients, the receipt page a
 //! member reads, a loopback provider and the server's assistant host. No SQL,
 //! no table names, no fault triggers.
 #![allow(dead_code)]
@@ -170,6 +168,8 @@ async fn assistant_joins_hears_the_call_and_leaves() {
     assert_eq!(mine.len(), 1, "one receipt per join: {all:?}");
     let receipt = mine[0].clone();
     assert!(receipt.provider_ref.is_some(), "{receipt:?}");
+    assert_eq!(receipt.provider_ref.as_deref(), Some("assistant-call-0"));
+    assert_eq!(receipt.destination.as_ref().unwrap().generation, 1);
     assert!(receipt.problem.is_none(), "{receipt:?}");
 
     let leave_at = topology(&r.f, &r.cid).await;

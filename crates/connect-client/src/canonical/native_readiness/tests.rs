@@ -62,6 +62,7 @@ fn setup() -> (Shared, Envelope, payloads::ConnectionAnswer) {
             &scope(),
             &original(),
             vec!["camera".into()],
+            (7, 2),
             SOURCE_CONNECTION,
         )
         .unwrap();
@@ -128,6 +129,7 @@ fn changed_nonce_or_generation_between_signed_legs_cannot_become_readiness() {
                 &scope(),
                 &original(),
                 vec!["camera".into()],
+                (7, 2),
                 SOURCE_CONNECTION,
             )
             .unwrap();
@@ -250,6 +252,7 @@ fn another_original_media_request_cannot_reuse_opaque_readiness() {
             &scope(),
             &original(),
             vec!["camera".into()],
+            (7, 2),
             SOURCE_CONNECTION,
         )
         .unwrap();
@@ -273,6 +276,7 @@ fn absent_challenge_is_not_a_downgraded_native_replacement_profile() {
             &scope(),
             &original(),
             vec!["camera".into()],
+            (7, 2),
             SOURCE_CONNECTION,
         )
         .unwrap();
@@ -291,7 +295,14 @@ fn absent_challenge_is_not_a_downgraded_native_replacement_profile() {
 fn omitted_video_transfer_keeps_selected_video_muted_and_requires_only_audio() {
     let shared = Shared::default();
     shared
-        .begin("offer", &scope(), &original(), vec![], SOURCE_CONNECTION)
+        .begin(
+            "offer",
+            &scope(),
+            &original(),
+            vec![],
+            (7, 2),
+            SOURCE_CONNECTION,
+        )
         .unwrap();
     let (answer, callback) = pair("offer");
     shared
@@ -317,6 +328,7 @@ fn explicit_video_transfer_must_resolve_the_original_selected_receiver() {
             &scope(),
             &original(),
             vec!["another-camera".into()],
+            (7, 2),
             SOURCE_CONNECTION,
         )
         .unwrap();
@@ -329,4 +341,93 @@ fn explicit_video_transfer_must_resolve_the_original_selected_receiver() {
         .unwrap();
     shared.confirmed().unwrap();
     assert!(shared.preparation().is_err());
+}
+
+#[test]
+fn ready_reply_rejects_crossed_or_delayed_receipts_and_allows_exact_replay() {
+    let (shared, callback, answer) = setup();
+    assert!(shared.check_answer(&callback, &answer, &scope()).unwrap());
+    shared.confirmed().unwrap();
+    let ready = shared
+        .preparation()
+        .unwrap()
+        .with_decoded(
+            960,
+            Some(NativeDecodedVideoReadiness {
+                decoded_frames: 3,
+                decoded_keyframes: 1,
+            }),
+        )
+        .unwrap();
+    let progress = json!({
+        "operation_id":"operation", "record_id":"record", "command_type":"connection.replace",
+        "expected_revision":7, "revision":3, "state":"committing"
+    });
+    let reply = |value| shared.observe_ready_reply(&ready, &serde_json::from_value(value).unwrap());
+    assert!(reply(progress.clone()).is_err(), "no Ready was submitted");
+    shared.admit(&ready).unwrap();
+    for (field, changed) in [
+        ("operation_id", json!("other")),
+        ("record_id", json!("other")),
+        ("command_type", json!("connection.offer")),
+        ("expected_revision", json!(0)),
+        ("subscription_record_id", json!("other")),
+        ("result", json!({"replaced":true})),
+        ("problem", json!({"code":"forged"})),
+        ("revision", json!(1)),
+    ] {
+        let mut crossed = progress.clone();
+        crossed[field] = changed;
+        assert!(reply(crossed).is_err(), "{field}");
+    }
+    reply(progress.clone()).unwrap();
+    let mut delayed = progress.clone();
+    delayed["revision"] = json!(2);
+    delayed["state"] = json!("preparing");
+    assert!(reply(delayed).is_err());
+    shared.admit(&ready).unwrap();
+    reply(progress).unwrap();
+}
+
+#[test]
+fn ready_reply_allows_same_revision_forward_readiness_and_rejects_rewriting_status() {
+    let (shared, callback, answer) = setup();
+    assert!(shared.check_answer(&callback, &answer, &scope()).unwrap());
+    shared.confirmed().unwrap();
+    let ready = shared
+        .preparation()
+        .unwrap()
+        .with_decoded(
+            960,
+            Some(NativeDecodedVideoReadiness {
+                decoded_frames: 3,
+                decoded_keyframes: 1,
+            }),
+        )
+        .unwrap();
+    shared.admit(&ready).unwrap();
+    let reply = |revision: u64, state: &str| {
+        let update = serde_json::from_value(json!({
+            "operation_id":"operation","record_id":"record","command_type":"connection.replace",
+            "expected_revision":7,"revision":revision,"state":state
+        }))
+        .unwrap();
+        shared.observe_ready_reply(&ready, &update)
+    };
+    reply(2, "preparing").unwrap();
+    reply(2, "preparing").unwrap();
+    reply(2, "ready").unwrap();
+    assert!(reply(2, "preparing").is_err());
+    assert!(reply(2, "committing").is_err());
+    reply(2, "ready").unwrap();
+    reply(3, "committing").unwrap();
+    assert!(reply(3, "preparing").is_err());
+    assert!(reply(3, "completed").is_err());
+    reply(3, "committing").unwrap();
+    reply(4, "completed").unwrap();
+    for other in ["cancelled", "failed", "unknown", "interrupted"] {
+        assert!(reply(4, other).is_err(), "{other}");
+    }
+    shared.admit(&ready).unwrap();
+    reply(4, "completed").unwrap();
 }

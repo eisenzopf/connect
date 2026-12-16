@@ -185,6 +185,27 @@ impl Store {
     ) -> Result<ProvisioningOutcome> {
         self.provisioning_with_authority(credential_id, command, None)
     }
+    /// Fixture callers rotate keys by the installed revision. Resolve it
+    /// under current administrator scope, including journal-issued keys.
+    #[cfg(feature = "test-support")]
+    pub fn signing_key_revision_for_test(&self, credential_id: &str, key_id: &str) -> Result<u64> {
+        let c = self.connection()?;
+        let actor = actor_from_connection(&c, credential_id)?;
+        actor.require("admin")?;
+        let tenant = identity_tenant(&c, &actor.identity_id, true)?;
+        let ProvisioningOutcome::SigningKey {
+            identity_id,
+            revision,
+            revoked: false,
+            ..
+        } = crate::peer_credentials::key_outcome(&c, key_id)?
+        else {
+            return Err(Error::forbidden());
+        };
+        require_identity(&c, &actor, &tenant, &identity_id, false)?;
+        Ok(revision)
+    }
+
     /// Protected composition retains one sufficient write proof through delivery.
     /// The proof never replaces current administrator, owner or intent checks.
     pub fn execute_provisioning_with_authority(

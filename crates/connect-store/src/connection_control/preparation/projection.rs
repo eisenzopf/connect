@@ -109,7 +109,9 @@ pub(crate) fn event(
         .cloned()
         .ok_or_else(Error::storage)?;
     let value = &d.value;
-    if member.conversation_id != value.conversation_id
+    if (d.offer.get("handoff_preparation").is_some()
+        && (!actor.permits("connection.offer") || !actor.permits("session.handoff")))
+        || member.conversation_id != value.conversation_id
         || !member.active
         || !d.recipients.iter().any(|a| {
             a.identity == actor.identity_id

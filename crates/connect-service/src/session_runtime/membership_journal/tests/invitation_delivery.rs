@@ -4,6 +4,16 @@ use super::*;
 use crate::canonical_invitations::invitation_frame;
 use std::time::Duration;
 
+// Startup elects the main Session from all ordered openings before it
+// hydrates a subject. The per-Session replay cannot infer sibling order.
+async fn reopen(path: &std::path::Path) -> Writer {
+    let mut w = writer(path);
+    w.catalog = Arc::new(Catalog::load(&w.journal).await.unwrap());
+    w.views.seed(&w.catalog);
+    w.delivery.prepare();
+    w
+}
+
 fn batch(w: &Writer, operation: &str) -> Arc<[Source]> {
     w.delivery
         .batch("call", &projection::record_id("tenant", "id1", operation))
@@ -68,9 +78,21 @@ async fn one_fanout_shares_an_original_and_each_signed_target_has_its_own_decisi
             .pending(&w, "call", s.target_identity_id(), Some("other"))
             .is_err());
     }
+    // A retry at revision zero is still the original opening Invite.
+    // Reclassifying it as an extension must never issue another fanout.
     assert!(matches!(
         w.execute(
             admission(&d, 1, false),
+            request.clone(),
+            || true,
+            |_, _| panic!("reclassified opening")
+        )
+        .await,
+        Err(Refusal::Conflict)
+    ));
+    assert!(matches!(
+        w.execute(
+            admission(&d, 1, true),
             request,
             || true,
             |_, _| panic!("second fanout")
@@ -242,8 +264,7 @@ async fn cancellation_freezes_only_pending_recipients_and_survives_restart_witho
         .await
         .unwrap();
     drop(w);
-    let w = writer(&path);
-    w.delivery.prepare();
+    let w = reopen(&path).await;
     w.recover(d.clone(), SessionId::new("call").unwrap(), 101, || true)
         .await
         .unwrap();
@@ -373,8 +394,7 @@ async fn signed_reply_matches_the_exact_original_after_rejection_and_reinvitatio
         settled(&next[0]).await.as_ref(),
         Resolution::Withdrawn
     ));
-    let reopened = writer(&path);
-    reopened.delivery.prepare();
+    let reopened = reopen(&path).await;
     reopened
         .recover(d, SessionId::new("call").unwrap(), 101, || true)
         .await
@@ -447,10 +467,21 @@ async fn expired_spoofed_stale_and_withdrawn_decisions_have_no_receipt_or_audien
 
 #[tokio::test]
 async fn failed_invitation_issues_nothing_and_large_fanout_replays_without_replacing_waiters() {
+    // Match production's Session and projection budgets on both sides of
+    // restart. The largest opening includes the issuer and 49 invitees.
+    let configure = |mut w: Writer| {
+        let limits = connect_protocol::Limits {
+            participants: 50,
+            ..Default::default()
+        };
+        w.limits.participants = limits.participants;
+        w.views.set_limits(&limits);
+        w
+    };
     for n in [1, 3, 49] {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("many");
-        let w = writer(&path);
+        let w = configure(writer(&path));
         w.delivery.prepare();
         let d = Arc::new(
             Directory::new(
@@ -471,15 +502,21 @@ async fn failed_invitation_issues_nothing_and_large_fanout_replays_without_repla
             invite(&names.iter().map(String::as_str).collect::<Vec<_>>()),
         );
         let id = projection::record_id("tenant", "id1", "fanout");
+        let checks = Arc::new(AtomicUsize::new(0));
         let issue = |allowed: bool| {
+            let checks = checks.clone();
             w.execute(
                 admission(&d, 1, true),
                 request.clone(),
-                move || allowed,
+                move || {
+                    checks.fetch_add(1, Ordering::AcqRel);
+                    allowed
+                },
                 |_, _| {},
             )
         };
-        assert!(issue(false).await.is_err());
+        assert!(matches!(issue(false).await, Err(Refusal::Forbidden)));
+        assert_eq!(checks.load(Ordering::Acquire), 1);
         assert!(w.delivery.batch("call", &id).is_none());
         assert!(w.views.operation("id1", "fanout").is_none());
         assert!(w
@@ -492,6 +529,7 @@ async fn failed_invitation_issues_nothing_and_large_fanout_replays_without_repla
         let Outcome::Applied { cost, seq, .. } = issue(true).await.unwrap() else {
             panic!()
         };
+        assert_eq!(checks.load(Ordering::Acquire), 2);
         assert_eq!(seq, 1);
         assert!(cost.data_statements() <= 2);
         let targets = batch(&w, "fanout");
@@ -501,7 +539,7 @@ async fn failed_invitation_issues_nothing_and_large_fanout_replays_without_repla
         assert_eq!(original.session_id.as_deref(), Some("call"));
         assert!(matches!(
             w.execute(
-                admission(&d, 1, false),
+                admission(&d, 1, true),
                 request.clone(),
                 || true,
                 |_, _| panic!()
@@ -520,8 +558,7 @@ async fn failed_invitation_issues_nothing_and_large_fanout_replays_without_repla
             1
         );
         drop(w);
-        let w = writer(&path);
-        w.delivery.prepare();
+        let w = configure(reopen(&path).await);
         w.recover(d, SessionId::new("call").unwrap(), 101, || true)
             .await
             .unwrap();

@@ -14,6 +14,9 @@ use replace_harness::*;
 use std::{sync::Arc, time::Duration};
 use tokio::sync::mpsc;
 
+// Only one server may contribute to the process-wide probes at a time.
+static LIVE_CASE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 // Register before HTTP admission so an early publication cannot be lost.
 // Retain one wake per phase and never wait or enter Store in this callback.
 // A mismatched record fails the sample before the signed client can act.
@@ -57,6 +60,7 @@ async fn wait_for_move(mut wake: mpsc::Receiver<String>, record: &str, limit: Du
 // report extra ticks. Compare the same instrumented phases across builds.
 struct Sample {
     phase: &'static str,
+    appends: u64,
     store: SqlCounts,
     store_triggers: u64,
     durable: statement_probe::Counts,
@@ -71,12 +75,14 @@ struct Interval<'a> {
     durable_base: u64,
     durable: statement_probe::Counts,
     samples: Vec<Sample>,
+    append_samples: Vec<statement_probe::AppendSample>,
 }
 
 impl Interval<'_> {
     fn checkpoint(&mut self, phase: &'static str) {
         let elapsed_us = self.pilot.start_instant().elapsed().as_micros();
         let delta = self.probe.take();
+        self.append_samples.extend(self.probe.take_samples());
         self.durable.statements += delta.statements;
         self.durable.bodies += delta.bodies;
         self.durable.triggers += delta.triggers;
@@ -90,6 +96,7 @@ impl Interval<'_> {
         let (store_vm_progress, store_triggers) = self.pilot.vm_progress_and_triggers();
         self.samples.push(Sample {
             phase,
+            appends: self.append_samples.len() as u64,
             store: snapshot(),
             store_triggers,
             durable: self.durable,
@@ -103,8 +110,9 @@ impl Interval<'_> {
     fn report(&self) {
         for sample in &self.samples {
             eprintln!(
-                "replace phase={} cumulative Store={:?} durable={:?} store_triggers={} store_vm_progress={} durable_vm_progress={} elapsed_us={}",
+                "replace phase={} cumulative appends={} Store={:?} durable={:?} store_triggers={} store_vm_progress={} durable_vm_progress={} elapsed_us={}",
                 sample.phase,
+                sample.appends,
                 sample.store,
                 sample.durable,
                 sample.store_triggers,
@@ -118,6 +126,7 @@ impl Interval<'_> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn signed_device_move_counts_store_and_durable_statements_through_terminal_reply() {
+    let _exclusive = LIVE_CASE.lock().await;
     let pilot = PilotRun::start_with_progress();
     let probe = statement_probe::Probe::start();
     let host = Host::start("EdDSA").await;
@@ -165,6 +174,7 @@ async fn signed_device_move_counts_store_and_durable_statements_through_terminal
         durable_base,
         durable: Default::default(),
         samples: Vec::with_capacity(8),
+        append_samples: Vec::with_capacity(16),
     };
     let (prepared, preparation) = mpsc::channel(1);
     let (settled, settlement) = mpsc::channel(1);
@@ -228,11 +238,26 @@ async fn signed_device_move_counts_store_and_durable_statements_through_terminal
             tokio::time::sleep_until(terminal + std::time::Duration::from_millis(200)).await;
             window.checkpoint("tail");
             let appends = probe.take_appends();
-            let samples = probe.take_samples();
+            let samples = &window.append_samples;
             let shapes = pilot.report().all_shapes;
             // Match committed facts to this 200 ms trace. The independent
             // audio tail can outlive a late drain by another second.
-            let evidence = reserved_move(&db, floor, &command.operation_id);
+            let snapshot = db.unchecked_transaction().unwrap();
+            let evidence = reserved_move(&snapshot, floor, &command.operation_id);
+            let committed: u64 = snapshot
+                .query_row(
+                    "SELECT (SELECT count(*) FROM durable_journal_facts WHERE seq>?1)
+                          + (SELECT count(*) FROM durable_journal_deliveries WHERE seq>?1)",
+                    [floor],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            snapshot.commit().unwrap();
+            assert_eq!(
+                samples.iter().map(|s| s.changed_rows.unwrap()).sum::<u64>(),
+                committed,
+                "append row counts disagree with the committed facts and deliveries"
+            );
             println!("journal append details {samples:?}");
             assert_eq!(
                 samples.len() as u64,
@@ -362,7 +387,17 @@ async fn signed_device_move_counts_store_and_durable_statements_through_terminal
         setup_facts >= 6,
         "missing prepare, allocation or start attempt and settlement"
     );
-    let setup_batches = decoded.journal_writes - 1;
+    // Count calls at the append boundary. A private checkpoint may carry
+    // several facts. It cannot hide an addressed delivery or an empty call.
+    let decoded_appends = window
+        .samples
+        .iter()
+        .find(|s| s.phase == "decoded")
+        .unwrap()
+        .appends;
+    assert_eq!(decoded.journal_writes, decoded_appends);
+    assert_eq!(tail.appends, appends.observed);
+    let setup_batches = decoded_appends.checked_sub(1).expect("missing admission");
     assert!(setup_batches <= setup_facts);
     assert_eq!(appends.observed, 3 + setup_batches + retirement);
     assert_eq!(appends.delivery_inserts, 1 + retirement);
@@ -384,7 +419,8 @@ fn reserved_move(db: &rusqlite::Connection, floor: i64, operation: &str) -> Opti
                             AND d.membership_epoch>0) AS to_owner
             FROM durable_journal_facts f WHERE f.seq>?1
          ), incumbents AS (
-            SELECT old.*, ready.seq AS ready_seq,ready.revision AS ready_rev
+            SELECT old.*, ready.seq AS ready_seq,ready.revision AS ready_rev,
+                   outcome.membership_epoch AS owner_epoch
             FROM durable_journal_facts old
             JOIN durable_journal_facts signal ON signal.original_seq=old.seq AND signal.seq>old.seq
             JOIN durable_journal_facts result ON result.original_seq=old.seq
@@ -424,7 +460,11 @@ fn reserved_move(db: &rusqlite::Connection, floor: i64, operation: &str) -> Opti
               AND i.kind=4 AND i.attempt_seq=i.seq AND i.terminal=0 AND i.addressed=0
               AND s.kind=5 AND s.terminal=1 AND s.to_owner=1
               AND EXISTS (SELECT 1 FROM durable_journal_deliveries d
-                          WHERE d.seq=s.seq AND d.recipient_k=s.actor_k AND d.projection=1)
+                          WHERE d.seq=s.seq AND d.recipient_k=s.actor_k AND d.projection=1
+                            AND d.membership_epoch=old.owner_epoch)
+              AND NOT EXISTS (SELECT 1 FROM durable_journal_deliveries d
+                              WHERE d.seq=s.seq AND (d.recipient_k<>s.actor_k OR d.projection<>1
+                                OR d.membership_epoch<>old.owner_epoch))
               AND (a.tenant_k,a.actor_k,a.conversation_k,a.session_k,a.subject_kind,a.subject_k)
                 = (i.tenant_k,i.actor_k,i.conversation_k,i.session_k,i.subject_kind,i.subject_k)
               AND (a.tenant_k,a.actor_k,a.conversation_k,a.session_k,a.subject_kind,a.subject_k)
@@ -438,7 +478,7 @@ fn reserved_move(db: &rusqlite::Connection, floor: i64, operation: &str) -> Opti
                     AND (x.tenant_k,x.actor_k,x.conversation_k,x.session_k)
                       = (m.tenant_k,m.actor_k,m.conversation_k,m.session_k)
                     AND EXISTS (SELECT 1 FROM recent issue JOIN recent done
-                        ON done.attempt_seq=issue.seq AND done.kind=5 AND done.seq>issue.seq
+                        ON done.attempt_seq=issue.seq AND done.kind=5 AND done.seq=issue.seq+1
                         WHERE issue.kind=4 AND issue.attempt_seq=issue.seq
                           AND issue.original_seq=m.root AND done.original_seq=m.root
                           AND done.seq<m.cut AND x.seq IN (issue.seq,done.seq)
@@ -504,6 +544,9 @@ fn reserved_move_rejects_an_unrelated_or_unaddressed_checkpoint() {
     assert_eq!(verify(), Some((0, 1)));
     for damage in [
         "UPDATE durable_journal_deliveries SET recipient_k=999 WHERE seq=7",
+        "UPDATE durable_journal_deliveries SET membership_epoch=2 WHERE seq=7",
+        "UPDATE durable_journal_deliveries SET projection=2 WHERE seq=7",
+        "INSERT INTO durable_journal_deliveries VALUES (7,10,2,1)",
         "UPDATE durable_journal_facts SET tenant_k=99 WHERE seq>4",
         "UPDATE durable_journal_facts SET actor_k=12 WHERE seq=8",
         "UPDATE durable_journal_facts SET subject_k=999 WHERE seq=8",
@@ -521,4 +564,120 @@ fn reserved_move_rejects_an_unrelated_or_unaddressed_checkpoint() {
         db.execute_batch("ROLLBACK TO damage; RELEASE damage").unwrap();
     }
     assert_eq!(verify(), Some((0, 1)));
+}
+
+// Decode a real private stream, but withhold its duplex acknowledgement until
+// the original has durably stopped. Late readiness can never cut a new path.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn signed_device_move_late_readiness_after_cancel_retains_the_incumbent_duplex_route() {
+    let _exclusive = LIVE_CASE.lock().await;
+    let host = Host::start("EdDSA").await;
+    let mut call = establish_call(&host).await;
+    let cid = call.cid.clone();
+    let (reader, _) = host.device(&host.owner.identity_id, "cancel-reader", &[]);
+    let (device, endpoint) = host.device(
+        &host.owner.identity_id,
+        "cancel-target",
+        &["stream.subscribe"],
+    );
+    let revision = topology_revision(&reader, &cid).await;
+    let command = replace_command("move-before-duplex", &cid, revision, &endpoint);
+    let mut controller = Controller::open(&host, &["connection.replace", "operation.cancel"]).await;
+    let mut target = Target::open(&device).await;
+    let (prepared, preparation) = mpsc::channel(1);
+    let (settled, settlement) = mpsc::channel(1);
+    let wakes: Arc<dyn StoreChangeSignal> = Arc::new(MoveWakes {
+        owner: host.owner.identity_id.clone(),
+        operation: command.operation_id.clone(),
+        prepared,
+        settled,
+    });
+    host.server().store.register_store_changes(&wakes).unwrap();
+    let (_, during) = while_talking(&mut call.remote, &mut call.old, async {
+        let root = controller.http.transition(command.clone()).await.unwrap();
+        let record = root.record_id.as_ref().unwrap().as_str();
+        wait_for_move(preparation, record, Duration::from_secs(10)).await;
+        let prepared = controller.prepared_status(&command).await;
+        assert_eq!(prepared.record_id, root.record_id);
+        target.allocate(&command, &prepared).await.unwrap();
+        target.begin_media(&command, &prepared).await;
+        target.decode_private_audio().await;
+        let observed = controller.status(&command).await.unwrap();
+        assert_eq!(observed.record_id, root.record_id);
+        assert_eq!(state_of(&observed), "preparing");
+        let reply = controller
+            .http
+            .request_value(
+                "operation.cancel",
+                serde_json::json!({"operation_id":command.operation_id}),
+                connect_client::canonical::CommandScope {
+                    operation_id: Some("cancel-before-duplex".into()),
+                    ..source_scope(&cid)
+                },
+            )
+            .await
+            .unwrap();
+        reply.ack().unwrap();
+        let decision = reply
+            .frames
+            .iter()
+            .find(|f| f.kind() == "operation.updated")
+            .expect("missing cancellation decision");
+        let payload = &decision.original()["payload"];
+        assert_eq!(payload["operation_id"], "cancel-before-duplex");
+        let result = &payload["result"];
+        assert_eq!(result["target_operation_id"], command.operation_id);
+        assert_eq!(result["disposition"], "cancel_requested");
+        assert_eq!(result["state_at_decision"], "preparing");
+        wait_for_move(settlement, record, Duration::from_secs(20)).await;
+        let done = controller.status(&command).await.unwrap();
+        assert_eq!(done.record_id, root.record_id);
+        assert_eq!(state_of(&done), "cancelled");
+        assert!(done.result.is_none());
+        // The target may receive the sealed cancellation or be rejected.
+        // The controller must still read exactly the same terminal record.
+        if let Ok(late) = target.confirm_ready().await {
+            assert_eq!(late.record_id, done.record_id);
+            assert_eq!(state_of(&late), "cancelled");
+        }
+        let after = controller.status(&command).await.unwrap();
+        assert_eq!(after.record_id, done.record_id);
+        assert_eq!(after.revision, done.revision);
+        assert_eq!(state_of(&after), "cancelled");
+        assert!(after.result.is_none());
+    })
+    .await;
+    drop(wakes);
+    assert!(during.heard >= 10 && during.max_gap <= MAX_PRE_CUT_GAP);
+    assert_eq!(topology_revision(&reader, &cid).await, revision);
+    for incumbent in [OLD, REMOTE] {
+        assert_eq!(
+            connection_state(&reader, &cid, incumbent).await,
+            Some(("ready".into(), 1))
+        );
+    }
+    drain(&mut call.old).await;
+    assert!(hears(&mut call.remote, &mut call.old).await);
+    drain(&mut call.remote).await;
+    assert!(hears(&mut call.old, &mut call.remote).await);
+    let db = rusqlite::Connection::open_with_flags(
+        &host.config.database,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let (ready, retired): (u64, u64) = db
+        .query_row(
+            "SELECT count(*) FILTER (WHERE f.kind=7),count(*) FILTER (WHERE f.terminal=1)
+             FROM durable_journal_facts old JOIN durable_journal_facts f ON f.original_seq=old.seq
+             WHERE old.subject_kind=13 AND old.mutation_id='replace-old-offer'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((ready, retired), (1, 0), "incumbent lifetime changed");
+    drop(db);
+    let _ = target.client.shutdown().await;
+    let _ = call.old.client.shutdown().await;
+    let _ = call.remote.client.shutdown().await;
+    host.finish().await;
 }

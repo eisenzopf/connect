@@ -2,7 +2,11 @@
 //! The generic transition worker cannot claim these originals.
 use super::*;
 pub(super) mod chart;
+mod fences;
 use crate::runtime_membership::topology::Progress;
+pub(crate) use chart::admission as select_admission;
+pub(super) use fences::reservations;
+pub(crate) use fences::{footprint, InitialFences};
 
 /// Pure cutoff for a publicly initiated commit. Replays and cancellations
 /// keep their original read authority even if engagement has since ended.
@@ -28,49 +32,6 @@ pub(super) fn identities(c: &Connection, record: &str) -> Result<Vec<String>> {
         params![record],|r|r.get(0))
 }
 
-pub(super) fn reservations(
-    c: &Connection,
-    tenant: &str,
-    r: &TransitionRequest,
-) -> Result<Vec<(String, String, u64)>> {
-    let mut keys = vec![("session", r.session_id.as_str())];
-    if let Some(id) = &r.connection_id {
-        keys.push(("connection", id.as_str()));
-    }
-    keys.push(("connection", r.intent.retained()));
-    if matches!(
-        r.intent,
-        TransitionIntent::Handoff {
-            role_scope: RoleScope::Conversation,
-            ..
-        }
-    ) {
-        keys.push(("conversation", r.conversation_id.as_str()));
-    }
-    let mut result = Vec::new();
-    for (kind, id) in keys {
-        let historical:Option<(String,u64,String)>=c.query_row(
-            "SELECT r.operation_record_id,r.fencing_generation,COALESCE(connect_topology_state_v1(o.record_id),o.state)
-             FROM operation_resources r JOIN operations o ON o.record_id=r.operation_record_id
-             WHERE r.tenant_id=?1 AND r.resource_kind=?2 AND r.resource_id=?3",
-            params![tenant,kind,id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|Error::storage())?;
-        let latest = native_control::reservation(c, tenant, kind, id)?;
-        let old = historical.into_iter().chain(latest).max_by_key(|x| x.1);
-        let mut generation = 1;
-        if let Some((prior, g, state)) = old {
-            if g >= 9_007_199_254_740_991
-                || (!matches!(state.as_str(), "completed" | "cancelled" | "failed")
-                    && !matches!(&r.intent,TransitionIntent::ConsultReturn{consultation_record_id,..} if prior==*consultation_record_id))
-            {
-                return Err(conflict());
-            }
-            generation = g + 1;
-        }
-        result.push((kind.into(), id.into(), generation));
-    }
-    Ok(result)
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn admit(
     store: &Store,
@@ -84,7 +45,9 @@ pub(super) fn admit(
     a: authority::Sources,
     resources: Vec<(String, String, u64)>,
 ) -> Result<native_control::Pending> {
-    chart::admission(r, &a, actor, crate::now())?;
+    if actor.expires_at <= crate::now() {
+        return Err(Error::forbidden());
+    }
     let issuer = actor.identity_id.as_str();
     let (participant, (_, epoch)) = a
         .members

@@ -197,6 +197,7 @@ struct Signed {
 #[derive(Clone)]
 pub(super) struct Command {
     pub base: Arc<Admission>,
+    purpose: media::Purpose,
     pub record: OperationRecord,
     pub dispatch: Option<Dispatch>,
     pub retired: bool,
@@ -309,6 +310,10 @@ impl Store {
 }
 
 impl Command {
+    pub(super) fn requires_handoff(&self) -> bool {
+        matches!(self.purpose, media::Purpose::Handoff)
+    }
+
     // Protect the first cancellation, the once-only begin and either
     // uncertainty plus settlement or a ready fanout followed by retirement.
     fn held(&self) -> (u64, u64) {
@@ -529,6 +534,7 @@ impl State {
                 };
                 let mut cmd = Command {
                     base: Arc::new((**a).clone()),
+                    purpose: media::Purpose::from_admission(a)?,
                     record,
                     dispatch: None,
                     retired: false,
@@ -1121,6 +1127,39 @@ impl Store {
         let state = index.entries.read().map_err(err)?;
         Ok(state.records.contains_key(id))
     }
+}
+
+/// Project the same media generation and observed handoff revision as a live
+/// command. Take one immutable value under the directory read guard, then
+/// release it before consulting the receiver's topology.
+pub(crate) fn project_connection(
+    c: &Connection,
+    state: &mut connect_protocol::events::ConnectionState,
+) -> Result<()> {
+    let Some(item) = read(c, |s| s.media.get(&state.connection_id).cloned())?.flatten() else {
+        return Ok(());
+    };
+    state.generation = item.generation;
+    state.revision = item.revision;
+    state.state.clone_from(&item.state);
+    let base = item
+        .readiness
+        .as_ref()
+        .and_then(|details| details["stream_revision"].as_u64())
+        .filter(|v| (1..=9_007_199_254_740_991).contains(v));
+    state.stream_revision = match (state.state.as_str(), item.runtime.as_deref(), base) {
+        ("ready" | "active", Some(epoch), Some(base)) => Some(
+            crate::runtime_membership::topology::attempts::media::revision(
+                c,
+                &state.connection_id,
+                state.generation,
+                epoch,
+                base,
+            )?,
+        ),
+        _ => None,
+    };
+    Ok(())
 }
 
 pub(crate) fn snapshot(

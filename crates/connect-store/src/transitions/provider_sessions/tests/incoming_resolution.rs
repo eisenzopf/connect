@@ -1,6 +1,7 @@
 use super::incoming_custody::{another_room, incoming_import};
 use super::*;
 use connect_protocol::incoming_contacts::*;
+mod installed;
 const RESOURCE: &str = "12345678-1234-1234-1234-123456789015";
 fn setup() -> (Fixture, Arc<ProviderSessionVoiceWorker>, IncomingContact) {
     let f = Fixture::new();

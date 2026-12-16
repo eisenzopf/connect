@@ -2,7 +2,7 @@
 use super::*;
 use crate::protected_sdp::{
     ice::{evidence, proposal_scope, protect_proposal, Binding, Evidence},
-    journal::{Address, Change, Receipt, Source, State},
+    journal::{Address, Change, Origin, Receipt, Source, State},
     offer_scope, Vault,
 };
 use connect_protocol::{provisioning::EndpointTransport, webrtc_ice_restart as wire};
@@ -154,23 +154,14 @@ pub(super) fn admit(
         return Err(conflict());
     }
     let lifetime = parent.connection.session_lifetime.clone();
-    let (resources, parent_expiry) = if let Some(current) = lifetime.ice_parent()? {
-        current
-    } else {
-        // Existing direct native offers retain their original source readers.
-        // A Session-owned peer takes the Rust path above.
-        let (resources,expiry,occupied):(String,i64,bool)=c.query_row(
-            "SELECT resources_json,source_expires_at,EXISTS(SELECT 1 FROM current_native_stream_ops WHERE parent_record_id=?1 AND closed=0)
-             FROM current_native_sources WHERE operation_record_id=?1",[&parent.parent_record_id],
-             |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_|Error::storage())?;
-        if occupied {
-            return Err(conflict());
-        }
-        (
-            serde_json::from_str(&resources).map_err(|_| Error::storage())?,
-            expiry,
-        )
-    };
+    let (resources, parent_expiry, origin) =
+        if let Some((resources, expiry)) = lifetime.ice_parent()? {
+            (resources, expiry, Origin::Session)
+        } else {
+            let (resources, expiry, anchor) =
+                crate::transitions::native_command::parent::ice(&c, &parent.parent_record_id)?;
+            (resources, expiry, Origin::Direct(anchor))
+        };
     let runtime = store.require_runtime_owner()?;
     let d = runtime
         .session_directories
@@ -242,7 +233,12 @@ pub(super) fn admit(
                 &wire.session_id,
                 &wire.connection_id,
             );
-            let reference = objects.stage(&scope, remote)?;
+            let reference = crate::protected_sdp::parent::Object::ice_original(
+                &objects,
+                &scope,
+                remote,
+                matches!(origin, Origin::Direct(_)),
+            )?;
             (scope, reference)
         }
     };
@@ -256,6 +252,7 @@ pub(super) fn admit(
     );
     let (retained, proposed) = protect_proposal(&objects, &scope, wire)?;
     let source = Source {
+        origin,
         binding: Binding {
             tenant,
             owner,

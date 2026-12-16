@@ -769,3 +769,286 @@ fn model_quarantine_does_not_starve_later_work_in_a_one_item_recovery_batch() {
         .unwrap();
     assert_eq!(state, "accepted");
 }
+
+#[test]
+fn mounted_historical_movements_are_read_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+    let commands = [
+        "session.consult",
+        "session.consult.return",
+        "session.handoff",
+    ];
+    {
+        let c = store.connection().unwrap();
+        for command in commands {
+            workers::require_standalone_movement(&c, command).unwrap();
+        }
+    }
+    let _writer = crate::artifacts::bind_test_writer(&store, &[]);
+    let c = store.connection().unwrap();
+    let before = c.total_changes();
+    for command in commands {
+        let error = workers::require_standalone_movement(&c, command).unwrap_err();
+        assert_eq!(error.code, "reconciliation-required");
+    }
+    // Only the historical movement fallback is closed. The other command
+    // families retain their own admission and settlement checks.
+    workers::require_standalone_movement(&c, "connection.offer").unwrap();
+    assert_eq!(c.total_changes(), before);
+}
+
+// A historical worker already owns its resources when the Session writer
+// takes over. Publish a real room roster and import the prior receipt under
+// coordinated fixture authority. No retired Session API or provider IO.
+fn prior_consult() -> (Fixture, TransitionRequest) {
+    let dir = tempfile::tempdir().unwrap();
+    let store =
+        Arc::new(Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap());
+    let ids = ["caller", "retained", "callee"]
+        .into_iter()
+        .map(|name| store.create_identity(name).unwrap().id)
+        .collect::<Vec<_>>();
+    let keys = ids
+        .iter()
+        .map(|id| {
+            store
+                .issue(id, Scope::operator(), crate::now() + 3600)
+                .unwrap()
+                .id
+        })
+        .collect::<Vec<_>>();
+    let Outcome::Conversation(room) = store
+        .execute(
+            &keys[0],
+            &Operation::Create {
+                request_id: "historical-room".into(),
+                request: connect_protocol::conversations::CreateRequest::persistent(
+                    ids[1..].to_vec(),
+                ),
+            },
+        )
+        .unwrap()
+    else {
+        panic!("expected a room")
+    };
+    let cid = room.id;
+    let sid = "prior-session".to_owned();
+    store.load_runtime_memberships().unwrap();
+    let c = store.connection().unwrap();
+    let (conversation_k, tenant, conversation_revision) = c
+        .query_row(
+            "SELECT conversation_k,tenant_id,revision FROM conversations WHERE id=?1",
+            [&cid],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    let members = ids
+        .iter()
+        .map(|id| crate::RuntimeRosterMember {
+            invitation: None,
+            member: crate::audience::member(&c, id, &cid, true).unwrap(),
+            state: "present".into(),
+            role: "participant".into(),
+            accepted: None,
+        })
+        .collect::<Vec<_>>();
+    drop(c);
+    let parts = members
+        .iter()
+        .map(|m| m.member.participant_id.clone())
+        .collect();
+    store
+        .publish_runtime_roster(crate::RuntimeRoster {
+            closed: false,
+            codec_policy: None,
+            record_retention: None,
+            terminal_reason_code: None,
+            record_connections: Vec::new(),
+            counterpart_identity: ids[1].clone(),
+            session: connect_protocol::session_control::SessionView {
+                id: sid.clone(),
+                conversation_id: cid.clone(),
+                state: "accepted".into(),
+                media: vec!["audio".into()],
+                intent: None,
+                capabilities_offer: None,
+                codec_preferences: vec![],
+                is_main: false,
+                revision: 1,
+                topology_revision: 1,
+                created_at: crate::now(),
+                updated_at: crate::now(),
+                ended_reason: None,
+            },
+            reconnect_deadline: None,
+            initiator_identity: ids[0].clone(),
+            conversation_k,
+            conversation_revision,
+            tenant,
+            members,
+        })
+        .unwrap();
+    let f = Fixture {
+        dir,
+        store,
+        ids,
+        keys,
+        parts,
+        cid,
+        sid,
+    };
+    let mut request = f.request("prior-consult");
+    request.expected_revision = 1;
+    request.normalize().unwrap();
+    let mut value = serde_json::to_value(&request).unwrap();
+    value.as_object_mut().unwrap().remove("operation_id");
+    let (hash, intent) = digest(&value).unwrap();
+    let mut c = fixture_write(&f.store, &f.cid);
+    let tx = c.transaction().unwrap();
+    tx.execute(
+        "INSERT INTO operations(record_id,tenant_id,owner_id,operation_id,digest,command_type,
+            conversation_id,session_id,expected_revision,intent_json,state,revision,created_at,
+            updated_at,expires_at,ledger_version,lease_owner,lease_expires_at,worker_runtime,worker_generation)
+         VALUES('prior-record','tnt_default',?1,?2,?3,'session.consult',?4,?5,1,?6,'preparing',
+            3,?7,?7,?8,1,'prior-worker',?8,?9,1)",
+        params![f.ids[0],request.operation_id,hash,f.cid,f.sid,intent,crate::now(),
+            request.expires_at,f.store.transition_runtime],
+    ).unwrap();
+    for (pid, identity) in f.parts.iter().zip(&f.ids) {
+        tx.execute(
+            "INSERT INTO operation_members VALUES('prior-record',?1,?2,1)",
+            params![pid, identity],
+        )
+        .unwrap();
+    }
+    for (kind, resource) in [("session", f.sid.as_str()), ("connection", "conn-bob")] {
+        tx.execute(
+            "INSERT INTO operation_resources VALUES('prior-record','tnt_default',?1,?2,1)",
+            params![kind, resource],
+        )
+        .unwrap();
+    }
+    tx.execute(
+        "INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,
+            state,attempt,submission_generation)
+         VALUES('private-channel','prior-record','fixture','private-channel','none','submitting',1,1)",
+        [],
+    ).unwrap();
+    tx.commit().unwrap();
+    drop(c);
+    (f, request)
+}
+
+#[test]
+fn mounted_expired_consult_preserves_attributed_history_without_restarting_the_worker() {
+    let (f, request) = prior_consult();
+    let key = &f.keys[0];
+    let operation = request.operation_id.as_str();
+    let original = f.get(operation);
+    let effect = &original.effects[0];
+    let evidence = |event: &str| {
+        f.store.record_transition_evidence(
+            key,
+            operation,
+            event,
+            EvidenceSource::ProviderStatus,
+            ReconcileOutcome::Cancelled,
+            None,
+        )
+    };
+    let saved = evidence("prior-probe").unwrap();
+    let preparing = f.get(operation);
+    assert_eq!(preparing.state, OperationState::Preparing);
+    assert_eq!(preparing.effects[0].state, EffectState::Submitting);
+    fixture_write(&f.store, &f.cid)
+        .execute(
+            "UPDATE operations SET lease_expires_at=0 WHERE record_id=?1 AND lease_owner=?2",
+            params![original.record_id, "prior-worker"],
+        )
+        .unwrap();
+    let ids = f.ids.iter().map(String::as_str).collect::<Vec<_>>();
+    let _writer = crate::artifacts::bind_test_writer(&f.store, &ids);
+    let before = Store::inspect_snapshot(f.store.path()).unwrap();
+    let reader = f
+        .store
+        .acquire_authority(
+            &[
+                owner(&f, AuthorityMode::Read),
+                conversation(&f, AuthorityMode::Read),
+            ],
+            &AuthorityWait::new(Duration::from_secs(1)),
+        )
+        .unwrap();
+    let status = f
+        .store
+        .execute_operation_action_with_authority(
+            key,
+            OperationAction::Get {
+                operation_id: operation.into(),
+            },
+            &reader,
+        )
+        .unwrap();
+    drop(reader);
+    assert_eq!(status.record_id, original.record_id);
+    assert_eq!(status.revision, preparing.revision);
+    assert_eq!(status.effects, preparing.effects);
+    assert_eq!(status.state, OperationState::Unknown);
+    assert_eq!(
+        status.problem.as_ref().unwrap()["code"],
+        "reconciliation-required"
+    );
+    assert_eq!(
+        f.store.admit_transition(key, request.clone()).unwrap(),
+        status
+    );
+    assert_eq!(f.store.recover_transition_work(1).unwrap(), 0);
+    assert_eq!(f.store.fence_transition_workers(1).unwrap(), 0);
+    assert_eq!(evidence("prior-probe").unwrap(), saved);
+    assert_eq!(
+        evidence("new-probe").unwrap_err().code,
+        "reconciliation-required"
+    );
+    assert_eq!(
+        f.store
+            .observe_transition_effect(
+                key,
+                operation,
+                &effect.id,
+                "fixture",
+                "late-provider-event",
+                effect.submission_generation,
+                EffectState::Confirmed,
+                Some("remote"),
+            )
+            .unwrap_err()
+            .code,
+        "reconciliation-required"
+    );
+    assert_eq!(
+        f.store
+            .settle_abandoned_transition(
+                key,
+                &original.record_id,
+                "new-repair",
+                "repair-probe",
+                EvidenceSource::ProviderStatus,
+                &[CleanupSettlement::Absent {
+                    effect_id: effect.id.clone(),
+                    provider: "fixture".into(),
+                    submission_generation: effect.submission_generation,
+                }],
+                ReconcileOutcome::Cancelled,
+            )
+            .unwrap_err()
+            .code,
+        "reconciliation-required"
+    );
+    assert_eq!(f.get(operation), status);
+    assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
+    let c = f.store.connection().unwrap();
+    let recorded = rows::by_record(&c, &original.record_id).unwrap();
+    assert_eq!(recorded.record, preparing);
+    assert_eq!(recorded.lease_until, Some(0));
+}

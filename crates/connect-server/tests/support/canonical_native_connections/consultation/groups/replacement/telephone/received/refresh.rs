@@ -27,11 +27,12 @@ fn successor(f: &Fixture, algorithm: &str) -> (String, String, String, serde_jso
         .store
         .resolve_peer_signing_key(&old, "tnt_default", &key, algorithm)
         .unwrap();
-    let revision = db
-        .query_row(
-            "SELECT revision FROM peer_signing_keys WHERE key_id=?1",
-            [&key],
-            |r| r.get(0),
+    let revision = f
+        .server
+        .store
+        .signing_key_revision_for_test(
+            &f.server.store.authenticate(&f.admin).unwrap().credential_id,
+            &key,
         )
         .unwrap();
     let facts:serde_json::Value=db.query_row("SELECT json_object('connection_id',n.connection_id,'record_id',n.operation_record_id,'generation',n.generation,'participant_id',n.participant_id,'membership_epoch',n.membership_epoch,'endpoint_id',n.endpoint_id,'stream_revision',json_extract(c.readiness_json,'$.stream_revision')) FROM native_admission_sources n JOIN connections c ON c.id=n.connection_id WHERE n.connection_id='codec-source'",[],|r|{let value:String=r.get(0)?;Ok(serde_json::from_str(&value).unwrap())}).unwrap();

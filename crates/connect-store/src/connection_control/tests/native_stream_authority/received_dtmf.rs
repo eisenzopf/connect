@@ -464,8 +464,11 @@ fn received_dtmf_recovery_waits_for_physical_read_release_before_settling_expiry
     let other = f.store.try_received_dtmf_read(&b.targets()[0]).unwrap();
     let before = facts(&f.store, &[2, 4]);
     check_open(&before[0], &b, &n);
-    let deadline = chrono::DateTime::from_timestamp(b.expires_at(), 0).unwrap();
-    std::thread::sleep((deadline - chrono::Utc::now()).to_std().unwrap_or_default());
+    // Drive both sides of the exclusive deadline. A relative OS sleep
+    // need not land on the same wall-clock second as this reservation.
+    let clock = crate::test_clock::Clock::at(b.expires_at() - 1);
+    assert!(r.current() && other.current());
+    clock.set(b.expires_at());
     assert!(!r.current());
     assert!(!other.current());
     assert!(f.store.try_received_dtmf_read(&b.targets()[0]).is_err());

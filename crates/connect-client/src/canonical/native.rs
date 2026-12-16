@@ -58,10 +58,14 @@ fn replacement_offer(
         return Err(ClientError::Protocol);
     };
     let record = root.record_id.as_ref().ok_or(ClientError::Protocol)?;
-    if root.operation_id.as_str() != command.operation_id
+    if !matches!(
+        profile,
+        "connect-replacement-preparation-v1" | "connect-replacement-media-v1"
+    ) || root.operation_id.as_str() != command.operation_id
         || root.command_type.as_deref() != Some("connection.replace")
         || root.expected_revision != Some(command.expected_revision)
         || root.revision == 0
+        || root.subscription_record_id.is_some()
         || root.result.is_some()
         || root.problem.is_some()
         || offer.substrate != "quic"
@@ -147,6 +151,7 @@ impl CanonicalClient {
             || update.command_type.as_deref() != Some("connection.replace")
             || update.expected_revision != Some(command.expected_revision)
             || update.revision < root.revision
+            || update.subscription_record_id.is_some()
             || update.state != rvoip_uctp::v2::OperationState::Preparing
             || update.result.is_some()
             || update.problem.is_some()
@@ -194,6 +199,7 @@ impl CanonicalClient {
             &scope,
             &payload,
             required_video,
+            (command.expected_revision, root.revision),
             command
                 .connection_id
                 .as_deref()
@@ -515,11 +521,35 @@ mod preparation_tests {
                 {"id":"voice","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}
             ]
         })).unwrap();
+        for unsupported in [
+            "connect-private-audio-v1",
+            "connect-handoff-preparation-v1",
+            "connect-replacement-ready-v1",
+            "connect-replacement-public-video-ready-v1",
+            "connect-replacement-public-video-bridge-ready-v1",
+        ] {
+            assert!(replacement_offer(&command, &root, offer.clone(), unsupported).is_err());
+        }
         for profile in [
             "connect-replacement-preparation-v1",
             "connect-replacement-media-v1",
         ] {
-            assert!(replacement_offer(&command, &root, offer.clone(), profile).is_ok());
+            let (value, scope) =
+                replacement_offer(&command, &root, offer.clone(), profile).unwrap();
+            assert_eq!(
+                value["replacement_preparation"],
+                json!({
+                    "profile":profile, "operation_record_id":"record_one"
+                })
+            );
+            assert_eq!(scope.expected_revision, Some(0));
+            assert_eq!(
+                scope.connection_id.as_deref(),
+                Some("replacement_record_one")
+            );
+            assert_eq!(scope.operation_id.as_deref(), Some("move"));
+            assert_eq!(scope.conversation_id.as_deref(), Some("room"));
+            assert_eq!(scope.session_id.as_deref(), Some("call"));
             root.command_type = Some("session.handoff".into());
             assert!(replacement_offer(&command, &root, offer.clone(), profile).is_err());
             root.command_type = Some("connection.replace".into());

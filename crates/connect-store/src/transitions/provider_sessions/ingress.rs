@@ -242,6 +242,107 @@ fn request(scan: &ProviderVoiceScan, provider: &str) -> session_control::Request
         },
     }
 }
+
+/// The second append has one addressed import and one private decision per
+/// distinct automatic invitation. Its cursor rides on the first import. Check
+/// this group before committing custody or releasing any Session command.
+#[derive(Default)]
+struct ImportBudget {
+    shared_bytes: Option<usize>,
+    bytes: usize,
+}
+
+impl ImportBudget {
+    fn reserve(
+        &mut self,
+        count: usize,
+        scan: &ProviderVoiceScan,
+        receipt: &InboundVoiceReceipt,
+        admission: &custody::Admission,
+        installation: &str,
+        runtime: &str,
+    ) -> Result<()> {
+        use connect_durable::session_journal::{MAX_BATCH_BYTES, MAX_DELIVERIES, MAX_FACTS};
+        let full = || {
+            Error::new(
+                "capacity-exceeded",
+                "Incoming voice imports exceed journal capacity",
+            )
+        };
+        // This initial invitation addresses the caller and one target. Only
+        // the import has deliveries. Repeated observations reuse the pair.
+        let audience = [&scan.binding.caller, &scan.binding.target];
+        if count > MAX_FACTS / 2 || count > MAX_DELIVERIES / audience.len() {
+            return Err(full());
+        }
+        let encoded = |result: serde_json::Result<Vec<u8>>| {
+            result
+                .map(|bytes| bytes.len())
+                .map_err(|_| Error::storage())
+        };
+        let common = if let Some(bytes) = self.shared_bytes {
+            bytes
+        } else {
+            // The complete binding bounds the two endpoint projections plus
+            // caller and target. Their audience copies are separate. Include
+            // both sealed envelopes and the duplicated decision references.
+            let bytes = encoded(serde_json::to_vec(&(
+                &scan.ingress,
+                &scan.binding,
+                audience,
+                &scan.ingress.policy.assistant_credential_id,
+                &scan.ingress.policy.route_credential_id,
+                &scan.binding.route_owner_id,
+                &scan.binding.endpoint["tenant_id"],
+                &scan.ingress.id,
+                installation,
+                installation,
+                runtime,
+            )))?;
+            self.shared_bytes = Some(bytes);
+            bytes
+        };
+        let r = &receipt.call;
+        let invite = request(scan, &r.provider_id);
+        let intent = serde_json::to_string(&json!({
+            "contact_id": admission.hold,
+            "candidate_id": admission.candidate.view.id,
+            "expected_revision": 0,
+        }))
+        .map_err(|_| Error::storage())?;
+        // Count the escaped bytes. The provider ID appears in the answer,
+        // its observation and the private decision. The intent is nested JSON.
+        let variable = encoded(serde_json::to_vec(&(
+            &invite,
+            &invite.session_id,
+            [&r.provider_id; 3],
+            &r.control_url,
+            &r.ended_reason,
+            &receipt.event_id,
+            receipt.state,
+            receipt.verification,
+            &admission.hold,
+            &admission.candidate.view.id,
+            &intent,
+            (count == 1).then_some((&scan.ingress.id, scan.scanned_until, scan.scan_until)),
+        )))?;
+        // Allow 1 KiB for JSON labels and tags, 512 bytes for numeric fields
+        // and the predecessor hash, and 512 for generated SHA-256 identifiers.
+        // Each fact also pays the nonce/tag, mutation name and Fact::append_bytes
+        // framing. All potentially long strings above use the wire encoder.
+        const METADATA: usize = 1024 + 512 + 512 + 2 * (28 + 80 + 160);
+        self.bytes = self
+            .bytes
+            .saturating_add(common)
+            .saturating_add(variable)
+            .saturating_add(METADATA + 32 * audience.len());
+        if self.bytes > MAX_BATCH_BYTES {
+            return Err(full());
+        }
+        Ok(())
+    }
+}
+
 impl Store {
     pub fn configure_provider_voice_ingress(
         &self,
@@ -267,7 +368,12 @@ impl Store {
             return Err(Error::forbidden());
         }
         let old:Option<(String,String,String)>=tx.query_row("SELECT conversation_id,policy_json,source_json FROM provider_voice_ingress WHERE id=?1",[&p.id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|Error::storage())?;
-        if old.is_none() && journal::installed(&tx).is_some() {
+        if journal::installed(&tx).is_some() {
+            // A route cannot have both a mutable cursor and an authenticated
+            // provider history. Preserve any older binding for reconciliation.
+            if old.is_some() {
+                return Err(conflict());
+            }
             return journal::routes::configure(self, tx, role, p, b);
         }
         if let Some(old) = old {
@@ -374,6 +480,13 @@ impl Store {
     ) -> Result<ProviderVoiceImport> {
         let scan = &captured.scan;
         scan.worker.require(self)?;
+        // Resolve before taking the Store connection. Installation identity
+        // is immutable and may need its first read on this handle.
+        let installation = if issue && !captured.receipts.is_empty() {
+            self.installation_id()?
+        } else {
+            String::new()
+        };
         let held = self.stable_authority(
             &AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
             || {
@@ -409,8 +522,12 @@ impl Store {
             journal::routes::Cursor::advance(&scan.ingress.id, cursor, scan.scan_until)
         });
         let mut batch = journal::incoming::Batch::new(&tx, advance)?;
+        if batch.enabled() && checkpoint.is_none() {
+            return Err(conflict());
+        }
         let mut calls = vec![];
         let mut invitations = std::collections::BTreeSet::new();
+        let mut budget = ImportBudget::default();
         let mut imported = 0;
         for receipt in &captured.receipts {
             validate(receipt, &scan.ingress.policy)?;
@@ -441,7 +558,7 @@ impl Store {
                     "Incoming provider resource already has another binding",
                 ));
             }
-            let Some(admission) = custody::admit(&tx, self, scan, receipt)? else {
+            let Some(admission) = custody::admit(&tx, self, scan, receipt, &mut batch)? else {
                 continue;
             };
             let call_id = if let Some((id, ingress, direction)) = existing {
@@ -460,11 +577,20 @@ impl Store {
                     return Err(Error::storage());
                 }
                 if issue {
-                    invitations.insert(r.provider_id.clone());
+                    if invitations.insert(r.provider_id.clone()) && batch.enabled() {
+                        budget.reserve(
+                            invitations.len(),
+                            scan,
+                            receipt,
+                            &admission,
+                            &installation,
+                            self.runtime_epoch(),
+                        )?;
+                    }
                     continue;
                 }
                 let id = observed::insert(&tx, self, scan, receipt, &mut batch)?;
-                custody::delivered(&tx, self, scan, &admission, &id)?;
+                custody::delivered(&tx, self, scan, &admission, &id, &r.provider_id, &mut batch)?;
                 imported += 1;
                 id
             };
@@ -476,8 +602,9 @@ impl Store {
             }
         }
         if !invitations.is_empty() {
-            drop(batch);
-            tx.commit().map_err(|_| Error::storage())?;
+            // Persist private custody before releasing the authority fences
+            // for Session admission. Leave the scan cursor at its old value.
+            batch.commit_before_invitations(self, tx, || scan.current())?;
             drop(c);
             drop(held);
             for id in invitations {

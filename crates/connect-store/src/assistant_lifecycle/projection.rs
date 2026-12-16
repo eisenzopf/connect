@@ -8,6 +8,9 @@ use connect_protocol::{
 
 impl Rows {
     fn view(&self, id: &str) -> Result<ContextDelivery> {
+        if let Some(receipt) = self.sessions.get(id) {
+            return Ok(receipt.view.clone());
+        }
         let r = self.by_id.get(id).ok_or_else(Error::storage)?;
         let t = &r.seed.target;
         let p = self

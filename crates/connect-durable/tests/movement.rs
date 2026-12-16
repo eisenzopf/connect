@@ -288,3 +288,61 @@ async fn one_topology_group_uses_two_inserts_and_adopts_every_original_together(
         assert_eq!(&actual.fact, expected);
     }
 }
+
+#[tokio::test]
+async fn incoming_decisions_never_escape_as_deliveries_or_cross_provider_groups() {
+    use connect_durable::session_journal::{SUBJECT_INCOMING_CONTACT, SUBJECT_PROVIDER_EFFECT};
+    use sha2::{Digest, Sha256};
+    thread_local! {static INSERTS: Cell<usize>=const{Cell::new(0)};}
+    let path = db("provider-private");
+    let durable = Durable::open(&path, config()).unwrap();
+    let _fx = fixture(&durable).await;
+    let mut db = Connection::open(&path).unwrap();
+    db.trace(Some(|sql| {
+        if sql.starts_with("INSERT ") {
+            INSERTS.set(INSERTS.get() + 1);
+        }
+    }));
+    let mut call = movement("voice_pvoice_test_1");
+    call.session_k = None;
+    call.subject_kind = SUBJECT_PROVIDER_EFFECT;
+    call.revision = Some(1);
+    let mut decision = movement("resolve-private-hold");
+    decision.deliveries.clear();
+    decision.conversation_k = None;
+    decision.subject_kind = SUBJECT_INCOMING_CONTACT;
+    decision.subject_k = 4;
+    decision.session_k = None;
+    let Phase::Immediate { digest, .. } = &mut decision.phase else {
+        panic!()
+    };
+    *digest = Sha256::digest(&decision.body).into();
+    for flaw in 0..7 {
+        let mut group = vec![call.clone(), decision.clone()];
+        match flaw {
+            0 => group[1].tenant_k += 1,
+            1 => group[1].deliveries = call.deliveries.clone(),
+            2 => group[1].conversation_k = Some(1),
+            3 => group[1].body.push(0),
+            4 => group[1].revision = Some(1),
+            5 => group.reverse(),
+            _ => group[0].revision = Some(2),
+        }
+        let tx = connect_durable::MovementTransaction::new(
+            db.transaction_with_behavior(TransactionBehavior::Immediate)
+                .unwrap(),
+        );
+        assert!(durable.append_application_group(&tx, &group).is_err());
+        assert_eq!(INSERTS.get(), 0);
+    }
+    for (group, count) in [(vec![decision.clone()], 1), (vec![call, decision], 2)] {
+        INSERTS.set(0);
+        let tx = connect_durable::MovementTransaction::new(
+            db.transaction_with_behavior(TransactionBehavior::Immediate)
+                .unwrap(),
+        );
+        durable.append_application_group(&tx, &group).unwrap();
+        assert_eq!(INSERTS.get(), count);
+        drop(tx);
+    }
+}

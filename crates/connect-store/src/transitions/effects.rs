@@ -235,7 +235,7 @@ impl Store {
             }
         }
         actor_from_connection(&tx, credential)?;
-        let result = rows::by_record(&tx, &row.record.record_id)?.record;
+        let result = rows::by_record(&tx, &row.record.record_id)?.historical(&tx)?;
         fault("effect-observe:before-commit", &row.record.operation_id);
         tx.commit().map_err(|_| Error::storage())?;
         fault("effect-observe:after-commit", &row.record.operation_id);
@@ -299,6 +299,7 @@ impl Store {
             tx.commit().map_err(|_| Error::storage())?;
             return Ok(id_);
         }
+        workers::require_standalone_movement(&tx, &row.record.command_type)?;
         if let Some(completion) = &completion {
             workers::completion_scope(&tx, &row, completion, false, self)?;
         }
@@ -402,6 +403,7 @@ fn observation(
             Err(conflict())
         };
     }
+    workers::require_standalone_movement(c, &row.record.command_type)?;
     let count:u64=c.query_row("SELECT COUNT(*) FROM operation_observations WHERE operation_record_id=?1 AND source LIKE 'provider:%'",[&row.record.record_id],|r|r.get(0)).map_err(|_|Error::storage())?;
     if count >= 256 {
         return Err(Error::new(

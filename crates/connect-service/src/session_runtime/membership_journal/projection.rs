@@ -87,11 +87,15 @@ struct Appearance {
     member: Member,
     state: &'static str,
     invitation: Option<Arc<connect_store::RuntimeInvitation>>,
+    cancelled_pending: bool,
     role: String,
     accepted: Option<Value>,
 }
 
 struct Live {
+    // A shared turn only for competing decisions on this exact Session.
+    invitation_turn: std::sync::OnceLock<Arc<tokio::sync::Mutex<()>>>,
+
     codec_policy: Option<connect_store::RuntimeCodecPolicy>,
     retention: Option<connect_protocol::record_retention::Policy>,
     reason_code: Option<u64>,
@@ -193,6 +197,32 @@ fn finish(session: &mut SessionView, end: &Ending) {
 }
 
 impl Views {
+    pub(super) fn invitation_turn(
+        &self,
+        admission: &Admission,
+        request: &Request,
+    ) -> Result<Option<Arc<tokio::sync::Mutex<()>>>, Refusal> {
+        if !matches!(
+            request.action,
+            Action::Accept { .. } | Action::Reject { .. } | Action::Cancel { .. }
+        ) {
+            return Ok(None);
+        }
+        let key = (admission.directory.tenant_k, admission.session_k);
+        let state = self.state.read().map_err(|_| Refusal::Unavailable)?;
+        let Some(live) = state.sessions.get(&key) else {
+            return Ok(None);
+        };
+        if live.session.id != request.session_id
+            || live.session.conversation_id != request.conversation_id
+        {
+            return Err(Refusal::WrongScope);
+        }
+        Ok(Some(
+            live.invitation_turn.get_or_init(Default::default).clone(),
+        ))
+    }
+
     pub(crate) fn seed(&self, catalog: &Catalog) {
         *self.mains.write().unwrap_or_else(|e| e.into_inner()) = catalog.mains.clone();
     }
@@ -244,7 +274,10 @@ impl Views {
             }
         }
         self.restored(new_sessions, new_receipts)?;
-        for (key, live) in staged.sessions {
+        for (key, mut live) in staged.sessions {
+            if let Some(previous) = state.sessions.get_mut(&key) {
+                live.invitation_turn = std::mem::take(&mut previous.invitation_turn);
+            }
             state.index(&live.session.id, key);
             state.sessions.insert(key, live);
         }
@@ -314,6 +347,7 @@ impl Views {
             state.index(&proposal.session.id, key);
         }
         let live = state.sessions.entry(key).or_insert_with(|| Live {
+            invitation_turn: Default::default(),
             codec_policy: None,
             retention: None,
             reason_code: None,
@@ -423,6 +457,7 @@ impl Live {
     fn retire(&mut self) {
         self.codec_policy = None;
         for entry in self.participants.values_mut() {
+            entry.cancelled_pending = self.session.state == "cancelled" && entry.state == "invited";
             if entry.state != "removed" {
                 entry.state = "left";
             }

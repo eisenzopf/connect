@@ -1246,16 +1246,12 @@ pub(super) fn bind_fixture_successor(
             &config.signing_algorithm,
         )
         .unwrap();
-    let db = rusqlite::Connection::open(&f.config.database).unwrap();
-    let revision: u64 = db
-        .query_row(
-            "SELECT revision FROM peer_signing_keys WHERE key_id=?1",
-            [&config.signing_key_id],
-            |r| r.get(0),
-        )
-        .unwrap();
-    drop(db);
     let admin = f.server.store.authenticate(&f.admin).unwrap();
+    let revision = f
+        .server
+        .store
+        .signing_key_revision_for_test(&admin.credential_id, &config.signing_key_id)
+        .unwrap();
     f.server
         .store
         .execute_provisioning(

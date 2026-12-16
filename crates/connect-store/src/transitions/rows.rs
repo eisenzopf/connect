@@ -33,7 +33,7 @@ pub(crate) struct Saved {
     pub cleanup: bool,
 }
 impl Saved {
-    pub(super) fn historical(mut self) -> OperationRecord {
+    pub(super) fn historical(mut self, c: &Connection) -> Result<OperationRecord> {
         if self.unsupported_handoff_model && !self.record.state.terminal() {
             // A reader cannot settle a model it cannot interpret. Preserve the durable
             // revision, individual effect states and original for a compatible reader.
@@ -41,8 +41,19 @@ impl Saved {
             self.record.problem = Some(serde_json::json!({
                 "source":"native-handoff","code":connect_protocol::transitions::UNSUPPORTED_ORCHESTRATION_MODEL
             }));
+        } else if !self.record.state.terminal()
+            && self.record.state != OperationState::Unknown
+            && workers::mounted_history(c, &self)?
+        {
+            // No signed worker can resume or settle the imported generation.
+            // Retain the original revision, attempt and causal facts. Never
+            // present a stale lease as a currently executing operation.
+            self.record.state = OperationState::Unknown;
+            self.record.problem = Some(serde_json::json!({
+                "source":"movement","code":"reconciliation-required"
+            }));
         }
-        self.record
+        Ok(self.record)
     }
     pub(super) fn require_handoff_model(&self) -> Result<()> {
         if self.unsupported_handoff_model {
@@ -560,7 +571,7 @@ pub(crate) fn snapshot_source(
     if !row.ledger {
         row.record.result = result;
     }
-    Ok(Some((row.historical(), scopes)))
+    Ok(Some((row.historical(c)?, scopes)))
 }
 
 pub(super) fn view(c: &Connection, actor: &Actor, mut row: Saved) -> Result<OperationRecord> {
@@ -574,7 +585,7 @@ pub(super) fn view(c: &Connection, actor: &Actor, mut row: Saved) -> Result<Oper
     if !row.ledger {
         row.record.result = authority::local_result(c, actor, &row)?;
     }
-    Ok(row.historical())
+    row.historical(c)
 }
 pub(super) fn change(
     c: &Connection,

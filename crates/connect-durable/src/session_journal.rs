@@ -172,6 +172,8 @@ pub const SUBJECT_RELEASE_CUSTODY: i64 = 45;
 pub const SUBJECT_ASSISTANT_LIFECYCLE: i64 = 46;
 /// Per-target native data reservation or its single attributed disposition.
 pub const SUBJECT_NATIVE_DATA_WRITE: i64 = 47;
+/// Encrypted account-scoped capture or decision. Never has a public delivery.
+pub const SUBJECT_INCOMING_CONTACT: i64 = 48;
 /// Conversation participant grants, invitation and explicit history decisions.
 pub const SUBJECT_MEMBERSHIP: i64 = 26;
 pub const SUBJECT_HISTORY_SOURCE: i64 = 30;
@@ -768,6 +770,7 @@ impl Tx<'_> {
                     | SUBJECT_NATIVE_DATA_WRITE
                     | SUBJECT_ASSISTANT_LIFECYCLE
                     | SUBJECT_PROVIDER_EFFECT
+                    | SUBJECT_INCOMING_CONTACT
                     | SUBJECT_RELEASE_CUSTODY
                     | SUBJECT_CREDENTIAL_GRANT
                     | SUBJECT_CONNECTION_PREPARATION
@@ -1302,8 +1305,8 @@ pub fn assistant_lifecycle_recovery(sql: &Connection, after: i64) -> Result<Vec<
 pub fn provider_effect_recovery(sql: &Connection, after: i64) -> Result<Vec<Entry>> {
     page_in(
         sql,
-        "WHERE f.seq>?1 AND f.subject_kind=?2 ORDER BY f.seq LIMIT 64",
-        [after, SUBJECT_PROVIDER_EFFECT],
+        "WHERE f.seq>?1 AND f.subject_kind IN (?2,?3) ORDER BY f.seq LIMIT 64",
+        [after, SUBJECT_PROVIDER_EFFECT, SUBJECT_INCOMING_CONTACT],
         None,
     )
 }
@@ -1314,6 +1317,25 @@ pub fn release_custody_recovery(sql: &Connection, after: i64) -> Result<Vec<Entr
         sql,
         "WHERE f.seq>?1 AND f.subject_kind=?2 ORDER BY f.seq LIMIT 64",
         [after, SUBJECT_RELEASE_CUSTODY],
+        None,
+    )
+}
+
+/// Read the original direct offer up to its confirmed Ready observation.
+/// This is a cold custody check, scoped to one indexed parent. The caller
+/// replays the signed command and rejects an incomplete or truncated prefix.
+pub fn native_offer_origin(
+    sql: &Connection,
+    tenant: i64,
+    parent: i64,
+    first: i64,
+    ready: i64,
+) -> Result<Vec<Entry>> {
+    page_in(
+        sql,
+        "WHERE f.tenant_k=?1 AND f.subject_kind<>16 AND f.subject_kind=?2 AND f.subject_k=?3
+         AND f.seq BETWEEN ?4 AND ?5 ORDER BY f.seq LIMIT 8",
+        [tenant, SUBJECT_NATIVE_COMMAND, parent, first, ready],
         None,
     )
 }

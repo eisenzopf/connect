@@ -2,7 +2,9 @@
 //! frozen result still undergoes current visibility checks on later pages.
 //! This module neither grants media access nor interprets operation bytes.
 use super::*;
+mod endpoint;
 mod offers;
+pub(super) use endpoint::endpoint_visible;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
@@ -111,24 +113,7 @@ pub(super) fn visible(
     {
         return Ok(false);
     }
-    let identity: Option<String> = crate::authority_facts::row(
-        c,
-        "SELECT p.identity_id FROM participants p
-         JOIN identities i ON i.id=p.identity_id AND i.revoked=0
-         JOIN endpoints e ON e.id=?4 AND e.identity_id=p.identity_id AND e.tenant_id=p.tenant_id
-         JOIN devices d ON d.id=e.device_id AND d.identity_id=p.identity_id AND d.revoked=0
-         WHERE p.conversation_id=?1 AND p.participant_id=?2 AND p.membership_epoch=?3
-           AND p.active=1 AND e.device_id=?5 AND e.verification_state='verified'",
-        params![
-            cid,
-            state.participant_id,
-            state.membership_epoch,
-            state.endpoint_id,
-            state.device_id
-        ],
-        |row| row.get(0),
-    )?;
-    Ok(identity.is_some_and(|id| actor.permits_recipient(&id)))
+    endpoint_visible(c, actor, cid, state, None)
 }
 
 fn transferred(item: &SnapshotItem, cut: &RuntimePublication) -> bool {

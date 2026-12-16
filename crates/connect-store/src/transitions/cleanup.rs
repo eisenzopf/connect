@@ -51,7 +51,7 @@ impl Store {
             return Err(Error::new("gone", "Operation result has expired"));
         }
         actor_from_connection(&tx, credential)?;
-        Ok(row.historical())
+        row.historical(&tx)
     }
     /// Trusted composition after verified provider/local probes, not user-supplied
     /// attestation or a request body. No provider call or route commit occurs here.
@@ -117,6 +117,7 @@ impl Store {
             tx.commit().map_err(|_| Error::storage())?;
             return Ok(result);
         }
+        workers::require_standalone_movement(&tx, &row.record.command_type)?;
         if row.record.state.terminal() {
             return Err(conflict());
         }

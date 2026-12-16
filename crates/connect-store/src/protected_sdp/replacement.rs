@@ -247,35 +247,27 @@ pub(super) fn inventory(
 
 /// Successor settlement receives a durable descriptor, never a new grant.
 pub(crate) fn restore(c: &Connection, record: &str, raw: &str) -> Result<String> {
-    let mut descriptor: Value = serde_json::from_str(raw).map_err(io)?;
-    if descriptor.pointer(SLOT).is_none() && descriptor.get(PROOF).is_none() {
-        return Ok(raw.into());
-    }
-    let objects = vault(c)?;
-    if let Some(capture) = objects.parents.capture(record, "start")? {
-        if capture.descriptor != raw {
-            return Err(Error::storage());
+    let descriptor: Value = serde_json::from_str(raw).map_err(io)?;
+    if let Some(objects) = crate::authority_facts::active_owner(c)
+        .and_then(|o| Some(o.session_writer.get()?.sdp.clone()))
+    {
+        crate::authority_facts::used_process_state();
+        if let Some(capture) = objects.parents.capture(record, "start")? {
+            if capture.descriptor != raw {
+                return Err(Error::storage());
+            }
+            return capture
+                .open(&objects, &objects.parents, record)
+                .map(|v| v.0);
         }
-        return capture
-            .open(&objects, &objects.parents, record)
-            .map(|v| v.0);
     }
-    let (attempt,effect):(String,String)=c.query_row(
-        "SELECT s.attempt_id,s.effect_id FROM native_replacement_steps s
-         JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=s.operation_record_id
-         WHERE s.operation_record_id=?1 AND s.phase='start' AND e.provider='native-replacement-start'
-           AND e.state='confirmed' AND e.observation_json=?2",
-        params![record,raw],|r|Ok((r.get(0)?,r.get(1)?))).map_err(io)?;
-    let issuer = owner(c, record, &descriptor)?;
-    let step = Step {
-        record,
-        phase: "start",
-        attempt: &attempt,
-        effect: &effect,
-        owner: &issuer,
-    };
-    step.open(&objects, &objects.parents, &mut descriptor)?;
-    crate::provisioning::canonical_json(&descriptor)
+    if descriptor.pointer(SLOT).is_some()
+        || descriptor.get(PROOF).is_some()
+        || descriptor["intent"]["offer"]["substrate"] == "websocket+webrtc"
+    {
+        return Err(Error::storage());
+    }
+    Ok(raw.into())
 }
 
 pub(crate) fn destination(c: &Connection, owner: &str, intent: &OfferIntent) -> Result<Value> {
@@ -334,6 +326,16 @@ fn protected_sdp_replacement_descriptors_and_promoted_offer_share_only_the_bound
         assert!(!raw.contains("ice-pwd"));
         assert_eq!(raw, step.protect(&objects, live.clone(), false).unwrap().0);
         let saved: Value = serde_json::from_str(&raw).unwrap();
+        // Staged bytes and a valid descriptor alone cannot prove the
+        // physical step. A successor needs its signed captured observation.
+        assert!(restore(&c, "record", &raw).is_err());
+        let mut stripped = saved.clone();
+        stripped.as_object_mut().unwrap().remove(PROOF);
+        stripped["intent"]["offer"]
+            .as_object_mut()
+            .unwrap()
+            .remove("substrate_setup");
+        assert!(restore(&c, "record", &stripped.to_string()).is_err());
         let mut restored = saved.clone();
         let reference = step
             .open(&objects, &objects.parents, &mut restored)

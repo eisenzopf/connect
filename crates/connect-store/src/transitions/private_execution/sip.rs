@@ -167,9 +167,53 @@ struct Child {
     events: Vec<String>,
     cancelled: bool,
 }
+
+/// Published private reservations and public offers have distinct originals.
+/// Both keep a direct Session -> Connection -> original lookup through retire.
+#[derive(Default)]
+pub(super) struct Slots(HashMap<String, HashMap<String, String>>);
+
+impl Slots {
+    pub(super) fn bind(&mut self, session: &str, connection: &str, parent: &str) {
+        self.0
+            .entry(session.into())
+            .or_default()
+            .insert(connection.into(), parent.into());
+    }
+
+    fn visit(
+        &self,
+        scope: Option<(&str, Option<&str>)>,
+        mut emit: impl FnMut(&str, &str, &str) -> Result<()>,
+    ) -> Result<()> {
+        if let Some((session, connection)) = scope {
+            if let Some(rows) = self.0.get(session) {
+                if let Some(name) = connection {
+                    if let Some(id) = rows.get(name) {
+                        emit(session, name, id)?;
+                    }
+                } else {
+                    for (name, id) in rows {
+                        emit(session, name, id)?;
+                    }
+                }
+            }
+        } else {
+            // Only the unscoped SQLite adapter requests every Session.
+            for (session, rows) in &self.0 {
+                for (name, id) in rows {
+                    emit(session, name, id)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Directory {
     children: HashMap<String, Arc<Child>>,
+    public_slots: Slots,
     discarded: HashSet<String>,
     names: HashMap<(String, String, String), String>,
     records: HashMap<String, String>,
@@ -206,6 +250,10 @@ impl Directory {
                 r.source.conversation_id.clone(),
             );
             if !self.children.contains_key(&id) {
+                if r.public.is_some() {
+                    self.public_slots
+                        .bind(&r.source.session_id, &child.name, &id);
+                }
                 self.snapshots
                     .entry(scope.clone())
                     .or_default()
@@ -460,6 +508,13 @@ impl State {
                             s.parent.record_id().into(),
                             s.target.participant_id.clone(),
                         ))
+                    || !a.private
+                        && self
+                            .sip
+                            .public_slots
+                            .0
+                            .get(&s.session_id)
+                            .is_some_and(|rows| rows.contains_key(&leg.connection))
                     || s.caller.identity_id != p.issuer
                     || s.caller.participant_id != p.participant
                     || s.caller.membership_epoch != p.epoch
@@ -1145,6 +1200,137 @@ impl Child {
         })
     }
 }
+// The scoped reader and the SQL relationship adapter share the same
+// reservation, discard, readiness and retirement semantics.
+impl State {
+    fn visit_sip(
+        &self,
+        scope: Option<(&str, Option<&str>)>,
+        mut emit: impl FnMut(ConnectionState, String, String, Option<Arc<Child>>),
+    ) -> Result<()> {
+        for (slots, private) in [(&self.links.phones, true), (&self.sip.public_slots, false)] {
+            slots.visit(scope, |session, name, id| {
+                let child = self.sip.children.get(id);
+                if child.is_some_and(|p| {
+                    p.name != name
+                        || p.start.source.session_id != session
+                        || private == p.start.public.is_some()
+                }) {
+                    return Err(Error::storage());
+                }
+                let (participant, epoch, endpoint, device, identity, tenant) = if private {
+                    let v = self.links.candidate(id).ok_or_else(Error::storage)?;
+                    let audience: Vec<(String, String, u64)> =
+                        serde_json::from_str(&v.audience).map_err(err)?;
+                    let (identity, _, _) = audience
+                        .into_iter()
+                        .find(|(_, pid, e)| *pid == v.participant && *e == v.epoch)
+                        .ok_or_else(Error::storage)?;
+                    (
+                        &v.participant,
+                        v.epoch,
+                        &v.endpoint,
+                        &v.device,
+                        identity,
+                        v.tenant.as_ref().ok_or_else(Error::storage)?,
+                    )
+                } else {
+                    let p = child.ok_or_else(Error::storage)?;
+                    let v = &p.start.source;
+                    (
+                        &v.target.participant_id,
+                        v.target.membership_epoch,
+                        &v.endpoint_id,
+                        &v.device_id,
+                        v.target.identity_id.clone(),
+                        &p.tenant,
+                    )
+                };
+                let retired =
+                    self.sip.discarded.contains(id) || child.is_some_and(|p| p.retired.is_some());
+                let ready = child.filter(|p| !retired && p.ready.is_some());
+                let state = if retired {
+                    "retired"
+                } else if ready.is_some() {
+                    "ready"
+                } else if child.is_some_and(|p| p.state == OperationState::Unknown) {
+                    "unknown"
+                } else {
+                    "preparing"
+                };
+                emit(
+                    ConnectionState {
+                        connection_id: name.into(),
+                        session_id: session.into(),
+                        participant_id: participant.clone(),
+                        membership_epoch: epoch,
+                        endpoint_id: endpoint.clone(),
+                        device_id: device.clone(),
+                        generation: if retired { 2 } else { 1 },
+                        replaces: None,
+                        state: state.into(),
+                        revision: child
+                            .map_or(if retired { 2 } else { 1 }, |p| p.connection_revision()),
+                        stream_revision: None,
+                    },
+                    identity,
+                    tenant.clone(),
+                    ready.cloned(),
+                );
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn snapshot_connections(
+    c: &Connection,
+    session: &str,
+    connection: Option<&str>,
+) -> Result<Vec<(ConnectionState, String, String)>> {
+    let Some(owner) = crate::authority_facts::active_owner(c) else {
+        return Ok(Vec::new());
+    };
+    let Some(index) = owner.private_executions.get() else {
+        return Ok(Vec::new());
+    };
+    if !owner.current() {
+        return Err(Error::forbidden());
+    }
+    crate::authority_facts::used_process_state();
+    let mut rows = Vec::new();
+    {
+        let state = index.0.read().map_err(err)?;
+        state.visit_sip(Some((session, connection)), |row, id, tenant, ready| {
+            rows.push((row, id, tenant, ready));
+        })?;
+    }
+    // Release call custody before consulting the independent movement ledger.
+    rows.into_iter()
+        .map(|(mut row, identity, tenant, ready)| {
+            if let Some(call) = ready {
+                let base = crate::events::stream_revision(
+                    row.state.clone(),
+                    call.connected.clone(),
+                    Some(call.runtime.clone()),
+                )
+                .map_err(err)?;
+                if let Some(base) = base {
+                    row.stream_revision = Some(media::revision(
+                        c,
+                        &row.connection_id,
+                        row.generation,
+                        &call.runtime,
+                        base,
+                    )?);
+                }
+            }
+            Ok((row, identity, tenant))
+        })
+        .collect()
+}
+
 pub(super) fn register(c: &Connection, owner: &Weak<InstallationOwnership>) -> Result<()> {
     let owner = owner.clone();
     c.create_scalar_function(
@@ -1166,75 +1352,25 @@ pub(super) fn register(c: &Connection, owner: &Weak<InstallationOwnership>) -> R
             let kind = ctx.get::<String>(0)?;
             let rows = if kind == "connections" {
                 let mut list = vec![];
-                for (id, session, v) in s.links.phones() {
-                    let a: Vec<(String, String, u64)> =
-                        serde_json::from_str(&v.audience).map_err(|_| SqlError::InvalidQuery)?;
-                    let identity = &a
-                        .iter()
-                        .find(|m| m.1 == v.participant)
-                        .ok_or(SqlError::InvalidQuery)?
-                        .0;
-                    let child = s.sip.children.get(id);
-                    let retired =
-                        s.sip.discarded.contains(id) || child.is_some_and(|p| p.retired.is_some());
-                    let ready = !retired && child.is_some_and(|p| p.ready.is_some());
-                    let state = if retired {
-                        "retired"
-                    } else if ready {
-                        "ready"
-                    } else if child.is_some_and(|p| p.state == OperationState::Unknown) {
-                        "unknown"
-                    } else {
-                        "preparing"
-                    };
-                    let active = child.filter(|_| ready);
+                s.visit_sip(None, |row, identity, tenant, active| {
                     list.push(json!([
-                        v.connection,
-                        session,
-                        v.participant,
-                        v.epoch,
+                        row.connection_id,
+                        row.session_id,
+                        row.participant_id,
+                        row.membership_epoch,
                         identity,
-                        v.tenant,
-                        v.endpoint,
-                        if retired { 2 } else { 1 },
-                        null,
-                        state,
-                        child.map_or(if retired { 2 } else { 1 }, |p| p.connection_revision()),
-                        active.map(|p| &p.runtime),
-                        active.and_then(|p| p.ready),
-                        active.and_then(|p| p.connected.as_ref())
+                        tenant,
+                        row.endpoint_id,
+                        row.generation,
+                        row.replaces,
+                        row.state,
+                        row.revision,
+                        active.as_ref().map(|p| &p.runtime),
+                        active.as_ref().and_then(|p| p.ready),
+                        active.as_ref().and_then(|p| p.connected.as_ref())
                     ]));
-                }
-                for p in s.sip.children.values().filter(|v| v.start.public.is_some()) {
-                    let v = &p.start.source;
-                    let retired = p.retired.is_some();
-                    let ready = !retired && p.ready.is_some();
-                    let state = if retired {
-                        "retired"
-                    } else if ready {
-                        "ready"
-                    } else if p.state == OperationState::Unknown {
-                        "unknown"
-                    } else {
-                        "preparing"
-                    };
-                    list.push(json!([
-                        p.name,
-                        v.session_id,
-                        v.target.participant_id,
-                        v.target.membership_epoch,
-                        v.target.identity_id,
-                        p.tenant,
-                        v.endpoint_id,
-                        if retired { 2 } else { 1 },
-                        null,
-                        state,
-                        p.connection_revision(),
-                        ready.then_some(&p.runtime),
-                        ready.then_some(p.ready),
-                        ready.then_some(&p.connected)
-                    ]));
-                }
+                })
+                .map_err(|_| SqlError::InvalidQuery)?;
                 list
             } else {
                 s.sip

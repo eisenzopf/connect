@@ -51,7 +51,7 @@ It covers [Conversation refresh](../../docs/developer/validation/sdk.html#SDK-00
 
 | Shared requirement | Rust binding |
 | --- | --- |
-| A Session offer may be absent. Only an object can advertise capabilities. | `Option<Json>` maps to `Option<serde_json::Value>`. The decoder preserves empty and populated objects, maps absent and null offers to `None`, and refuses scalar and array offers. |
+| Session snapshots require all 13 keys. Only an object can advertise capabilities. | `Option<Json>` maps to `Option<serde_json::Value>`. The decoder preserves empty and populated objects, maps explicit `null` to `None`, and rejects omitted keys, scalars and arrays. |
 | Each invitation decision carries its Session, state, topology revision, reason code and reason. | Both commands require `TopologyRevision`. Each has its own operation descriptor and returns a typed `SessionDecision` with a `u16` reason code. |
 | Capabilities and validated raw requests use bounded request options and current authority. | The Rust handles are owned, `Send`, `Sync` and independent of the borrow of `Client`. Local feature availability grants no permission. |
 | A Conversation snapshot exposes ID, revision, participants and closed state. | The native Rust snapshot also exposes `cursor`. The native check covers this field and `ValidatedEnvelope::kind` and `to_json` separately. Portable code can rely on the shared fields. |

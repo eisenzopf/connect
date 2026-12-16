@@ -131,6 +131,7 @@ async fn evicted_update_preserves_exact_receipt_intent_and_current_authority_on_
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn installed_service_retains_the_first_update_for_get_and_retry_after_a_full_window() {
     use crate::{session_runtime::durable_open::TestStore, Service};
+    use connect_durable::session_journal::{Phase, SUBJECT_CREDENTIAL_GRANT};
     use connect_protocol::transitions::OperationAction;
     use connect_store::{PeerOperationClaim, Scope};
 
@@ -158,6 +159,29 @@ async fn installed_service_retains_the_first_update_for_get_and_retry_after_a_fu
         )
         .unwrap()
         .id;
+    // The guest's private grant precedes the invite in this shared journal.
+    let setup = service
+        .canonical_runtime
+        .get()
+        .unwrap()
+        .durable
+        .read(|r| r.session_recovery(0, 2))
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(setup.len(), 1);
+    let grant = &setup[0].fact;
+    assert_eq!(grant.subject_kind, SUBJECT_CREDENTIAL_GRANT);
+    assert_eq!(
+        (grant.tenant_k, grant.actor_k, grant.revision),
+        (room.tenant_k, guest.principal_k, Some(1))
+    );
+    assert!(grant.conversation_k.is_none() && grant.session_k.is_none());
+    assert!(grant.deliveries.is_empty());
+    assert!(matches!(&grant.phase, Phase::Immediate { mutation_id, .. }
+        if mutation_id == &format!("grant_1_{reply}")));
+    // Invite and join, followed by one update beyond the retained window.
+    let expected_last = setup[0].seq + 2 + (WINDOW as i64 + 1);
     let invite = Request {
         operation_id: "invite".into(),
         conversation_id: world.conversation.clone(),
@@ -250,12 +274,16 @@ async fn installed_service_retains_the_first_update_for_get_and_retry_after_a_fu
         );
         let writer = &service.canonical_runtime.get().unwrap().durable;
         let last = writer
-            .read(|r| r.session_recovery(WINDOW as i64 + 2, 2))
+            .read(move |r| r.session_recovery(expected_last - 1, 2))
             .await
             .unwrap()
             .value;
         assert_eq!(last.len(), 1);
-        assert_eq!(last[0].seq, WINDOW as i64 + 3);
+        assert_eq!(last[0].seq, expected_last);
+        assert!(
+            matches!(&last[0].fact.phase, Phase::Immediate { mutation_id, .. }
+            if mutation_id == &update(WINDOW + 1).operation_id)
+        );
     }
     service.drain_canonical_runtime().await.unwrap();
 }

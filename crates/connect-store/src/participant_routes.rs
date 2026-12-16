@@ -81,13 +81,20 @@ fn authority(
         return Err(Error::forbidden());
     }
     if let Some(device) = &request.preferred_device_id {
-        let owned: bool = c
-            .query_row(
+        let owned = if let Some(index) = crate::operations::application::installed(c) {
+            crate::authority_facts::used_process_state();
+            index
+                .resources
+                .device(device)?
+                .is_some_and(|d| !d.revoked && d.identity == target.identity_id)
+        } else {
+            c.query_row(
                 "SELECT EXISTS(SELECT 1 FROM devices WHERE id=?1 AND identity_id=?2 AND revoked=0)",
                 params![device, target.identity_id],
-                |r| r.get(0),
+                |r| r.get::<_, bool>(0),
             )
-            .map_err(|_| Error::storage())?;
+            .map_err(|_| Error::storage())?
+        };
         if !owned {
             return Err(Error::forbidden());
         }
@@ -260,6 +267,70 @@ fn configured(
     Ok(RouteReason::Selected)
 }
 
+fn inventory(c: &Connection, identity: &str) -> Result<Vec<Endpoint>> {
+    // Bootstrap imports all previous devices and endpoints before applying
+    // the journal. Never re-admit a revoked parent from the old tables.
+    if let Some(index) = crate::operations::application::installed(c) {
+        crate::authority_facts::used_process_state();
+        let rows = index
+            .resources
+            .participant_endpoints(identity, ENDPOINTS_PER_PARTICIPANT)?;
+        return Ok(rows
+            .into_iter()
+            .map(|e| Endpoint {
+                verified: e.verified(),
+                id: e.id,
+                device: e.device.spec.id,
+                transport: e.transport,
+                address: e.address,
+                capabilities: e.capabilities,
+                revision: e.revision,
+                secret_ref: e.secret_ref,
+            })
+            .collect());
+    }
+    let mut st=c.prepare("SELECT e.id,e.device_id,e.transport,e.address,e.capabilities_json,e.verification_state,e.revision,e.secret_ref FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.tenant_id=e.tenant_id AND d.revoked=0 WHERE e.identity_id=?1 AND e.verification_state!='revoked' ORDER BY e.id LIMIT ?2").map_err(|_|Error::storage())?;
+    let rows = st
+        .query_map(params![identity, ENDPOINTS_PER_PARTICIPANT + 1], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, u64>(6)?,
+                r.get::<_, Option<String>>(7)?,
+            ))
+        })
+        .map_err(|_| Error::storage())?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|_| Error::storage())?;
+    if rows.len() > ENDPOINTS_PER_PARTICIPANT {
+        return Err(Error::new(
+            "capacity-exceeded",
+            "Participant endpoint inventory exceeds its bound",
+        ));
+    }
+    rows.into_iter()
+        .map(
+            |(id, device, transport, address, caps, verified, revision, secret_ref)| {
+                Ok(Endpoint {
+                    id,
+                    device,
+                    transport: serde_json::from_value(serde_json::Value::String(transport))
+                        .map_err(|_| Error::storage())?,
+                    address,
+                    capabilities: serde_json::from_str(&caps).map_err(|_| Error::storage())?,
+                    verified: verified == "verified",
+                    revision,
+                    secret_ref,
+                })
+            },
+        )
+        .collect()
+}
+
 pub(crate) fn resolve(
     c: &Connection,
     actor: &Actor,
@@ -280,54 +351,16 @@ pub(crate) fn resolve(
     if closed || crate::session_media::fenced(c, &request.conversation_id)? {
         return Err(Error::new("conversation-closed", "Conversation is closed"));
     }
-    let mut st=c.prepare("SELECT e.id,e.device_id,e.transport,e.address,e.capabilities_json,e.verification_state,e.revision,e.secret_ref FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.tenant_id=e.tenant_id AND d.revoked=0 WHERE e.identity_id=?1 AND e.verification_state!='revoked' ORDER BY e.id LIMIT ?2").map_err(|_|Error::storage())?;
-    let rows = st
-        .query_map(
-            params![target.identity_id, ENDPOINTS_PER_PARTICIPANT + 1],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, String>(5)?,
-                    r.get::<_, u64>(6)?,
-                    r.get::<_, Option<String>>(7)?,
-                ))
-            },
-        )
-        .map_err(|_| Error::storage())?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(|_| Error::storage())?;
-    if rows.len() > ENDPOINTS_PER_PARTICIPANT {
-        return Err(Error::new(
-            "capacity-exceeded",
-            "Participant endpoint inventory exceeds its bound",
-        ));
-    }
+    let rows = inventory(c, &target.identity_id)?;
     let installation: String = c
         .query_row("SELECT id FROM installation", [], |r| r.get(0))
         .map_err(|_| Error::storage())?;
     let availability = crate::availability::get(c, &target.identity_id)?;
     let mut candidates = vec![];
-    for (id, device, transport, address, caps, verified, endpoint_revision, secret_ref) in rows {
-        let transport: EndpointTransport =
-            serde_json::from_value(serde_json::Value::String(transport))
-                .map_err(|_| Error::storage())?;
-        if !request.transports.contains(&transport) {
+    for e in rows {
+        if !request.transports.contains(&e.transport) {
             continue;
         }
-        let e = Endpoint {
-            id,
-            device,
-            transport,
-            address,
-            capabilities: serde_json::from_str(&caps).map_err(|_| Error::storage())?,
-            verified: verified == "verified",
-            revision: endpoint_revision,
-            secret_ref,
-        };
         let mut candidate = EndpointCandidate {
             endpoint_id: e.id.clone(),
             device_id: e.device.clone(),
@@ -492,18 +525,29 @@ impl Store {
                 "Endpoint selection requires fresh resolution",
             ));
         }
-        let id = &current
-            .selected
-            .as_ref()
-            .ok_or_else(Error::forbidden)?
-            .endpoint_id;
-        let (address, secret_ref) = c
-            .query_row(
-                "SELECT address,secret_ref FROM endpoints WHERE id=?1",
-                [id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .map_err(|_| Error::storage())?;
+        let candidate = current.selected.as_ref().ok_or_else(Error::forbidden)?;
+        let id = &candidate.endpoint_id;
+        let (address, secret_ref) =
+            if let Some(index) = crate::operations::application::installed(&c) {
+                crate::authority_facts::used_process_state();
+                let e = index.resources.endpoint(id)?.ok_or_else(Error::forbidden)?;
+                if !e.verified()
+                    || e.revision != candidate.endpoint_revision
+                    || e.device.spec.id != candidate.device_id
+                    || e.transport != candidate.transport
+                    || index.resources.device(&candidate.device_id)?.as_ref() != Some(&e.device)
+                {
+                    return Err(Error::forbidden());
+                }
+                (e.address, e.secret_ref)
+            } else {
+                c.query_row(
+                    "SELECT address,secret_ref FROM endpoints WHERE id=?1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .map_err(|_| Error::storage())?
+            };
         actor_from_connection(&c, credential)?;
         Ok(SelectedEndpointBinding {
             selection: current,
@@ -512,3 +556,6 @@ impl Store {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -271,12 +271,12 @@ async fn alive(client: &mut CanonicalClient, cutoff: tokio::time::Instant) {
 }
 
 async fn revoke_original_key(f: &Fixture, key: String, cutoff: tokio::time::Instant) {
-    let revision: u64 = rusqlite::Connection::open(&f.config.database)
-        .unwrap()
-        .query_row(
-            "SELECT revision FROM peer_signing_keys WHERE key_id=?1 AND revoked=0",
-            [&key],
-            |r| r.get(0),
+    let revision = f
+        .server
+        .store
+        .signing_key_revision_for_test(
+            &f.server.store.authenticate(&f.admin).unwrap().credential_id,
+            &key,
         )
         .unwrap();
     let store = f.server.store.clone();

@@ -591,3 +591,159 @@ async fn a_gate_refusal_does_not_allocate_and_an_empty_route_does_not_replace_a_
         1
     );
 }
+
+#[tokio::test]
+async fn failed_publication_fences_an_invitation_waiter_and_its_only_commit_check() {
+    for at_commit in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let w = writer(&tmp.path().join("fenced.sqlite"));
+        let d = room();
+        first(&w, &d).await;
+        let a = admission(&d, 2, false);
+        let request = req("waiting", Some(0), accept());
+        let turn = w.views.invitation_turn(&a, &request).unwrap().unwrap();
+        let held = turn.lock_owned().await;
+        let checks = Arc::new(AtomicUsize::new(0));
+        let seen = checks.clone();
+        let dir = d.clone();
+        let mut waiting = Box::pin(w.execute(
+            a,
+            request,
+            move || {
+                seen.fetch_add(1, Ordering::AcqRel);
+                if at_commit {
+                    dir.propagation_failed.store(true, Ordering::Release);
+                }
+                true
+            },
+            |_, _| panic!("published against a failed directory"),
+        ));
+        poll_fn(|cx| {
+            assert!(waiting.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        if !at_commit {
+            d.propagation_failed.store(true, Ordering::Release);
+        }
+        drop(held);
+        let refusal = waiting.await.unwrap_err();
+        if at_commit {
+            assert_eq!(refusal, Refusal::Forbidden);
+            assert_eq!(checks.load(Ordering::Acquire), 1);
+        } else {
+            assert_eq!(refusal, Refusal::Unavailable);
+            assert_eq!(checks.load(Ordering::Acquire), 0);
+        }
+        assert_eq!(w.runtime.read_membership(slot(&w), |m| m.revision()), Ok(0));
+        assert!(w.views.operation("id2", "waiting").is_none());
+        assert!(w
+            .journal
+            .read(|r| r.session_original(9, 2, "waiting"))
+            .await
+            .unwrap()
+            .value
+            .is_none());
+    }
+}
+
+#[tokio::test]
+async fn competing_invitation_decisions_observe_commit_or_rollback_before_staging() {
+    for cancel_first in [false, true] {
+        for rollback in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let w = writer(&tmp.path().join("decisions.sqlite"));
+            let d = room();
+            first(&w, &d).await;
+            let (entered, running) = oneshot::channel();
+            let (release, parked) = std::sync::mpsc::channel();
+            let blocker = w
+                .journal
+                .try_write(move |_| {
+                    entered.send(()).unwrap();
+                    parked
+                        .recv_timeout(std::time::Duration::from_secs(5))
+                        .unwrap();
+                    Ok(())
+                })
+                .unwrap();
+            running.await.unwrap();
+            let yes = (2, req("accept", Some(0), accept()));
+            let cancel = (
+                1,
+                req(
+                    "cancel",
+                    Some(0),
+                    Action::Cancel {
+                        reason_code: 487,
+                        reason: "withdrawn".into(),
+                    },
+                ),
+            );
+            let (a, b) = if cancel_first {
+                (cancel, yes)
+            } else {
+                (yes, cancel)
+            };
+            let mut leading =
+                Box::pin(w.execute(admission(&d, a.0, false), a.1, move || !rollback, |_, _| {}));
+            let mut waiting =
+                Box::pin(w.execute(admission(&d, b.0, false), b.1, || true, |_, _| {}));
+            let mut lifecycle = Box::pin(d.receipts.write());
+            // Both requests arrive before the journal can finish the first.
+            // Queue the exclusive lifecycle writer behind the leading receipt.
+            poll_fn(|cx| {
+                assert!(leading.as_mut().poll(cx).is_pending());
+                assert!(waiting.as_mut().poll(cx).is_pending());
+                assert!(lifecycle.as_mut().poll(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+            release.send(()).unwrap();
+            blocker.wait().await.unwrap();
+            let (leading, lifecycle) = tokio::join!(leading, lifecycle);
+            // The decision turn is now free. An immediate try_read would
+            // return unavailable here and hide the winner's revision.
+            poll_fn(|cx| {
+                assert!(waiting.as_mut().poll(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+            drop(lifecycle);
+            let waiting = waiting.await;
+            let committed = if rollback {
+                assert!(matches!(leading, Err(Refusal::Forbidden)));
+                waiting.unwrap()
+            } else {
+                assert_eq!(waiting.unwrap_err().code(), "conflict");
+                leading.unwrap()
+            };
+            assert!(
+                matches!(committed, Outcome::Applied { revision: 1, seq: 2, cost } if cost.data_statements() <= 2)
+            );
+            let cancelled = cancel_first != rollback;
+            assert_eq!(w.views.operation("id1", "cancel").is_some(), cancelled);
+            assert_eq!(w.views.operation("id2", "accept").is_some(), !cancelled);
+            if cancelled {
+                // A late HTTP reply may reach the same conflict only while
+                // it still covers the exact cancelled target and inviter.
+                let mut actor = connect_store::Actor {
+                    credential_id: "guest".into(),
+                    identity_id: "id2".into(),
+                    scope: connect_store::Scope {
+                        operations: vec!["session.accept".into()],
+                        recipients: vec!["id1".into(), "id2".into()],
+                    },
+                    expires_at: i64::MAX,
+                };
+                let late = req("late", Some(0), accept());
+                assert!(w.views.allows(&d, 101, &actor, &late));
+                assert!(!w
+                    .views
+                    .allows(&d, 101, &actor, &req("late", Some(1), accept())));
+                actor.scope.recipients = vec!["id2".into()];
+                assert!(!w.views.allows(&d, 101, &actor, &late));
+            }
+        }
+    }
+}

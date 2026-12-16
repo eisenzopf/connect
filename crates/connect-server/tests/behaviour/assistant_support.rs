@@ -38,6 +38,7 @@ pub(super) struct Provider {
     pub(super) exports: Arc<AtomicUsize>,
     pub(super) ends: Arc<AtomicUsize>,
     pub(super) audio: Arc<AtomicUsize>,
+    heard: Arc<tokio::sync::Notify>,
     pub(super) unauthorized: Arc<AtomicUsize>,
     pub(super) hold_end: Arc<std::sync::atomic::AtomicBool>,
     pub(super) ending: Arc<tokio::sync::Notify>,
@@ -67,14 +68,19 @@ fn authorized(s: &Provider, headers: &axum::http::HeaderMap) {
 async fn create_call(
     State(s): State<Provider>,
     headers: axum::http::HeaderMap,
-    Json(_body): Json<Value>,
-) -> Json<Value> {
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, axum::http::StatusCode> {
     authorized(&s, &headers);
     let n = s.creates.fetch_add(1, Ordering::SeqCst);
-    Json(json!({
+    // A different provisioned endpoint must never pass by hitting the same
+    // loopback transport. Reject the actual request before opening media.
+    if body["assistantId"].as_str() != Some(ASSISTANT_ID) {
+        return Err(axum::http::StatusCode::BAD_REQUEST);
+    }
+    Ok(Json(json!({
         "id": format!("assistant-call-{n}"),
         "transport": {"websocketCallUrl": format!("{}/assistant-call-{n}/transport", s.base.replace("http:", "ws:"))}
-    }))
+    })))
 }
 async fn upgrade(
     State(s): State<Provider>,
@@ -117,6 +123,7 @@ async fn socket(s: Provider, mut ws: WebSocket) {
             Message::Binary(bytes) => {
                 if bytes.iter().any(|b| !matches!(*b, 0xff | 0x7f)) {
                     s.audio.fetch_add(1, Ordering::SeqCst);
+                    s.heard.notify_one();
                 }
             }
             Message::Close(_) => return,
@@ -495,18 +502,30 @@ pub(super) async fn feed_until_heard(
     limit: Duration,
 ) -> bool {
     let before = provider.audio();
-    let end = tokio::time::Instant::now() + limit;
-    let mut tick = tokio::time::interval(Duration::from_millis(20));
-    let mut seq = sequence;
-    while tokio::time::Instant::now() < end {
-        tick.tick().await;
-        send_audio_frame(sender, handle, seq);
-        seq = seq.wrapping_add(1);
-        if provider.audio() > before + 1 {
-            return true;
+    send_audio_frame(sender, handle, sequence);
+    let feed = async {
+        // Only the RTP sender has a clock. Reception wakes its own waiter.
+        let period = Duration::from_millis(20);
+        let mut frames = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+        frames.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut seq = sequence.wrapping_add(1);
+        loop {
+            frames.tick().await;
+            send_audio_frame(sender, handle, seq);
+            seq = seq.wrapping_add(1);
         }
+    };
+    let heard = async {
+        // A stored permit covers arrival before this waiter is polled. The
+        // counter also covers multiple frames coalescing into one wake.
+        while provider.audio() <= before + 1 {
+            provider.heard.notified().await;
+        }
+    };
+    tokio::select! {
+        result = tokio::time::timeout(limit, heard) => result.is_ok(),
+        _ = feed => unreachable!(),
     }
-    false
 }
 
 /// The assistant's receipts in this conversation, as a member (the guest)

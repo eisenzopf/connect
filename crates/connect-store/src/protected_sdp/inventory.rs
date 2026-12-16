@@ -9,11 +9,16 @@ pub(super) fn root(database: &Path) -> PathBuf {
     name.into()
 }
 
-fn inventory(c: &Connection, vault: Option<&Vault>, install: bool) -> Result<BTreeSet<String>> {
+pub(super) fn inventory(
+    c: &Connection,
+    vault: Option<&Vault>,
+    install: bool,
+) -> Result<BTreeSet<String>> {
     let mut refs = BTreeSet::new();
     let (parents, publications) = parent::recover(c, vault)?;
     parents.retained(&mut refs)?;
-    crate::connection_control::preparation::recover(c, vault, &parents, &mut refs, install)?;
+    let preparations =
+        crate::connection_control::preparation::recover(c, vault, &parents, &mut refs)?;
     let mut offers = c
         .prepare(
             "SELECT connection_id, json_extract(offer_json,'$.substrate_setup.sdp')
@@ -85,15 +90,18 @@ fn inventory(c: &Connection, vault: Option<&Vault>, install: bool) -> Result<BTr
     if let Some(v) = vault {
         parents.finish(v, &refs, install)?;
     }
-    super::journal::recover(c, vault, &mut refs, install)?;
+    super::journal::recover(c, vault, &mut refs, install, &preparations)?;
+    if install {
+        preparations.activate(vault.ok_or_else(Error::storage)?)?;
+    }
     // The active host folds these once during writer binding. Offline copies
     // have no writer, so verify the encrypted provider streams here before
     // publishing any object or accepting the restored installation.
     if !install && c.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='durable_journal_facts')",
         [],|row|row.get::<_,bool>(0)).map_err(io)? {
         use connect_durable::session_journal::{SUBJECT_PROVIDER_EFFECT,SUBJECT_RELEASE_CUSTODY};
-        let needed:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM durable_journal_facts WHERE subject_kind IN (?1,?2,?3))",
-           rusqlite::params![SUBJECT_PROVIDER_EFFECT,SUBJECT_RELEASE_CUSTODY,connect_durable::session_journal::SUBJECT_ASSISTANT_LIFECYCLE],|row|row.get(0)).map_err(io)?;
+        let needed:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM durable_journal_facts WHERE subject_kind IN (?1,?2,?3,?4))",
+           rusqlite::params![SUBJECT_PROVIDER_EFFECT,SUBJECT_RELEASE_CUSTODY,connect_durable::session_journal::SUBJECT_ASSISTANT_LIFECYCLE,connect_durable::session_journal::SUBJECT_INCOMING_CONTACT],|row|row.get(0)).map_err(io)?;
         if needed {
             let v=vault.ok_or_else(Error::storage)?;
             crate::transitions::provider_sessions::journal::recover(c,v)?;
@@ -104,8 +112,19 @@ fn inventory(c: &Connection, vault: Option<&Vault>, install: bool) -> Result<BTr
     Ok(refs)
 }
 
+// The host must finish replaying all owners that share the installation
+// before reclaiming abandoned stages. Dropping an activation is read-only.
+pub(crate) struct Activation {
+    pub(crate) vault: Arc<Vault>,
+    retained: BTreeSet<String>,
+}
+
 impl Vault {
-    pub(crate) fn activate(store: &Store, ids: &IdCodec, c: &Connection) -> Result<Arc<Self>> {
+    pub(crate) fn begin_activation(
+        store: &Store,
+        ids: &IdCodec,
+        c: &Connection,
+    ) -> Result<Activation> {
         let storage = if store.is_ephemeral() {
             Storage::Memory(Default::default())
         } else {
@@ -113,11 +132,27 @@ impl Vault {
         };
         let vault = Self::new(ids, storage)?;
         let retained = inventory(c, Some(&vault), true)?;
+        Ok(Activation {
+            vault: Arc::new(vault),
+            retained,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn activate(store: &Store, ids: &IdCodec, c: &Connection) -> Result<Arc<Self>> {
+        Self::begin_activation(store, ids, c)?.finish()
+    }
+}
+
+impl Activation {
+    pub(crate) fn finish(self) -> Result<Arc<Vault>> {
+        let Self { vault, retained } = self;
         // Only at exclusive startup, after authenticating the complete set.
         // A staged object left by rollback or death is never a receipt.
         if let Storage::Disk(path) = &vault.storage {
             if path.try_exists().map_err(io)? {
                 directory(path, false)?;
+                let mut abandoned = Vec::new();
                 for item in fs::read_dir(path).map_err(io)? {
                     let item = item.map_err(io)?;
                     let name = item.file_name().into_string().map_err(io)?;
@@ -132,21 +167,31 @@ impl Vault {
                         return Err(Error::storage());
                     }
                     private(&fs::symlink_metadata(item.path()).map_err(io)?, false)?;
-                    fs::remove_file(item.path()).map_err(io)?;
+                    abandoned.push(item.path());
                 }
-                fs::File::open(path)
-                    .and_then(|f| f.sync_all())
-                    .map_err(io)?;
+                if !abandoned.is_empty() {
+                    for item in abandoned {
+                        fs::remove_file(item).map_err(io)?;
+                    }
+                    fs::File::open(path)
+                        .and_then(|f| f.sync_all())
+                        .map_err(io)?;
+                }
             }
         }
-        Ok(Arc::new(vault))
+        Ok(vault)
     }
+}
 
+impl Vault {
     pub(crate) fn copy_snapshot(&self, database: &Path) -> Result<()> {
         let c = Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(io)?;
         let destination = Storage::Disk(root(database));
-        for reference in inventory(&c, Some(self), false)? {
+        let snapshot = c.unchecked_transaction().map_err(io)?;
+        let retained = inventory(&snapshot, Some(self), false)?;
+        snapshot.commit().map_err(io)?;
+        for reference in retained {
             let bytes = self.storage.read(&reference)?;
             self.decrypt(&reference, &mut bytes.clone())?;
             destination.publish(&reference, bytes.clone())?;
@@ -178,7 +223,9 @@ impl Store {
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
         )
         .map_err(io)?;
-        let retained = inventory(&c, vault.as_ref(), false)?;
+        let snapshot = c.unchecked_transaction().map_err(io)?;
+        let retained = inventory(&snapshot, vault.as_ref(), false)?;
+        snapshot.commit().map_err(io)?;
         let path = root(destination.unwrap_or(database));
         match fs::symlink_metadata(&path) {
             Ok(meta) => {

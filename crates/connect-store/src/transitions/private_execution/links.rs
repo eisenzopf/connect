@@ -115,6 +115,8 @@ pub(super) fn check(entry: &Entry) -> Result<()> {
 pub(super) struct Directory {
     rows: HashMap<(String, &'static str), Arc<Step>>,
     names: HashSet<String>,
+    candidates: HashMap<String, Arc<Step>>,
+    pub(super) phones: sip::Slots,
     pending: Option<(ThreadId, Arc<Step>)>,
 }
 impl Directory {
@@ -124,14 +126,20 @@ impl Directory {
         };
         Some(c)
     }
-    pub(super) fn phones(&self) -> impl Iterator<Item = (&str, &str, &Candidate)> {
-        self.rows.values().filter_map(|s| match &s.link {
-            Link::Candidate(c) if c.sip_policy.is_some() => {
-                Some((s.origin.id.as_str(), s.origin.session.as_str(), c))
+    fn audience(&self, connection: &str) -> Option<&str> {
+        let pending = self
+            .pending
+            .as_ref()
+            .and_then(|(thread, step)| (*thread == std::thread::current().id()).then_some(step));
+        let step = self.candidates.get(connection).or(pending)?;
+        match &step.link {
+            Link::Candidate(candidate) if candidate.connection == connection => {
+                Some(&candidate.audience)
             }
             _ => None,
-        })
+        }
     }
+
     fn verify(&self, parent: &Parent, s: &Step) -> Result<()> {
         let p = &parent.progress;
         let a = &parent.admission;
@@ -232,6 +240,13 @@ impl Directory {
         match &s.link {
             Link::Candidate(c) => {
                 self.names.insert(c.connection.clone());
+                self.candidates.insert(c.connection.clone(), s.clone());
+                // A private reservation is visible before the call starts.
+                // Keep this binding after discard so history shows retirement.
+                if c.sip_policy.is_some() {
+                    self.phones
+                        .bind(&s.origin.session, &c.connection, &s.origin.id);
+                }
             }
             Link::Joined { invite, accept, .. } => {
                 self.names.insert(invite.clone());
@@ -241,6 +256,23 @@ impl Directory {
         self.rows.insert((s.origin.id.clone(), s.kind()), s);
     }
 }
+/// Consult the exact candidate without materializing the private call
+/// directory. Only the reserving thread can observe an unpublished link.
+pub(crate) fn audience(c: &Connection, connection: &str) -> Result<Option<String>> {
+    let Some(owner) = crate::authority_facts::active_owner(c) else {
+        return Ok(None);
+    };
+    let Some(index) = owner.private_executions.get() else {
+        return Ok(None);
+    };
+    if !owner.current() {
+        return Err(Error::forbidden());
+    }
+    crate::authority_facts::used_process_state();
+    let state = index.0.read().map_err(err)?;
+    Ok(state.links.audience(connection).map(str::to_owned))
+}
+
 fn control_origin(parent: &Parent) -> Origin {
     super::control::origin(parent)
 }
@@ -476,4 +508,71 @@ pub(crate) fn views() -> std::collections::BTreeMap<String, String> {
          connect_handoff_basis_v1(i.value,'cancelled')
          FROM json_each(connect_handoff_records_v1()) i WHERE connect_handoff_basis_v1(i.value,'command')='session.consult'".into());
     views
+}
+
+#[test]
+fn mounted_sip_snapshot_selects_exact_reserved_legs_before_signaling() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::initialize(&dir.path().join("state.sqlite3"), Default::default()).unwrap();
+    let _writer = crate::artifacts::bind_test_writer(&store, &[]);
+    let c = store.connection().unwrap();
+    let owner = crate::authority_facts::active_owner(&c).unwrap();
+    let index = owner.private_executions.get().unwrap();
+    {
+        let mut state = index.0.write().unwrap();
+        for (session, name) in [("call", "one"), ("call", "two"), ("other", "three")] {
+            state.links.publish(Arc::new(Step {
+                origin: Origin {
+                    tenant: 1,
+                    actor: 2,
+                    room: 3,
+                    id: format!("parent-{name}"),
+                    hash: "digest".into(),
+                    restore: false,
+                    session: session.into(),
+                },
+                runtime: "runtime".into(),
+                at: 1,
+                link: Link::Candidate(Candidate {
+                    connection: name.into(),
+                    tenant: Some("tenant".into()),
+                    credential: "key".into(),
+                    primary: "primary".into(),
+                    endpoint: "endpoint".into(),
+                    revision: 4,
+                    device: "phone".into(),
+                    participant: "callee".into(),
+                    epoch: 8,
+                    audience: json!([["host", "caller", 3], ["guest", "callee", 8]]).to_string(),
+                    offer: None,
+                    sip_policy: Some("{}".into()),
+                }),
+            }));
+        }
+    }
+    let read =
+        |session: &str, name: Option<&str>| sip::snapshot_connections(&c, session, name).unwrap();
+    assert_eq!(read("call", None).len(), 2);
+    assert_eq!(
+        audience(&c, "one").unwrap().unwrap(),
+        json!([["host", "caller", 3], ["guest", "callee", 8]]).to_string()
+    );
+    assert!(audience(&c, "unreserved").unwrap().is_none());
+    assert!(read("call", Some("three")).is_empty());
+    assert!(read("other", Some("one")).is_empty());
+    let selected = read("call", Some("one"));
+    assert_eq!(selected.len(), 1);
+    let (row, identity, tenant) = &selected[0];
+    assert_eq!(row.connection_id, "one");
+    assert_eq!(row.session_id, "call");
+    assert_eq!(row.participant_id, "callee");
+    assert_eq!(row.membership_epoch, 8);
+    assert_eq!(row.device_id, "phone");
+    assert_eq!(row.state, "preparing");
+    assert_eq!(
+        (row.generation, row.revision, row.stream_revision),
+        (1, 1, None)
+    );
+    assert_eq!(identity, "guest");
+    assert_eq!(tenant, "tenant");
 }

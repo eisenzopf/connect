@@ -33,11 +33,12 @@ pub(super) async fn rotate(f: &Fixture, peers: &mut [Peer], member: usize) {
         .store
         .resolve_peer_signing_key(&old, "tnt_default", &key, &algorithm)
         .unwrap();
-    let revision = db
-        .query_row(
-            "SELECT revision FROM peer_signing_keys WHERE key_id=?1",
-            [&key],
-            |row| row.get(0),
+    let revision = f
+        .server
+        .store
+        .signing_key_revision_for_test(
+            &f.server.store.authenticate(&f.admin).unwrap().credential_id,
+            &key,
         )
         .unwrap();
     let admin = f.server.store.authenticate(&f.admin).unwrap();

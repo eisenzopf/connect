@@ -226,7 +226,12 @@ async fn one_accept_or_cancel_survives_a_restart_before_the_next_observation() {
     let accepted_won = accepted.is_ok();
     if let Err(error) = cancelled {
         assert_eq!(error.certainty, sdk::Certainty::Refused);
-        assert_eq!(error.kind, sdk::ErrorKind::Conflict);
+        assert_eq!(
+            error.kind,
+            sdk::ErrorKind::Conflict,
+            "losing cancel problem: {:?}",
+            error.problem.as_ref().map(|p| (&p.category, &p.reason))
+        );
         assert_eq!(
             error.operation.unwrap().operation_id.as_str(),
             "race-cancel"

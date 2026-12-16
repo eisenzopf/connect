@@ -457,14 +457,23 @@ impl Directory {
         Ok(())
     }
 
-    // A writer may be reading its own uncommitted changes. It cannot use
-    // a published direct grant in place of that transaction's authority.
+    // BEGIN alone does not imply a writer. A deferred status snapshot uses
+    // the live directory even after its first read. Only a writing connection
+    // can see a staged bootstrap change instead of the published grant.
+    fn writing_bootstrap(c: &Connection, credential: &str) -> Result<bool> {
+        Ok(!c.is_autocommit()
+            && c.transaction_state(Some(rusqlite::DatabaseName::Main))
+                .map_err(err)?
+                == rusqlite::TransactionState::Write
+            && super::grants::find(c, credential)?.is_none())
+    }
+
     pub(crate) fn metadata(
         c: &Connection,
         credential: &str,
         at: i64,
     ) -> Result<Option<CredentialMetadata>> {
-        if !c.is_autocommit() && super::grants::find(c, credential)?.is_none() {
+        if Self::writing_bootstrap(c, credential)? {
             return Ok(None);
         }
         Self::admission(c, credential, at)
@@ -477,6 +486,45 @@ impl Directory {
         credential: &str,
         at: i64,
     ) -> Result<Option<CredentialMetadata>> {
+        Self::current_grant(c, credential, at, |grant| Ok(grant.map(Grant::metadata)))
+    }
+
+    /// The actor has already been authenticated. Read only its tenant while
+    /// holding the same generation check as admission. Do not clone scopes or
+    /// reconstruct a delegated credential for each link in an operation chain.
+    pub(crate) fn tenant(c: &Connection, actor: &Actor) -> Result<Option<String>> {
+        let tenant = Self::current_grant(c, &actor.credential_id, now(), |grant| {
+            let grant = grant.ok_or_else(Error::forbidden)?;
+            if grant.subject != actor.identity_id || grant.credential != actor.credential_id {
+                return Err(Error::forbidden());
+            }
+            Ok(Some(grant.tenant.clone()))
+        })?;
+        if tenant.is_none() {
+            if let Some(index) = crate::operations::application::installed(c) {
+                // A revoked or retired resident grant must never fall through
+                // to a still-present bootstrap identity with the same id.
+                if index
+                    .credentials
+                    .withdrawn(&actor.identity_id, Some(&actor.credential_id))?
+                    || index.credentials.get(&actor.credential_id)?.is_some()
+                {
+                    return Err(Error::forbidden());
+                }
+            }
+        }
+        if tenant.is_some() && Self::writing_bootstrap(c, &actor.credential_id)? {
+            return Ok(None);
+        }
+        Ok(tenant)
+    }
+
+    fn current_grant<T>(
+        c: &Connection,
+        credential: &str,
+        at: i64,
+        project: impl FnOnce(Option<&Grant>) -> Result<Option<T>>,
+    ) -> Result<Option<T>> {
         let Some(owner) = crate::authority_facts::active_owner(c) else {
             return Ok(None);
         };
@@ -488,10 +536,8 @@ impl Directory {
             return Ok(None);
         };
         let grant = active.grants.get(address).ok_or_else(Error::storage)?;
-        if grant.issued > at || grant.until <= at || !grant.generation.current() {
-            return Ok(None);
-        }
-        Ok(Some(grant.metadata()))
+        let live = grant.issued <= at && grant.until > at && grant.generation.current();
+        project(live.then_some(grant))
     }
 
     pub(crate) fn signed(

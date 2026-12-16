@@ -91,6 +91,7 @@ impl Store {
             pending.commit(self, tx, || Ok(()))?;
             return Ok(true);
         }
+        execution::require_standalone(&tx)?;
         if !crate::transitions::private_execution::owns(&tx, &proof.record)? {
             tx.execute("UPDATE operation_effects SET state='cancelled' WHERE id=?1 AND state='prepared' AND attempt=0",[&proof.effect]).map_err(|_|Error::storage())?;
         }
@@ -113,6 +114,7 @@ impl Store {
 pub(crate) fn settle_after_provider_closed(c: &Connection, root: &str) -> Result<()> {
     let safe:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM issued_native_consultations n JOIN issued_consultation_effects e ON e.id=n.effect_id WHERE n.operation_record_id=?1 AND n.started=0 AND n.applied_json IS NULL AND e.state='cancelled' AND e.attempt=0)",[root],|r|r.get(0)).map_err(|_|Error::storage())?;
     if safe && !rows::unsettled(c, root)? {
+        execution::require_standalone(c)?;
         c.execute(
             "UPDATE operations SET state='failed' WHERE record_id=?1 AND state='unknown'",
             [root],

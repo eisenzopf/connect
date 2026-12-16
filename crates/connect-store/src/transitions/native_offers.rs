@@ -236,20 +236,29 @@ pub(super) fn read(c: &Connection, actor: &Actor, row: &rows::Saved) -> Result<(
         .session_id
         .as_deref()
         .ok_or_else(Error::storage)?;
-    let (pid, epoch, resources): (String, u64, String) = if let Some(original) =
-        native_command::get(c, &row.record.record_id)?
-    {
-        (
-            original.base.participant.clone(),
-            original.base.epoch,
-            serde_json::to_string(&original.base.resources).map_err(|_| Error::storage())?,
-        )
-    } else {
-        crate::authority_facts::one(c, "SELECT participant_id,membership_epoch,resources_json FROM current_native_admissions WHERE operation_record_id=?1 UNION ALL SELECT receipt.actor_participant_id,receipt.actor_membership_epoch,receipt.resources_json FROM native_offer_rejections n JOIN operation_control_receipts receipt ON receipt.operation_record_id=n.preparation_record_id WHERE n.operation_record_id=?1", rusqlite::params![&row.record.record_id], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?
-    };
     let member = crate::audience::member(c, &actor.identity_id, cid, true)?;
-    if member.participant_id != pid || member.membership_epoch != epoch {
-        return Err(Error::forbidden());
+    if let Some(original) = native_command::get(c, &row.record.record_id)? {
+        if original.requires_handoff() {
+            actor.require("session.handoff")?;
+        }
+        let base = &original.base;
+        if member.participant_id != base.participant
+            || member.membership_epoch != base.epoch
+            || base.resources.iter().any(|id| !actor.permits_recipient(id))
+        {
+            return Err(Error::forbidden());
+        }
+    } else {
+        let (pid, epoch, resources): (String, u64, String) =
+        crate::authority_facts::one(c, "SELECT participant_id,membership_epoch,resources_json FROM current_native_admissions WHERE operation_record_id=?1 UNION ALL SELECT receipt.actor_participant_id,receipt.actor_membership_epoch,receipt.resources_json FROM native_offer_rejections n JOIN operation_control_receipts receipt ON receipt.operation_record_id=n.preparation_record_id WHERE n.operation_record_id=?1", rusqlite::params![&row.record.record_id], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+        let resources: Vec<String> =
+            serde_json::from_str(&resources).map_err(|_| Error::storage())?;
+        if member.participant_id != pid
+            || member.membership_epoch != epoch
+            || resources.iter().any(|id| !actor.permits_recipient(id))
+        {
+            return Err(Error::forbidden());
+        }
     }
     crate::audience::require_original(
         c,
@@ -257,12 +266,7 @@ pub(super) fn read(c: &Connection, actor: &Actor, row: &rows::Saved) -> Result<(
         cid,
         connect_protocol::membership::ContentKind::Session,
         sid,
-    )?;
-    let resources: Vec<String> = serde_json::from_str(&resources).map_err(|_| Error::storage())?;
-    if resources.iter().any(|id| !actor.permits_recipient(id)) {
-        return Err(Error::forbidden());
-    }
-    Ok(())
+    )
 }
 pub(super) fn recovery_disposition(
     c: &Connection,

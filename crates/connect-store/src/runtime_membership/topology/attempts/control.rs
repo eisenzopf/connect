@@ -342,7 +342,7 @@ impl State {
                     && p.state == OperationState::Accepted
                     && p.previous == 0 =>
             {
-                let value: serde_json::Value = serde_json::from_str(&a.intent).map_err(err)?;
+                let mut value: serde_json::Value = serde_json::from_str(&a.intent).map_err(err)?;
                 if a.tenant.is_empty()
                     || a.runtime.is_empty()
                     || a.expires <= data.at
@@ -370,6 +370,48 @@ impl State {
                 {
                     return Err(Error::storage());
                 }
+                // Both live staging and replay must select the same v3 command
+                // from the original scope. A valid digest alone does not bind
+                // an independently substituted connection or reservation list.
+                if value
+                    .as_object_mut()
+                    .ok_or_else(Error::storage)?
+                    .insert(
+                        "operation_id".into(),
+                        serde_json::Value::String(p.operation.clone()),
+                    )
+                    .is_some()
+                {
+                    return Err(Error::storage());
+                }
+                let mut request: connect_protocol::transitions::TransitionRequest =
+                    serde_json::from_value(value).map_err(err)?;
+                request.normalize().map_err(err)?;
+                if a.connection != request.connection_id
+                    || a.members
+                        .values()
+                        .any(|(id, epoch)| id.is_empty() || *epoch == 0)
+                    || a.connections.values().any(|generation| *generation == 0)
+                    || request
+                        .intent
+                        .candidate()
+                        .is_some_and(|candidate| !a.connections.contains_key(candidate))
+                    || !crate::transitions::handoff_control::footprint(
+                        &p.session,
+                        a.connection.as_deref(),
+                        &p.conversation,
+                        &request.intent,
+                    )
+                    .eq(a
+                        .resources
+                        .iter()
+                        .map(|(kind, key, _)| (kind.as_str(), key.as_str())))
+                {
+                    return Err(Error::storage());
+                }
+                crate::transitions::handoff_control::select_admission(
+                    &request, a, &p.issuer, data.at,
+                )?;
                 for (kind, key, generation) in &a.resources {
                     if *generation == 0
                         || *generation > 9_007_199_254_740_991
@@ -850,14 +892,30 @@ pub(crate) fn admit(
     p: Progress,
     admission: Admission,
 ) -> Result<Pending> {
-    let (tenant, actor, room) = c
-        .query_row(
+    let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::storage)?;
+    let (tenant, actor, room) = if let Some(d) = owner.session_directories.live(&p.conversation)? {
+        let m = d.resolve(&p.participant)?;
+        if d.closed
+            || d.tenant != admission.tenant
+            || !d.current()
+            || !m.member.active
+            || m.member.participant_id != p.participant
+            || m.member.identity_id != p.issuer
+            || m.member.membership_epoch != p.epoch
+        {
+            return Err(Error::forbidden());
+        }
+        (d.tenant_k, m.principal_k, d.conversation_k)
+    } else {
+        c.query_row(
             "SELECT i.durable_tenant_k,i.durable_principal_k,v.conversation_k
-         FROM identities i JOIN conversations v ON v.id=?2 WHERE i.id=?1 AND i.tenant_id=?3",
+             FROM identities i JOIN conversations v ON v.id=?2 AND v.tenant_id=i.tenant_id
+             WHERE i.id=?1 AND i.tenant_id=?3 AND i.revoked=0 AND v.closed=0",
             params![p.issuer, p.conversation, admission.tenant],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
-        .map_err(err)?;
+        .map_err(err)?
+    };
     stage(
         store,
         c,
@@ -1033,7 +1091,10 @@ mod tests {
     fn admission() -> Control {
         let (original_digest, intent) = crate::transitions::digest(&serde_json::json!({
             "session_id":"s","conversation_id":"room","expected_revision":2,"expires_at":40,
-            "intent":{"type":"session.handoff","candidate_connid":"candidate"}
+            "connection_id":"incumbent",
+            "intent":{"type":"session.handoff","candidate_connid":"candidate",
+                "source_participant":"p","target_participant":"q","retained_connid":"remote",
+                "outgoing":"observe","role_scope":"session","expected_conversation_revision":null}
         }))
         .unwrap();
         Control {
@@ -1067,11 +1128,22 @@ mod tests {
                 expected: 2,
                 expires: 40,
                 intent,
-                members: BTreeMap::from([("p".into(), ("alice".into(), 3))]),
-                connections: BTreeMap::from([("incumbent".into(), 1), ("candidate".into(), 7)]),
+                members: BTreeMap::from([
+                    ("p".into(), ("alice".into(), 3)),
+                    ("q".into(), ("bob".into(), 1)),
+                ]),
+                connections: BTreeMap::from([
+                    ("incumbent".into(), 1),
+                    ("candidate".into(), 7),
+                    ("remote".into(), 1),
+                ]),
                 endpoints: BTreeMap::new(),
                 model: None,
-                resources: vec![("session".into(), "s".into(), 1)],
+                resources: vec![
+                    ("session".into(), "s".into(), 1),
+                    ("connection".into(), "incumbent".into(), 1),
+                    ("connection".into(), "remote".into(), 1),
+                ],
             }),
         }
     }
@@ -1131,7 +1203,8 @@ mod tests {
         };
         let (digest,intent)=crate::transitions::digest(&serde_json::json!({
             "session_id":"s","conversation_id":"room","expected_revision":2,"expires_at":40,
-            "intent":{"type":"session.consult","private_participants":["p","q"],"retained_connid":"incumbent"}
+            "connection_id":"incumbent",
+            "intent":{"type":"session.consult","private_participants":["p","q"],"retained_connid":"remote"}
         })).unwrap();
         d.progress.command = "session.consult".into();
         d.progress.original_digest = digest;
@@ -1206,6 +1279,50 @@ mod tests {
         assert!(s.open.contains("opr_a"));
         assert!(s.originals["opr_a"].cancelled);
         assert_eq!(s.originals["opr_a"].progress.state, OperationState::Unknown);
+    }
+
+    #[test]
+    fn replay_checks_the_v3_audience_and_all_original_resource_claims() {
+        let state = State::default();
+        let admitted = admission();
+        assert!(state.prepare(&admitted, None).is_ok());
+        for damage in 0..9 {
+            let mut altered = admission();
+            let Change::Admit(a) = &mut altered.change else {
+                unreachable!()
+            };
+            match damage {
+                0 => {
+                    a.members.remove("q");
+                }
+                1 => {
+                    a.connections.remove("remote");
+                }
+                2 => {
+                    a.resources.remove(2);
+                }
+                3 => {
+                    a.resources[1] = a.resources[2].clone();
+                }
+                4 => {
+                    a.connection = Some("candidate".into());
+                }
+                5 => {
+                    a.connections.remove("candidate");
+                }
+                6 => {
+                    a.members.get_mut("q").unwrap().1 = 0;
+                }
+                7 => {
+                    a.connections.insert("incumbent".into(), 0);
+                }
+                _ => {
+                    a.resources.push(("conversation".into(), "room".into(), 1));
+                }
+            }
+            assert!(state.prepare(&altered, None).is_err(), "damage {damage}");
+        }
+        assert!(state.resources.is_empty() && state.open.is_empty());
     }
 
     #[test]

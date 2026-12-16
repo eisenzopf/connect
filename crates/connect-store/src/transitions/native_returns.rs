@@ -240,6 +240,7 @@ pub(super) fn recovery_disposition(
 }
 pub(super) fn recover_one(c: &Connection, row: &rows::Saved, store: &Store) -> Result<bool> {
     if let Some(next) = recovery_disposition(c, row, store)? {
+        crate::transitions::private_execution::require_standalone(c)?;
         let started = next == OperationState::Unknown;
         if !crate::transitions::private_execution::owns(c, &row.record.record_id)? {
             c.execute("UPDATE operation_effects SET state=?2 WHERE operation_record_id=?1 AND state IN ('prepared','submitting')",params![row.record.record_id,if started{"unknown"}else{"cancelled"}]).map_err(|_|Error::storage())?;

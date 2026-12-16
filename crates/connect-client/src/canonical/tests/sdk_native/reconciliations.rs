@@ -864,6 +864,14 @@ async fn schema_invalid_resource_changing_hint_fences_the_peer_without_adopting_
     assert_eq!(error.certainty, sdk::Certainty::ReadOnly);
     assert_eq!(error.operation.unwrap().operation_id.as_str(), "selector");
     close(client, host).await;
+    // Local cleanup cannot erase the confirmed cause on the Ready lane either.
+    let ready_error = selector.wait_until_ready(options()).await.err().unwrap();
+    assert_eq!(ready_error.kind, sdk::ErrorKind::Protocol);
+    assert_eq!(ready_error.certainty, sdk::Certainty::ReadOnly);
+    assert_eq!(
+        ready_error.operation.unwrap().operation_id.as_str(),
+        "selector"
+    );
 }
 #[tokio::test]
 async fn pending_routing_hint_cannot_replace_identity_or_settle_an_unavailable_resource_capture() {

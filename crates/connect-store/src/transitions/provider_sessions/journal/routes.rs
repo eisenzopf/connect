@@ -108,6 +108,35 @@ impl Routes {
         );
         Ok(())
     }
+    /// Even an ambiguous scan with no new call advances the exact route
+    /// together with its held contacts, in the same SQL append.
+    pub(super) fn checkpoint(
+        &self,
+        cursor: &Cursor,
+        head: &(String, i64, i64),
+        runtime: &str,
+        contacts: usize,
+    ) -> Result<Decision> {
+        let old = self.ids.get(&cursor.route).ok_or_else(Error::storage)?;
+        self.require(cursor, old.scope)?;
+        let (tenant, actor, room) = old.scope;
+        Ok(Decision {
+            installation: head.0.clone(),
+            seq: head.1,
+            at: head.2,
+            runtime: runtime.into(),
+            tenant,
+            actor,
+            room,
+            id: key(&cursor.route),
+            version: old.revision + 1,
+            previous: Some(old.digest),
+            change: Change::Scanned {
+                cursor: cursor.clone(),
+                contacts: u32::try_from(contacts).map_err(err)?,
+            },
+        })
+    }
     pub(super) fn require(&self, c: &Cursor, scope: (i64, i64, i64)) -> Result<()> {
         let old = self.ids.get(&c.route).ok_or_else(Error::storage)?;
         if old.route.cursor != c.before
@@ -138,7 +167,7 @@ impl Routes {
                 self.insert(route.as_ref().clone(), scope, digest, None)?;
                 Ok(true)
             }
-            Change::Scanned { cursor: c } => {
+            Change::Scanned { cursor: c, .. } => {
                 self.require(c, scope)?;
                 let old = self.ids.get(&c.route).ok_or_else(Error::storage)?;
                 if d.id != key(&c.route)
@@ -297,6 +326,7 @@ pub(super) fn scanned(
         tx,
         Change::Scanned {
             cursor: cursor.clone(),
+            contacts: 0,
         },
         key(&cursor.route),
         old.scope,

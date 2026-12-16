@@ -3,9 +3,10 @@ use super::*;
 mod endpoint_directory;
 mod offer_delivery;
 mod offer_journal;
-mod session_plan;
-mod session_dispatch;
 pub(super) mod offer_statements;
+mod session_dispatch;
+mod session_plan;
+mod snapshot;
 mod webrtc_continuation;
 mod webrtc_ice;
 use crate::{AuthorityWait, PeerAuthorityGuard, PeerAuthorityRequest};
@@ -409,12 +410,11 @@ fn native_wire_cancel_before_effect_retires_only_dormant_slot_but_attempted_canc
             }
         );
         let proof = f.admit(&request);
-        assert!(
-            f.store
-                .begin_native_offer_with_peer(&f.keys[0], &proof)
-                .unwrap()
-                .is_none()
-        );
+        assert!(f
+            .store
+            .begin_native_offer_with_peer(&f.keys[0], &proof)
+            .unwrap()
+            .is_none());
         let c = f.store.connection().unwrap();
         let (state, generation): (String, u64) = c
             .query_row(
@@ -455,10 +455,9 @@ fn native_wire_source_expiry_before_effect_fails_without_extending_replay_or_all
     });
     let writer = crate::AuthorityScope::conversation(&f.cid, crate::AuthorityMode::Write).unwrap();
     let reader = f.admit(&status_request);
-    assert!(
-        !f.store
-            .authority_covers(crate::Store::peer_scopes(&reader), &[writer.clone()])
-    );
+    assert!(!f
+        .store
+        .authority_covers(crate::Store::peer_scopes(&reader), &[writer.clone()]));
     assert_eq!(
         f.store
             .execute_operation_action_with_peer(&f.keys[0], action.clone(), &reader)
@@ -474,16 +473,14 @@ fn native_wire_source_expiry_before_effect_fails_without_extending_replay_or_all
     drop(reader);
     assert_eq!(refused.code, "authority-busy");
     let recovery = f.admit(&status_request);
-    assert!(
-        f.store
-            .authority_covers(crate::Store::peer_scopes(&recovery), &[writer])
-    );
+    assert!(f
+        .store
+        .authority_covers(crate::Store::peer_scopes(&recovery), &[writer]));
     let owner = f.store.revalidate(&f.keys[0]).unwrap().identity_id;
     let owner_write = crate::AuthorityScope::identity(&owner, crate::AuthorityMode::Write).unwrap();
-    assert!(
-        !f.store
-            .authority_covers(crate::Store::peer_scopes(&recovery), &[owner_write])
-    );
+    assert!(!f
+        .store
+        .authority_covers(crate::Store::peer_scopes(&recovery), &[owner_write]));
     let failed = f
         .store
         .execute_operation_action_with_peer(&f.keys[0], action, &recovery)
@@ -498,12 +495,11 @@ fn native_wire_source_expiry_before_effect_fails_without_extending_replay_or_all
         .unwrap();
     assert_eq!(replay.expires_at, original.expires_at);
     assert_eq!(replay.state, OperationState::Failed);
-    assert!(
-        f.store
-            .begin_native_offer_with_peer(&f.keys[0], &fresh)
-            .unwrap()
-            .is_none()
-    );
+    assert!(f
+        .store
+        .begin_native_offer_with_peer(&f.keys[0], &fresh)
+        .unwrap()
+        .is_none());
     assert_eq!(f.count("native_offer_operations"), 1);
 }
 #[test]
@@ -1077,10 +1073,16 @@ fn native_cleanup_preserves_successor_generation_and_rolls_back_old_attempt_meta
     ).unwrap()
     };
     let after = snapshot();
-    let problem: Option<String> = f.store.connection().unwrap().query_row(
-        "SELECT json_extract(problem_json,'$.code') FROM operations WHERE record_id=?1",
-        [lease.record_id()], |r| r.get(0)
-    ).unwrap();
+    let problem: Option<String> = f
+        .store
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT json_extract(problem_json,'$.code') FROM operations WHERE record_id=?1",
+            [lease.record_id()],
+            |r| r.get(0),
+        )
+        .unwrap();
     assert_eq!(problem.as_deref(), None);
     assert_eq!(
         (&after.0, &after.1, &after.2),
@@ -1239,20 +1241,28 @@ fn controlled_native_successor_cleanup_rejects_wrong_observation_and_rolls_back_
     };
     struct ChangesAtCommit(std::sync::atomic::AtomicUsize);
     impl NativeOfferRecoveryObservation for ChangesAtCommit {
-        fn observe_retired(&self,id:&str,generation:u64)->connect_protocol::Result<NativeOfferObservation> {
-            let prior=self.0.fetch_add(1,std::sync::atomic::Ordering::SeqCst);
+        fn observe_retired(
+            &self,
+            id: &str,
+            generation: u64,
+        ) -> connect_protocol::Result<NativeOfferObservation> {
+            let prior = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(NativeOfferObservation::Retired {
-                runtime_connection_id:id.to_owned(),
-                generation:if prior==0 {generation} else {generation+1},
+                runtime_connection_id: id.to_owned(),
+                generation: if prior == 0 {
+                    generation
+                } else {
+                    generation + 1
+                },
             })
         }
     }
     let before = snapshot();
     assert_eq!(before.4, None);
-    let changing=ChangesAtCommit(Default::default());
+    let changing = ChangesAtCommit(Default::default());
     assert!(store.recover_native_offer_cleanup(&changing).is_err());
-    assert!(changing.0.load(std::sync::atomic::Ordering::SeqCst)>=2);
-    assert_eq!(snapshot(),before);
+    assert!(changing.0.load(std::sync::atomic::Ordering::SeqCst) >= 2);
+    assert_eq!(snapshot(), before);
     assert!(store
         .recover_native_offer_cleanup(&Observation { wrong: true })
         .is_err());
@@ -1275,10 +1285,15 @@ fn controlled_native_successor_cleanup_rejects_wrong_observation_and_rolls_back_
     );
     let after = snapshot();
     assert!(after.4.is_some());
-    let problem: Option<String> = store.connection().unwrap().query_row(
-        "SELECT json_extract(problem_json,'$.code') FROM operations WHERE record_id=?1",
-        [lease.record_id()], |r| r.get(0)
-    ).unwrap();
+    let problem: Option<String> = store
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT json_extract(problem_json,'$.code') FROM operations WHERE record_id=?1",
+            [lease.record_id()],
+            |r| r.get(0),
+        )
+        .unwrap();
     assert_eq!(problem.as_deref(), Some("interrupted"));
     assert_eq!(
         (&after.0, &after.1, &after.2),
@@ -1303,27 +1318,48 @@ fn a_cancelled_offer_after_restart_is_never_relabelled_interrupted() {
     use crate::{NativeOfferObservation, NativeOfferRecoveryObservation};
     struct Gone;
     impl NativeOfferRecoveryObservation for Gone {
-        fn observe_retired(&self,id:&str,generation:u64) -> connect_protocol::Result<NativeOfferObservation> {
-            Ok(NativeOfferObservation::Retired {runtime_connection_id:id.to_owned(),generation})
+        fn observe_retired(
+            &self,
+            id: &str,
+            generation: u64,
+        ) -> connect_protocol::Result<NativeOfferObservation> {
+            Ok(NativeOfferObservation::Retired {
+                runtime_connection_id: id.to_owned(),
+                generation,
+            })
         }
     }
-    let f=cancellable();
-    let (_,proof)=prepared(&f,600);
-    let accepted=f.store.accept_native_offer_with_peer(&f.keys[0], &proof).unwrap();
-    let (lease,_)=f.store.begin_native_offer_with_peer(&f.keys[0],&proof).unwrap().unwrap();
+    let f = cancellable();
+    let (_, proof) = prepared(&f, 600);
+    let accepted = f
+        .store
+        .accept_native_offer_with_peer(&f.keys[0], &proof)
+        .unwrap();
+    let (lease, _) = f
+        .store
+        .begin_native_offer_with_peer(&f.keys[0], &proof)
+        .unwrap()
+        .unwrap();
     drop(proof);
-    f.store.execute_operation_action(&f.keys[0],cancel_action("cancel-while-negotiating")).unwrap();
-    let path=f.store.path().to_owned();
-    let Fixture{_dir,store,..}=f;
+    f.store
+        .execute_operation_action(&f.keys[0], cancel_action("cancel-while-negotiating"))
+        .unwrap();
+    let path = f.store.path().to_owned();
+    let Fixture { _dir, store, .. } = f;
     drop(store);
-    let store=Store::open(&path,Limits::default()).unwrap();
-    assert_eq!(store.recover_native_offer_cleanup(&Gone).unwrap(),1);
-    let result:(String, Option<String>,String)=store.connection().unwrap().query_row(
-        "SELECT state,problem_json,record_id FROM operations WHERE record_id=?1",
-        [lease.record_id()], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))
-    ).unwrap();
-    assert_eq!(result,("cancelled".to_owned(),None,accepted.record_id));
-    assert_eq!(store.recover_native_offer_cleanup(&Gone).unwrap(),0);
+    let store = Store::open(&path, Limits::default()).unwrap();
+    assert_eq!(store.recover_native_offer_cleanup(&Gone).unwrap(), 1);
+    let result: (String, Option<String>, String) = store
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT state,problem_json,record_id FROM operations WHERE record_id=?1",
+            [lease.record_id()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(result, ("cancelled".to_owned(), None, accepted.record_id));
+    assert_eq!(store.recover_native_offer_cleanup(&Gone).unwrap(), 0);
 }
 
 #[test]

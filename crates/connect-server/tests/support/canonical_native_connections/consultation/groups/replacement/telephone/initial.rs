@@ -6,6 +6,8 @@ mod activation;
 mod dtmf;
 #[path = "initial/gateways.rs"]
 mod gateways;
+#[path = "initial/journal.rs"]
+pub(super) mod journal;
 #[cfg(feature = "test-support")]
 #[path = "initial/native_cut.rs"]
 mod native_cut;
@@ -196,6 +198,11 @@ async fn configured_initial_at(
         else {
             panic!()
         };
+        f.server
+            .service
+            .provision_identity_durable_keys(&identity_id)
+            .await
+            .unwrap();
         let issued = f
             .server
             .store
@@ -228,6 +235,11 @@ async fn configured_initial_at(
     else {
         panic!()
     };
+    f.server
+        .service
+        .provision_identity_durable_keys(&route_owner)
+        .await
+        .unwrap();
     let route_key = store
         .issue(
             &route_owner,
@@ -445,6 +457,7 @@ async fn initial_selected_signal_case(
     } else {
         None
     };
+    let admission = journal::Admission::arm(&f, &room.id, &request.session_id);
     let mut caller_requests = Vec::new();
     let receipt = if http_first {
         http.as_mut()
@@ -482,24 +495,8 @@ async fn initial_selected_signal_case(
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .unwrap();
-    let admission_deadline = tokio::time::Instant::now() + Duration::from_secs(12);
-    loop {
-        let state:Option<String>=db.query_row("SELECT o.state FROM operations o JOIN initial_telephone_operations i ON i.operation_record_id=o.record_id",[],|r|r.get(0)).optional().unwrap();
-        if state.as_deref() == Some("completed") {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < admission_deadline,
-            "actual initial admission did not complete: {state:?}"
-        );
-        assert!(
-            !matches!(state.as_deref(), Some("failed" | "unknown" | "cancelled")),
-            "initial call failed: {state:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    let connected = admission.wait(&db, false).await;
     assert_eq!(peer.unique(), 1);
-    assert_eq!(db.query_row("SELECT count(*) FROM initial_telephone_answers WHERE accepted=1 AND connected_at IS NOT NULL AND retired_at IS NULL",[],|r|r.get::<_,u64>(0)).unwrap(),1);
     // The Session host owns appearances. Bind its live Session and the
     // original target epoch to the observed, connected public answer.
     let actor = f.server.store.authenticate(&f.client.credential).unwrap();
@@ -522,21 +519,8 @@ async fn initial_selected_signal_case(
         .find(|member| member.active && member.participant_id == target)
         .unwrap();
     assert_eq!(appearance.identity_id, f.peer.identity_id);
-    let connected: (String, u64) = db
-        .query_row(
-            "SELECT json_extract(connected_json,'$.participant_id'),
-                    json_extract(connected_json,'$.membership_epoch')
-             FROM initial_telephone_answers
-             WHERE accepted=1 AND acceptance_kind='public-session'
-               AND connected_at IS NOT NULL AND retired_at IS NULL",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .unwrap();
-    assert_eq!(
-        connected,
-        (appearance.participant_id, appearance.membership_epoch)
-    );
+    assert_eq!(connected.participant, appearance.participant_id);
+    assert_eq!(connected.epoch, appearance.membership_epoch);
     let replay = signed_invite(&mut client, &request).await;
     assert_eq!(replay.receipt, receipt);
     caller_requests.push(replay.request);
@@ -565,7 +549,7 @@ async fn initial_selected_signal_case(
     )
     .await;
     wait_native_operation(&f, &f.client.credential, &room.id, "initial-native-offer").await;
-    assert_eq!(db.query_row("SELECT c.state FROM connections c JOIN operations o ON o.connection_id=c.id JOIN initial_telephone_operations i ON i.operation_record_id=o.record_id",[],|r|r.get::<_,String>(0)).unwrap(),"ready");
+    assert!(!admission.read(&db).unwrap().retired);
     let selected = {
         #[cfg(feature = "test-support")]
         {
@@ -760,6 +744,7 @@ async fn initial_selected_signal_case(
             &room.id,
             &phone_credential,
             algorithm,
+            &admission,
         )
         .await;
     }
@@ -856,7 +841,7 @@ async fn initial_selected_signal_case(
             })
             .await
             .unwrap();
-        until(||db.query_row("SELECT count(*) FROM connections c JOIN operations o ON o.connection_id=c.id JOIN initial_telephone_operations i ON i.operation_record_id=o.record_id WHERE c.state='retired' AND c.generation=2",[],|r|r.get::<_,u64>(0)).unwrap()==1).await;
+        admission.wait(&db, true).await;
     }
     native[0].client.close();
 
@@ -866,15 +851,7 @@ async fn initial_selected_signal_case(
         std::panic::resume_unwind(failure);
     }
     assert!(peer.methods.lock().unwrap().contains(&Method::Bye));
-    assert_eq!(
-        db.query_row(
-            "SELECT count(*) FROM initial_telephone_answers WHERE retired_at IS NOT NULL",
-            [],
-            |r| r.get::<_, u64>(0)
-        )
-        .unwrap(),
-        1
-    );
+    assert!(admission.read(&db).unwrap().retired);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

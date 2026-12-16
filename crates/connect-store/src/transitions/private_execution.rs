@@ -619,6 +619,22 @@ pub(super) fn observed(
     )
 }
 
+fn missing_attempt() -> Error {
+    Error::new(
+        "reconciliation-required",
+        "Installed movement requires its original journal reservation",
+    )
+}
+
+/// Historical rows may witness a read. They cannot authorize an installed
+/// worker to issue, finish or reconstruct an attempt outside the journal.
+pub(super) fn require_standalone(c: &Connection) -> Result<()> {
+    if crate::runtime_membership::topology::attempts::installed(c) {
+        return Err(missing_attempt());
+    }
+    Ok(())
+}
+
 fn stage_inner(
     store: &Store,
     c: &Connection,
@@ -635,8 +651,7 @@ fn stage_inner(
     let index = bound.private_executions.clone();
     let previous = index.0.read().map_err(err)?.records.get(id).cloned();
     if previous.is_none() && !matches!(change, Change::Return { .. } | Change::Prepare { .. }) {
-        // Only a pre-cutover reservation can finish on its original storage.
-        return Ok(None);
+        return Err(missing_attempt());
     }
     let at = crate::now();
     let mut parent = control::original(c, id)?;
@@ -960,6 +975,39 @@ mod tests {
         let a = s.next(&e).unwrap();
         s.publish(Arc::new(a));
     }
+    #[test]
+    fn mounted_movement_never_finishes_a_missing_private_attempt_on_ordinary_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            Store::initialize(&dir.path().join("state.sqlite3"), Default::default()).unwrap();
+        {
+            let c = store.connection().unwrap();
+            require_standalone(&c).unwrap();
+            assert!(stage(&store, &c, "old", Change::Begin).unwrap().is_none());
+        }
+        let _writer = crate::artifacts::bind_test_writer(&store, &[]);
+        let c = store.connection().unwrap();
+        let before = c.total_changes();
+        assert_eq!(
+            require_standalone(&c).unwrap_err().code,
+            "reconciliation-required"
+        );
+        for change in [
+            Change::Begin,
+            Change::Restore(plan("old")),
+            Change::Uncertain,
+            Change::Applied("{}".into()),
+            Change::Decoded,
+            Change::Failure("failed".into()),
+        ] {
+            let Err(error) = stage(&store, &c, "old", change) else {
+                panic!("missing reservation reached the ordinary writer");
+            };
+            assert_eq!(error.code, "reconciliation-required");
+        }
+        assert_eq!(c.total_changes(), before);
+    }
+
     #[test]
     fn private_execution_cannot_repeat_begin_or_rebind_a_source() {
         let mut s = State::default();

@@ -204,7 +204,7 @@ impl Store {
         authority::read(c, &actor, &row)?;
         // A stale reader cannot switch to recovery or upgrade.
         if !admission::read_only_status(c, &row, self)?
-            || !self.authority_covers(authority, &admission::status_scopes(&row)?)
+            || !self.authority_covers(authority, &admission::status_scopes(c, &row)?)
         {
             return Err(admission::native_recovery_busy());
         }
@@ -616,6 +616,9 @@ impl Store {
             fault(&format!("{stage}:after-commit"), target);
             return Ok(result);
         }
+        // Existing decision replay and journal-owned decisions returned above.
+        // A terminal historical target must not allocate a new SQL receipt either.
+        workers::require_standalone_movement(&tx, &row.record.command_type)?;
         let initial_revision = row.record.revision;
         let mut disposition = "already_terminal";
         if !row.record.state.terminal() {

@@ -58,7 +58,19 @@ pub(crate) fn register(c: &Connection, owner: &Weak<InstallationOwnership>) -> R
     .map_err(err)
 }
 
-pub(in crate::transitions::provider_sessions) struct Batch {
+pub(crate) fn with_contacts<T>(
+    c: &Connection,
+    read: impl FnOnce(&voice::State) -> Result<T>,
+) -> Result<Option<T>> {
+    let Some(index) = installed(c) else {
+        return Ok(None);
+    };
+    let rows = index.0.read().map_err(err)?;
+    read(&rows.contacts).map(Some)
+}
+
+pub(crate) struct Batch {
+    pub(crate) contacts: voice::Delta,
     index: Option<Arc<Index>>,
     planned: BTreeMap<String, Call>,
     facts: Vec<Fact>,
@@ -95,6 +107,7 @@ impl Batch {
         }
         Ok(Self {
             index,
+            contacts: Default::default(),
             cursor,
             planned: Default::default(),
             facts: Vec::new(),
@@ -105,7 +118,10 @@ impl Batch {
             _local: std::marker::PhantomData,
         })
     }
-    pub(in crate::transitions::provider_sessions) fn enabled(&self) -> bool {
+    pub(crate) fn decisions(c: &Connection) -> Result<Self> {
+        Self::new(c, None)
+    }
+    pub(crate) fn enabled(&self) -> bool {
         self.index.is_some()
     }
     pub(in crate::transitions::provider_sessions) fn counts(&self) -> (u64, u64) {
@@ -266,7 +282,22 @@ impl Batch {
         self.planned.insert(id.into(), next);
         Ok(())
     }
-    pub(in crate::transitions::provider_sessions) fn commit(
+    pub(in crate::transitions::provider_sessions) fn commit_before_invitations(
+        mut self,
+        store: &Store,
+        tx: rusqlite::Transaction<'_>,
+        current: impl Fn() -> bool,
+    ) -> Result<()> {
+        // Save only private captures. The scan cannot advance before all
+        // requested invitations are published and their calls are observed.
+        if !self.facts.is_empty() {
+            return Err(Error::storage());
+        }
+        self.cursor = None;
+        self.commit(store, tx, current)
+    }
+
+    pub(crate) fn commit(
         mut self,
         store: &Store,
         tx: rusqlite::Transaction<'_>,
@@ -275,7 +306,7 @@ impl Batch {
         if !current() {
             return Err(Error::forbidden());
         }
-        if self.facts.is_empty() {
+        if self.facts.is_empty() && self.contacts.events().is_empty() {
             if let Some(cursor) = self.cursor.take() {
                 return routes::scanned(store, tx, cursor, current);
             }
@@ -290,6 +321,40 @@ impl Batch {
             return Err(Error::storage());
         }
         let durable = writer.durable.upgrade().ok_or_else(Error::storage)?;
+        let mut receipts = Vec::new();
+        let until = if self.contacts.events().is_empty() {
+            i64::MAX
+        } else {
+            if self.head.is_none() {
+                self.head=Some(tx.query_row("SELECT id,(SELECT coalesce(max(seq),0)+1 FROM durable_journal_facts) FROM installation WHERE singleton=1",
+                   [], |r| Ok((r.get(0)?,r.get(1)?,crate::now()))).map_err(err)?);
+            }
+            if self.facts.is_empty() {
+                if let Some(cursor) = &self.cursor {
+                    let d = writer.voice.0.read().map_err(err)?.routes.checkpoint(
+                        cursor,
+                        self.head.as_ref().ok_or_else(Error::storage)?,
+                        store.runtime_epoch(),
+                        self.contacts.events().len(),
+                    )?;
+                    let body = writer
+                        .sdp
+                        .seal_provider(serde_json::to_vec(&d).map_err(err)?)?;
+                    self.facts.push(fact(&d, body, vec![])?);
+                }
+            }
+            contacts::stage(
+                &tx,
+                &writer.sdp,
+                &self.planned,
+                &mut self.facts,
+                self.head.as_ref().ok_or_else(Error::storage)?,
+                self.contacts.events(),
+            )?
+        };
+        if !self.planned.is_empty() && self.contacts.events().is_empty() {
+            return Err(Error::storage());
+        }
         let mut rows = writer.voice.0.write().map_err(err)?;
         if let Some(cursor) = &self.cursor {
             let f = self.facts.first().ok_or_else(Error::storage)?;
@@ -305,6 +370,14 @@ impl Batch {
         let tx = MovementTransaction::new(tx);
         let count = self.facts.iter().map(|f| f.deliveries.len()).sum();
         let debit = store.reserve_journal_deliveries(&tx, count)?;
+        for _ in self
+            .contacts
+            .events()
+            .iter()
+            .filter(|e| e.operation().is_some())
+        {
+            receipts.push(store.reserve_application_receipt(&tx)?);
+        }
         durable
             .append_application_group(&tx, &self.facts)
             .map_err(err)?;
@@ -320,11 +393,15 @@ impl Batch {
                 .1
                 .push((r.conversation_id.clone(), r.session_id.clone(), key));
         }
-        if !current() || !owner.current() {
+        if !current() || !owner.current() || crate::now() >= until {
             return Err(Error::forbidden());
         }
-        holds.1.clear();
         let mut seq = tx.commit().map_err(err)?;
+        holds.1.clear();
+        for receipt in receipts {
+            receipt.committed();
+        }
+        rows.contacts.publish(std::mem::take(&mut self.contacts));
         debit.committed();
         if let Some(cursor) = &self.cursor {
             let f = self.facts.first().ok_or_else(Error::storage)?;

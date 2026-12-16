@@ -512,8 +512,17 @@ mod snapshot_contract {
                 .is_ok_and(|s| SessionSnapshot::try_from(s).is_ok())
         };
         assert!(accepted(original.clone()));
-        for field in contract["session_snapshot"]["fields"].as_array().unwrap() {
+        let fields = contract["session_snapshot"]["fields"].as_array().unwrap();
+        assert_eq!(fields.len(), 13);
+        assert_eq!(fields.len(), original.as_object().unwrap().len());
+        for field in fields {
             let key = field.as_str().unwrap();
+            let mut missing = original.clone();
+            missing.as_object_mut().unwrap().remove(key).unwrap();
+            assert!(
+                serde_json::from_value::<SessionView>(missing).is_err(),
+                "SessionView accepted an omitted {key}"
+            );
             let mut wrong = original.clone();
             wrong[key] = if key == "is_main" {
                 json!(1)
@@ -535,12 +544,23 @@ mod snapshot_contract {
             (json!([]), false),
             (json!("unknown"), false),
         ] {
-            let view: SessionView=serde_json::from_value(json!({
+            let wire = json!({
                 "id":"session", "conversation_id":"room", "state":"active","media":["audio"],
                 "intent":null,"capabilities_offer":offer,"codec_preferences":[],"is_main":true,
                 "revision":2,"topology_revision":3,"created_at":1,"updated_at":2,"ended_reason":null,
-            })).unwrap();
-            assert_eq!(SessionSnapshot::try_from(view).is_ok(), valid);
+            });
+            let nested = json!({"session":wire,"started_at":1,"participants_present":[],
+                "active_connections":[],"negotiated_capabilities":{}});
+            assert_eq!(
+                serde_json::from_value::<connect_protocol::events::SessionStarted>(nested).is_ok(),
+                valid
+            );
+            let view = serde_json::from_value::<SessionView>(wire);
+            assert_eq!(view.is_ok(), valid);
+            assert_eq!(
+                view.is_ok_and(|decoded| SessionSnapshot::try_from(decoded).is_ok()),
+                valid
+            );
         }
     }
 }

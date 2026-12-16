@@ -477,10 +477,12 @@ async fn replace_controller_revoked_mid_operation_never_completes_and_call_conti
     let mut controller = Controller::open(&host, REPLACE_OPS).await;
     let mut target = Target::open(&target_config).await;
     let mut observer = Controller::open(&host, REPLACE_OPS).await;
-    let (outcome, during) = while_talking(&mut call.remote, &mut call.old, async {
+    let revoke = async {
         controller.http.transition(command.clone()).await.unwrap();
         let prepared = wait_preparing(&mut controller, &command).await;
-        target.allocate_when_prepared(&mut controller, &command, &prepared).await;
+        target
+            .allocate_when_prepared(&mut controller, &command, &prepared)
+            .await;
         host.revoke(&controller.token).await;
         // The target keeps trying to start media after the revocation; it may
         // be refused at any step, but it must never produce a completed move.
@@ -492,9 +494,21 @@ async fn replace_controller_revoked_mid_operation_never_completes_and_call_conti
                 serde_json::from_value(serde_json::json!({"substrate":"quic","capabilities":pcmu_capabilities(),"streams_offered":[{"id":"replacement-voice","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]})).unwrap(),
             )
             .await;
-        wait_terminal(&mut observer, &command).await
-    })
-    .await;
+        let outcome = wait_terminal(&mut observer, &command).await;
+        (outcome, tokio::time::Instant::now())
+    };
+    // Revocation can finish inside a single frame. Reserve ten full frame
+    // periods plus the allowed gap even if signalling completes immediately.
+    const MIN_FRAMES: u32 = 10;
+    let tail = AUDIO_FRAME_PERIOD * MIN_FRAMES + MAX_PRE_CUT_GAP;
+    let start = tokio::time::Instant::now();
+    let ((outcome, settled), during) =
+        while_talking_with_tail(&mut call.remote, &mut call.old, tail, revoke).await;
+    assert!(
+        settled.elapsed() >= tail,
+        "retained listener stopped before the observation window closed"
+    );
+    replacement_allocation::assert_continuous(&during, start);
     eprintln!(
         "CONTRACT-OBSERVATION controller-revoked finish={}",
         state_of(&outcome)
@@ -506,7 +520,12 @@ async fn replace_controller_revoked_mid_operation_never_completes_and_call_conti
     );
     assert!(outcome.result.is_none());
     assert!(
-        during.heard >= 10,
+        during.sent >= MIN_FRAMES as usize,
+        "insufficient retained audio samples sent: {}",
+        during.sent
+    );
+    assert!(
+        during.heard >= MIN_FRAMES as usize,
         "retained call went quiet: {}",
         during.heard
     );

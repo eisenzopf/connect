@@ -625,7 +625,28 @@ def active_batch(gaps, index):
         pending = [k for k in outstanding if entries[k]['next'] == category]
         if pending:
             progress += f'<p><strong>{title} ({len(pending)})</strong> ' + ' '.join(
-                f'<a class="ref" href="#batch-{k}">{k}</a>' for k in pending) + '</p>'
+                f'<a class="ref" href="#batch-{k}">{k} · {esc(entries[k]["title"])}</a>'
+                for k in pending) + '</p>'
+    # One registered case can cover several findings. Summing table cells
+    # overstates coverage and can bury a failed case under a source correction.
+    unique = {test for item in entries.values() for test in item['checks']}
+    require(all(index.get(test, {}).get('kind') == 'Regression reference' for test in unique),
+            'Missing active batch regression')
+    tally = Counter(index[test]['status'] for test in unique)
+    progress += (f'<p><strong>{len(unique)} distinct regression checks</strong> · '
+                 + ' · '.join(f'{n} {state.lower()}' for state, n in sorted(tally.items()))
+                 + '. Shared checks count once. '
+                 + '<a href="connect-runtime-change-review.json">Review the test receipts</a>.</p>')
+    for state in ('Failed', 'Unrun'):
+        missing = sorted(test for test in unique if index[test]['status'] == state)
+        if missing:
+            progress += details(f'{state} checks ({len(missing)})',
+                '<ul>' + ''.join(
+                    f'<li><a href="validation/proof.html#{test}">{test}</a> '
+                    + esc(index[test]['title']) + ' · '
+                    + ' '.join(f'<a href="#batch-{key}">{key}</a>'
+                               for key, entry in entries.items() if test in entry['checks'])
+                    + '</li>' for test in missing) + '</ul>')
     rows = []
     for code, item in entries.items():
         require(item['sources'] and item['remaining'] and item['edits'], f'Untracked work for {code}')
@@ -645,8 +666,10 @@ def active_batch(gaps, index):
             evidence = details(' · '.join(f'{n} {state.lower()}' for state, n in sorted(counts.items())),
                                '<p>' + '</p><p>'.join(measures) + '</p>')
         else:
-            require(code in ('ALIGN-035', 'ALIGN-037'), 'Missing linked checks on ' + code)
-            evidence = 'See the schema and SDK checks in the batch results. Repeat after changing the field map.'
+            require(code == 'ALIGN-035', 'Missing linked checks on ' + code)
+            evidence = ('<a href="../../scripts/check-session-runtime-transactions.py">Transaction checks</a>'
+                        ' · <a href="../../scripts/check-session-runtime-schema.py">Schema checks</a>'
+                        ' · <a href="session-runtime-transactions.html">27 mappings</a>')
         disposition = 'Source corrected' if by_id[code].get('source_corrected') else item['next'] + ' pending'
         rows.append(row(f'<span id="batch-{code}">P{priority}</span> ' + link(code) + '<br>' + esc(item['title']) + '<br>' + mapping,
                         '<strong>' + esc(disposition) + '</strong><br>' + esc(item['edits']) + details('Review source', '<p>Implementation by ' + esc(item['implementation']) + '</p>' + files(item['sources'])),

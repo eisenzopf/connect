@@ -1,5 +1,31 @@
 use super::*;
 use crate::cached_sql::CachedSql as _;
+
+fn movement(command: &str) -> bool {
+    matches!(
+        command,
+        "session.consult" | "session.consult.return" | "session.handoff"
+    )
+}
+
+/// The signed admission, not a matching name or an old lease, distinguishes
+/// a recoverable journal original from a retained historical movement.
+pub(super) fn mounted_history(c: &Connection, row: &rows::Saved) -> Result<bool> {
+    Ok(row.ledger
+        && movement(&row.record.command_type)
+        && crate::runtime_membership::topology::attempts::installed(c)
+        && native_control::admission(c, &row.record.record_id)?.is_none())
+}
+
+/// A pre-mount receipt still identifies the original. It cannot authorize a
+/// second worker, settlement or decision after the journal takes ownership.
+pub(super) fn require_standalone_movement(c: &Connection, command: &str) -> Result<()> {
+    if movement(command) {
+        private_execution::require_standalone(c)?;
+    }
+    Ok(())
+}
+
 impl Store {
     /// Trusted worker composition only. Claims never submit a remote effect.
     pub fn claim_transition(
@@ -37,6 +63,7 @@ impl Store {
             }
             return Ok(None);
         }
+        require_standalone_movement(&tx, &row.record.command_type)?;
         recover_one(&tx, &row, &self.transition_runtime, self, &authority)?;
         row = rows::by_record(&tx, &row.record.record_id)?;
         if !row.ledger
@@ -295,6 +322,7 @@ pub(super) fn lease_authority(
     let row = rows::by_record(c, &lease.record_id)?;
     authority::read(c, actor, &row)?;
     row.require_handoff_model()?;
+    require_standalone_movement(c, &row.record.command_type)?;
     if (row.initial_telephone || row.native_consultation || row.native_provider)
         || (row.native_return
             || row.native_handoff
@@ -369,6 +397,13 @@ pub(super) fn recover_one(
         return super::native_returns::recover_one(c, row, store);
     }
     if row.native_provider && !row.native_consultation {
+        if let Err(error) = require_standalone_movement(c, &row.record.command_type) {
+            return if crate::private_provider::recovery_disposition(c, row, store)?.is_some() {
+                Err(error)
+            } else {
+                Ok(false)
+            };
+        }
         if !store.authority_covers(authority, &admission::mutation_row_scopes(row)?) {
             // A previously current Get can cross an original expiry cutoff.
             // Never upgrade its retained Read or mutate beneath it. When no
@@ -415,6 +450,7 @@ pub(super) fn recover_one(
     if !expired && !stale {
         return Ok(false);
     }
+    require_standalone_movement(c, &row.record.command_type)?;
     let unsettled = rows::unsettled(c, &row.record.record_id)?;
     let next = if row.record.state == OperationState::Committing
         || (matches!(
@@ -593,6 +629,7 @@ impl Store {
         authority::read(&tx, &actor, &row)?;
         admission::require_row(self, &authority, &row)?;
         row.require_handoff_model()?;
+        require_standalone_movement(&tx, &row.record.command_type)?;
         if !row.ledger
             || (row.initial_telephone || row.native_consultation || row.native_provider) || (row.native_return || row.native_handoff || row.native_replacement || admission::candidate_row(&row)?)
             || tx.query_row_cached("SELECT EXISTS(SELECT 1 FROM consultation_candidate_bindings WHERE operation_record_id=?1)", [&row.record.record_id],|r|r.get::<_,bool>(0)).map_err(|_|Error::storage())?
@@ -752,6 +789,7 @@ impl Store {
             tx.commit().map_err(|_| Error::storage())?;
             return Ok(result);
         }
+        require_standalone_movement(&tx, &row.record.command_type)?;
         if !row.ledger
             || (row.initial_telephone || row.native_consultation || row.native_provider)
             || (row.native_return

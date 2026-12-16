@@ -1,5 +1,6 @@
 //! Private account-scoped incoming custody. Adapters authenticate and validate
 //! their exact source/candidate policy before entering this transactional layer.
+use crate::transitions::provider_sessions::journal::incoming;
 use crate::{
     identity::actor_from_connection, Actor, AuthorityMode, AuthorityScope, AuthorityWait, Store,
 };
@@ -9,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 mod sms;
+pub(crate) mod voice;
 pub(crate) use sms::receive as sms_receive;
 pub use sms::SmsObservation;
 
@@ -72,10 +74,74 @@ fn tenant(c: &Connection, owner: &str) -> Result<String> {
 }
 pub(crate) fn admin(c: &Connection, key: &str) -> Result<(Actor, String)> {
     let actor = actor_from_connection(c, key)?;
+    if actor.credential_id != key {
+        return Err(Error::unauthorized());
+    }
     actor.require("admin")?;
     let tenant = tenant(c, &actor.identity_id)?;
     Ok((actor, tenant))
 }
+/// A private contact is account-scoped. An operator cannot inspect a
+/// subset of the original candidates after losing a recipient grant.
+pub(crate) fn visible_voice(
+    c: &Connection,
+    actor: &Actor,
+    tenant: &str,
+    id: &str,
+) -> Result<Option<voice::Hold>> {
+    let hold = incoming::with_contacts(c, |base| Ok(base.hold(id)))?.flatten();
+    if let Some(h) = &hold {
+        if h.owner != actor.identity_id
+            || h.tenant != tenant
+            || h.candidates
+                .iter()
+                .any(|p| !actor.permits_recipient(&p.identity_id))
+        {
+            return Err(Error::forbidden());
+        }
+    }
+    Ok(hold)
+}
+
+/// Return None only on an unmounted Store. Check the immutable original
+/// before querying other command families for a conflicting logical ID.
+pub(crate) fn voice_replay(
+    c: &Connection,
+    actor: &Actor,
+    tenant: &str,
+    operation: &str,
+    kind: &str,
+    intent: &str,
+) -> Result<Option<bool>> {
+    let Some(replay) = incoming::with_contacts(c, |base| {
+        base.replay(tenant, &actor.identity_id, operation, kind, intent)
+    })?
+    else {
+        return Ok(None);
+    };
+    if !replay {
+        crate::operations::reject_control_id(c, actor, operation)?;
+        let claimed: bool = crate::authority_facts::one(
+            c,
+            "SELECT EXISTS(SELECT 1 FROM operations
+                          WHERE tenant_id=?1 AND owner_id=?2 AND operation_id=?3)
+                 OR EXISTS(SELECT 1 FROM durable_principals p
+                    JOIN durable_tenants t ON t.tenant_k=p.tenant_k
+                    WHERE t.tenant_id=?1 AND p.principal_id=?2 AND
+                     (EXISTS(SELECT 1 FROM durable_operations o
+                         WHERE o.owner_k=p.principal_k AND o.operation_id=CAST(?3 AS BLOB))
+                      OR EXISTS(SELECT 1 FROM durable_journal_facts f
+                         WHERE f.tenant_k=t.tenant_k AND f.actor_k=p.principal_k AND f.mutation_id=?3)))",
+            params![tenant, actor.identity_id, operation],
+            |r| r.get(0),
+        )?;
+        if claimed {
+            return Err(conflict());
+        }
+    }
+    Ok(Some(replay))
+}
+
 pub(crate) fn visible(
     c: &Connection,
     actor: &Actor,
@@ -98,6 +164,9 @@ pub(crate) fn view(
     tenant: &str,
     id: &str,
 ) -> Result<IncomingContact> {
+    if let Some(hold) = visible_voice(c, actor, tenant, id)? {
+        return hold.view();
+    }
     let candidates = visible(c, actor, tenant, id)?;
     let (kind,provider,reason,created_at,resolved,rejected):(String,String,String,i64,bool,bool)=c.query_row("SELECT r.kind,r.provider,h.reason,h.created_at,EXISTS(SELECT 1 FROM incoming_contact_deliveries d WHERE d.hold_id=h.id),EXISTS(SELECT 1 FROM incoming_contact_rejections x WHERE x.hold_id=h.id) FROM incoming_contact_holds h JOIN incoming_contact_resources r ON r.id=h.resource_id WHERE h.id=?1", [id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).map_err(|_| Error::storage())?;
     let decision: Option<IncomingContactDecision> = c.query_row("SELECT d.operation_id,d.actor_identity_id,d.actor_credential_id,d.candidate_id,d.message_id,coalesce(json_extract(v.source_json,'$.request.session_id'),json_extract(connect_inbound_v161(d.provider_call_id),'$.session')),d.created_at FROM incoming_contact_deliveries d LEFT JOIN provider_session_voice v ON v.id=d.provider_call_id WHERE d.hold_id=?1 UNION ALL SELECT x.operation_id,x.actor_identity_id,x.actor_credential_id,NULL,NULL,NULL,x.created_at FROM incoming_contact_rejections x WHERE x.hold_id=?1",[id],|r|Ok(IncomingContactDecision{operation_id:r.get(0)?,actor_identity_id:r.get(1)?,actor_credential_id:r.get(2)?,candidate_id:r.get(3)?,message_id:r.get(4)?,session_id:r.get(5)?,created_at:r.get(6)?})).optional().map_err(|_|Error::storage())?;
@@ -165,9 +234,42 @@ pub(crate) fn record(
 /// Caller owns the surrounding transaction and the actual source authority.
 /// No message, Session, member or public journal event is created here.
 pub(crate) fn capture(c: &Connection, capture: &Capture<'_>, store: &Store) -> Result<String> {
+    if capture.source.kind == IncomingContactKind::Voice
+        && incoming::with_contacts(c, |_| Ok(()))?.is_some()
+    {
+        return Err(conflict());
+    }
+    capture_inner(c, capture, store, None)
+}
+
+pub(crate) fn capture_voice(
+    c: &Connection,
+    capture: &Capture<'_>,
+    store: &Store,
+    batch: &mut incoming::Batch,
+) -> Result<String> {
+    if capture.source.kind != IncomingContactKind::Voice {
+        return Err(invalid());
+    }
+    if batch.enabled() {
+        capture_inner(c, capture, store, Some(batch))
+    } else {
+        self::capture(c, capture, store)
+    }
+}
+
+fn capture_inner(
+    c: &Connection,
+    capture: &Capture<'_>,
+    store: &Store,
+    batch: Option<&mut incoming::Batch>,
+) -> Result<String> {
     let runtime = store.require_runtime_owner()?;
     let source = &capture.source;
     let actor = actor_from_connection(c, source.credential_id)?;
+    if actor.credential_id != source.credential_id {
+        return Err(Error::unauthorized());
+    }
     let tenant = tenant(c, &actor.identity_id)?;
     for id in [source.provider, source.account_reference] {
         connect_protocol::transitions::id(id)?;
@@ -190,8 +292,19 @@ pub(crate) fn capture(c: &Connection, capture: &Capture<'_>, store: &Store) -> R
         ))?
         .as_bytes(),
     );
+    if let Some(active) = batch.as_ref() {
+        if let Some(id) = incoming::with_contacts(c, |base| {
+            active
+                .contacts
+                .receipt(base, &namespace, capture.event_id, capture.event_digest)
+        })?
+        .ok_or_else(Error::storage)?
+        {
+            return Ok(id);
+        }
+    }
     if let Some((old,hold))=c.query_row("SELECT digest,hold_id FROM incoming_contact_receipts WHERE namespace=?1 AND event_id=?2",params![namespace,capture.event_id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional().map_err(|_|Error::storage())? {
-        if old != capture.event_digest { return Err(conflict()); }
+        if batch.is_some() || old != capture.event_digest { return Err(conflict()); }
         return Ok(hold);
     }
     let mut candidates = capture.candidates.clone();
@@ -230,9 +343,9 @@ pub(crate) fn capture(c: &Connection, capture: &Capture<'_>, store: &Store) -> R
         return Err(invalid());
     }
     let payload = encoded(&capture.payload)?;
-    let candidates = encoded(&candidates)?;
+    let candidate_json = encoded(&candidates)?;
     let binding = encoded(&source.binding)?;
-    if payload.len() > 65536 || candidates.len() > 262144 || binding.len() > 32768 {
+    if payload.len() > 65536 || candidate_json.len() > 262144 || binding.len() > 32768 {
         return Err(invalid());
     }
     let content = digest(payload.as_bytes());
@@ -248,6 +361,17 @@ pub(crate) fn capture(c: &Connection, capture: &Capture<'_>, store: &Store) -> R
         )
         .optional()
         .map_err(|_| Error::storage())?;
+    let old = if let Some(active) = batch.as_ref() {
+        // A mounted writer never starts a second lineage for an older
+        // resource, even when its provider event ID has changed.
+        if old.is_some() {
+            return Err(conflict());
+        }
+        incoming::with_contacts(c, |base| Ok(active.contacts.content(base, &resource)))?
+            .ok_or_else(Error::storage)?
+    } else {
+        old
+    };
     let reason = if old.as_ref().is_some_and(|p| p != &content) {
         "resource_conflict"
     } else {
@@ -263,6 +387,36 @@ pub(crate) fn capture(c: &Connection, capture: &Capture<'_>, store: &Store) -> R
         "ich_{}",
         digest(encoded(&(&resource, &content))?.as_bytes())
     );
+    if let Some(active) = batch {
+        let at = crate::now();
+        if !runtime.current() || actor.expires_at <= at {
+            return Err(Error::unauthorized());
+        }
+        let new = voice::NewCapture {
+            namespace,
+            tenant,
+            owner: actor.identity_id,
+            credential: actor.credential_id,
+            provider: source.provider.into(),
+            provider_id: capture.provider_id.into(),
+            binding,
+            event_id: capture.event_id.into(),
+            event_digest: capture.event_digest.into(),
+            resource,
+            id: hold,
+            payload,
+            content,
+            reason: reason.into(),
+            candidates,
+            at,
+        };
+        return incoming::with_contacts(c, |base| {
+            active
+                .contacts
+                .capture(base, new, store.limits().operation_receipts)
+        })?
+        .ok_or_else(Error::storage);
+    }
     let exists: bool = c
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM incoming_contact_holds WHERE id=?1)",
@@ -300,7 +454,7 @@ pub(crate) fn capture(c: &Connection, capture: &Capture<'_>, store: &Store) -> R
         .map_err(|_| Error::storage())?;
     }
     if !exists {
-        c.execute("INSERT INTO incoming_contact_holds(id,resource_id,payload_digest,payload_json,candidates_json,reason,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![hold,resource,content,payload,candidates,reason,crate::now()]).map_err(|_|Error::storage())?;
+        c.execute("INSERT INTO incoming_contact_holds(id,resource_id,payload_digest,payload_json,candidates_json,reason,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![hold,resource,content,payload,candidate_json,reason,crate::now()]).map_err(|_|Error::storage())?;
         c.execute("INSERT INTO incoming_contact_audit(hold_id,event_type,actor_identity_id,actor_credential_id,created_at) VALUES(?1,'held',?2,?3,?4)",params![hold,actor.identity_id,source.credential_id,crate::now()]).map_err(|_|Error::storage())?;
     }
     c.execute(
@@ -332,6 +486,9 @@ impl Store {
         )?;
         let c = self.connection()?;
         let (actor, tenant) = admin(&c, credential)?;
+        if actor.identity_id != owner {
+            return Err(Error::forbidden());
+        }
         view(&c, &actor, &tenant, id)
     }
     pub fn incoming_contacts(
@@ -350,6 +507,9 @@ impl Store {
         )?;
         let c = self.connection()?;
         let (actor, tenant) = admin(&c, credential)?;
+        if actor.identity_id != owner {
+            return Err(Error::forbidden());
+        }
         let scope = digest(encoded(&actor.scope)?.as_bytes());
         let sequence = if let Some(token) = after {
             let p: Position = crate::cursor::open(&c, token)?;
@@ -365,16 +525,38 @@ impl Store {
         } else {
             0
         };
-        let recipients = encoded(&actor.scope.recipients)?;
-        let mut q=c.prepare("SELECT h.sequence,h.id FROM incoming_contact_holds h JOIN incoming_contact_resources r ON r.id=h.resource_id WHERE r.owner_id=?1 AND r.tenant_id=?2 AND h.sequence>?3 AND NOT EXISTS(SELECT 1 FROM json_each(h.candidates_json) p WHERE NOT EXISTS(SELECT 1 FROM json_each(?4) allowed WHERE allowed.value IN(json_extract(p.value,'$.identity_id'),'*'))) ORDER BY h.sequence LIMIT ?5").map_err(|_|Error::storage())?;
-        let rows = q
-            .query_map(
-                params![actor.identity_id, tenant, sequence, recipients, limit + 1],
-                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
-            )
-            .map_err(|_| Error::storage())?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(|_| Error::storage())?;
+        // The legacy rows occupy the lower range. Once a sealed cursor has
+        // crossed into voice, it must never restart SMS or change accounts.
+        const VOICE_BASE: i64 = 1 << 60;
+        let count = limit as usize + 1;
+        let mut rows = if sequence < VOICE_BASE {
+            let recipients = encoded(&actor.scope.recipients)?;
+            let mut q=c.prepare("SELECT h.sequence,h.id FROM incoming_contact_holds h JOIN incoming_contact_resources r ON r.id=h.resource_id WHERE r.owner_id=?1 AND r.tenant_id=?2 AND h.sequence>?3 AND NOT EXISTS(SELECT 1 FROM json_each(h.candidates_json) p WHERE NOT EXISTS(SELECT 1 FROM json_each(?4) allowed WHERE allowed.value IN(json_extract(p.value,'$.identity_id'),'*'))) ORDER BY h.sequence LIMIT ?5").map_err(|_|Error::storage())?;
+            let rows = q
+                .query_map(
+                    params![actor.identity_id, tenant, sequence, recipients, limit + 1],
+                    |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+                )
+                .map_err(|_| Error::storage())?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|_| Error::storage())?;
+            if rows.iter().any(|(position, _)| *position >= VOICE_BASE) {
+                return Err(Error::storage());
+            }
+            rows
+        } else {
+            Vec::new()
+        };
+        if rows.len() < count {
+            let voice = incoming::with_contacts(&c, |base| {
+                base.list(&actor, &tenant, sequence, count - rows.len())
+            })?;
+            match voice {
+                Some(more) => rows.extend(more),
+                None if sequence >= VOICE_BASE => return Err(invalid()),
+                None => {}
+            }
+        }
         let mut contacts = vec![];
         let mut next = None;
         let mut last = sequence;
@@ -429,9 +611,55 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
         let (actor, tenant) = admin(&tx, credential)?;
-        let current = view(&tx, &actor, &tenant, id)?;
-        crate::operations::reject_control_id(&tx, &actor, operation_id)?;
+        if actor.identity_id != owner {
+            return Err(Error::forbidden());
+        }
+        let mounted = visible_voice(&tx, &actor, &tenant, id)?;
+        let current = match &mounted {
+            Some(hold) => hold.view()?,
+            None => view(&tx, &actor, &tenant, id)?,
+        };
         let intent = encoded(&(id, expected_revision, reason))?;
+        if current.kind == IncomingContactKind::Voice {
+            const KIND: &str = "incoming-contact.reject";
+            if let Some(replay) = voice_replay(&tx, &actor, &tenant, operation_id, KIND, &intent)? {
+                if replay {
+                    if current.state != IncomingContactState::Rejected
+                        || current.decision.as_ref().is_none_or(|d| {
+                            d.operation_id != operation_id
+                                || d.actor_identity_id != actor.identity_id
+                        })
+                    {
+                        return Err(conflict());
+                    }
+                    return Ok(current);
+                }
+                if current.state != IncomingContactState::Held
+                    || current.revision != expected_revision
+                    || mounted.is_none()
+                {
+                    return Err(conflict());
+                }
+                let mut batch = incoming::Batch::decisions(&tx)?;
+                let result = incoming::with_contacts(&tx, |base| {
+                    batch.contacts.decide(
+                        base,
+                        id,
+                        &actor,
+                        operation_id,
+                        KIND,
+                        &intent,
+                        None,
+                        crate::now(),
+                        self.limits().operation_receipts,
+                    )
+                })?
+                .ok_or_else(Error::storage)?;
+                batch.commit(self, tx, || actor.expires_at > crate::now())?;
+                return Ok(result);
+            }
+        }
+        crate::operations::reject_control_id(&tx, &actor, operation_id)?;
         let intent_digest = digest(intent.as_bytes());
         let old:Option<(String,String,bool)>=tx.query_row("SELECT digest,command_type,tombstoned FROM operations WHERE tenant_id=?1 AND owner_id=?2 AND operation_id=?3",params![tenant,actor.identity_id,operation_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|Error::storage())?;
         if let Some((old, kind, tombstoned)) = old {

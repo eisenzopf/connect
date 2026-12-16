@@ -24,7 +24,8 @@ pub(super) async fn emit(
     let mut body = hint["payload"].clone();
     body["started_at"] = json!(started);
     body["session"] = json!({"id":"session_one","conversation_id":"conv_one","state":"active","media":["audio"],
-       "codec_preferences":[],"is_main":false,"revision":2,"topology_revision":1,"created_at":started-1,"updated_at":started});
+       "intent":null,"capabilities_offer":null,"codec_preferences":[],"is_main":false,
+       "revision":2,"topology_revision":1,"created_at":started-1,"updated_at":started,"ended_reason":null});
     let fact = json!({
         "event_id":"started-original","cursor":"cursor-after","kind":"session_started","revision":2,
         "conversation_id":"conv_one","session_id":"session_one","connection_id":null,"participant_id":null,"operation_id":null,

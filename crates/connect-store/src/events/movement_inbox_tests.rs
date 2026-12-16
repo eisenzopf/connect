@@ -45,11 +45,10 @@ fn movement_inbox_binds_installation_keys_before_pagination() {
 fn movement_inbox_checks_the_original_appearance_and_both_current_grants() {
     let c = Connection::open_in_memory().unwrap();
     c.execute_batch(
-        "CREATE TABLE connections(id,session_id);
-         CREATE TABLE connection_offers(connection_id,offer_json);
-         CREATE TEMP VIEW current_native_connections AS SELECT * FROM main.connections;
-         CREATE TEMP VIEW current_native_offers AS SELECT * FROM main.connection_offers;
-         CREATE TABLE consultation_candidate_bindings(connection_id,audience_json);",
+        "CREATE TABLE connections(id,session_id,participant_id,membership_epoch);
+         CREATE TABLE connection_offers(connection_id,offer_json,runtime_connection_id);
+         CREATE TABLE native_consultation_legs(connection_id,audience_json);
+         CREATE TABLE sip_consultation_reservations(connection_id,audience_json);",
     )
     .unwrap();
     let actor = Actor {
@@ -131,12 +130,13 @@ fn movement_inbox_checks_the_original_appearance_and_both_current_grants() {
         assert!(read(&actor, bad).is_none());
     }
     assert!(addressed(&c, &actor, &member, entry(), 8, 1_999).is_err());
-    c.execute(
-        "INSERT INTO consultation_candidate_bindings VALUES ('source','[]')",
-        [],
-    )
-    .unwrap();
-    assert!(read(&actor, entry()).is_none());
+    for source in ["native_consultation_legs", "sip_consultation_reservations"] {
+        c.execute(&format!("INSERT INTO {source} VALUES ('source','[]')"), [])
+            .unwrap();
+        assert!(read(&actor, entry()).is_none());
+        c.execute(&format!("DELETE FROM {source}"), []).unwrap();
+        assert!(read(&actor, entry()).is_some());
+    }
 }
 
 #[test]

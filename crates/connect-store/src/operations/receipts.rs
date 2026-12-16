@@ -111,6 +111,11 @@ pub(crate) fn check_receipt_authority(
         return Err(Error::forbidden());
     }
     actor.require(saved.operation.required_scope())?;
+    if let Operation::ConnectionPrepare { request } = &saved.operation {
+        if request.intent.offer.get("handoff_preparation").is_some() {
+            actor.require("session.handoff")?;
+        }
+    }
     if saved.resources.iter().any(|p| !actor.permits_recipient(p)) {
         return Err(Error::forbidden());
     }

@@ -44,11 +44,31 @@ def camel(name):
 def declarations(path, start):
     number = int(unique(path, start).split(':')[1])
     result = {}
+    required = ('    #[serde(deserialize_with = "required_nullable")]',)
+    annotations = {
+        'intent': required,
+        'ended_reason': required,
+        'capabilities_offer': (
+            '    #[cfg_attr(',
+            '        feature = "schema",',
+            '        schemars(with = "Option<std::collections::BTreeMap<String, Value>>")',
+            '    )]',
+            '    #[serde(deserialize_with = "required_offer")]',
+        ),
+    } if start == 'pub struct SessionView {' else {}
+    preceding = []
     for n, line in enumerate(lines(path)[number:], number + 1):
         if line == '}' or not line.strip():
+            require(not preceding, f'Unexpected trailing annotation {path}:{n}')
             break
         match = re.fullmatch(r'    (?:pub |readonly )?(\w+): (.+?)[;,]?', line)
+        if annotations and not match:
+            preceding.append(line)
+            continue
         require(match and match[1] not in result, f'Unrecognized SDK field {path}:{n}')
+        require(tuple(preceding) == annotations.get(match[1], ()),
+                f'Unexpected SDK field decoder or nullability {path}:{n}')
+        preceding.clear()
         result[match[1]] = (f'{path}:{n}', match[2])
     return result
 
@@ -103,6 +123,16 @@ def sdk_fields(data):
     group = 'session_snapshot'
     fields = spec[group]['fields']
     require(fields == profiles[group]['fields'] and len(set(fields))==len(fields), 'SDK Session field inventory changed')
+    for document, schema in [('application-http', 'Output_SessionView'), ('events', 'SessionSnapshot')]:
+        snapshot = read(f'contracts/openapi-{document}.json')['components']['schemas'][schema]
+        require(set(snapshot['required']) == set(fields) == snapshot['properties'].keys(),
+                'Divergent required Session snapshot fields in ' + document)
+        offer = snapshot['properties']['capabilities_offer']
+        choices = offer.get('type') if isinstance(offer, dict) else None
+        if isinstance(offer, dict) and 'anyOf' in offer:
+            choices = [branch.get('type') for branch in offer['anyOf']]
+        require(isinstance(choices, list) and sorted(choices) == ['null', 'object'],
+                'Session capabilities must be object or null in ' + document)
     bindings = [
         ('crates/connect-protocol/src/session_control.rs','pub struct SessionView {',False),
         (SDK+'sessions.rs','pub struct SessionSnapshot {',False),

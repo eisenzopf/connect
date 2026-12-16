@@ -93,6 +93,7 @@ impl Appearance {
         Self {
             member: member.clone(),
             invitation: None,
+            cancelled_pending: false,
             state,
             role: member.role.clone(),
             accepted,

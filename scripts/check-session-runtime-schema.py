@@ -98,6 +98,18 @@ def check_sdp_custody(db):
 def verify():
     lib = (STORE / 'src/lib.rs').read_text()
     migrations = re.findall(r'include_str!\(\s*"\.\./migrations/([^"]+)"', lib)
+    # The final views live in the parent binding modules. Compile their
+    # declarations in the same order as Store initialization. Trigger
+    # rebinding is exercised by the installed Store tests.
+    parents = (STORE / 'src/membership/journal/parent_schema.rs').read_text()
+    signing = (STORE / 'src/peer_credentials/bindings.rs').read_text()
+    base = re.search(r'const BASE: &str = include_str!\("\.\./\.\./\.\./migrations/([^"]+)"\)', parents)
+    view = re.search(r'const VIEW_SQL:\s*&str\s*=\s*"([^"]+)"', signing)
+    if not (base and view and 'c.execute_batch(BASE)' in parents
+            and 'c.execute_batch(VIEW_SQL)' in signing
+            and re.search(r'peer_credentials::bindings::install\(&tx\)\?;\s*'
+                          r'membership::journal::parent_schema::install\(&tx\)\?;', lib)):
+        raise ValueError('Missing installed parent bindings')
     version = re.search(r'pub const SCHEMA_VERSION: u32 = (\d+);', lib)
     registry = json.loads((STORE / 'src/authority_writer_boundary/footprints.json').read_text())
     db = sqlite3.connect(':memory:')
@@ -109,11 +121,16 @@ def verify():
         db.create_function("connect_session_source_v1", 2, no_live_authority)
         db.create_function("connect_session_original_v1", 5, no_live_authority)
         db.execute('PRAGMA foreign_keys=ON')
+        db.create_function("connect_grant_covered", 3, no_live_authority)
+        db.create_function("connect_grant_changes", 2, no_live_authority)
+        db.create_function("connect_signing_bindings_v161", 1, no_live_authority)
         for name in migrations:
             db.executescript((STORE / 'migrations' / name).read_text())
+        db.execute(view[1])
+        db.executescript((STORE / 'migrations' / base[1]).read_text())
         db.executescript((STORE / 'src/runtime_sql_indexes/indexes.sql').read_text())
         actual = db.execute('PRAGMA user_version').fetchone()[0]
-        if not version or int(version[1]) != actual or actual < 159:
+        if not version or int(version[1]) != actual or actual < 161:
             raise ValueError(f'Unexpected schema {actual}')
         check_sdp_custody(db)
         tables = {name for name, in db.execute(
@@ -197,7 +214,7 @@ def verify():
             raise ValueError('Unexpected Session journal trigger')
         print(f'Compiled both addressed Session readers and {len(provisioning)} provisioning queries. '
               'Found two append templates and no triggers on the journal tables.')
-        print(f'Schema {actual}, {len(migrations)} bootstrap scripts, {len(tables)} registered tables, '
+        print(f'Schema {actual}, {len(migrations) + 1} bootstrap scripts, {len(tables)} registered tables, '
               f'{len(RETIRED)} retired Session tables absent. Structural checks only.')
     finally:
         db.close()

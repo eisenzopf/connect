@@ -858,7 +858,7 @@
   },
   "sources": {
     "contracts/agent-observations-profile.md": "2d84787fcaca83b23b154d377654f3eac8134142d00369d41c1fd320408e445b",
-    "contracts/application-http-dispatch.json": "24cabe6b9c5e316644701337c187d8d99ce1bb4380d539732c1517d540bd58be",
+    "contracts/application-http-dispatch.json": "c21100321725002d1e7a5ad027f0fbb919d0280e68aea2864179027f5b9888c1",
     "contracts/atomic-media-subscriptions.md": "853291c3381463c883125d1074ceee1975bfd512b6a8b4590ae0902542c27ea2",
     "contracts/connect-audiences.md": "cbf1c844f6db5c9ee5dc4230a9d67f55cbc20063f50945dda093ca67182670af",
     "contracts/connect-control-v1.md": "faa8fc35679a6cade063b9c4c5a5d36926d0bb4586334c8ea570bbfcda4539f7",
@@ -980,7 +980,7 @@
     "contracts/native-media-profile.md": "d3812b50bafe714f3f48753149c1419a767460364d07c52085169afd17f6aa17",
     "contracts/native-requests-profile.md": "0367f12278b498f2b056d73e5a1f56a83cc25dc201a8870567948f0e0c37586f",
     "contracts/native-signals-profile.md": "7e1125186ba3fa159ff7a033268b402b471a3d5032eb95ea0ce69df2a3eb19e9",
-    "contracts/openapi-application-http.json": "2d06bbcb6c47b80b18ca3304f34451155f8ff8bf6e14219271672bdb671e1c9d",
+    "contracts/openapi-application-http.json": "bc27d76906896043fddbf278b12db226516cb6035c62f0f18487bb1960337720",
     "contracts/openapi-attachments.json": "d991d68e0b50456928a110ac6dc7b58e9210e9c9d09b657b3be40b969f35c685",
     "contracts/openapi-canonical-http.json": "24a6191b2e7599119df91dbed2c29ed173bf868285abd4013245f9f5db40396f",
     "contracts/openapi-context.json": "04edd01183d47c3844a0620937e7bfd809b7e0d092261a17ab157ee767edc9e8",
@@ -1004,7 +1004,7 @@
     "contracts/schemas/uctp-envelope-2.schema.json": "b817ae9d4e6685e353c152dad2f6a995cc836e9176bd06d773f0396ca80c66e8",
     "contracts/schemas/webrtc-public-video-1.schema.json": "642afe5f7c164ef0be193a5a0a0ad2b765a01c770af2c0b63235ba6bab2467bf",
     "contracts/schemas/webrtc-public-video-bridge-1.schema.json": "4c1e06a53d423a1e30a6c2c4e406c791b7e5b80f9bc6155345c2045569847b4b",
-    "contracts/sdk-api/README.md": "8314f90f5c434a38e5563d617b385e1b81c476b362a28a389a8db5772b1f184c",
+    "contracts/sdk-api/README.md": "2cf84ab7c66568fcd37884a7bb7d1e93ad3c7bb93f0584d0e17f9c6ff578a7ec",
     "contracts/sdk-api/python/contract.py": "ebdf0d57b591326d1cc2c8143f924352ce289194acd72209ad4b6c9dc767fbb8",
     "contracts/sdk-api/python/negative.py": "1d532cadbf1738c5aed643ac2dcacf60914f60f6abcaf715b75c6543e367c5d0",
     "contracts/sdk-api/python/outline.py": "556df4a36656e9ded6d71d8e73c558ca47b8c91438d0c4db4591f5ad4dbc1b10",
@@ -1027,7 +1027,7 @@
     "contracts/webrtc-public-video.md": "0b07c5610ef4550e7b04d75b6eca88609bf31cfc464f448e066dd8e2c3a7363b",
     "contracts/sdk-api/rust/participant_surface.rs": "5a68ebebb3c02c4a501bf0c74b14c474ae7e87b30efca2858258408ab23929b8"
   },
-  "journal_sha256": "b103cd34a4a319f015cf0c5575be34458080208aeed76977f5be16ded66f90ca",
+  "journal_sha256": "e28d07c6c0623bcb95ac0d7bdc56a4e17191471197cfa5d3fef7b9e8d66b480e",
   "transactions_sha256": "11cf02e499d2596b7f0e3e17d1f6402a5e244cf8a8dbf3d07388991fda5ad0e4",
   "related_rule_flows": {
     "Participant.join": [

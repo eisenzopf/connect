@@ -68,7 +68,10 @@ pub(super) fn read_only_status(c: &Connection, row: &rows::Saved, store: &Store)
             &row.record.record_id,
         )?);
     }
-    if row.unsupported_handoff_model || fresh_handoff_status(row) {
+    if row.unsupported_handoff_model
+        || fresh_handoff_status(row)
+        || workers::mounted_history(c, row)?
+    {
         return Ok(true);
     }
     if row.native_replacement {
@@ -97,8 +100,11 @@ pub(super) fn owner_and_conversation_readers(row: &rows::Saved) -> Result<Vec<Au
     Ok(result)
 }
 
-pub(super) fn status_scopes(row: &rows::Saved) -> Result<Vec<AuthorityScope>> {
-    if row.unsupported_handoff_model || fresh_handoff_status(row) {
+pub(super) fn status_scopes(c: &Connection, row: &rows::Saved) -> Result<Vec<AuthorityScope>> {
+    if row.unsupported_handoff_model
+        || fresh_handoff_status(row)
+        || workers::mounted_history(c, row)?
+    {
         owner_and_conversation_readers(row)
     } else {
         row_scopes(row)
@@ -152,6 +158,9 @@ pub(super) fn native_recovery_scopes(
     row: &rows::Saved,
     store: &Store,
 ) -> Result<Option<Vec<AuthorityScope>>> {
+    if workers::mounted_history(c, row)? {
+        return Ok(None);
+    }
     if super::handoff_control::due(c, store, row)?.is_some() {
         return Ok(Some(mutation_row_scopes(row)?));
     }
@@ -546,16 +555,23 @@ fn select(
             _ => " ORDER BY o.created_at,o.record_id LIMIT ?4",
         }
     };
+    // Exclude ineligible work before LIMIT. A journal-backed lease has no
+    // mutable operations row to fence, even during the pre-mount startup scan.
+    // After mounting, imported historical generations are read-only too.
     let compatible = match kind {
+        _ if crate::runtime_membership::topology::attempts::installed(c) => {
+            " AND o.command_type NOT IN ('session.consult','session.consult.return','session.handoff')"
+        }
         BatchKind::Recover | BatchKind::Fence => {
             " AND (o.command_type NOT IN ('session.consult','session.consult.return','session.handoff')
-                   OR connect_topology_at_v1(o.record_id) IS NULL)
+                   OR (connect_topology_at_v1(o.record_id) IS NULL
+                       AND connect_handoff_basis_v1(o.record_id,'command') IS NULL))
               AND (o.command_type<>'session.handoff' OR NOT EXISTS(
             SELECT 1 FROM operation_observations b WHERE b.source='native-session-owner-admission'
               AND b.source_event_id=o.record_id AND b.operation_record_id=o.record_id
               AND NOT connect_handoff_model_supported(b.digest,b.data_json)))"
         }
-        BatchKind::Purge { .. } => "",
+        BatchKind::Purge { .. } => " AND connect_handoff_basis_v1(o.record_id,'command') IS NULL",
     };
     let sql = format!("SELECT o.record_id,o.owner_id,o.conversation_id,
         CASE WHEN o.command_type='session.handoff' AND o.state='accepted' AND connect_attempt_steps_v1(o.record_id)>0

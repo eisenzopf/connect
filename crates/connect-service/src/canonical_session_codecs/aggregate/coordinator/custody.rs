@@ -8,6 +8,7 @@ use std::time::Duration;
 struct Scene {
     service: Arc<crate::Service>,
     runtime: Arc<Runtime>,
+    plan: Plan,
     _dir: tempfile::TempDir,
 }
 
@@ -19,17 +20,34 @@ impl Scene {
         service.install_canonical_runtime().unwrap();
         service.activate_session_journal().await.unwrap();
         let runtime = service.canonical_runtime.get().unwrap().clone();
+        // The journal shares Store's operation namespace. Bind both the
+        // policy and its simulated child to the actual provisioned owner.
+        let keys = crate::session_runtime::durable_keys::provision(
+            &world.store,
+            &runtime.durable,
+            &world.owner,
+        )
+        .await
+        .unwrap();
+        let mut plan = super::super::tests::plan();
+        plan.owner = world.owner;
+        plan.conversation = world.conversation;
+        plan.actor = keys.principal;
+        plan.tenant = keys.tenant;
+        plan.targets.truncate(1);
+        plan.targets[0].keys = (keys.tenant, keys.principal);
+        assert!(plan.valid_targets());
         Self {
             service,
             runtime,
+            plan,
             _dir: dir,
         }
     }
 
     async fn enqueue(&self, name: &str, changed: bool) -> (Arc<Batch>, Route) {
-        let mut plan = super::super::tests::plan();
+        let mut plan = self.plan.clone();
         plan.policy = name.into();
-        plan.targets.truncate(1);
         plan.targets[0].changed = changed;
         plan.targets[0].child = format!("scodec_child_{name}");
         plan.created_ms = chrono::Utc::now().timestamp_millis();
@@ -184,9 +202,10 @@ async fn rollback_and_retry(updated: bool) {
     assert!(matches!(result, Err(Storage::Busy)));
     assert_eq!(route.record().unwrap(), original);
     let key = original.operation_id.clone();
+    let (tenant, actor) = (scene.plan.tenant, scene.plan.actor);
     let latest = runtime
         .durable
-        .read(move |r| r.session_result(9, 1, &key))
+        .read(move |r| r.session_result(tenant, actor, &key))
         .await
         .unwrap()
         .value
@@ -211,7 +230,7 @@ async fn rollback_and_retry(updated: bool) {
     let reopened = scene.restore(&batch).await;
     assert_eq!(
         reopened
-            .route("id1", &original.operation_id)
+            .route(&scene.plan.owner, &original.operation_id)
             .unwrap()
             .unwrap()
             .record()
@@ -256,7 +275,7 @@ async fn session_codec_no_change_is_recorded_without_advancing_the_native_revisi
     let reopened = scene.restore(&batch).await;
     assert_eq!(
         reopened
-            .route("id1", &done.operation_id)
+            .route(&scene.plan.owner, &done.operation_id)
             .unwrap()
             .unwrap()
             .record()
@@ -291,7 +310,7 @@ async fn session_codec_restart_cannot_reconstruct_old_queued_or_submitted_native
             .await
             .unwrap();
         let saved = reopened
-            .route("id1", &original.operation_id)
+            .route(&scene.plan.owner, &original.operation_id)
             .unwrap()
             .unwrap();
         let row = saved.record().unwrap();
@@ -318,7 +337,7 @@ async fn session_codec_restart_cannot_reconstruct_old_queued_or_submitted_native
         let again = scene.restore(&batch).await;
         assert_eq!(
             again
-                .route("id1", &row.operation_id)
+                .route(&scene.plan.owner, &row.operation_id)
                 .unwrap()
                 .unwrap()
                 .record()
@@ -481,7 +500,7 @@ async fn empty_codec_reconciliation_skips_external_writer_then_settles_later_bat
     restored.finish_recovery(db).await.unwrap();
     assert!(restored.recovered.lock().await.is_empty());
     let done = restored
-        .route("id1", &original.operation_id)
+        .route(&scene.plan.owner, &original.operation_id)
         .unwrap()
         .unwrap()
         .record()
@@ -520,7 +539,7 @@ async fn a_full_notification_pool_cannot_hide_committed_legacy_codec_work() {
         .await
         .unwrap();
     let done = reopened
-        .route("id1", &operation)
+        .route(&scene.plan.owner, &operation)
         .unwrap()
         .unwrap()
         .record()
@@ -530,7 +549,7 @@ async fn a_full_notification_pool_cannot_hide_committed_legacy_codec_work() {
     assert!(replay.recovered.lock().await.is_empty());
     assert_eq!(
         replay
-            .route("id1", &operation)
+            .route(&scene.plan.owner, &operation)
             .unwrap()
             .unwrap()
             .record()
@@ -588,7 +607,7 @@ async fn a_batch_after_idle_wakes_the_parked_reader_and_settles_only_its_origina
     assert!(replay.recovered.lock().await.is_empty());
     assert_eq!(
         replay
-            .route("id1", &done.operation_id)
+            .route(&scene.plan.owner, &done.operation_id)
             .unwrap()
             .unwrap()
             .record()

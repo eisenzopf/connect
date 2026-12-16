@@ -145,6 +145,7 @@ pub(super) fn apply_recovery(
     started: bool,
 ) -> Result<()> {
     row.require_handoff_model()?;
+    super::private_execution::require_standalone(c)?;
     if attempts::owns(c, &row.record.record_id)? {
         attempts::recovery_worker(c, &row.record.record_id)?;
     } else {
@@ -1294,6 +1295,7 @@ impl Store {
             )?;
             Some((p, issue_begin))
         } else {
+            super::private_execution::require_standalone(&tx)?;
             issue_begin()?;
             let changed = tx
                 .execute(
@@ -1481,6 +1483,7 @@ impl Store {
                 || Ok(()),
             );
         }
+        super::private_execution::require_standalone(&tx)?;
         if attempts::owns(&tx, &origin.record)? {
             if row.record.state != OperationState::Unknown {
                 attempts::recovery_worker(&tx, &origin.record)?;
@@ -1562,6 +1565,7 @@ impl Store {
             }
             let journal = attempts::owns(&tx, &receipt.record)?;
             if !journal {
+                super::private_execution::require_standalone(&tx)?;
                 tx.execute(
                     "UPDATE native_handoffs SET applied_json=?2 WHERE operation_record_id=?1",
                     params![receipt.record, receipt.observation],

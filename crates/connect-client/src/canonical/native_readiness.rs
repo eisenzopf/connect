@@ -196,6 +196,11 @@ struct State {
     ended: bool,
     frozen: Option<Value>,
     required_video: Vec<String>,
+    // The replacement command names the incumbent revision. The candidate
+    // offer always uses revision zero and cannot supply this information.
+    expected_revision: u64,
+    observed_revision: u64,
+    observed_state: Option<rvoip_uctp::v2::OperationState>,
     source_connection: String,
 }
 fn roots(scope: &CommandScope, frame: &Envelope) -> bool {
@@ -215,6 +220,7 @@ impl Shared {
         scope: &CommandScope,
         payload: &Value,
         required_video: Vec<String>,
+        revisions: (u64, u64),
         source_connection: &str,
     ) -> Result<()> {
         if payload["replacement_preparation"]["profile"] != "connect-replacement-media-v1" {
@@ -241,6 +247,9 @@ impl Shared {
             ended: false,
             frozen: None,
             required_video,
+            expected_revision: revisions.0,
+            observed_revision: revisions.1,
+            observed_state: None,
             source_connection: source_connection.to_owned(),
         });
         Ok(())
@@ -450,6 +459,10 @@ impl Shared {
         if current.request != ready.preparation.request
             || current.callback != ready.preparation.callback
             || current.payload != ready.preparation.payload
+            || current.challenge != ready.preparation.challenge
+            || current.source_connection != ready.preparation.source_connection
+            || current.audio != ready.preparation.audio
+            || current.video != ready.preparation.video
         {
             return Err(ClientError::Protocol);
         }
@@ -462,6 +475,46 @@ impl Shared {
             return Err(ClientError::Protocol);
         }
         s.frozen = Some(ready.payload.clone());
+        Ok(())
+    }
+
+    fn observe_ready_reply(
+        &self,
+        ready: &NativeReplacementReady,
+        update: &payloads::OperationUpdated,
+    ) -> Result<()> {
+        let mut guard = self.state.lock().map_err(|_| ClientError::Protocol)?;
+        let s = guard
+            .as_mut()
+            .filter(|s| s.confirmed && !s.ended)
+            .ok_or(ClientError::Protocol)?;
+        use rvoip_uctp::v2::OperationState::{Preparing, Ready};
+        // The reserved and Ready stages share one revision. Within that
+        // revision only a forward preparation acknowledgement may change
+        // state. In particular, a replay cannot rewrite a terminal receipt.
+        let crossed = update.revision == s.observed_revision
+            && s.observed_state.is_some_and(|previous| {
+                previous != update.state && !matches!((previous, update.state), (Preparing, Ready))
+            });
+        if s.frozen.as_ref() != Some(&ready.payload)
+            || s.request != ready.preparation.request
+            || s.scope.operation_id.as_deref() != Some(update.operation_id.as_str())
+            || update.record_id.as_ref().map(|id| id.as_str())
+                != Some(ready.preparation.record_id())
+            || update.command_type.as_deref() != Some("connection.replace")
+            || update.subscription_record_id.is_some()
+            || update.expected_revision != Some(s.expected_revision)
+            || update.revision < s.observed_revision
+            || crossed
+            // This route reports status only. A Ready acknowledgement is
+            // never the controller's full replacement result.
+            || update.result.is_some()
+            || update.problem.is_some()
+        {
+            return Err(ClientError::Protocol);
+        }
+        s.observed_revision = update.revision;
+        s.observed_state = Some(update.state);
         Ok(())
     }
 }
@@ -497,7 +550,7 @@ impl CanonicalClient {
                 ready.preparation.scope.clone(),
             )
             .await?;
-        super::calls::operation_reply(
+        let update = super::calls::operation_reply(
             &batch,
             ready
                 .preparation
@@ -505,7 +558,11 @@ impl CanonicalClient {
                 .operation_id
                 .as_deref()
                 .ok_or(ClientError::Protocol)?,
-        )
+        )?;
+        self.native_video
+            .readiness
+            .observe_ready_reply(ready, &update)?;
+        Ok(update)
     }
 }
 

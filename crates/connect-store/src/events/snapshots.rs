@@ -1,4 +1,5 @@
 use super::*;
+mod connections;
 use crate::{AuthorityMode, AuthorityScope};
 #[derive(Clone)]
 pub(super) struct Cached {
@@ -256,7 +257,21 @@ fn render_page(
                 return publications::visible(c, actor, cid, state);
             }
         }
-        visible(c, actor, cid, item)
+        // A captured connection immediately precedes its bounded block of
+        // streams, including when a page boundary separates the two.
+        let original = if matches!(item, SnapshotItem::Stream(_)) {
+            match entry.items[..index]
+                .iter()
+                .rev()
+                .find(|item| !matches!(item, SnapshotItem::Stream(_)))
+            {
+                Some(SnapshotItem::Connection(parent)) => Some(parent),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        visible(c, actor, cid, item, original)
     };
     let mut index = start;
     while index < entry.items.len() {
@@ -306,7 +321,13 @@ fn render_page(
     }
     Ok(result)
 }
-fn visible(c: &Connection, actor: &Actor, cid: &str, item: &SnapshotItem) -> Result<bool> {
+fn visible(
+    c: &Connection,
+    actor: &Actor,
+    cid: &str,
+    item: &SnapshotItem,
+    original: Option<&ConnectionState>,
+) -> Result<bool> {
     use connect_protocol::membership::ContentKind;
     Ok(match item {
         SnapshotItem::Conversation(_) => true,
@@ -336,6 +357,9 @@ fn visible(c: &Connection, actor: &Actor, cid: &str, item: &SnapshotItem) -> Res
                 && audience::visible(c, actor, cid, ContentKind::Session, &value.id)?
         }
         SnapshotItem::Connection(value) => {
+            if crate::operations::application::installed(c).is_some() {
+                return Ok(connections::revalidate(c, actor, cid, value)?.is_some());
+            }
             if !crate::connection_control::private_consultation::visible(
                 c,
                 actor,
@@ -356,16 +380,37 @@ fn visible(c: &Connection, actor: &Actor, cid: &str, item: &SnapshotItem) -> Res
             let Some(connection) = &value.connection_id else {
                 return Ok(false);
             };
-            let parent:Option<ConnectionState>=c.query_row("SELECT v.id,v.session_id,v.participant_id,v.membership_epoch,v.endpoint_id,e.device_id,v.generation,v.revision,v.state,v.replaces,json_set(v.readiness_json,'$.stream_revision',connect_observed_stream_v1(v.id,v.generation,v.observed_runtime_id,json_extract(v.readiness_json,'$.stream_revision'))),v.observed_runtime_id FROM connections v JOIN endpoints e ON e.id=v.endpoint_id WHERE v.id=?1",[connection],|r|Ok(ConnectionState{connection_id:r.get(0)?,session_id:r.get(1)?,participant_id:r.get(2)?,membership_epoch:r.get(3)?,endpoint_id:r.get(4)?,device_id:r.get(5)?,generation:r.get(6)?,revision:r.get(7)?,state:r.get(8)?,replaces:r.get(9)?,stream_revision:crate::events::stream_revision(r.get(8)?,r.get(10)?,r.get(11)?)?})).optional().map_err(|_|Error::storage())?;
-            let Some(parent) = parent else {
-                return Ok(false);
+            let parent = if crate::operations::application::installed(c).is_some() {
+                let Some(original) = original.filter(|p| {
+                    p.connection_id == *connection
+                        && p.session_id == value.session_id
+                        && p.participant_id == value.participant_id
+                }) else {
+                    return Ok(false);
+                };
+                let Some(parent) = connections::revalidate(c, actor, cid, original)? else {
+                    return Ok(false);
+                };
+                parent
+            } else {
+                let parent:Option<ConnectionState>=c.query_row("SELECT v.id,v.session_id,v.participant_id,v.membership_epoch,v.endpoint_id,e.device_id,v.generation,v.revision,v.state,v.replaces,json_set(v.readiness_json,'$.stream_revision',connect_observed_stream_v1(v.id,v.generation,v.observed_runtime_id,json_extract(v.readiness_json,'$.stream_revision'))),v.observed_runtime_id FROM connections v JOIN endpoints e ON e.id=v.endpoint_id WHERE v.id=?1",[connection],|r|Ok(ConnectionState{connection_id:r.get(0)?,session_id:r.get(1)?,participant_id:r.get(2)?,membership_epoch:r.get(3)?,endpoint_id:r.get(4)?,device_id:r.get(5)?,generation:r.get(6)?,revision:r.get(7)?,state:r.get(8)?,replaces:r.get(9)?,stream_revision:crate::events::stream_revision(r.get(8)?,r.get(10)?,r.get(11)?)?})).optional().map_err(|_|Error::storage())?;
+                let Some(parent) = parent else {
+                    return Ok(false);
+                };
+                if parent.session_id != value.session_id
+                    || parent.participant_id != value.participant_id
+                    || !visible(
+                        c,
+                        actor,
+                        cid,
+                        &SnapshotItem::Connection(parent.clone()),
+                        None,
+                    )?
+                {
+                    return Ok(false);
+                }
+                parent
             };
-            if parent.session_id != value.session_id
-                || parent.participant_id != value.participant_id
-                || !visible(c, actor, cid, &SnapshotItem::Connection(parent.clone()))?
-            {
-                return Ok(false);
-            }
             crate::native_stream_projection::snapshot(c, &parent)?
                 .iter()
                 .any(|now| {
@@ -473,7 +518,11 @@ pub(super) fn read_sources(
                 SnapshotItem::SessionParticipant(appearance),
             )?;
         }
-        let connections = crate::authority_facts::all(c, "SELECT v.id,v.participant_id,v.membership_epoch,v.endpoint_id,e.device_id,v.generation,v.revision,v.state,v.replaces,json_set(v.readiness_json,'$.stream_revision',connect_observed_stream_v1(v.id,v.generation,v.observed_runtime_id,json_extract(v.readiness_json,'$.stream_revision'))),v.observed_runtime_id FROM connections v JOIN participants p ON p.participant_id=v.participant_id AND p.membership_epoch=v.membership_epoch AND p.active=1 JOIN endpoints e ON e.id=v.endpoint_id JOIN devices d ON d.id=e.device_id AND d.revoked=0 WHERE v.session_id=?1 AND e.verification_state='verified' ORDER BY v.id", params![id], |r| {
+        let installed = crate::operations::application::installed(c).is_some();
+        let connections = if installed {
+            connections::capture(c, actor, cid, &id)?
+        } else {
+            crate::authority_facts::all(c, "SELECT v.id,v.participant_id,v.membership_epoch,v.endpoint_id,e.device_id,v.generation,v.revision,v.state,v.replaces,json_set(v.readiness_json,'$.stream_revision',connect_observed_stream_v1(v.id,v.generation,v.observed_runtime_id,json_extract(v.readiness_json,'$.stream_revision'))),v.observed_runtime_id FROM connections v JOIN participants p ON p.participant_id=v.participant_id AND p.membership_epoch=v.membership_epoch AND p.active=1 JOIN endpoints e ON e.id=v.endpoint_id JOIN devices d ON d.id=e.device_id AND d.revoked=0 WHERE v.session_id=?1 AND e.verification_state='verified' ORDER BY v.id", params![id], |r| {
                     Ok(ConnectionState {
                         connection_id: r.get(0)?,
                         session_id: id.clone(),
@@ -491,10 +540,11 @@ pub(super) fn read_sources(
                             r.get(10)?,
                         )?,
                     })
-                })?;
+                })?
+        };
         for parent in connections {
             let value = SnapshotItem::Connection(parent.clone());
-            if visible(c, actor, cid, &value)? {
+            if installed || visible(c, actor, cid, &value, None)? {
                 push(&mut items, &mut bytes, value)?;
                 for stream in crate::native_stream_projection::snapshot(c, &parent)? {
                     push(&mut items, &mut bytes, SnapshotItem::Stream(stream))?;

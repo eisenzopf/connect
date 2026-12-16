@@ -40,9 +40,35 @@ pub(super) fn admission_readers(
     crate::AuthorityScope::merged(&readers)
 }
 pub(crate) fn tenant(c: &Connection, actor: &Actor) -> Result<String> {
+    if let Some(tenant) = crate::identity::direct::Directory::tenant(c, actor)? {
+        return Ok(tenant);
+    }
     crate::authority_facts::tenant(c, &actor.identity_id)?.ok_or_else(Error::forbidden)
 }
+fn directory(c: &Connection, cid: &str) -> Result<Option<crate::RuntimeSessionDirectory>> {
+    let Some(owner) = crate::authority_facts::active_owner(c) else {
+        return Ok(None);
+    };
+    if owner.session_writer.get().is_none() {
+        return Ok(None);
+    }
+    owner.session_directories.live(cid)
+}
+
 fn member(c: &Connection, actor: &Actor, cid: &str, pid: &str) -> Result<MemberView> {
+    if let Some(room) = directory(c, cid)? {
+        let value = &room.resolve(pid)?.member;
+        // The alias map also accepts identity IDs. A physical selection
+        // must name the participant at this exact directory incarnation.
+        if !value.active
+            || value.participant_id != pid
+            || !room.current()
+            || !actor.permits_recipient(&value.identity_id)
+        {
+            return Err(Error::forbidden());
+        }
+        return Ok(value.clone());
+    }
     let identity: Option<String> = crate::authority_facts::participant_identity(c, cid, pid)?;
     let value = crate::audience::member(c, &identity.ok_or_else(Error::forbidden)?, cid, true)?;
     if !actor.permits_recipient(&value.identity_id) {
@@ -66,13 +92,12 @@ fn add_member(
 }
 fn add_endpoint(c: &Connection, id: &str, owner: &str, sources: &mut Sources) -> Result<()> {
     if let Some(index) = crate::operations::application::installed(c) {
-        if let Some(endpoint) = index.resources.endpoint(id)? {
-            if endpoint.device.identity != owner || !endpoint.verified() {
-                return Err(Error::forbidden());
-            }
-            sources.endpoints.insert(id.into(), endpoint.revision);
-            return Ok(());
+        let endpoint = index.resources.endpoint(id)?.ok_or_else(Error::forbidden)?;
+        if endpoint.device.identity != owner || !endpoint.verified() {
+            return Err(Error::forbidden());
         }
+        sources.endpoints.insert(id.into(), endpoint.revision);
+        return Ok(());
     }
     let revision: Option<u64> = c.query_row("SELECT e.revision FROM endpoints e JOIN identities i ON i.id=e.identity_id AND i.tenant_id=e.tenant_id WHERE e.id=?1 AND e.identity_id=?2 AND e.verification_state='verified' AND i.revoked=0",params![id,owner],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
     sources
@@ -159,12 +184,16 @@ pub(super) fn admission(
         session.session.state.clone(),
         session.initiator_identity.clone(),
     );
-    let closed: bool = crate::authority_facts::one(
-        c,
-        "SELECT closed FROM conversations WHERE id=?1",
-        rusqlite::params![&r.conversation_id],
-        |v| v.get(0),
-    )?;
+    let room = directory(c, &r.conversation_id)?;
+    let closed = match &room {
+        Some(d) => d.closed || !d.current(),
+        None => crate::authority_facts::one(
+            c,
+            "SELECT closed FROM conversations WHERE id=?1",
+            rusqlite::params![&r.conversation_id],
+            |v| v.get(0),
+        )?,
+    };
     if revision != r.expected_revision
         && revision != super::consultation_source::admission_revision(c, actor, r, store)?
     {
@@ -184,14 +213,22 @@ pub(super) fn admission(
         session_incarnation: None,
     };
     for id in [&actor.identity_id, &owner] {
-        let m = crate::audience::member(c, id, &r.conversation_id, true)?;
-        add_member(
-            c,
-            actor,
-            &r.conversation_id,
-            &m.participant_id,
-            &mut sources,
-        )?;
+        let m = match &room {
+            Some(d) => {
+                let member = &d.resolve(id)?.member;
+                if !d.current() || !member.active || &member.identity_id != id {
+                    return Err(Error::forbidden());
+                }
+                member.clone()
+            }
+            None => crate::audience::member(c, id, &r.conversation_id, true)?,
+        };
+        if !actor.permits_recipient(&m.identity_id) {
+            return Err(Error::forbidden());
+        }
+        sources
+            .members
+            .insert(m.participant_id, (m.identity_id, m.membership_epoch));
     }
     let retained = add_connection(c, actor, r, r.intent.retained(), false, &mut sources, store)?;
     let source = r

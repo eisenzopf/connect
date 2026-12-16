@@ -13,7 +13,7 @@ use crate::{
 use connect_durable::session_journal::{
     Delivery, Entry, Fact, Phase, SUBJECT_CONNECTION_PREPARATION,
 };
-use connect_protocol::{membership::MemberView, Operation};
+use connect_protocol::{events::ConnectionState, membership::MemberView, Operation};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -76,6 +76,7 @@ struct Envelope {
 #[derive(Default)]
 struct State {
     connections: BTreeMap<String, Arc<Preparation>>,
+    by_session: BTreeMap<String, BTreeMap<String, Arc<Preparation>>>,
     originals: BTreeMap<(String, String), Arc<Preparation>>,
     events: BTreeMap<i64, Arc<Preparation>>,
 }
@@ -95,10 +96,50 @@ impl State {
         if d.problem.is_none() {
             self.connections
                 .insert(d.value.connection_id.clone(), d.clone());
+            self.by_session
+                .entry(d.value.session_id.clone())
+                .or_default()
+                .insert(d.value.connection_id.clone(), d.clone());
             self.events.insert(d.sequence, d.clone());
         }
         self.originals.insert(original, d);
         Ok(())
+    }
+
+    fn snapshot_connections(
+        &self,
+        session: &str,
+        connection: Option<&str>,
+    ) -> Vec<(ConnectionState, String, String)> {
+        let Some(sources) = self.by_session.get(session) else {
+            return Vec::new();
+        };
+        let project = |d: &Arc<Preparation>| {
+            let v = &d.value;
+            (
+                ConnectionState {
+                    connection_id: v.connection_id.clone(),
+                    session_id: v.session_id.clone(),
+                    participant_id: v.participant_id.clone(),
+                    membership_epoch: v.membership_epoch,
+                    endpoint_id: v.endpoint_id.clone(),
+                    // The snapshot owner resolves the current verified device
+                    // and overlays physical observations before disclosure.
+                    device_id: String::new(),
+                    generation: v.generation,
+                    revision: v.revision,
+                    stream_revision: None,
+                    state: v.state.clone(),
+                    replaces: None,
+                },
+                d.owner.clone(),
+                d.tenant.clone(),
+            )
+        };
+        match connection {
+            Some(id) => sources.get(id).into_iter().map(project).collect(),
+            None => sources.values().map(project).collect(),
+        }
     }
 }
 impl Index {
@@ -126,6 +167,20 @@ pub(crate) fn get(c: &Connection, id: &str) -> Result<Option<Arc<Preparation>>> 
     let state = v.preparations.0.read().map_err(io)?;
     Ok(state.connections.get(id).cloned())
 }
+/// Only committed, successful preparations enter this index. Both replay
+/// and publication use State::insert, with the same ordering by connection ID.
+pub(crate) fn snapshot_connections(
+    c: &Connection,
+    session: &str,
+    connection: Option<&str>,
+) -> Result<Vec<(ConnectionState, String, String)>> {
+    let Some(v) = installed(c) else {
+        return Ok(Vec::new());
+    };
+    let state = v.preparations.0.read().map_err(io)?;
+    Ok(state.snapshot_connections(session, connection))
+}
+
 pub(crate) fn endpoint(
     c: &Connection,
     id: &str,
@@ -173,6 +228,10 @@ impl ControlReceipt for Receipt {
     }
 }
 impl Preparation {
+    pub(crate) fn journal_scope(&self) -> (i64, (i64, i64, i64)) {
+        (self.sequence, (self.tenant_k, self.actor_k, self.room))
+    }
+
     fn original(&self) -> Original {
         Original {
             tenant: self.tenant.clone(),
@@ -369,10 +428,9 @@ pub(crate) fn recover(
     vault: Option<&Vault>,
     parents: &parent::Index,
     refs: &mut BTreeSet<String>,
-    install: bool,
-) -> Result<()> {
+) -> Result<Index> {
     if !c.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='durable_journal_facts')", [], |r| r.get::<_, bool>(0)).map_err(io)? {
-        return Ok(());
+        return Ok(Index::default());
     }
     let mut state = State::default();
     let mut after = 0;
@@ -415,15 +473,24 @@ pub(crate) fn recover(
             state.insert(Arc::new(d))?;
         }
     }
-    if install {
-        *vault
-            .ok_or_else(Error::storage)?
-            .preparations
-            .0
-            .write()
-            .map_err(io)? = state;
+    Ok(Index(RwLock::new(state)))
+}
+
+impl Index {
+    pub(crate) fn snapshot(&self, connection: &str) -> Result<Arc<Preparation>> {
+        self.0
+            .read()
+            .map_err(io)?
+            .connections
+            .get(connection)
+            .cloned()
+            .ok_or_else(Error::storage)
     }
-    Ok(())
+
+    pub(crate) fn activate(self, vault: &Vault) -> Result<()> {
+        *vault.preparations.0.write().map_err(io)? = self.0.into_inner().map_err(io)?;
+        Ok(())
+    }
 }
 
 pub(crate) fn stage(
@@ -567,4 +634,92 @@ pub(crate) fn stage(
         new_receipt: true,
         outcome,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn source(session: &str, id: &str, seq: i64, accepted: bool) -> Result<Arc<Preparation>> {
+        let mut d = Preparation {
+            value: PreparedConnection {
+                connection_id: id.into(),
+                conversation_id: "room".into(),
+                session_id: session.into(),
+                participant_id: "participant".into(),
+                membership_epoch: 3,
+                endpoint_id: "endpoint".into(),
+                generation: 1,
+                revision: 0,
+                state: "preparing".into(),
+            },
+            runtime_connection_id: if accepted {
+                format!("runtime_{seq}")
+            } else {
+                String::new()
+            },
+            operation_id: format!("offer_{seq}"),
+            owner: "owner".into(),
+            record: String::new(),
+            credential: "grant".into(),
+            offer: json!({}),
+            operation: format!("nprep_{seq}"),
+            tenant: "tenant".into(),
+            resources: vec!["owner".into()],
+            endpoint: "endpoint".into(),
+            created_at: 10,
+            installation: "installation".into(),
+            sequence: seq,
+            tenant_k: 1,
+            actor_k: 2,
+            room: 3,
+            digest: "0".repeat(64),
+            participant: None,
+            expected_revision: None,
+            session_revision: 1,
+            recipients: if accepted {
+                vec![Address {
+                    identity: "owner".into(),
+                    participant: "participant".into(),
+                    epoch: 3,
+                    principal: 2,
+                }]
+            } else {
+                Vec::new()
+            },
+            object: None,
+            problem: (!accepted).then(conflict),
+        };
+        d.record = d.original().record()?;
+        d.fact(serde_json::to_vec(&d).map_err(io)?)?;
+        Ok(Arc::new(d))
+    }
+
+    #[test]
+    fn preparation_snapshot_scopes_successes_to_the_exact_session_and_connection() -> Result<()> {
+        let mut state = State::default();
+        state.insert(source("one", "z", 1, true)?)?;
+        state.insert(source("two", "b", 2, true)?)?;
+        state.insert(source("one", "a", 3, true)?)?;
+        state.insert(source("one", "denied", 4, false)?)?;
+        assert!(state.insert(source("two", "a", 5, true)?).is_err());
+        let all = state.snapshot_connections("one", None);
+        assert_eq!(all.len(), 2);
+        let (first, owner, tenant) = &all[0];
+        assert_eq!(first.connection_id, "a");
+        assert_eq!(all[1].0.connection_id, "z");
+        assert_eq!((owner.as_str(), tenant.as_str()), ("owner", "tenant"));
+        assert_eq!(
+            (first.generation, first.revision, first.membership_epoch),
+            (1, 0, 3)
+        );
+        assert_eq!(first.state, "preparing");
+        assert!(first.stream_revision.is_none() && first.replaces.is_none());
+        assert!(first.device_id.is_empty());
+        assert_eq!(state.snapshot_connections("one", Some("a")), all[..1]);
+        assert!(state.snapshot_connections("two", Some("a")).is_empty());
+        assert!(state.snapshot_connections("one", Some("denied")).is_empty());
+        assert!(state.snapshot_connections("missing", None).is_empty());
+        Ok(())
+    }
 }

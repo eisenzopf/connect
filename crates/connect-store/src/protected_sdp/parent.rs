@@ -19,6 +19,24 @@ pub(crate) struct Object {
     name: String,
 }
 impl Object {
+    pub(crate) fn ice_original(
+        v: &Vault,
+        scope: &Value,
+        text: &str,
+        direct: bool,
+    ) -> Result<String> {
+        if !direct {
+            return Ok(Self::stage(v, scope, text)?.name);
+        }
+        // Direct native preparation acknowledged this object already. An
+        // ICE update cannot manufacture a missing parent from its input.
+        let proof = Self::new(v, v.reference(scope, text.as_bytes())?)?;
+        if v.parents.read(v, scope, &proof.commitment)?.0 != text {
+            return Err(Error::storage());
+        }
+        Ok(proof.name)
+    }
+
     pub(super) fn new(vault: &Vault, name: String) -> Result<Self> {
         identifier(&name)?;
         let commitment = vault.reference(&json!(["protected-parent/v1"]), name.as_bytes())?;
@@ -158,6 +176,7 @@ impl Decision {
     fn fact(&self, body: Vec<u8>) -> Result<Fact> {
         if self.objects.is_empty()
             || self.objects.len() > 2
+            || (self.purpose == Purpose::Offer) != self.evidence.is_none()
             || (!matches!(self.purpose, Purpose::Setup | Purpose::Uncertain)
                 && self.objects.len() != 1)
             || self.installation.is_empty()
@@ -213,10 +232,6 @@ impl Decision {
         let sql=match (purpose,command.as_str()){
             (Purpose::Offer,"connection.prepare")=>"SELECT json_extract(intent_json,'$.request.intent.offer.substrate_setup.sdp') FROM operations WHERE record_id=?1",
             (Purpose::Offer,"connection.offer")=>"SELECT json_extract(intent_json,'$.offer.substrate_setup.sdp') FROM operations WHERE record_id=?1",
-            (Purpose::Confirmation,"connection.replace")=>"SELECT json_extract(plan_json,'$.confirmation.reference') FROM native_replacements WHERE operation_record_id=?1",
-            (Purpose::Setup|Purpose::Uncertain,"connection.replace")=>"SELECT DISTINCT json_extract(observation_json,'$.intent.offer.substrate_setup.sdp')
-                FROM operation_effects WHERE operation_record_id=?1 AND provider IN ('native-replacement-allocate','native-replacement-start')
-                AND json_type(observation_json,'$.intent.offer.substrate_setup.sdp') IS NOT NULL ORDER BY 1",
             _=>return Err(Error::storage()),
         };
         let commitments = c
@@ -391,31 +406,18 @@ pub(crate) fn offer(
     let objects = vault(c)?;
     let name = objects.reference(&scope, slot.as_str().ok_or_else(Error::storage)?.as_bytes())?;
     let object = Object::new(&objects, name)?;
-    if objects
-        .parents
-        .0
-        .read()
-        .map_err(io)?
-        .contains_key(&object.commitment)
-    {
-        if objects
+    // Both successful and refused preparations retain their original in
+    // the same preparation fact. Replaying the wire is never a new owner.
+    if intent.operation_id != operation
+        || objects
             .parents
             .read(&objects, &scope, &object.commitment)?
             .0
             != slot.as_str().ok_or_else(Error::storage)?
-        {
-            return Err(Error::storage());
-        }
-        return Ok(None);
+    {
+        return Err(Error::storage());
     }
-    let record: String = c
-        .query_row(
-            "SELECT record_id FROM operations WHERE operation_id=?1 AND owner_id=?2",
-            params![operation, owner],
-            |r| r.get(0),
-        )
-        .map_err(io)?;
-    Pending::prepare(c, &record, Purpose::Offer, vec![object])
+    Ok(None)
 }
 
 pub(crate) fn commit(
@@ -455,13 +457,16 @@ impl Publications {
         connection: &str,
         commitment: &str,
     ) -> Result<Option<Value>> {
-        let Some((record, _, _)) = self.0.get(commitment) else {
+        let Some((record, _, purpose)) = self.0.get(commitment) else {
             return Ok(None);
         };
-        parents
+        if *purpose == Purpose::Offer {
+            return Ok(None);
+        }
+        let start = parents
             .capture(record, "start")?
-            .map(|s| s.scope(c, record, connection, commitment))
-            .transpose()
+            .ok_or_else(Error::storage)?;
+        start.scope(c, record, connection, commitment).map(Some)
     }
     pub(super) fn scope(
         &self,
@@ -629,7 +634,12 @@ mod tests {
         assert_ne!(o.name, o.commitment);
         assert!(v.read(&scope, &o.commitment).is_err());
         assert!(v.parents.read(&v, &scope, &o.commitment).is_err());
+        assert!(Object::ice_original(&v, &scope, text, true).is_err());
         v.parents.enroll_for_test(&v, &o).unwrap();
+        assert_eq!(
+            Object::ice_original(&v, &scope, text, true).unwrap(),
+            o.name
+        );
         assert_eq!(v.parents.read(&v, &scope, &o.commitment).unwrap().0, text);
         assert!(v
             .parents
@@ -643,6 +653,8 @@ mod tests {
             bytes.lock().unwrap().remove(&o.name);
         }
         assert!(Object::stage(&v, &scope, text).is_err());
+        assert!(Object::ice_original(&v, &scope, text, true).is_err());
+        assert!(v.read(&scope, &o.name).is_err());
     }
 
     #[test]

@@ -480,12 +480,20 @@ pub(crate) fn visible(c: &Connection, actor: &Actor, connection: &str) -> Result
     if !super::handoff_preparation::visible(c, actor, connection)? {
         return Ok(false);
     }
-    let audience: Option<String> = crate::authority_facts::row(
-        c,
-        "SELECT audience_json FROM consultation_candidate_bindings WHERE connection_id=?1",
-        rusqlite::params![connection],
-        |r| r.get(0),
-    )?;
+    let audience: Option<String> =
+        match crate::transitions::private_execution::links::audience(c, connection)? {
+            Some(original) => Some(original),
+            // Only the immutable pre-mount legs remain outside the installed
+            // directory. Restrict both historical sources to this exact name.
+            None => crate::authority_facts::row(
+                c,
+                "SELECT audience_json FROM main.native_consultation_legs WHERE connection_id=?1
+             UNION ALL
+             SELECT audience_json FROM main.sip_consultation_reservations WHERE connection_id=?1",
+                rusqlite::params![connection],
+                |r| r.get(0),
+            )?,
+        };
     let Some(audience) = audience else {
         return Ok(true);
     };

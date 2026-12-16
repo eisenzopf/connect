@@ -112,6 +112,7 @@ impl Maps {
                     || b.session != p.session
                     || b.conversation != p.conversation
                     || source.parent_operation != r.source.parent_operation
+                    || source.origin != r.source.origin
                     || source.peer != r.source.peer
                     || source.participant != r.source.participant
                     || source.epoch != r.source.epoch
@@ -177,6 +178,7 @@ pub(crate) fn recover(
     vault: Option<&Vault>,
     refs: &mut BTreeSet<String>,
     install: bool,
+    preparations: &crate::connection_control::preparation::Index,
 ) -> Result<()> {
     // An unbound store can be initialized and backed up before the
     // installation's durable worker has created its first journal.
@@ -201,6 +203,17 @@ pub(crate) fn recover(
             conversation: f.conversation_k.ok_or_else(Error::storage)?,
         };
         if let Change::Admit(source) = change {
+            if source.binding.expected == 0 {
+                if let Origin::Direct(anchor) = &source.origin {
+                    let prepared = preparations.snapshot(&source.binding.connection)?;
+                    let original =
+                        super::super::parent::Object::new(vault, source.binding.previous.clone())?;
+                    if prepared.offer["substrate_setup"]["sdp"] != original.commitment {
+                        return Err(Error::storage());
+                    }
+                    anchor.verify(c, &prepared, &source, address, e.seq)?;
+                }
+            }
             let receipt = maps.open(*source, address, e.seq, Default::default())?;
             let held = receipt.evidence(vault)?;
             wire::validate_restart_candidate(&held.previous, &held.proposed).map_err(io)?;

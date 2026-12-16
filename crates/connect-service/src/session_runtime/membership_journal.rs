@@ -89,6 +89,12 @@ pub(crate) struct Directory {
 }
 
 impl Directory {
+    fn publication_current(&self, generation: u64) -> bool {
+        self.generation.load(MemoryOrder::Acquire) == generation
+            && self.withdrawing.load(MemoryOrder::Acquire) == 0
+            && !self.propagation_failed.load(MemoryOrder::Acquire)
+    }
+
     pub fn new(
         tenant: TenantId,
         tenant_k: i64,
@@ -499,13 +505,45 @@ impl Writer {
         {
             return Err(Refusal::Unavailable);
         }
-        // Shared by ordinary requests, including after cancellation. Only
-        // the ordered publication of a priority withdrawal needs exclusivity.
-        let in_flight = directory
-            .receipts
-            .clone()
-            .try_read_owned()
-            .map_err(|_| Refusal::Unavailable)?;
+        // A second invitation decision must observe either the published
+        // revision or a rollback. Wait before taking the directory read guard
+        // so priority withdrawals never queue behind an invitation waiter.
+        let (invitation_turn, in_flight) = match self.views.invitation_turn(&admission, &request)? {
+            Some(turn) => {
+                let expires = self
+                    .clock
+                    .checked_add(std::time::Duration::from_millis(deadline))
+                    .ok_or(Refusal::Unavailable)?;
+                let turn = tokio::time::timeout_at(expires, turn.lock_owned())
+                    .await
+                    .map_err(|_| Refusal::Unavailable)?;
+                // The previous decision wakes a lifecycle writer before it
+                // releases this turn. Let that writer finish under the same
+                // absolute cutoff. A withdrawal invalidates the waiter even
+                // if its exclusive publication finishes before we resume.
+                let valid =
+                    || tick(self.clock) < deadline && directory.publication_current(generation);
+                if !valid() {
+                    return Err(Refusal::Unavailable);
+                }
+                let permit =
+                    tokio::time::timeout_at(expires, directory.receipts.clone().read_owned())
+                        .await
+                        .map_err(|_| Refusal::Unavailable)?;
+                if !valid() {
+                    return Err(Refusal::Unavailable);
+                }
+                (Some(turn), permit)
+            }
+            None => (
+                None,
+                directory
+                    .receipts
+                    .clone()
+                    .try_read_owned()
+                    .map_err(|_| Refusal::Unavailable)?,
+            ),
+        };
         if admission.closing.is_none()
             && self
                 .host
@@ -521,17 +559,16 @@ impl Writer {
             .await?;
         let retained = admission.clone();
         let admitted = directory.clone();
-        let current =
-            move || current() && admitted.generation.load(MemoryOrder::Acquire) == generation;
+        let current = move || current() && admitted.publication_current(generation);
         let stage = match self
             .turn()
             .stage(&self.runtime, admission, request, Some(self))
         {
             Ok(stage) => stage,
             Err(error) => {
-                // A digest conflict discloses a saved original just as a
-                // replay does. A revoked admission may observe neither.
-                if error == Refusal::Conflict && !current() {
+                // A conflict can disclose a saved original or the outcome of
+                // a competing decision. A revoked admission may observe neither.
+                if error.code() == "conflict" && !current() {
                     return Err(Refusal::Forbidden);
                 }
                 return Err(error);
@@ -629,6 +666,8 @@ impl Writer {
                     aggregate,
                     current,
                     move |slot, decision, seq| {
+                        // The receipt owns this turn even if its caller disconnects.
+                        let _invitation_turn = invitation_turn;
                         held.committed(&decision.releases);
                         let result = (|| {
                             views.commit(proposal, seq, &confirmed)?;

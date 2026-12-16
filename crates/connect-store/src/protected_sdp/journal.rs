@@ -20,9 +20,17 @@ mod fold;
 mod read;
 pub(crate) use fold::recover;
 
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) enum Origin {
+    Session,
+    Direct(crate::transitions::native_command::parent::IceAnchor),
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Source {
+    pub origin: Origin,
     pub binding: Binding,
     pub parent_operation: String,
     pub previous_scope: Value,

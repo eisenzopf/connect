@@ -1515,6 +1515,8 @@ pub mod audio;
 #[path = "replace_timing.rs"]
 mod replace_timing;
 
+pub const AUDIO_FRAME_PERIOD: Duration = Duration::from_millis(20);
+
 async fn watch_audio(
     speaker: &mut Party,
     listener: &mut Party,
@@ -1522,7 +1524,7 @@ async fn watch_audio(
     window: Option<(Instant, &std::sync::OnceLock<Instant>)>,
 ) -> MediaWatch {
     let mut exchange = replace_timing::Audio::default();
-    let mut tick = tokio::time::interval(Duration::from_millis(20));
+    let mut tick = tokio::time::interval(AUDIO_FRAME_PERIOD);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut watch = MediaWatch {
         heard: 0,
@@ -1582,6 +1584,17 @@ pub async fn while_talking<T>(
     listener: &mut Party,
     work: impl std::future::Future<Output = T>,
 ) -> (T, MediaWatch) {
+    while_talking_with_tail(speaker, listener, Duration::from_millis(200), work).await
+}
+
+/// Keep observing for a fixed time after signalling, regardless of how many
+/// frames arrive. A silent route cannot extend its own observation window.
+pub async fn while_talking_with_tail<T>(
+    speaker: &mut Party,
+    listener: &mut Party,
+    tail_duration: Duration,
+    work: impl std::future::Future<Output = T>,
+) -> (T, MediaWatch) {
     let stop = Arc::new(AtomicBool::new(false));
     let completed = std::sync::OnceLock::new();
     let watching = watch_audio(
@@ -1602,7 +1615,7 @@ pub async fn while_talking<T>(
                 output = Some(done);
                 // Keep listening a little after the work to catch a late gap,
                 // without ever pausing the watcher.
-                tail.as_mut().reset(Instant::now() + Duration::from_millis(200));
+                tail.as_mut().reset(Instant::now() + tail_duration);
             }
             _ = &mut tail, if output.is_some() => {
                 stop.store(true, Ordering::Release);

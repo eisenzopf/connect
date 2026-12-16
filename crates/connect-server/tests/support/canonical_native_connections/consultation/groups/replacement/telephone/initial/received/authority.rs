@@ -32,25 +32,40 @@ async fn signal(client: &mut CanonicalClient, phase: &str) -> Envelope {
     panic!("missing signal behind lifecycle hints")
 }
 async fn settled(
+    f: &Fixture,
     http: &mut CanonicalHttpClient,
     operation: &str,
     scope: &CommandScope,
 ) -> OperationUpdated {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
-    loop {
-        let r = http.operation_get(operation, scope.clone()).await.unwrap();
-        if matches!(
-            r.state,
+    let (sender, mut wake) = tokio::sync::broadcast::channel(8);
+    let listener: Arc<dyn connect_store::StoreChangeSignal> = Arc::new(NativeOperationSignal {
+        conversation: scope.conversation_id.clone().unwrap(),
+        operation: operation.into(),
+        sender,
+    });
+    f.server.store.register_store_changes(&listener).unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        let mut current = http.operation_get(operation, scope.clone()).await.unwrap();
+        assert_eq!(current.operation_id.as_str(), operation);
+        let original = current.record_id.clone().unwrap();
+        while !matches!(
+            current.state,
             OperationState::Completed
                 | OperationState::Failed
                 | OperationState::Unknown
                 | OperationState::Cancelled
         ) {
-            return r;
+            native_operation_changed(&mut wake, original.as_str()).await;
+            let next = http.operation_get(operation, scope.clone()).await.unwrap();
+            assert_eq!(next.operation_id, current.operation_id);
+            assert_eq!(next.record_id.as_ref(), Some(&original));
+            assert!(next.revision >= current.revision);
+            current = next;
         }
-        assert!(tokio::time::Instant::now() < deadline);
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+        current
+    })
+    .await
+    .expect("missing received DTMF settlement")
 }
 fn count(db: &rusqlite::Connection) -> u64 {
     db.query_row(
@@ -72,6 +87,7 @@ pub(in super::super) async fn exercise(
     cid: &str,
     phone_key: &str,
     algorithm: &str,
+    admission: &super::super::journal::Admission,
 ) {
     let db = rusqlite::Connection::open_with_flags(
         &f.config.database,
@@ -96,21 +112,9 @@ pub(in super::super) async fn exercise(
         ..Default::default()
     };
     let native_id = native[0].id.clone();
-    let native_key = f
-        .server
-        .store
-        .authenticate(&f.client.credential)
-        .unwrap()
-        .credential_id;
-    let original_native: Vec<String> = serde_json::from_str(
-        &db.query_row(
-            "SELECT operations FROM credentials WHERE id=?1",
-            [&native_key],
-            |r| r.get::<_, String>(0),
-        )
-        .unwrap(),
-    )
-    .unwrap();
+    let source = f.server.store.authenticate(&f.client.credential).unwrap();
+    let native_key = source.credential_id;
+    let original_native = source.scope.operations;
     assert!(!original_native.iter().any(|v| v == "*"));
     // Prove the current writer before changing rights.
     send_info(peer).await;
@@ -123,6 +127,7 @@ pub(in super::super) async fn exercise(
     frame_scope(&first, &native_id);
     assert_eq!(
         settled(
+            f,
             &mut http,
             first.scope(WireScope::Operation).unwrap(),
             &scope
@@ -188,6 +193,7 @@ pub(in super::super) async fn exercise(
         frame_scope(&frame, &native_id);
         assert_eq!(frame.original()["payload"]["source"], kind);
         let status = settled(
+            f,
             &mut http,
             frame.scope(WireScope::Operation).unwrap(),
             &scope,
@@ -223,6 +229,7 @@ pub(in super::super) async fn exercise(
     .unwrap();
     frame_scope(&frame, &native_id);
     let status = settled(
+        f,
         &mut http,
         frame.scope(WireScope::Operation).unwrap(),
         &scope,
@@ -266,6 +273,7 @@ pub(in super::super) async fn exercise(
     frame_scope(&recovered, &native_id);
     assert_eq!(
         settled(
+            f,
             &mut http,
             recovered.scope(WireScope::Operation).unwrap(),
             &scope
@@ -306,6 +314,7 @@ pub(in super::super) async fn exercise(
     drop(next);
     frame_scope(&recovered, &native_id);
     let final_status = settled(
+        f,
         &mut http,
         recovered.scope(WireScope::Operation).unwrap(),
         &scope,
@@ -314,7 +323,7 @@ pub(in super::super) async fn exercise(
     assert_eq!(final_status.state, OperationState::Completed);
     assert_eq!(count(&db), 6);
     assert_eq!(peer.unique(), 1);
-    assert_eq!(db.query_row("SELECT count(*) FROM initial_telephone_answers WHERE connected_at IS NOT NULL AND retired_at IS NULL",[],|r|r.get::<_,u64>(0)).unwrap(),1);
+    assert!(!admission.read(&db).unwrap().retired);
     assert!(!peer.methods.lock().unwrap().contains(&Method::Bye));
     samples.push(json!({"phase":"recipient-denied","ack":ack,
         "sources_before":before_denial,"sources_after":after_denial}));

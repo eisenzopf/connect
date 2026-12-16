@@ -1863,15 +1863,18 @@
       "TX-025",
       "TX-027"
     ],
-    "responsibility": "Recover the current assistant reservation and provider observations. Retain unresolved work until its matching completion.",
+    "responsibility": "Recover assistant custody and encrypted Session and task context receipts. Keep original audience and cursor order. Withhold unresolved selections after restart.",
     "owners": [
       "assistant_lifecycle#append",
-      "assistant_lifecycle#prepare"
+      "assistant_lifecycle#prepare",
+      "assistant_lifecycle/session_context#select",
+      "assistant_lifecycle/session_context#finish"
     ],
     "readers": [
       "assistant_lifecycle#recover",
       "assistant_lifecycle#find",
-      "assistant_lifecycle#reserved"
+      "assistant_lifecycle#reserved",
+      "assistant_lifecycle/session_context#selection"
     ],
     "tables": [],
     "subject": "SUBJECT_ASSISTANT_LIFECYCLE"
@@ -1901,5 +1904,34 @@
     ],
     "tables": [],
     "subject": "SUBJECT_NATIVE_DATA_WRITE"
+  },
+  "WR-064": {
+    "title": "Private incoming voice contacts",
+    "storage": "Rust and facts",
+    "transactions": [
+      "TX-004",
+      "TX-014",
+      "TX-018",
+      "TX-020",
+      "TX-022",
+      "TX-023",
+      "TX-024",
+      "TX-025",
+      "TX-027"
+    ],
+    "responsibility": "Hold authenticated voice observations and decisions under the route account. Append encrypted evidence with the related scan or imported call. Restore original candidates, owner and immutable decisions without provider IO.",
+    "owners": [
+      "incoming_contacts#capture_voice",
+      "incoming_contacts/voice#Delta::decide",
+      "transitions/provider_sessions/journal/contacts#stage",
+      "transitions/provider_sessions/journal/incoming#Batch::commit"
+    ],
+    "readers": [
+      "transitions/provider_sessions/journal/contacts#Replay::contact",
+      "incoming_contacts/voice#State::replay",
+      "incoming_contacts#visible_voice"
+    ],
+    "tables": [],
+    "subject": "SUBJECT_INCOMING_CONTACT"
   }
 }

@@ -13,6 +13,8 @@ use std::{
 };
 
 mod apply;
+mod contacts;
+use crate::incoming_contacts::voice;
 pub(crate) mod incoming;
 mod reads;
 pub(super) mod routes;
@@ -60,6 +62,8 @@ enum Change {
     },
     Scanned {
         cursor: routes::Cursor,
+        #[serde(default)]
+        contacts: u32,
     },
     Start,
     End,
@@ -124,6 +128,7 @@ pub(super) struct Call {
 type Resource = (String, String, String, String);
 #[derive(Default)]
 struct Calls {
+    contacts: voice::State,
     routes: routes::Routes,
     by_id: BTreeMap<String, Arc<Call>>,
     resources: BTreeMap<Resource, String>,
@@ -285,6 +290,7 @@ impl Store {
 }
 pub(crate) fn recover(c: &Connection, vault: &Vault) -> Result<Arc<Index>> {
     let mut rows = Calls::default();
+    let mut pending = contacts::Replay::default();
     let mut after = 0;
     let mut installation = None;
     loop {
@@ -294,7 +300,12 @@ pub(crate) fn recover(c: &Connection, vault: &Vault) -> Result<Arc<Index>> {
             break;
         }
         for entry in page {
-            Store::check_provider_effect(&entry)?;
+            if entry.fact.subject_kind == connect_durable::session_journal::SUBJECT_INCOMING_CONTACT
+            {
+                Store::check_incoming_contact(&entry)?;
+            } else {
+                Store::check_provider_effect(&entry)?;
+            }
             if installation.is_none() {
                 installation = Some(
                     c.query_row("SELECT id FROM installation WHERE singleton=1", [], |r| {
@@ -303,12 +314,24 @@ pub(crate) fn recover(c: &Connection, vault: &Vault) -> Result<Arc<Index>> {
                     .map_err(err)?,
                 );
             }
+            if entry.fact.subject_kind == connect_durable::session_journal::SUBJECT_INCOMING_CONTACT
+            {
+                pending.contact(
+                    &mut rows,
+                    &entry,
+                    installation.as_deref().ok_or_else(Error::storage)?,
+                    vault,
+                )?;
+                after = entry.seq;
+                continue;
+            }
             let mut bytes = entry.fact.body.clone();
             let d: Decision =
                 serde_json::from_slice(vault.open_provider(&mut bytes)?).map_err(err)?;
             if d.seq != entry.seq || installation.as_ref() != Some(&d.installation) {
                 return Err(Error::storage());
             }
+            pending.observe(&d, &entry.fact.body)?;
             if rows.routes.replay(&d, &entry.fact.body)? {
                 if entry.fact != fact(&d, entry.fact.body.clone(), vec![])? {
                     return Err(Error::storage());
@@ -330,6 +353,7 @@ pub(crate) fn recover(c: &Connection, vault: &Vault) -> Result<Arc<Index>> {
             after = entry.seq;
         }
     }
+    pending.finish()?;
     Ok(Arc::new(Index(RwLock::new(rows))))
 }
 

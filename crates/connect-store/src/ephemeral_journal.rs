@@ -11,6 +11,7 @@ use std::sync::{
 /// The handoff point is sampled before any Session worker is admitted.
 /// A prior installation can have history but cannot retain physical custody.
 pub(crate) struct SessionWriter {
+    pub(crate) movement_fences: crate::transitions::handoff_control::InitialFences,
     pub(crate) private_executions: Arc<crate::transitions::private_execution::Index>,
     pub(crate) direct: crate::identity::direct::Directory,
     pub(crate) end_receipts: Arc<crate::runtime_journal::ends::Receipts>,
@@ -153,19 +154,25 @@ impl Store {
                         |r| r.get(0),
                     )
                     .map_err(|_| Error::storage())?;
+                let movement_fences = crate::transitions::handoff_control::InitialFences::load(
+                    &c,
+                    self.limits().operation_receipts,
+                )?;
                 let end_receipts = crate::runtime_journal::ends::Receipts::restore(
                     &c,
                     self.limits().operation_receipts,
                 )?;
-                let sdp = crate::protected_sdp::Vault::activate(self, writer.ids(), &c)?;
+                let custody =
+                    crate::protected_sdp::Vault::begin_activation(self, writer.ids(), &c)?;
+                let sdp = &custody.vault;
                 let originals = Arc::new(crate::operations::application::Originals::default());
                 originals.bootstrap_roles(&c)?;
                 originals.resources.bootstrap(&c)?;
                 crate::enrollment::journal::bootstrap(&c, &originals)?;
-                sdp.preparations.restore_originals(&sdp, &originals)?;
-                let assistants = crate::assistant_lifecycle::recover(&c, &sdp)?;
-                let voice = crate::transitions::provider_sessions::journal::recover(&c, &sdp)?;
-                let releases = crate::runtime_membership::releases::Index::recover(&c, &sdp)?;
+                sdp.preparations.restore_originals(sdp, &originals)?;
+                let assistants = crate::assistant_lifecycle::recover(&c, sdp)?;
+                let voice = crate::transitions::provider_sessions::journal::recover(&c, sdp)?;
+                let releases = crate::runtime_membership::releases::Index::recover(&c, sdp)?;
                 let artifacts =
                     crate::artifacts::Registry::activate(self, writer.ids(), &c, &originals)?;
                 let signals = crate::session_signal::Index::recover(
@@ -206,7 +213,10 @@ impl Store {
                     })?;
                 let grants = crate::membership::journal::Index::recover(&c, writer, &originals)?;
                 crate::membership::journal::register(&c, &Arc::downgrade(&owner))?;
+                owner.check(&self.path)?;
+                let sdp = custody.finish()?;
                 owner.session_writer.get_or_init(|| SessionWriter {
+                    movement_fences,
                     assistants,
                     private_executions,
                     end_receipts,

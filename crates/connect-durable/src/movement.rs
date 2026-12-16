@@ -6,10 +6,35 @@
 pub(crate) mod history;
 use crate::originals::{Name, Originals, Owner};
 use crate::session_journal::{append, Fact, Phase, SUBJECT_TASK_EFFECT, SUBJECT_TOPOLOGY_PROGRESS};
+use crate::session_journal::{SUBJECT_INCOMING_CONTACT, SUBJECT_PROVIDER_EFFECT};
 use crate::{Durable, Error, Result};
 use history::History;
 use rusqlite::{DatabaseName, Transaction, TransactionState};
 use std::sync::{Arc, Mutex, MutexGuard};
+
+/// Account custody has no Conversation delivery, even when it names a call.
+/// Only an explicit decision or an automatic binding consumes a receipt.
+pub(crate) fn private_contact(f: &Fact) -> bool {
+    use sha2::{Digest, Sha256};
+    let Phase::Immediate {
+        mutation_id,
+        digest,
+    } = &f.phase
+    else {
+        return false;
+    };
+    f.subject_kind == SUBJECT_INCOMING_CONTACT
+        && f.session_k.is_none()
+        && f.conversation_k.is_none()
+        && f.deliveries.is_empty()
+        && f.body.len() > 28
+        && <[u8; 32]>::from(Sha256::digest(&f.body)) == *digest
+        && match f.revision {
+            Some(1) => mutation_id == &format!("voice_capture_{:x}", Sha256::digest(&f.body)),
+            Some(2) => !mutation_id.is_empty(),
+            _ => false,
+        }
+}
 
 #[derive(Default)]
 struct Head {
@@ -193,6 +218,7 @@ impl Durable {
                 | crate::session_journal::SUBJECT_NATIVE_COMMAND
                 | crate::session_journal::SUBJECT_NATIVE_DATA_WRITE
                 | crate::session_journal::SUBJECT_ASSISTANT_LIFECYCLE
+                | SUBJECT_INCOMING_CONTACT
                 | crate::session_journal::SUBJECT_PROVIDER_EFFECT
                 | crate::session_journal::SUBJECT_RELEASE_CUSTODY
                 | crate::session_journal::SUBJECT_CREDENTIAL_GRANT
@@ -217,7 +243,9 @@ impl Durable {
             || (fact.conversation_k.is_none()
                 != (matches!(
                     fact.subject_kind,
-                    SUBJECT_PROVISIONING | crate::session_journal::SUBJECT_CREDENTIAL_GRANT
+                    SUBJECT_PROVISIONING
+                        | SUBJECT_INCOMING_CONTACT
+                        | crate::session_journal::SUBJECT_CREDENTIAL_GRANT
                 ) || fact.is_record_policy()))
             || (matches!(
                 fact.subject_kind,
@@ -229,6 +257,7 @@ impl Durable {
                     | crate::session_journal::SUBJECT_PROTECTED_PARENT
                     | SUBJECT_WORK
             ) && !fact.deliveries.is_empty())
+            || (fact.subject_kind == SUBJECT_INCOMING_CONTACT && !private_contact(fact))
             || (fact.subject_kind == crate::session_journal::SUBJECT_NATIVE_DATA_WRITE
                 && (!matches!(&fact.phase,Phase::Immediate{mutation_id,..} if mutation_id.starts_with("native_write_"))
                     || !matches!(fact.deliveries.as_slice(), [] | [_])
@@ -425,6 +454,37 @@ impl Durable {
             && notices[0].deliveries.is_empty()
             && fact.body.starts_with(b"{\"enrollment\":")
             && notices[0].body.starts_with(b"{\"enrollment\":");
+        // Keep the original provider prefix scope intact. Private contacts
+        // form a suffix with their own account-scoped names. They must never
+        // escape as notices, or follow a different tenant's provider scan.
+        let split = if application
+            && matches!(
+                fact.subject_kind,
+                SUBJECT_PROVIDER_EFFECT | SUBJECT_INCOMING_CONTACT
+            ) {
+            notices
+                .iter()
+                .position(|n| n.subject_kind == SUBJECT_INCOMING_CONTACT)
+                .unwrap_or(notices.len())
+        } else {
+            notices.len()
+        };
+        let (notices, contacts) = notices.split_at(split);
+        let prefix = &facts[..split + 1];
+        if !contacts.is_empty() {
+            if fact.subject_kind == SUBJECT_PROVIDER_EFFECT
+                && (!mutation_id.starts_with("voice_pvoice_")
+                    || (!fact.deliveries.is_empty() && fact.revision != Some(1))
+                    || (fact.deliveries.is_empty()
+                        && (!mutation_id.starts_with("voice_pvoice_route_")
+                            || !notices.is_empty())))
+            {
+                return Err(Error::Invalid("unbound provider contacts"));
+            }
+            if fact.subject_kind == SUBJECT_INCOMING_CONTACT && !notices.is_empty() {
+                return Err(Error::Invalid("interleaved provider contacts"));
+            }
+        }
         // One authenticated incoming provider scan may observe several
         // resources in the same room. No caller, timestamp or room mixing.
         let imports = application
@@ -433,12 +493,12 @@ impl Durable {
             && mutation_id.starts_with("voice_pvoice_")
             && !fact.deliveries.is_empty()
             && facts.len() <= crate::session_journal::MAX_FACTS
-            && facts
+            && prefix
                 .iter()
                 .map(|entry| entry.subject_k)
                 .collect::<std::collections::BTreeSet<_>>()
                 .len()
-                == facts.len();
+                == prefix.len();
         if application {
             if !imports
                 && !enrollment
@@ -529,6 +589,19 @@ impl Durable {
                 return Err(Error::Invalid("unbound movement progress"));
             }
             names.push(Name::new(fact.tenant_k, notice.actor_k, id.as_bytes()));
+        }
+        for contact in contacts {
+            if !private_contact(contact) || contact.tenant_k != fact.tenant_k {
+                return Err(Error::Invalid("crossed private contact"));
+            }
+            let Phase::Immediate { mutation_id, .. } = &contact.phase else {
+                return Err(Error::Invalid("missing private contact name"));
+            };
+            names.push(Name::new(
+                contact.tenant_k,
+                contact.actor_k,
+                mutation_id.as_bytes(),
+            ));
         }
         let wake = self.movement_wake()?;
         let sequence = self.sequence().clone();

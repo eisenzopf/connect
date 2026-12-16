@@ -2,6 +2,163 @@
 //! physical generation, and the most recently applied credential epoch.
 use super::*;
 use connect_protocol::{membership::MemberView, native_streams::Intent};
+
+/// An ICE admission pins its original direct offer, independently of later
+/// stream revisions, credential refreshes and retirement. These references
+/// convey no authority to dispatch media.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct IceAnchor {
+    first: i64,
+    ready: i64,
+    preparation: String,
+}
+
+pub(in crate::transitions) fn ice(
+    c: &Connection,
+    id: &str,
+) -> Result<(Vec<String>, i64, IceAnchor)> {
+    let (resources, until) = resources(c, id)?.ok_or_else(Error::forbidden)?;
+    let anchor = read(c, |s| {
+        if s.active.contains_key(id) {
+            return Err(conflict());
+        }
+        let cmd = s.records.get(id).ok_or_else(Error::forbidden)?;
+        let Source::Offer { preparation, .. } = &cmd.base.source else {
+            return Err(Error::forbidden());
+        };
+        if cmd.retired
+            || cmd.record.cancel_requested
+            || cmd
+                .record
+                .effects
+                .first()
+                .is_none_or(|e| e.state != EffectState::Confirmed)
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(IceAnchor {
+            first: cmd.first,
+            ready: *s
+                .media_sequence
+                .get(&cmd.base.connection)
+                .ok_or_else(Error::forbidden)?,
+            preparation: preparation.clone(),
+        })
+    })?
+    .ok_or_else(Error::forbidden)??;
+    Ok((resources, until, anchor))
+}
+
+impl IceAnchor {
+    /// Replay just this parent's signed prefix from the snapshot being
+    /// restored. A running installation's maps cannot vouch for a backup.
+    pub(crate) fn verify(
+        &self,
+        c: &Connection,
+        prepared: &crate::connection_control::preparation::Preparation,
+        source: &crate::protected_sdp::journal::Source,
+        address: crate::protected_sdp::journal::Address,
+        admission: i64,
+    ) -> Result<()> {
+        let b = &source.binding;
+        let scope = (address.tenant, address.actor, address.conversation);
+        let (sequence, origin) = prepared.journal_scope();
+        if scope != origin
+            || sequence <= 0
+            || sequence >= self.first
+            || self.first >= self.ready
+            || self.ready >= admission
+            || self.preparation != prepared.record
+            || prepared.owner != b.owner
+            || prepared.tenant != b.tenant
+            || prepared.operation_id != source.parent_operation
+            || prepared.runtime_connection_id != source.core_connection
+            || prepared.value.generation != b.generation
+            || prepared.value.participant_id != source.participant
+            || prepared.value.membership_epoch != source.epoch
+            || prepared.value.session_id != b.session
+            || prepared.value.conversation_id != b.conversation
+            || prepared.value.connection_id != b.connection
+        {
+            return Err(Error::storage());
+        }
+        let key: String = c
+            .query_row(
+                "SELECT cursor_key FROM installation WHERE singleton=1",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(err)?;
+        let mut index = Index::new(Seal::new_from_slice(key.as_bytes()).map_err(err)?);
+        let subject = connect_durable::movement_ledger::session_address(
+            address.tenant,
+            address.actor,
+            &b.parent,
+        );
+        let mut first = self.first;
+        while first <= self.ready {
+            let page = connect_durable::session_journal::native_offer_origin(
+                c,
+                address.tenant,
+                subject,
+                first,
+                self.ready,
+            )
+            .map_err(err)?;
+            let last = page.last().ok_or_else(Error::storage)?.seq;
+            if last < first {
+                return Err(Error::storage());
+            }
+            for entry in page {
+                index.fold(&entry, None).map_err(err)?;
+            }
+            first = last.checked_add(1).ok_or_else(Error::storage)?;
+        }
+        let state = index.entries.get_mut().map_err(err)?;
+        let cmd = state.records.get(&b.parent).ok_or_else(Error::storage)?;
+        let a = &cmd.base;
+        let Source::Offer {
+            preparation,
+            endpoint,
+            core,
+        } = &a.source
+        else {
+            return Err(Error::storage());
+        };
+        let intent: Value = serde_json::from_str(&a.intent).map_err(err)?;
+        if cmd.scope != scope
+            || cmd.first != self.first
+            || state.media_sequence.get(&b.connection) != Some(&self.ready)
+            || cmd.retired
+            || cmd.record.cancel_requested
+            || cmd.record.state != OperationState::Completed
+            || cmd
+                .record
+                .effects
+                .first()
+                .is_none_or(|e| e.state != EffectState::Confirmed)
+            || *preparation != self.preparation
+            || *endpoint != prepared.endpoint
+            || *core != source.core_connection
+            || a.tenant != b.tenant
+            || a.issuer != b.owner
+            || a.session != b.session
+            || a.conversation != b.conversation
+            || a.connection != b.connection
+            || a.generation != b.generation
+            || a.operation != source.parent_operation
+            || a.runtime != source.runtime
+            || a.participant != source.participant
+            || a.epoch != source.epoch
+            || a.resources != source.resources
+            || intent["offer"] != prepared.offer
+        {
+            return Err(Error::storage());
+        }
+        Ok(())
+    }
+}
 pub(crate) struct Basis {
     pub record: String,
     pub expected: Option<u64>,

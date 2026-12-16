@@ -25,6 +25,11 @@ pub(crate) fn event(
     {
         return Err(Error::storage());
     }
+    if cmd.requires_handoff()
+        && (!actor.permits("session.handoff") || !actor.permits("connection.offer"))
+    {
+        return Ok(None);
+    }
     let mut out = JournalEvent {
         event_id: d.event(),
         cursor: String::new(),

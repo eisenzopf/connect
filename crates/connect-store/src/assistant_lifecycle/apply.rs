@@ -173,11 +173,7 @@ impl Rows {
                 if !child
                     && r.creating.is_some()
                     && !r.rejected
-                    && !reference.is_empty()
-                    && reference.len() <= 512
-                    && reference
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) =>
+                    && session_context::valid_reference(reference) =>
             {
                 if exact(reference) {
                     return Ok(None);

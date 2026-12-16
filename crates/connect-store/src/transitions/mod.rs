@@ -379,7 +379,9 @@ impl Store {
                         "Original operation now requires current mutation authority",
                     ));
                 }
-                workers::recover_one(&tx, &old, &self.transition_runtime, self, &authority)?;
+                if !workers::mounted_history(&tx, &old)? {
+                    workers::recover_one(&tx, &old, &self.transition_runtime, self, &authority)?;
+                }
             }
             let result = rows::view(&tx, &actor, rows::by_record(&tx, &old.record.record_id)?)?;
             actor_from_connection(&tx, credential)?;
@@ -431,20 +433,47 @@ impl Store {
             ));
         }
         capacity(&tx, self, 2)?; // record plus a reserved terminal decision
-        if !crate::conversations::capacity(&tx, 2, 0, self)? {
+                                 // A movement consumes receipt and journal slots, never message
+                                 // storage. The installed owner already accounts for both budgets.
+        let installed = crate::runtime_membership::topology::attempts::installed(&tx);
+        let space = if installed {
+            crate::tasks::budget::journal(&tx, self.limits.journal_events, 2)?
+        } else {
+            crate::conversations::capacity(&tx, 2, 0, self)?
+        };
+        if !space {
             return Err(Error::new(
                 "capacity-exceeded",
                 "Operation journal capacity exceeded",
             ));
         }
         let record = format!("opr_{}", uuid::Uuid::new_v4());
+        // A pre-mount consultation or handoff can also claim physical
+        // resources. Serialize just this branch with writer activation, as
+        // for standalone replacement. An installed admission takes no lock.
+        let owner = crate::authority_facts::active_owner(&tx);
+        let _premount = match owner.as_ref() {
+            Some(owner) if _standalone.is_none() && !installed => {
+                let guard = owner.session_activation.try_lock().map_err(|e| match e {
+                    std::sync::TryLockError::WouldBlock => {
+                        Error::new("authority-busy", "Session writer activation is in progress")
+                    }
+                    std::sync::TryLockError::Poisoned(_) => Error::storage(),
+                })?;
+                if owner.session_writer.get().is_some() {
+                    return Err(Error::new("authority-busy", "Session writer changed"));
+                }
+                Some(guard)
+            }
+            _ => None,
+        };
         let resources = handoff_control::reservations(&tx, &tenant, &request)?;
         if matches!(
             request.intent,
             TransitionIntent::Handoff { .. }
                 | TransitionIntent::Consult { .. }
                 | TransitionIntent::ConsultReturn { .. }
-        ) && crate::runtime_membership::topology::attempts::installed(&tx)
+        ) && installed
         {
             let pending = handoff_control::admit(
                 self, &tx, &request, tenant, &actor, record, hash, intent, sources, resources,

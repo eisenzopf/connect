@@ -19,7 +19,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
 <header><div class="wrap"><nav><a href="connect-contract-master.html#sdk">SDK transactions</a><a href="connect-contract-master.html#checkpoints">Journal checkpoints</a><a href="session-runtime-migration-status.html">Migration status</a><a href="connect-session-runtime-proposal.md">Rust structures</a><a href="connect-durable-schema.md">SQLite design</a><a href="../../crates/connect-durable/migrations/013_session_journal.sql">DDL</a><a href="connect-orchestration-state-machine-plan.json">Evidence ledger</a></nav>
 <p class="label">Connect / Runtime v3 / December 14, 2026</p><h1>Session transactions</h1><p>Follow each SDK call to its server handler and the YAML transitions behind it. Rust owns live state. Each journal batch uses one fact INSERT and at most one delivery INSERT. Select a transaction to see which branches need more than one batch. The measurements below cover specific implementations.</p></div></header>
 <main class="wrap"><h2 class="section-title">One Session, one reinvitation</h2>
-<div class="grid"><article><b>Historical Store trace</b><strong>31 reads · 12 writes</strong><small>The complete Store request recorded 7,588 SQLite progress callbacks. One of three invited guests accepted, left and was invited back. <a href="../../crates/connect-store/src/session_control_tests/invitation_plan.rs">Store fixture</a></small></article>
+<div class="grid"><article><b>Historical Store trace</b><strong>31 reads · 12 writes</strong><small>The complete Store request recorded 7,588 SQLite progress callbacks. One of three invited guests accepted, left and was invited back. <a href="connect-runtime-edit-plan.html#fixture-ports">Original assertions and current fixtures</a></small></article>
 <article><b>Rust membership decision</b><strong>0 SQL</strong><small>The in-memory roster handles the reinvitation, replays the original, refuses the stale answer and accepts the new one. This test stops at the library boundary. <a href="../../crates/connect-session-runtime/tests/membership_owner.rs">Library test</a></small></article>
 <article class="proof"><b>Membership writer on the test host</b><strong>2 INSERTs · 198 callbacks</strong><small>One guest was invited back. Each write recorded the decision and audience together with two transaction controls. Two isolated calls took 520 and 517 µs. <a href="../../crates/connect-service/src/session_runtime/membership_journal/tests.rs">Host tests</a> · <a href="#measure">Measurements</a></small></article></div>
 <p><a href="../../crates/connect-service/src/session_runtime/replace_wiring.rs">Service startup</a> installs the <a href="../../crates/connect-service/src/session_runtime/membership_journal.rs">membership writer</a> on the runtime and ordered journal shared with replacement. The writer stages the roster change in Rust and submits it to the <a href="../../crates/connect-durable/src/session_journal.rs">ordered journal</a>. It checks admission once before commit, then installs the confirmed change. Seventeen host tests passed. The <a href="../../crates/connect-service/src/session_runtime/membership_journal/catalog.rs">startup catalog</a> discovers Session addresses. The first admitted writer call restores its roster with current grants. <a href="../../crates/connect-service/src/session_runtime/membership_journal/races.rs">Ordering tests</a> exercised a confirmed write followed by two concurrent withdrawals and a later readmission. A failed withdrawal blocked both the proposed revision and later appends. The same numeric key could not open a second Session before or after restart. <a href="../../crates/connect-service/src/session_runtime/membership_journal/withdrawal.rs">Withdrawal</a> closed two Sessions before dispatch. Recovery also crossed a 64-fact page boundary with an unrelated Session interleaved. They covered cancellation of the waiting request, withdrawal before commit, lost commit results and <a href="../../crates/connect-service/src/session_runtime/membership_journal/recovery.rs">rebuilding the roster</a> from four facts after reopening. The restored owner returned revision 3 on replay without publishing twice.</p>
@@ -2263,12 +2263,12 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalClient::allocate_native_replacement_target",
      "path": "crates/connect-client/src/canonical/native.rs",
-     "line": 132
+     "line": 136
     },
     {
      "symbol": "CanonicalClient::answer_connection_offer",
      "path": "crates/connect-client/src/canonical/native.rs",
-     "line": 211
+     "line": 217
     }
    ],
    "service": [
@@ -2350,7 +2350,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalClient::answer_connection_offer",
      "path": "crates/connect-client/src/canonical/native.rs",
-     "line": 211
+     "line": 217
     },
     {
      "symbol": "CanonicalClient::receive",
@@ -4079,7 +4079,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalClient::decline_connection_offer",
      "path": "crates/connect-client/src/canonical/native.rs",
-     "line": 95
+     "line": 99
     }
    ],
    "service": [

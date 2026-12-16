@@ -225,7 +225,7 @@ EMITTERS = {
     59:'identity/grants',
     60:'connection_control/preparation',
     61:'runtime_membership/releases',
-    62:'assistant_lifecycle',
+    62:'assistant_lifecycle assistant_lifecycle/session_context',
     63:'transitions/native_command/writes',
     3:('runtime_journal runtime_journal/ends S/session_runtime/durable_open events/journal journal_append journal_append/bound '
        'D/transition D/worker_ending S/session_runtime/durable_binding S/session_runtime/ending '
@@ -770,6 +770,7 @@ def validate(data):
         (56, 'commit', 'append_application'),
         (57, 'commit_with_history', 'append_application_group'),
         (58, 'commit', 'append_application'),
+        (58, 'commit', 'append_application_group'),
         (59, 'commit', 'append_application'),
         (60, 'stage', 'stage_application'),
         (61, 'commit_provider_release', 'append_application'),

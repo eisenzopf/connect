@@ -32,10 +32,12 @@ pub(in crate::transitions) fn select(
     Ok(chosen)
 }
 
-pub(super) fn admission(
+/// Evaluate both fresh admissions and authenticated recovery against the
+/// exact recorded facts and admission clock. This does not grant new IO.
+pub(crate) fn admission(
     r: &TransitionRequest,
-    a: &authority::Sources,
-    actor: &Actor,
+    a: &native_control::Admission,
+    issuer: &str,
     now: i64,
 ) -> Result<()> {
     let retained = a.connections.contains_key(r.intent.retained());
@@ -49,10 +51,10 @@ pub(super) fn admission(
         .and_then(|x| x.as_str())
         .is_some_and(|id| !id.is_empty());
     let mut g = GuardValues {
-        fact_current_authority: actor.expires_at > now
-            && a.members
-                .values()
-                .any(|(id, epoch)| id == &actor.identity_id && *epoch > 0),
+        fact_current_authority: a
+            .members
+            .values()
+            .any(|(id, epoch)| id == issuer && *epoch > 0),
         event_revision: Some(r.expected_revision),
         // The authority planner has compared this exact effective revision
         // with the Session, including the two-step configured join.

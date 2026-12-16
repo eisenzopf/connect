@@ -52,7 +52,12 @@ impl Store {
         };
         crate::sessions::require_original_epoch(&tx, peer, &session)?;
         let delegate = crate::session_routes::context_actor(&tx, &session.conversation_id, peer)?;
-        let json:String=tx.query_row("SELECT selection_json FROM context_deliveries WHERE id=?1 AND session_id=?2 AND conversation_id=?3 AND owner_id=?4 AND provider='vapi' AND state='pending'",params![delivery,session_id,session.conversation_id,actor.identity_id],|r|r.get(0)).map_err(|_|Error::forbidden())?;
+        let json = match crate::assistant_lifecycle::session_context::selection(
+            &tx, delivery, &session.conversation_id, session_id, &actor.identity_id, subject
+        )? {
+            Some(value)=>value,
+            None=>tx.query_row("SELECT selection_json FROM context_deliveries WHERE id=?1 AND session_id=?2 AND conversation_id=?3 AND owner_id=?4 AND provider='vapi' AND state='pending'",params![delivery,session_id,session.conversation_id,actor.identity_id],|r|r.get(0)).map_err(|_|Error::forbidden())?,
+        };
         let context = connect_connector_api::host_context::HostContext::decode(
             &json,
             connect_protocol::tasks::TASK_CONTEXT_BYTES.max(128 * 1024),
@@ -177,7 +182,7 @@ impl Store {
         crate::connection_control::private_consultation::require_connection_context(
             &tx, session_id,
         )?;
-        let (session, json, watermark, owner) = if native {
+        let (session, json, watermark, owner, expires_at) = if native {
             let mut authority = Self::native_session_authority(&tx, subject, session_id)?;
             authority.actor = super::context_actor(
                 &tx,
@@ -240,6 +245,11 @@ impl Store {
                 json,
                 watermark,
                 authority.actor.identity_id,
+                authority
+                    .actor
+                    .expires_at
+                    .min(authority.task.expires_at)
+                    .min(delegate.as_ref().map_or(i64::MAX, |d| d.expires_at)),
             )
         } else {
             let actor = crate::identity::actor_from_connection(&tx, subject)?;
@@ -270,6 +280,9 @@ impl Store {
                 serde_json::to_string(&selection).map_err(|_| Error::storage())?,
                 watermark,
                 actor.identity_id,
+                actor
+                    .expires_at
+                    .min(delegate.as_ref().map_or(i64::MAX, |d| d.expires_at)),
             )
         };
         if !matches!(session.state.as_str(), "accepted" | "ready" | "active") {
@@ -281,6 +294,21 @@ impl Store {
             std::slice::from_ref(&session.conversation_id),
         )?;
         let delivery_id = uuid::Uuid::new_v4().to_string();
+        if crate::assistant_lifecycle::installed(&tx).is_some() {
+            crate::assistant_lifecycle::session_context::select(
+                self,
+                tx,
+                &delivery_id,
+                &session.conversation_id,
+                &session.id,
+                &owner,
+                subject,
+                watermark,
+                &json,
+                expires_at,
+            )?;
+            return Ok(VapiSessionContext { delivery_id, json });
+        }
         tx.execute(
             "INSERT INTO context_deliveries(id,conversation_id,session_id,provider,watermark,selection_json,state,created_at,updated_at,sequence,owner_id)
              VALUES(?1,?2,?3,'vapi',?4,?5,'pending',?6,?6,(SELECT COALESCE(MAX(sequence),0)+1 FROM context_deliveries),?7)",

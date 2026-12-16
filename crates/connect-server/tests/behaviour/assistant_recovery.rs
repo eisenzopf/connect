@@ -21,7 +21,7 @@ struct Captured {
     epoch: u64,
     assistant: CanonicalClientConfig,
     endpoint: String,
-    receipt: String,
+    receipt: ContextDelivery,
 }
 
 pub(super) struct Restarted {
@@ -169,7 +169,7 @@ async fn exit_with_live_job(root: PathBuf) -> ! {
         epoch: a.epoch,
         assistant: a.config.clone(),
         endpoint: a.endpoint.clone(),
-        receipt: receipt.id.clone(),
+        receipt: receipt.clone(),
     };
     fs::write(
         root.join("capture.json"),
@@ -247,8 +247,12 @@ pub(super) async fn after_crash(test: &str) -> (Restarted, Assistant) {
     let all = receipts(&r.f, &r.guest_config.credential, &r.cid).await;
     let old = all
         .iter()
-        .find(|d| d.id == captured.receipt)
+        .find(|d| d.id == captured.receipt.id)
         .expect("receipt survives restart");
+    assert_eq!(old.session_id, captured.receipt.session_id);
+    assert_eq!(old.destination, captured.receipt.destination);
+    assert_eq!(old.provider_ref, captured.receipt.provider_ref);
+    assert_eq!(old.watermark, captured.receipt.watermark);
     assert_eq!(
         old.problem,
         Some(connect_protocol::ContextDeliveryProblem::Unknown),

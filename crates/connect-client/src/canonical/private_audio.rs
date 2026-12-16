@@ -201,6 +201,7 @@ pub(super) struct Progress {
     connection: String,
     revision: u64,
     consumed: u64,
+    original: Option<String>,
 }
 
 impl Progress {
@@ -210,6 +211,15 @@ impl Progress {
             && frame.scope(Scope::Reply).is_none()
             && frame.scope(Scope::Operation) == Some(self.operation.as_str())
             && payload["operation_id"].as_str() == Some(self.operation.as_str())
+            && payload
+                .get("command_type")
+                .is_none_or(|v| v == "connection.offer")
+            && payload.get("expected_revision").is_none_or(|v| v == 0)
+            && self.original.as_deref().is_none_or(|id| {
+                payload
+                    .get("record_id")
+                    .is_none_or(|v| v.as_str() == Some(id))
+            })
             && frame
                 .scope(Scope::Conversation)
                 .is_none_or(|v| v == self.conversation)
@@ -235,6 +245,42 @@ pub(crate) enum AudioPreparation {
     Public,
     Consultation(String),
     Handoff,
+}
+impl AudioPreparation {
+    fn matches(&self, value: &Value, muted: bool) -> bool {
+        let (field, mut marker) = match self {
+            Self::Public => {
+                return value.get("private_consultation").is_none()
+                    && value.get("handoff_preparation").is_none()
+            }
+            Self::Consultation(record) => (
+                "private_consultation",
+                json!({"profile":"connect-private-audio-v1","operation_record_id":record}),
+            ),
+            Self::Handoff => (
+                "handoff_preparation",
+                json!({"profile":"connect-handoff-preparation-v1"}),
+            ),
+        };
+        if muted {
+            marker["prepared_muted"] = json!(true);
+        }
+        value[field] == marker
+            && value
+                .get(if field == "private_consultation" {
+                    "handoff_preparation"
+                } else {
+                    "private_consultation"
+                })
+                .is_none()
+    }
+
+    fn confirms(&self, result: &Value, stream: &Value) -> bool {
+        self.matches(result, true)
+            && result["streams"] == json!([stream])
+            && result["stream_revision"].as_u64().is_some_and(|r| r > 0)
+            && result.get("replacement_preparation").is_none()
+    }
 }
 impl CanonicalClient {
     /// This consumes a fresh physical peer. The caller first registers the full
@@ -264,39 +310,7 @@ impl CanonicalClient {
         preparation: AudioPreparation,
         offer: Value,
     ) -> Result<(NativeAudioPeer, String)> {
-        let (request_marker, result_marker, expected_request, expected_result) = match &preparation
-        {
-            AudioPreparation::Public => ("", "", Value::Null, Value::Null),
-            AudioPreparation::Consultation(record) => (
-                "private_consultation",
-                "private_consultation",
-                json!({"profile":"connect-private-audio-v1","operation_record_id":record}),
-                json!({"profile":"connect-private-audio-v1","operation_record_id":record,"prepared_muted":true}),
-            ),
-            AudioPreparation::Handoff => (
-                "handoff_preparation",
-                "handoff_preparation",
-                json!({"profile":"connect-handoff-preparation-v1"}),
-                json!({"profile":"connect-handoff-preparation-v1","prepared_muted":true}),
-            ),
-        };
-        let purpose_valid = match &preparation {
-            AudioPreparation::Public => {
-                offer.get("private_consultation").is_none()
-                    && offer.get("handoff_preparation").is_none()
-            }
-            _ => {
-                offer[request_marker] == expected_request
-                    && offer
-                        .get(if request_marker == "private_consultation" {
-                            "handoff_preparation"
-                        } else {
-                            "private_consultation"
-                        })
-                        .is_none()
-            }
-        };
-        if !purpose_valid
+        if !preparation.matches(&offer, false)
             || offer["substrate"] != "quic"
             || [
                 "replacement_preparation",
@@ -397,8 +411,8 @@ impl CanonicalClient {
             connection: scope.connection_id.clone().ok_or(ClientError::Protocol)?,
             revision: 0,
             consumed: 0,
+            original: None,
         });
-        let mut original = None::<String>;
         let mut observed = 0;
         let mut final_read = false;
         loop {
@@ -415,9 +429,8 @@ impl CanonicalClient {
             let value = serde_json::to_value(status).map_err(|_| ClientError::Protocol)?;
             if revision < observed
                 || value["operation_id"].as_str() != scope.operation_id.as_deref()
-                || value["command_type"]
-                    .as_str()
-                    .is_some_and(|v| v != "connection.offer")
+                || value["command_type"] != "connection.offer"
+                || value["expected_revision"].as_u64() != scope.expected_revision
                 || value["conversation_id"]
                     .as_str()
                     .is_some_and(|v| Some(v) != scope.conversation_id.as_deref())
@@ -430,38 +443,24 @@ impl CanonicalClient {
             {
                 return Err(ClientError::Protocol);
             }
-            if let Some(id) = value["record_id"].as_str() {
-                if id.is_empty() || original.as_deref().is_some_and(|v| v != id) {
-                    return Err(ClientError::Protocol);
-                }
-                original.get_or_insert_with(|| id.to_owned());
+            let record = value["record_id"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or(ClientError::Protocol)?;
+            let progress = self.offer_progress.as_mut().ok_or(ClientError::Protocol)?;
+            if progress.original.as_deref().is_some_and(|v| v != record) {
+                return Err(ClientError::Protocol);
             }
+            progress.original.get_or_insert_with(|| record.to_owned());
             observed = revision;
             if value["state"] == "completed" {
-                let purpose_confirmed = match &preparation {
-                    AudioPreparation::Public => {
-                        value["result"].get("private_consultation").is_none()
-                            && value["result"].get("handoff_preparation").is_none()
-                            && value["result"]["streams"]
-                                == json!([offer["streams_offered"][0]["id"]])
-                            && value["result"]["stream_revision"]
-                                .as_u64()
-                                .is_some_and(|r| r > 0)
-                    }
-                    _ => value["result"][result_marker] == expected_result,
-                };
-                if !purpose_confirmed
-                    || value["operation_id"].as_str() != scope.operation_id.as_deref()
+                if !preparation.confirms(&value["result"], &offer["streams_offered"][0]["id"])
                     || !value["problem"].is_null()
-                    || value["revision"].as_u64().is_none_or(|r| r == 0)
+                    || revision == 0
                 {
                     return Err(ClientError::Protocol);
                 }
-                let policy_record = value["record_id"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .ok_or(ClientError::Protocol)?
-                    .to_owned();
+                let policy_record = record.to_owned();
                 self.offer_progress = None;
                 return Ok((
                     NativeAudioPeer {
@@ -520,6 +519,42 @@ mod clock_read_tests {
     use super::*;
     use crate::canonical::tests::{controlled, native_media::Traffic, Fault};
     #[test]
+    fn private_and_handoff_confirmation_require_the_original_muted_stream_only() {
+        let stream = json!("voice");
+        for (purpose, field, marker, other) in [
+            (
+                AudioPreparation::Handoff,
+                "handoff_preparation",
+                json!({"profile":"connect-handoff-preparation-v1"}),
+                "private_consultation",
+            ),
+            (
+                AudioPreparation::Consultation("consult".into()),
+                "private_consultation",
+                json!({"profile":"connect-private-audio-v1","operation_record_id":"consult"}),
+                "handoff_preparation",
+            ),
+        ] {
+            let mut value = json!({(field):marker,"stream_revision":1,"streams":["voice"]});
+            assert!(purpose.matches(&value, false));
+            assert!(!purpose.confirms(&value, &stream));
+            value[field]["prepared_muted"] = json!(true);
+            assert!(!purpose.matches(&value, false));
+            assert!(purpose.confirms(&value, &stream));
+            assert!(!purpose.confirms(&value, &json!("other")));
+            assert!(!AudioPreparation::Public.confirms(&value, &stream));
+            let mut crossed = value.clone();
+            crossed[field]["operation_record_id"] = json!("other");
+            assert!(!purpose.confirms(&crossed, &stream));
+            for extra in [other, "replacement_preparation"] {
+                let mut mixed = value.clone();
+                mixed[extra] = json!({});
+                assert!(!purpose.confirms(&mixed, &stream));
+            }
+        }
+    }
+
+    #[test]
     fn only_a_correlated_unsolicited_notice_can_advance_the_preparation_wait() {
         let notice = |operation: &str, revision: u64, reply: bool| {
             let mut value = json!({
@@ -539,6 +574,7 @@ mod clock_read_tests {
             connection: "candidate".into(),
             revision: 0,
             consumed: 0,
+            original: None,
         };
         progress.observe(&notice("foreign", 10, false));
         progress.observe(&notice("prepare", 2, true));
@@ -553,6 +589,23 @@ mod clock_read_tests {
             !progress.pending(3),
             "a repeated hint must not spin the status reader"
         );
+        progress.original = Some("original".into());
+        // Cross one field at a time on a schema-valid notice. A replacement
+        // notice requires both the original record and expected revision.
+        let mut correlated = notice("prepare", 5, false).original().clone();
+        correlated["payload"]["record_id"] = json!("original");
+        correlated["payload"]["command_type"] = json!("connection.offer");
+        correlated["payload"]["expected_revision"] = json!(0);
+        for (field, invalid) in [
+            ("record_id", json!("other")),
+            ("command_type", json!("connection.replace")),
+            ("expected_revision", json!(1)),
+        ] {
+            let mut crossed = correlated.clone();
+            crossed["payload"][field] = invalid;
+            progress.observe(&Envelope::from_value(crossed).unwrap());
+            assert!(!progress.pending(4), "{field}");
+        }
         for field in ["cid", "sid", "connid"] {
             let mut crossed = notice("prepare", 5, false).original().clone();
             crossed["cid"] = json!("room");
@@ -562,9 +615,12 @@ mod clock_read_tests {
             progress.observe(&Envelope::from_value(crossed).unwrap());
             assert!(!progress.pending(3), "crossed {field}");
         }
-        progress.observe(&notice("prepare", 5, false));
+        progress.observe(&Envelope::from_value(correlated).unwrap());
         assert!(progress.pending(4));
         assert!(!progress.pending(5));
+        progress.consume();
+        progress.observe(&notice("prepare", 6, false));
+        assert!(progress.pending(5));
     }
 
     async fn peer(traffic: Traffic) -> (NativeAudioPeer, tokio::task::JoinHandle<()>) {

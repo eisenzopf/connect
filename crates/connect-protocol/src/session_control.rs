@@ -227,7 +227,13 @@ pub struct SessionView {
     pub conversation_id: String,
     pub state: String,
     pub media: Vec<String>,
+    #[serde(deserialize_with = "required_nullable")]
     pub intent: Option<String>,
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "Option<std::collections::BTreeMap<String, Value>>")
+    )]
+    #[serde(deserialize_with = "required_offer")]
     pub capabilities_offer: Option<Value>,
     pub codec_preferences: Vec<String>,
     pub is_main: bool,
@@ -235,8 +241,29 @@ pub struct SessionView {
     pub topology_revision: u64,
     pub created_at: i64,
     pub updated_at: i64,
+    #[serde(deserialize_with = "required_nullable")]
     pub ended_reason: Option<String>,
 }
+
+// Both HTTP responses and Session events must carry each nullable key.
+// Serde's default Option decoder also accepts an absent key.
+fn required_nullable<'de, D, T>(d: D) -> std::result::Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d)
+}
+
+// Journal events, snapshots and HTTP replies share this wire shape. An
+// advertisement is an object or explicit null. Reject other JSON values
+// before the event reaches a subscription, even outside the SDK.
+fn required_offer<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<Value>, D::Error> {
+    Option::<serde_json::Map<String, Value>>::deserialize(d).map(|v| v.map(Value::Object))
+}
+
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

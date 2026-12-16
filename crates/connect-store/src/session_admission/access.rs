@@ -548,6 +548,10 @@ fn installed_http_get_includes_admission_and_rejects_a_revoked_witness_without_s
     };
     let actor = store.authenticate(&admin.token).unwrap();
     let directory = store.runtime_session_directory(&room.id).unwrap();
+    let resident = store.authenticate(&reader.token).unwrap();
+    let tenant = store.credential_metadata(&reader.id).unwrap().tenant_id;
+    let mut wrong = resident.clone();
+    wrong.identity_id = "foreign".into();
     store
         .connection()
         .unwrap()
@@ -557,6 +561,14 @@ fn installed_http_get_includes_admission_and_rejects_a_revoked_witness_without_s
         store.runtime_http_session_get(token, &reader.id, &claim, &room.id, "session")
     };
     for _ in 0..2 {
+        {
+            let c = store.connection().unwrap();
+            assert_eq!(
+                crate::transitions::authority::tenant(&c, &resident).unwrap(),
+                tenant
+            );
+            assert!(crate::transitions::authority::tenant(&c, &wrong).is_err());
+        }
         let (_, token) = store.admit_http_credential(&reader.token).unwrap();
         assert_eq!(
             get(&token.unwrap()).unwrap().member.participant_id,
@@ -576,9 +588,37 @@ fn installed_http_get_includes_admission_and_rejects_a_revoked_witness_without_s
         0,
         "resident bearer, exact issuer and room checks must all be in memory"
     );
+    let in_snapshot = |withdrawn| {
+        let connection = store.connection().unwrap();
+        crate::authority_facts::steady(&connection, |c| {
+            // Establish a SQLite snapshot before looking up the grant.
+            c.query_row("SELECT id FROM main.installation", [], |_| Ok(()))
+                .unwrap();
+            let before = SQL.get();
+            let current = crate::transitions::authority::tenant(c, &resident);
+            if withdrawn {
+                assert!(current.is_err());
+            } else {
+                assert_eq!(current.unwrap(), tenant);
+                assert_eq!(
+                    crate::identity::actor_from_connection(c, &reader.id)?.identity_id,
+                    owner
+                );
+                assert!(crate::transitions::authority::tenant(c, &wrong).is_err());
+            }
+            assert_eq!(SQL.get(), before, "snapshot authority must be resident");
+            Ok(())
+        })
+        .unwrap();
+    };
+    in_snapshot(false);
     store.revoke(&actor, &reader.id).unwrap();
+    in_snapshot(true);
     SQL.set(0);
     assert!(get(&held).is_err());
+    assert!(
+        crate::transitions::authority::tenant(&store.connection().unwrap(), &resident).is_err()
+    );
     assert_eq!(
         SQL.get(),
         0,

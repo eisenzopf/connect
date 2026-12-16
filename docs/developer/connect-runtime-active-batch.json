@@ -40,8 +40,8 @@
   },
   "ALIGN-011": {
     "title": "Native finish",
-    "edits": "Signed subject 40 owns handoff control and 34 records reservation, dispatch and observed streams. The incumbent stays active until duplex confirmation. Subject 41 pairs native Data admission with message history 21 in one append. Subject 47 binds each writer reservation to its target and recovers pending writes as uncertain. DTMF uses signed Session capture.",
-    "remaining": "Exercise signed native and WebRTC paths, failed admission, crossed recipient epochs, restart and late observations. Measure the two-insert ceiling for each append and verify incumbent continuity.",
+    "edits": "Signed subject 40 owns handoff control and 34 records reservation, dispatch and observed streams. The incumbent stays active until duplex confirmation. Subject 41 pairs native Data admission with message history 21 in one append. Subject 47 binds each writer reservation to its target and recovers pending writes as uncertain. DTMF uses signed Session capture. Retired connection events and snapshots now resolve verified endpoints in the installed provisioning owner and check the original participant and epoch. The WebRTC meter checks individual journal batches and the rollback path. Current grants, purpose and connection revision gate replay. A Store trace of one WebRTC offer counted one fact and one delivery INSERT at each of preparation, admission, dispatch, Ready and retirement. A lost Ready guard rolled back its two INSERTs and a replay wrote nothing. The trace separates recursive ancestry reads from data changes.",
+    "remaining": "Repeat through the signed server and real adapters. Remove remaining SQL reads on the installed path, including the private ancestry lookup.",
     "sources": [
       "crates/connect-durable/src/movement.rs",
       "crates/connect-store/src/transitions/native_handoffs.rs",
@@ -68,7 +68,13 @@
       "crates/connect-service/src/canonical_native_data.rs",
       "crates/connect-service/src/canonical_native_streams/recording.rs",
       "crates/connect-store/src/transitions/native_command/progress.rs",
-      "crates/connect-store/src/peer_authority/native_endpoint.rs"
+      "crates/connect-store/src/peer_authority/native_endpoint.rs",
+      "crates/connect-store/src/events/device_inbox.rs",
+      "crates/connect-store/src/events/publications.rs",
+      "crates/connect-store/src/events/publications/endpoint.rs",
+      "crates/connect-store/src/connection_control/tests/native_stream_authority/signal_fixture/native_finish.rs",
+      "crates/connect-store/src/transitions/native_command/media.rs",
+      "crates/connect-store/src/transitions/native_command/event.rs"
     ],
     "implementation": "checkwrites",
     "coding": "In review",
@@ -93,14 +99,20 @@
       "RTEST-571",
       "RTEST-611",
       "RTEST-612",
-      "RTEST-613"
+      "RTEST-613",
+      "RTEST-622",
+      "RTEST-624",
+      "RTEST-625",
+      "RTEST-626",
+      "RTEST-639",
+      "RTEST-641"
     ],
     "next": "Verification"
   },
   "ALIGN-012": {
     "title": "Movement",
-    "edits": "Installed consultation and return commands use signed control admissions, private observations, scoped resource links and ordered topology completion. Rust restores issuer events, leases, cancellation, provider release, initial SIP calls and receiver revisions from their original evidence.",
-    "remaining": "Run clean and interrupted admission, replay, cancellation, credential withdrawal and provider-release cases. Measure adapter scans, statement counts and startup work. Historical SQL readers still bridge earlier rows.",
+    "edits": "Installed consultation and return commands use signed control admissions, private observations, scoped resource links and ordered topology completion. Rust restores issuer events, leases, cancellation, provider release, initial SIP calls and receiver revisions from their original evidence. Activation imports historical resource generations once. Admission checks the live reservation and the initial generation. Added a signed move that cancels before duplex acknowledgement. The signed move trace recorded ten appends and twelve journal INSERTs with zero other writes. Cancellation before duplex acknowledgement preserved the original route even when readiness arrived late. A mounted movement that lacks its signed private attempt now stops for reconciliation before applying a handoff, consultation or return. Historical movement receipts remain readable after activation. Cancellation, worker claims and recovery cannot rewrite them. Startup filters them before limiting its batch. A missing signed reservation fences historical effect evidence and cleanup. Unsettled history exposes uncertainty under the original revision.",
+    "remaining": "Verify production consultation and SIP release across failure and restart. Historical SQL readers still bridge prior resource generations.",
     "sources": [
       "crates/connect-store/src/runtime_membership/topology.rs",
       "crates/connect-durable/src/movement.rs",
@@ -127,7 +139,23 @@
       "crates/connect-service/src/canonical_consultation.rs",
       "crates/connect-service/src/canonical_consultation_return.rs",
       "crates/connect-service/src/canonical_replacement/preparation/audio.rs",
-      "crates/connect-service/src/canonical_replacement/preparation/video.rs"
+      "crates/connect-service/src/canonical_replacement/preparation/video.rs",
+      "crates/connect-store/src/transitions/handoff_control/fences.rs",
+      "crates/connect-server/tests/runtime_replace_cost.rs",
+      "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone.rs",
+      "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial.rs",
+      "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/journal.rs",
+      "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/received/authority.rs",
+      "crates/connect-store/src/transitions/native_returns.rs",
+      "crates/connect-store/src/transitions/native_handoffs.rs",
+      "crates/connect-store/src/transitions/actions.rs",
+      "crates/connect-store/src/transitions/admission.rs",
+      "crates/connect-store/src/transitions/workers.rs",
+      "crates/connect-store/src/transitions/native_consultations/preparation.rs",
+      "crates/connect-store/src/transitions/tests/authority_tests.rs",
+      "crates/connect-store/src/transitions/effects.rs",
+      "crates/connect-store/src/transitions/cleanup.rs",
+      "crates/connect-store/src/transitions/rows/authority_row/operation_scopes.rs"
     ],
     "implementation": "checkhandoffs",
     "coding": "In review",
@@ -140,13 +168,21 @@
       "RTEST-548",
       "RTEST-572",
       "RTEST-573",
-      "RTEST-574"
+      "RTEST-574",
+      "RTEST-633",
+      "RTEST-634",
+      "RTEST-635",
+      "RTEST-636",
+      "RTEST-654",
+      "RTEST-655",
+      "RTEST-660",
+      "RTEST-662"
     ],
     "next": "Verification"
   },
   "ALIGN-051": {
     "title": "Protected custody",
-    "edits": "Protected setup, capture and restart bind the sealed operation, Connection generation and Ready lineage. Installed server and library replacements dispatch to the Session owner. A recovered writer with no route rejects admission. Mounting the owner fences standalone preparation reads and reserved attempts. Backup checks the sealed parent and rejects missing or crossed references.",
+    "edits": "Protected setup, capture and restart bind the sealed operation, Connection generation and Ready lineage. Installed server and library replacements dispatch to the Session owner. A recovered writer with no route rejects admission. Mounting the owner fences standalone preparation reads and reserved attempts. Backup checks the sealed parent and rejects missing or crossed references. Direct ICE binds protected admission to the original prepared parent, command issue, Ready evidence and audience. Unanchored direct entries fail recovery. Cleanup runs after provider and assistant restoration. The Store tests reject unanchored direct ICE admissions, partial or crossed evidence and missing recipients. Older pre-alpha direct ICE entries that omit origin now fail recovery.",
     "remaining": "Exercise restore at issue, cut and adoption. Verify the pre-mount refusal, stale handle cases, duplex retirement and SQL costs. Standalone Store fixture paths still use ordinary replacement rows.",
     "sources": [
       "crates/connect-store/src/protected_sdp/journal.rs",
@@ -166,7 +202,13 @@
       "crates/connect-store/src/transitions/native_replacements/candidate.rs",
       "crates/connect-store/src/connection_control/tests/replacement_sources/custody.rs",
       "crates/connect-store/src/peer_authority/connection_media/replacement.rs",
-      "crates/connect-store/src/transitions/native_replacements/allocation.rs"
+      "crates/connect-store/src/transitions/native_replacements/allocation.rs",
+      "crates/connect-store/src/protected_sdp/tests.rs",
+      "crates/connect-store/src/protected_sdp/replacement.rs",
+      "crates/connect-durable/src/session_journal.rs",
+      "crates/connect-store/src/ephemeral_journal.rs",
+      "crates/connect-store/src/transitions/native_command/parent.rs",
+      "crates/connect-store/src/transitions/native_streams/ice.rs"
     ],
     "implementation": "crosscheck, checkhandoffs",
     "coding": "In review",
@@ -182,7 +224,9 @@
       "RTEST-614",
       "RTEST-615",
       "RTEST-616",
-      "RTEST-617"
+      "RTEST-617",
+      "RTEST-637",
+      "RTEST-638"
     ],
     "next": "Verification"
   },
@@ -232,8 +276,8 @@
   },
   "ALIGN-019": {
     "title": "Handoff",
-    "edits": "The typed v3 selector checks consultation, return and handoff commands and private phase effects. Replacement and handoff workers wait on metadata releases, commits, adapter retirement, duplex evidence and original cutoffs. Incumbent retirement follows confirmed cutover. SIP prompt timing follows the preparation audio cadence.",
-    "remaining": "Exercise each allowed route, late and failed joins, publication races, stop and revocation while waiting. Check source and replacement overlap through the committed duplex cut and run independent reviews.",
+    "edits": "The typed v3 selector checks consultation, return and handoff commands and private phase effects. Replacement and handoff workers wait on metadata releases, commits, adapter retirement, duplex evidence and original cutoffs. Incumbent retirement follows confirmed cutover. SIP prompt timing follows the preparation audio cadence. The cancellation case withholds duplex confirmation and checks that late readiness cannot displace the incumbent. All ten selected server connection replacements and four native Mac checks passed. A signed move proved cancellation cannot transfer the incumbent to a late candidate. SIP fixture setup provisions its route owner and observes the original subject 39 child through commit notifications. Controller visibility now requires a confirmed effect in the original Session and the exact signed membership epoch. The controller-withdrawal check observes a fixed 300 ms tail after signaling, enough for ten 20 ms frames plus the allowed 100 ms gap. It checks silence at both ends as well as between frames.",
+    "remaining": "The selected device and cancellation paths passed. Check each additional transport, failed consultation, delayed acknowledgement and release in the full profile matrix. The incumbent must remain connected until duplex is confirmed.",
     "sources": [
       "crates/connect-store/src/transitions/native_handoffs.rs",
       "crates/connect-service/src/canonical_handoff.rs",
@@ -250,7 +294,17 @@
       "crates/connect-service/src/telephone_replacement/preparation.rs",
       "crates/connect-service/src/telephone_replacement/movement.rs",
       "crates/connect-store/src/session_gateways.rs",
-      "crates/connect-store/src/session_gateways/runtime.rs"
+      "crates/connect-store/src/session_gateways/runtime.rs",
+      "crates/connect-server/tests/runtime_replace_cost.rs",
+      "crates/connect-client/src/canonical/private_audio.rs",
+      "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone.rs",
+      "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial.rs",
+      "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/journal.rs",
+      "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/received/authority.rs",
+      "crates/connect-store/src/connection_control/handoff_preparation.rs",
+      "crates/connect-server/tests/behaviour/connection_replace.rs",
+      "crates/connect-server/tests/behaviour/replace_harness.rs",
+      "crates/connect-server/tests/behaviour/replace_native.rs"
     ],
     "implementation": "checkhandoffs",
     "coding": "In review",
@@ -264,14 +318,33 @@
       "RTEST-516",
       "RTEST-572",
       "RTEST-573",
-      "RTEST-574"
+      "RTEST-574",
+      "RTEST-631",
+      "RTEST-633",
+      "RTEST-636",
+      "RTEST-663",
+      "RTEST-096",
+      "RTEST-097",
+      "RTEST-098",
+      "RTEST-099",
+      "RTEST-100",
+      "RTEST-101",
+      "RTEST-149",
+      "RTEST-175",
+      "RTEST-179",
+      "RTEST-180",
+      "RTEST-181",
+      "RTEST-182",
+      "RTEST-263",
+      "RTEST-301",
+      "RTEST-302"
     ],
     "next": "Verification"
   },
   "ALIGN-020": {
     "title": "Live authority",
-    "edits": "Direct, enrolled and delegated HTTP admissions resolve from Rust. Delegation tracks both the issuer and child. Device, key and credential generations bound signed lookups. Signed and HTTP close status use the pinned room and committed event. Signed admissions resolve both credentials under the same read guard and validate their original generations after pinning. Live HTTP replacement and offer grants retain their generation and request historical proof only when necessary. Historical Session-end authorization now uses a Rust audience staged until commit and rebuilt at activation. Only end admissions decode the audience.",
-    "remaining": "Verify rollback, missing rosters, signed offer, replacement and refreshed callers through the installed server.",
+    "edits": "Direct, enrolled and delegated HTTP admissions resolve from Rust. Delegation tracks both the issuer and child. Device, key and credential generations bound signed lookups. Signed and HTTP close status use the pinned room and committed event. Signed admissions resolve both credentials under the same read guard and validate their original generations after pinning. Live HTTP replacement and offer grants retain their generation and request historical proof only when necessary. Historical Session-end authorization now uses a Rust audience staged until commit and rebuilt at activation. Only end admissions decode the audience. Native preparation replay checks the current named handoff permission before disclosing the original result. The participant router now resolves the registered device and endpoint from the installed directory. Address disclosure rechecks the original selection after verification and revocation. Operation status resolves the tenant from the current credential generation without copying the actor’s permissions. A mismatched identity or withdrawn grant cannot borrow the tenant. Snapshot capture and continuation now check the same connection generation, participant epoch and verified device. Withdrawing an endpoint hides its streams even when the bootstrap table still says verified. Session and connection indexes isolate each snapshot from unrelated SIP and prepared slots. Status checks resolve resident bootstrap grants inside deferred reads. An active writer retains its view of uncommitted changes. Private audience lookup uses the candidate connection ID and only the reserving thread can see a staged binding.",
+    "remaining": "Measure snapshot capture and continuation under load. Initial capture still reads bootstrap connections. Some views, private checks and the participant router still read installation and Conversation metadata.",
     "sources": [
       "crates/connect-store/src/identity.rs",
       "crates/connect-store/src/session_admission/access.rs",
@@ -292,7 +365,23 @@
       "crates/connect-store/src/runtime_journal/ends.rs",
       "crates/connect-service/src/session_runtime/ending.rs",
       "crates/connect-service/src/session_runtime/durable_binding.rs",
-      "crates/connect-durable/src/transition_capacity.rs"
+      "crates/connect-durable/src/transition_capacity.rs",
+      "crates/connect-store/src/transitions/native_command/media.rs",
+      "crates/connect-store/src/connection_control/preparation/projection.rs",
+      "crates/connect-store/src/participant_routes.rs",
+      "crates/connect-store/src/participant_routes/tests.rs",
+      "crates/connect-store/src/provisioning/resources.rs",
+      "crates/connect-store/src/transitions/authority.rs",
+      "crates/connect-store/src/events/snapshots.rs",
+      "crates/connect-store/src/events/snapshots/connections.rs",
+      "crates/connect-store/src/native_stream_projection.rs",
+      "crates/connect-store/src/connection_control/tests/native_wire/snapshot.rs",
+      "crates/connect-store/src/connection_control/preparation.rs",
+      "crates/connect-store/src/connection_control/handoff_preparation.rs",
+      "crates/connect-store/src/transitions/private_execution/sip.rs",
+      "crates/connect-store/src/transitions/private_execution/links.rs",
+      "crates/connect-store/src/transitions/native_command.rs",
+      "crates/connect-store/src/connection_control/private_consultation.rs"
     ],
     "implementation": "coordinator, checkwrites",
     "coding": "In review",
@@ -309,9 +398,15 @@
       "RTEST-576",
       "RTEST-577",
       "RTEST-578",
-      "RTEST-580"
+      "RTEST-580",
+      "RTEST-625",
+      "RTEST-656",
+      "RTEST-657",
+      "RTEST-661",
+      "RTEST-662",
+      "RTEST-663"
     ],
-    "next": "Verification"
+    "next": "Implementation"
   },
   "ALIGN-021": {
     "title": "Membership grants",
@@ -460,7 +555,7 @@
   },
   "ALIGN-027": {
     "title": "Provisioning",
-    "edits": "Approval, claim and revocation decisions are private journal references. New administrative signing bindings are installed from the signed grant. Current proofs include child, issuer, device and key generations. Added signed credential issuance and withdrawal plus Rust device, endpoint and signing-key indexes for provisioned identities. Installed enrollment approval, attempt limits, completion and revocation now fold into the Rust registries. Bootstrap devices, endpoints and signing keys load once before replay. New grants, human consent and identity withdrawals publish through the signed decisions. Endpoint verification refreshes valid callers after retiring their previous proof.",
+    "edits": "Approval, claim and revocation decisions are private journal references. New administrative signing bindings are installed from the signed grant. Current proofs include child, issuer, device and key generations. Added signed credential issuance and withdrawal plus Rust device, endpoint and signing-key indexes for provisioned identities. Installed enrollment approval, attempt limits, completion and revocation now fold into the Rust registries. Bootstrap devices, endpoints and signing keys load once before replay. New grants, human consent and identity withdrawals publish through the signed decisions. Endpoint verification refreshes valid callers after retiring their previous proof. Credential rotation fixtures use an authorized current signing-key revision from the provisioning owner.",
     "remaining": "Check rotation, current authority after verification, wrong devices, failed claims, offline refusal and recovery. Initial identity creation and allocation of principal keys still use the installation tables.",
     "sources": [
       "crates/connect-store/src/provisioning.rs",
@@ -498,7 +593,11 @@
       "crates/connect-store/src/identity_durable_keys.rs",
       "crates/connect-store/src/peer_authority/binding.rs",
       "crates/connect-store/src/authority_writer_boundary/schema.rs",
-      "crates/connect-store/src/authority_writer_boundary/tests.rs"
+      "crates/connect-store/src/authority_writer_boundary/tests.rs",
+      "crates/connect-server/tests/support/canonical_native_connections/dtmf.rs",
+      "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/credential_refresh.rs",
+      "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/activation/private_continuation/publication_retirement.rs",
+      "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/received/refresh.rs"
     ],
     "implementation": "coordinator, checkwrites, checkhandoffs",
     "coding": "In review",
@@ -519,7 +618,7 @@
       "RTEST-620",
       "RTEST-621"
     ],
-    "next": "Verification"
+    "next": "Implementation"
   },
   "ALIGN-028": {
     "title": "Assistant and telephone release",
@@ -538,8 +637,8 @@
   },
   "ALIGN-029": {
     "title": "Recovery",
-    "edits": "Bounded withdrawals and interrupted end recovery now include encrypted provider custody. Rust restores incoming and outbound calls, scan cursors, assistant preparations, context updates and outstanding releases. Interrupted provider IO retains its original attempt and recipient epochs. Initial SIP recovery uses the private execution journal. Incoming contact audit, delivery and rejection verify the current account owner against the exact journal-issued or bootstrap credential. Added coverage for missing, mismatched, expired and revoked grants.",
-    "remaining": "Measure two restarts, audience, cursor order and bounded startup cost. Separate SQL writers still include incoming_contacts.rs capture, record and reject_incoming_contact, transitions/provider_sessions/ingress/custody.rs bind, context.rs begin_context_delivery and finish_context_delivery, and the older voice.rs recover_voice_calls worker.",
+    "edits": "Bounded withdrawals and interrupted end recovery now include encrypted provider custody. Rust restores incoming and outbound calls, scan cursors, assistant preparations, context updates and outstanding releases. Interrupted provider IO retains its original attempt and recipient epochs. Initial SIP recovery uses the private execution journal. Incoming contact audit, delivery and rejection verify the current account owner against the exact journal-issued or bootstrap credential. Added coverage for missing, mismatched, expired and revoked grants. Generic Session and Vapi context deliveries now share the encrypted journal, original audience and immutable cursor order. Recovery withholds unresolved selections from provider export. Mounted inbound voice stages private account holds and immutable decisions in Rust. Encrypted subject 48 carries private evidence in the same append as the corresponding call or scan cursor. A routed invitation requires a private capture before issue. Installed scans now check follow-up fact and byte budgets before issuing invitations. Fresh and replayed voice contacts passed the Store checks for private rejection, authorized resolution and rollback.",
+    "remaining": "All five assistant cases passed, including removal and recovery. Check restart ordering and rollback for the remaining writers. SMS contact custody, standalone setup and the separate voice_calls worker still use ordinary tables.",
     "sources": [
       "crates/connect-service/src/session_runtime/membership_journal/recovery.rs",
       "crates/connect-durable/src/session_journal.rs",
@@ -562,9 +661,31 @@
       "crates/connect-store/src/peer_authority/connection_media/assistant/provider/installed.rs",
       "crates/connect-store/src/endpoint_runtime.rs",
       "crates/connect-store/src/private_provider/observations.rs",
-      "crates/connect-store/src/assistant_lifecycle/projection.rs"
+      "crates/connect-store/src/assistant_lifecycle/projection.rs",
+      "crates/connect-store/src/tasks/media_context.rs",
+      "crates/connect-store/src/assistant_lifecycle/session_context.rs",
+      "crates/connect-durable/src/movement.rs",
+      "crates/connect-durable/src/movement_ledger/fold.rs",
+      "crates/connect-store/src/incoming_contacts/voice.rs",
+      "crates/connect-store/src/incoming_contacts/voice/tests.rs",
+      "crates/connect-store/src/incoming_contacts/voice/validation.rs",
+      "crates/connect-store/src/transitions/provider_sessions/journal/contacts.rs",
+      "crates/connect-store/src/transitions/provider_sessions/journal/routes.rs",
+      "crates/connect-store/src/transitions/provider_sessions/ingress.rs",
+      "crates/connect-store/src/transitions/provider_sessions/ingress/resolution.rs",
+      "crates/connect-service/src/session_runtime/membership_journal/catalog.rs",
+      "crates/connect-store/src/transitions/provider_sessions/tests/incoming_resolution/installed.rs",
+      "crates/connect-durable/tests/movement.rs",
+      "crates/connect-store/src/transitions/provider_sessions/tests/incoming_resolution/installed/evidence.rs",
+      "crates/connect-store/src/transitions/provider_sessions/tests/incoming_resolution/installed/fixture.rs",
+      "crates/connect-store/src/transitions/provider_sessions/tests/incoming_resolution/installed/host.rs",
+      "crates/connect-store/src/transitions/provider_sessions/tests/incoming_resolution/installed/preflight.rs",
+      "crates/connect-server/tests/behaviour/assistant.rs",
+      "crates/connect-server/tests/behaviour/assistant_support.rs",
+      "crates/connect-server/tests/behaviour/assistant_recovery.rs",
+      "crates/connect-store/src/participant_routes.rs"
     ],
-    "implementation": "crosscheck",
+    "implementation": "crosscheck, coordinator",
     "coding": "In review",
     "checks": [
       "RTEST-544",
@@ -580,9 +701,27 @@
       "RTEST-566",
       "RTEST-567",
       "RTEST-575",
-      "RTEST-610"
+      "RTEST-610",
+      "RTEST-623",
+      "RTEST-642",
+      "RTEST-643",
+      "RTEST-644",
+      "RTEST-645",
+      "RTEST-646",
+      "RTEST-647",
+      "RTEST-648",
+      "RTEST-649",
+      "RTEST-650",
+      "RTEST-651",
+      "RTEST-652",
+      "RTEST-290",
+      "RTEST-355",
+      "RTEST-356",
+      "RTEST-357",
+      "RTEST-358",
+      "RTEST-463"
     ],
-    "next": "Verification"
+    "next": "Implementation"
   },
   "ALIGN-030": {
     "title": "Decision races",
@@ -599,8 +738,8 @@
   },
   "ALIGN-034": {
     "title": "SDK qualification",
-    "edits": "Replaced the obsolete Store assertions with checks at the current Session owners. The migration map names 41 invitation and decision cases and 36 native and codec cases. A fanout now assigns targets directly to available workers, including the last slot.",
-    "remaining": "Review the replaced assertions, full Store build and installed SDK behavior. Check receipt replay with all notification workers busy.",
+    "edits": "Replaced the obsolete Store assertions with checks at the current Session owners. The migration map names 41 invitation and decision cases and 36 native and codec cases. A fanout now assigns targets directly to available workers, including the last slot. Admission and replay use the same provisioned codec identity. Invitation restarts seed the ordered catalog before hydration. Session receipts now account for private grant facts. The installed invitation fixture now restores the main Session catalog before rebuilding held receipts. The large-fanout fixture installs the 50-seat budget before and after recovery. The refusal must reach the guard and each attempt gets one check. Competing invitation decisions share one turn per Session through publication or rollback. A waiter rechecks withdrawal and failed publication after it acquires the turn and at the original commit check. An invitation decision also waits for any queued lifecycle writer before reading the receipt. The two waits share the original deadline, with withdrawal and publication checks on both sides.",
+    "remaining": "The public two-party race passed in the combined run and five repetitions. Still exercise a third concurrent participant invitation while accept and cancel compete. A different pending proposal can return unavailable before stale-revision classification. Gate 6 qualification remains open.",
     "sources": [
       "crates/connect-server/tests/behaviour/session_end/public_contracts.rs",
       "sdk/tests/test_python_sessions.py",
@@ -626,7 +765,10 @@
       "crates/connect-service/src/canonical_session_codecs/aggregate/coordinator/custody.rs",
       "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/receipt/tests/native.rs",
       "crates/connect-service/src/canonical_invitations/delivery/queue.rs",
-      "crates/connect-store/src/session_presence_tests/projection.rs"
+      "crates/connect-store/src/session_presence_tests/projection.rs",
+      "crates/connect-service/src/session_runtime/membership_journal.rs",
+      "crates/connect-service/src/session_runtime/membership_journal/races.rs",
+      "crates/connect-service/src/session_runtime/membership_journal/projection/receipts.rs"
     ],
     "implementation": "coordinator, checkhandoffs, checkwrites",
     "coding": "In review",
@@ -664,7 +806,14 @@
       "RTEST-606",
       "RTEST-607",
       "RTEST-608",
-      "RTEST-609"
+      "RTEST-609",
+      "RTEST-006",
+      "RTEST-032",
+      "RTEST-658",
+      "RTEST-659",
+      "RTEST-292",
+      "RTEST-293",
+      "RTEST-294"
     ],
     "next": "Verification"
   },
@@ -701,8 +850,8 @@
   },
   "ALIGN-037": {
     "title": "Field coverage",
-    "edits": "Added bidirectional field and variant references, schema comparisons and malformed-field counterexamples in the Rust, browser, Node and Python clients. Local probes cover 5,823 schema fields. Seventeen accept arbitrary JSON. Field witnesses identify concrete JSON paths and Rust decoder checks. Linked Session codec reconciliation fields to their Rust producers, policy rules and encoders.",
-    "remaining": "Exercise producer and decoder links, YAML references and crossed producer controls.",
+    "edits": "Added bidirectional field and variant references, schema comparisons and malformed-field counterexamples in the Rust, browser, Node and Python clients. Local probes cover 5,824 schema fields, including 16 explicitly open JSON values. Field witnesses identify concrete JSON paths and Rust decoder checks. Linked Session codec reconciliation fields to their Rust producers, policy rules and encoders. The tracker now links each Session snapshot decoder’s field-by-field counterexamples and paired continuation checks. Both Session schemas require 13 keys. Rust now distinguishes an omitted key from explicit null. Each SDK exercises key omission and type errors. The field checker compares the two required sets and verifies Rust nullable annotations. HTTP and nested Session events now share the object-or-null decoder for capability offers. The generated HTTP output schema reflects that restriction.",
+    "remaining": "Verify the linked Rust, browser, Node and Python decoders, the producer and YAML cross-checks, and any arbitrary JSON boundaries. Schema probes alone cannot qualify live transports.",
     "sources": [
       "scripts/check-contract-master.py",
       "scripts/check-contract-fields.py",
@@ -710,16 +859,52 @@
       "sdk/tests/node_sessions.test.mjs",
       "sdk/tests/test_python_sessions.py",
       "scripts/check-top-down-validation.py",
-      "crates/connect-protocol/examples/application_http_schema.rs"
+      "crates/connect-protocol/examples/application_http_schema.rs",
+      "crates/connect-client/src/sdk/sessions.rs",
+      "crates/connect-client/src/sdk/codec_reconciliation.rs",
+      "sdk/tests/browser_sdk.test.mjs",
+      "crates/connect-protocol/src/session_control.rs",
+      "crates/connect-client/tests/sdk_contract.rs",
+      "crates/connect-client/src/canonical/tests/sdk_worker/advisory/catch_up.rs",
+      "contracts/sdk-api/README.md",
+      "contracts/openapi-application-http.json",
+      "contracts/application-http-dispatch.json",
+      "contracts/openapi-events.json"
     ],
     "implementation": "checkhandoffs, coordinator",
     "coding": "In review",
-    "checks": [],
+    "checks": [
+      "RTEST-082",
+      "RTEST-083",
+      "RTEST-084",
+      "RTEST-156",
+      "RTEST-157",
+      "RTEST-158",
+      "RTEST-159",
+      "RTEST-160",
+      "RTEST-161",
+      "RTEST-162",
+      "RTEST-163",
+      "RTEST-164",
+      "RTEST-278",
+      "RTEST-279",
+      "RTEST-280",
+      "RTEST-281",
+      "RTEST-282",
+      "RTEST-284",
+      "RTEST-285",
+      "RTEST-286",
+      "RTEST-627",
+      "RTEST-628",
+      "RTEST-629",
+      "RTEST-630",
+      "RTEST-653"
+    ],
     "next": "Verification"
   },
   "ALIGN-041": {
     "title": "Typed preparation",
-    "edits": "Typed correlation and signed notifications bind preparation to the original operation. Seven profiles map to SDK and adapter entry points. The WebRTC map separates allocation from media offer. Data publication checks the committed stream label, generation and revision.",
+    "edits": "Typed correlation and signed notifications bind preparation to the original operation. Seven profiles map to SDK and adapter entry points. The WebRTC map separates allocation from media offer. Data publication checks the committed stream label, generation and revision. The Rust adapter verifies the original muted stream and rejects crossed or delayed Ready responses. The SDK rejects contradictory states at one revision while allowing preparation to reach Ready at the same revision. A Ready observation also requires redaction of both result and problem. Client tests verify the original protocol error reaches both terminal and Ready waiters after the physical peer closes.",
     "remaining": "Verify each producer against its YAML rule and test stale, crossed and delayed notices across seven profiles, including the exact generation after handoff.",
     "sources": [
       "crates/connect-service/src/canonical_handoff/managed_final.rs",
@@ -730,7 +915,11 @@
       "crates/connect-store/src/transitions/native_command/tests.rs",
       "crates/connect-store/src/peer_authority/connection_media/session_offer.rs",
       "crates/connect-store/src/peer_authority/connection_media/session_offer/successor/publication.rs",
-      "crates/connect-store/src/peer_authority/native_data.rs"
+      "crates/connect-store/src/peer_authority/native_data.rs",
+      "crates/connect-client/src/canonical/private_audio.rs",
+      "crates/connect-client/src/canonical/native_readiness/tests.rs",
+      "crates/connect-client/src/sdk/worker.rs",
+      "crates/connect-client/src/canonical/tests/sdk_native/reconciliations.rs"
     ],
     "implementation": "checkwrites, coordinator",
     "coding": "In review",
@@ -741,7 +930,14 @@
       "RTEST-569",
       "RTEST-570",
       "RTEST-571",
-      "RTEST-613"
+      "RTEST-613",
+      "RTEST-626",
+      "RTEST-624",
+      "RTEST-631",
+      "RTEST-632",
+      "RTEST-639",
+      "RTEST-640",
+      "RTEST-300"
     ],
     "next": "Verification"
   },

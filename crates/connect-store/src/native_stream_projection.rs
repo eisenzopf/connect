@@ -394,17 +394,24 @@ pub(crate) fn snapshot(c: &Connection, parent: &ConnectionState) -> Result<Vec<S
         {
             return Ok(vec![]);
         }
-        let current:Option<u64>=crate::authority_facts::one(c, "SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1 AND generation=?2", params![parent.connection_id,parent.generation], |r|r.get(0))?;
-        let current = match current {
-            Some(base) => crate::runtime_membership::topology::attempts::media::descriptor(
-                c,
-                &parent.connection_id,
-                parent.generation,
-                base,
-            )?
-            .map(|(revision, _)| revision)
-            .or(Some(base)),
-            None => None,
+        // The installed parent already contains the current generation and
+        // handoff-adjusted readiness revision. Its journal-only slot may have
+        // no bootstrap row at all. The stream descriptor must match that cut.
+        let current = if crate::operations::application::installed(c).is_some() {
+            parent.stream_revision
+        } else {
+            let current:Option<u64>=crate::authority_facts::one(c, "SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1 AND generation=?2", params![parent.connection_id,parent.generation], |r|r.get(0))?;
+            match current {
+                Some(base) => crate::runtime_membership::topology::attempts::media::descriptor(
+                    c,
+                    &parent.connection_id,
+                    parent.generation,
+                    base,
+                )?
+                .map(|(revision, _)| revision)
+                .or(Some(base)),
+                None => None,
+            }
         };
         if current != Some(revision) {
             return Ok(vec![]);

@@ -720,6 +720,26 @@ impl Store {
             }
         }
         let id = uuid::Uuid::new_v4().to_string();
+        if crate::assistant_lifecycle::installed(&c).is_some() {
+            let json = serde_json::to_string(selection).map_err(|_| Error::storage())?;
+            // The current issuer and roster are pinned by the write guard.
+            // Recheck time at the durable boundary without reacquiring them.
+            crate::assistant_lifecycle::session_context::select(
+                self,
+                c,
+                &id,
+                &selection.conversation_id,
+                session_id,
+                &actor.identity_id,
+                credential_id,
+                selection.watermark,
+                &json,
+                delegate.as_ref().map_or(actor.expires_at, |peer| {
+                    peer.expires_at.min(actor.expires_at)
+                }),
+            )?;
+            return Ok(id);
+        }
         let timestamp = crate::now();
         c.execute(
             "INSERT INTO context_deliveries(id,conversation_id,session_id,provider,watermark,selection_json,state,created_at,updated_at,sequence,owner_id) VALUES(?1,?2,?3,?4,?5,?6,'pending',?7,?7,(SELECT COALESCE(MAX(sequence),0)+1 FROM context_deliveries),?8)",
@@ -740,12 +760,22 @@ impl Store {
         provider_ref: Option<&str>,
     ) -> Result<()> {
         if !matches!(state, "delivered" | "failed")
-            || provider_ref.is_some_and(|value| value.is_empty() || value.len() > 512)
+            || provider_ref.is_some_and(|value| {
+                !crate::assistant_lifecycle::session_context::valid_reference(value)
+            })
         {
             return Err(Error::new(
                 "invalid-request",
                 "Invalid context delivery outcome",
             ));
+        }
+        if crate::assistant_lifecycle::session_context::finish(
+            self,
+            delivery_id,
+            state,
+            provider_ref,
+        )? {
+            return Ok(());
         }
         const TARGET: &str = "SELECT conversation_id FROM context_deliveries WHERE id=?1";
         let held = self.runtime_query_authority(TARGET, &[&delivery_id])?;
@@ -820,7 +850,9 @@ pub(crate) fn deliveries(
     let more = rows.len() > limit as usize;
     rows.truncate(limit as usize);
     for (_, receipt) in &mut rows {
-        if receipt.destination.is_none() {
+        if receipt.destination.is_none()
+            && !crate::assistant_lifecycle::session_context::is_session(c, &receipt.id)?
+        {
             delivery::metadata(c, receipt)?;
         }
     }

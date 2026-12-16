@@ -197,6 +197,7 @@ pub(super) fn recover_one(c: &Connection, row: &rows::Saved, store: &Store) -> R
     let Some(disposition) = recovery_disposition(c, row, store)? else {
         return Ok(false);
     };
+    execution::require_standalone(c)?;
     let started = disposition.started;
     if !crate::transitions::private_execution::owns(c, &row.record.record_id)? {
         c.execute("UPDATE operation_effects SET state=?2 WHERE operation_record_id=?1 AND state IN ('prepared','submitting')",params![row.record.record_id,if started {"unknown"}else{"cancelled"}]).map_err(|_|Error::storage())?;

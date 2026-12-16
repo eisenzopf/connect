@@ -107,19 +107,40 @@ impl ProviderIncomingVoiceResolution {
         })
     }
 }
+struct Checked {
+    actor: crate::Actor,
+    tenant: String,
+    chosen: Candidate,
+    snapshot: Snapshot,
+    contact: IncomingContact,
+    payload: Option<String>,
+}
 fn checked(
     c: &Connection,
     role: &ProviderSessionVoiceWorker,
     credential: &str,
     selection: &IncomingContactSelection,
-) -> Result<(crate::Actor, String, Candidate, Snapshot, IncomingContact)> {
+) -> Result<Checked> {
     let (actor, tenant) = contacts::admin(c, credential)?;
-    let original = contacts::visible(c, &actor, &tenant, &selection.contact_id)?;
+    let (original, contact, payload) =
+        if let Some(hold) = contacts::visible_voice(c, &actor, &tenant, &selection.contact_id)? {
+            let contact = hold.view()?;
+            (hold.candidates, contact, Some(hold.payload))
+        } else {
+            if journal::installed(c).is_some() {
+                // Never replay an old SQL decision into a newly mounted owner.
+                return Err(Error::forbidden());
+            }
+            (
+                contacts::visible(c, &actor, &tenant, &selection.contact_id)?,
+                contacts::view(c, &actor, &tenant, &selection.contact_id)?,
+                None,
+            )
+        };
     let chosen = original
         .into_iter()
         .find(|p| p.view.id == selection.candidate_id)
         .ok_or_else(Error::forbidden)?;
-    let contact = contacts::view(c, &actor, &tenant, &selection.contact_id)?;
     if contact.kind != IncomingContactKind::Voice
         || matches!(
             contact.reason,
@@ -134,7 +155,14 @@ fn checked(
     if snapshot.binding.route_owner_id != actor.identity_id {
         return Err(Error::forbidden());
     }
-    Ok((actor, tenant, chosen, snapshot, contact))
+    Ok(Checked {
+        actor,
+        tenant,
+        chosen,
+        snapshot,
+        contact,
+        payload,
+    })
 }
 fn intent(selection: &IncomingContactSelection) -> Result<String> {
     contacts::encoded(&(
@@ -148,7 +176,29 @@ fn replay(
     actor: &crate::Actor,
     tenant: &str,
     selection: &IncomingContactSelection,
+    contact: &IncomingContact,
 ) -> Result<bool> {
+    if let Some(replayed) = contacts::voice_replay(
+        c,
+        actor,
+        tenant,
+        &selection.operation_id,
+        KIND,
+        &intent(selection)?,
+    )? {
+        if replayed
+            && (contact.state != IncomingContactState::Resolved
+                || contact.decision.as_ref().is_none_or(|d| {
+                    d.operation_id != selection.operation_id
+                        || d.actor_identity_id != actor.identity_id
+                        || d.candidate_id.as_deref() != Some(selection.candidate_id.as_str())
+                        || d.session_id.is_none()
+                }))
+        {
+            return Err(conflict());
+        }
+        return Ok(replayed);
+    }
     crate::operations::reject_control_id(c, actor, &selection.operation_id)?;
     let old: Option<(String,String,bool)>=c.query_row("SELECT digest,command_type,tombstoned FROM operations WHERE tenant_id=?1 AND owner_id=?2 AND operation_id=?3",params![tenant,actor.identity_id,selection.operation_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|Error::storage())?;
     if let Some((digest, kind, tombstoned)) = old {
@@ -169,7 +219,7 @@ fn scopes(
     selection: &IncomingContactSelection,
     mode: crate::AuthorityMode,
 ) -> Result<Vec<AuthorityScope>> {
-    let (_, _, _, snapshot, _) = checked(c, role, credential, selection)?;
+    let snapshot = checked(c, role, credential, selection)?.snapshot;
     scope_set(c, &snapshot.ingress, &snapshot.binding, mode)
 }
 impl Store {
@@ -207,9 +257,15 @@ impl Store {
         ) {
             return Err(Error::forbidden());
         }
-        let (actor, tenant, candidate, snapshot, contact) =
-            checked(&c, role, administrator, &selection)?;
-        if replay(&c, &actor, &tenant, &selection)? {
+        let Checked {
+            actor,
+            tenant,
+            chosen: candidate,
+            snapshot,
+            contact,
+            payload: raw,
+        } = checked(&c, role, administrator, &selection)?;
+        if replay(&c, &actor, &tenant, &selection, &contact)? {
             return Ok(ProviderIncomingVoiceResolutionPreparation::Completed(
                 contact,
             ));
@@ -219,13 +275,19 @@ impl Store {
         {
             return Err(conflict());
         }
-        let raw: String = c
-            .query_row(
+        let raw: String = if let Some(raw) = raw {
+            raw
+        } else {
+            if journal::installed(&c).is_some() {
+                return Err(Error::forbidden());
+            }
+            c.query_row(
                 "SELECT payload_json FROM incoming_contact_holds WHERE id=?1",
                 [&selection.contact_id],
                 |r| r.get(0),
             )
-            .map_err(|_| Error::storage())?;
+            .map_err(|_| Error::storage())?
+        };
         let payload: Value = serde_json::from_str(&raw).map_err(|_| Error::storage())?;
         if payload["created_at"]
             .as_i64()
@@ -299,15 +361,21 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
-        let (actor, tenant, candidate, snapshot, contact) =
-            checked(&tx, &scan.worker, &ticket.administrator, selection)?;
+        let Checked {
+            actor,
+            tenant,
+            chosen: candidate,
+            snapshot,
+            contact,
+            ..
+        } = checked(&tx, &scan.worker, &ticket.administrator, selection)?;
         if contacts::encoded(&candidate)? != contacts::encoded(&ticket.candidate)?
             || snapshot.ingress != scan.ingress
             || snapshot.binding != scan.binding
         {
             return Err(Error::forbidden());
         }
-        if replay(&tx, &actor, &tenant, selection)? {
+        if replay(&tx, &actor, &tenant, selection, &contact)? {
             return Ok(ProviderIncomingVoiceResolutionResult {
                 contact,
                 origin: None,
@@ -355,7 +423,7 @@ impl Store {
             candidate,
             existing: None,
         };
-        custody::bind(
+        let staged = custody::bind(
             &tx,
             self,
             &admission,
@@ -364,8 +432,13 @@ impl Store {
             &selection.operation_id,
             KIND,
             &intent(selection)?,
+            &request(scan, &captured.receipt.call.provider_id).session_id,
+            &mut batch,
         )?;
-        let contact = contacts::view(&tx, &actor, &tenant, &selection.contact_id)?;
+        let contact = match staged {
+            Some(contact) => contact,
+            None => contacts::view(&tx, &actor, &tenant, &selection.contact_id)?,
+        };
         let origin = observed::origin(&tx, self, scan, call, &batch)?;
         if !scan.current() || actor.expires_at <= crate::now() {
             return Err(Error::forbidden());
