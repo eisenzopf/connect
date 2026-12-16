@@ -318,3 +318,51 @@ fn refuse_sql_rules(connection: &Connection) -> Result<()> {
     }
     Ok(())
 }
+
+/// Authenticates signed Store evidence without opening an execution owner.
+/// The private key never leaves this object.
+pub struct InstallationVerifier {
+    ids: crate::IdCodec,
+    installation: [u8; 16],
+}
+impl InstallationVerifier {
+    pub fn verify(&self, body: &[u8], witness: &[u8; 32]) -> bool {
+        self.ids
+            .verify_close_witness(&self.installation, body, witness)
+    }
+}
+
+/// Resolve the same private installation file as the writer. Verify its
+/// fingerprint against the current read transaction before using any grant.
+pub fn installation_verifier(c: &Connection) -> Result<InstallationVerifier> {
+    use std::io::Read;
+    let expected = fingerprint(c, version(c)?)?;
+    let mut path =
+        std::path::PathBuf::from(c.path().filter(|s| !s.is_empty()).ok_or(Error::Storage)?)
+            .into_os_string();
+    path.push(".durable-installation");
+    let info = std::fs::symlink_metadata(&path).map_err(|_| Error::Storage)?;
+    if !info.is_file() || info.len() != 48 {
+        return Err(Error::Storage);
+    }
+    let file = std::fs::File::open(&path).map_err(|_| Error::Storage)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let opened = file.metadata().map_err(|_| Error::Storage)?;
+        if opened.mode() & 0o077 != 0 || (opened.dev(), opened.ino()) != (info.dev(), info.ino()) {
+            return Err(Error::Storage);
+        }
+    }
+    let mut bytes = Vec::with_capacity(48);
+    file.take(49)
+        .read_to_end(&mut bytes)
+        .map_err(|_| Error::Storage)?;
+    if bytes.len() != 48 || <[u8; 32]>::from(Sha256::digest(&bytes)) != expected {
+        return Err(Error::Storage);
+    }
+    Ok(InstallationVerifier {
+        ids: crate::IdCodec::new(bytes[16..].try_into().map_err(|_| Error::Storage)?)?,
+        installation: bytes[..16].try_into().map_err(|_| Error::Storage)?,
+    })
+}

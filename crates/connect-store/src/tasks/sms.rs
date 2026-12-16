@@ -7,6 +7,21 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 pub(super) fn admit(c: &Connection, definition: &TaskDefinition) -> Result<()> {
     for reference in &definition.scope.sms_enrollments {
+        if let Some(index) = crate::participant_routes::bindings::installed(c) {
+            let grant = index
+                .routing
+                .evidence(
+                    &reference.source,
+                    &reference.grant_id,
+                    &definition.conversation_id,
+                    None,
+                )?
+                .ok_or_else(Error::forbidden)?;
+            if grant.purpose != reference.purpose {
+                return Err(Error::forbidden());
+            }
+            continue;
+        }
         let evidence: Option<String> = c
             .query_row(
                 "SELECT evidence FROM sms_grants WHERE source=?1 AND id=?2 AND conversation_id=?3",
@@ -61,6 +76,25 @@ pub(super) fn dispatch(
         return Ok(Some(Err("task-sms-purpose-required")));
     }
     for reference in &task.scope.sms_enrollments {
+        if let Some(index) = crate::participant_routes::bindings::installed(c) {
+            if task.conversation_id == conversation
+                && index
+                    .routing
+                    .evidence(
+                        &reference.source,
+                        &reference.grant_id,
+                        conversation,
+                        Some((phone, sender)),
+                    )?
+                    .is_some_and(|g| g.purpose == reference.purpose)
+            {
+                return Ok(Some(Ok(format!(
+                    "{}:{}",
+                    reference.source, reference.grant_id
+                ))));
+            }
+            continue;
+        }
         let evidence: Option<String> = c
             .query_row(
                 "SELECT g.evidence FROM sms_grants g JOIN sms_authorities a ON a.source=g.source

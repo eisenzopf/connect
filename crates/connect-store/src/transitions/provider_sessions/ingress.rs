@@ -204,20 +204,9 @@ fn current(
     if binding(c, p)? != *b {
         return Err(Error::forbidden());
     }
-    if journal::routes::current(c, p, b, &role.id)?.is_some() {
-        return Ok(());
-    }
-    let row:(String,String,String,String)=c.query_row("SELECT conversation_id,policy_json,source_json,worker_id FROM provider_voice_ingress WHERE id=?1",[&p.id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(|_|Error::forbidden())?;
-    if row.0 != p.conversation_id
-        || serde_json::from_str::<ProviderSessionVoicePolicy>(&row.1)
-            .map_err(|_| Error::storage())?
-            != p.policy
-        || serde_json::from_str::<Binding>(&row.2).map_err(|_| Error::storage())? != *b
-        || row.3 != role.id
-    {
-        return Err(Error::forbidden());
-    }
-    Ok(())
+    journal::routes::current(c, p, b, &role.id)?
+        .map(drop)
+        .ok_or_else(Error::forbidden)
 }
 fn request(scan: &ProviderVoiceScan, provider: &str) -> session_control::Request {
     let key = hex::encode(Sha256::digest(format!(
@@ -367,45 +356,10 @@ impl Store {
         if !self.authority_covers(&held, &scope_set(&tx, &p, &b, crate::AuthorityMode::Read)?) {
             return Err(Error::forbidden());
         }
-        let old:Option<(String,String,String)>=tx.query_row("SELECT conversation_id,policy_json,source_json FROM provider_voice_ingress WHERE id=?1",[&p.id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|Error::storage())?;
-        if journal::installed(&tx).is_some() {
-            // A route cannot have both a mutable cursor and an authenticated
-            // provider history. Preserve any older binding for reconciliation.
-            if old.is_some() {
-                return Err(conflict());
-            }
-            return journal::routes::configure(self, tx, role, p, b);
+        if journal::installed(&tx).is_none() {
+            return Err(Error::forbidden());
         }
-        if let Some(old) = old {
-            if old.0 != p.conversation_id
-                || serde_json::from_str::<ProviderSessionVoicePolicy>(&old.1)
-                    .map_err(|_| Error::storage())?
-                    != p.policy
-                || serde_json::from_str::<Binding>(&old.2).map_err(|_| Error::storage())? != b
-            {
-                return Err(conflict());
-            }
-            tx.execute(
-                "UPDATE provider_voice_ingress SET worker_id=?2 WHERE id=?1",
-                params![p.id, role.id],
-            )
-            .map_err(|_| conflict())?;
-        } else {
-            let count: u64 = tx
-                .query_row("SELECT count(*) FROM provider_voice_ingress", [], |r| {
-                    r.get(0)
-                })
-                .map_err(|_| Error::storage())?;
-            if count >= self.limits.operation_receipts {
-                return Err(Error::new(
-                    "capacity-exceeded",
-                    "Incoming provider configuration budget exhausted",
-                ));
-            }
-            let now = crate::now();
-            tx.execute("INSERT INTO provider_voice_ingress(id,conversation_id,policy_json,source_json,worker_id,since,scanned_until) VALUES(?1,?2,?3,?4,?5,?6,?6*1000)",params![p.id,p.conversation_id,lifecycle::encoded(&p.policy)?,lifecycle::encoded(&b)?,role.id,now]).map_err(|_|conflict())?;
-        }
-        tx.commit().map_err(|_| Error::storage())
+        journal::routes::configure(self, tx, role, p, b)
     }
     pub fn begin_provider_voice_scan(
         &self,
@@ -429,18 +383,8 @@ impl Store {
         }
         let c = self.connection()?;
         let b = binding(&c, p)?;
-        current(&c, role, p, &b)?;
-        let (since, scanned): (i64, i64) =
-            if let Some(pair) = journal::routes::current(&c, p, &b, &role.id)? {
-                pair
-            } else {
-                c.query_row(
-                    "SELECT since,scanned_until FROM provider_voice_ingress WHERE id=?1",
-                    [&p.id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .map_err(|_| Error::storage())?
-            };
+        let (since, scanned) =
+            journal::routes::current(&c, p, &b, &role.id)?.ok_or_else(Error::forbidden)?;
         let upper = chrono::Utc::now()
             .timestamp_millis()
             .min(scanned.saturating_add(60_000))
@@ -503,31 +447,19 @@ impl Store {
         if !self.authority_covers(&held, &custody::scopes(&tx, scan, &captured.receipts)?) {
             return Err(Error::forbidden());
         }
-        let checkpoint =
-            journal::routes::current(&tx, &scan.ingress, &scan.binding, &scan.worker.id)?;
-        let cursor: i64 = if let Some((_, cursor)) = checkpoint {
-            cursor
-        } else {
-            tx.query_row(
-                "SELECT scanned_until FROM provider_voice_ingress WHERE id=?1",
-                [&scan.ingress.id],
-                |r| r.get(0),
-            )
-            .map_err(|_| Error::storage())?
-        };
+        let (_, cursor) =
+            journal::routes::current(&tx, &scan.ingress, &scan.binding, &scan.worker.id)?
+                .ok_or_else(Error::forbidden)?;
         if cursor != scan.scanned_until {
             return Err(conflict());
         }
-        let advance = checkpoint.and_then(|_| {
-            journal::routes::Cursor::advance(&scan.ingress.id, cursor, scan.scan_until)
-        });
+        let advance = journal::routes::Cursor::advance(&scan.ingress.id, cursor, scan.scan_until);
         let mut batch = journal::incoming::Batch::new(&tx, advance)?;
-        if batch.enabled() && checkpoint.is_none() {
-            return Err(conflict());
-        }
         let mut calls = vec![];
         let mut invitations = std::collections::BTreeSet::new();
         let mut budget = ImportBudget::default();
+        let (retained, active) = batch.counts()?;
+        let mut needed = 0u64;
         let mut imported = 0;
         for receipt in &captured.receipts {
             validate(receipt, &scan.ingress.policy)?;
@@ -539,16 +471,11 @@ impl Store {
             {
                 continue;
             }
-            let existing:Option<(String,Option<String>,String)>=tx.query_row("SELECT id,ingress_id,direction FROM provider_session_voice WHERE provider_id=?1 AND json_extract(policy_json,'$.provider')=?2 AND json_extract(policy_json,'$.route_reference')=?3 AND json_extract(source_json,'$.route_owner_id')=?4",params![r.provider_id,scan.ingress.policy.provider,scan.ingress.policy.route_reference,scan.binding.route_owner_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|Error::storage())?;
-            let observed = batch.existing(
+            let existing = batch.existing(
                 &scan.ingress.policy,
                 &scan.binding.route_owner_id,
                 &r.provider_id,
             )?;
-            if existing.is_some() && observed.is_some() {
-                return Err(Error::storage());
-            }
-            let existing = existing.or(observed);
             if existing
                 .as_ref()
                 .is_some_and(|(_, _, direction)| direction != "inbound")
@@ -577,7 +504,17 @@ impl Store {
                     return Err(Error::storage());
                 }
                 if issue {
-                    if invitations.insert(r.provider_id.clone()) && batch.enabled() {
+                    if invitations.insert(r.provider_id.clone()) {
+                        needed += u64::from(!State::Voice(receipt.state).terminal());
+                        if retained.saturating_add(invitations.len() as u64)
+                            > self.limits.operation_receipts
+                            || active.saturating_add(needed) > self.limits.connections as u64
+                        {
+                            return Err(Error::new(
+                                "capacity-exceeded",
+                                "Incoming provider call budget exhausted",
+                            ));
+                        }
                         budget.reserve(
                             invitations.len(),
                             scan,
@@ -618,13 +555,6 @@ impl Store {
                 )?;
             }
             return self.project_voice_scan(captured, false);
-        }
-        if checkpoint.is_none() {
-            tx.execute(
-                "UPDATE provider_voice_ingress SET scanned_until=?2 WHERE id=?1",
-                params![scan.ingress.id, scan.scan_until],
-            )
-            .map_err(|_| Error::storage())?;
         }
         batch.commit(self, tx, || scan.current())?;
         Ok(ProviderVoiceImport {

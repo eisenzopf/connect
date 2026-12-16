@@ -4,6 +4,7 @@ use connect_store::{Scope, Store, VoiceAction, VoiceRoute};
 struct Fixture {
     _dir: tempfile::TempDir,
     store: Store,
+    _writer: std::sync::Arc<connect_durable::Durable>,
     human: String,
     bot: String,
     key: String,
@@ -46,9 +47,11 @@ fn fixture() -> Fixture {
         destinations: vec!["+15555550101".into()],
         enabled: true,
     };
+    let writer = store.telephone_fixture().unwrap();
     store.configure_voice_route(&operator, &route).unwrap();
     Fixture {
         _dir: dir,
+        _writer: writer,
         store,
         human,
         bot,
@@ -350,17 +353,31 @@ fn ready_call(f: &Fixture) -> Call {
         .unwrap();
     c
 }
-fn force_poll(f: &Fixture) {
-    rusqlite::Connection::open(f.store.path())
+#[test]
+fn operator_reconciliation_hints_coalesce_and_never_append() {
+    let f = fixture();
+    let issued = ready_call(&f);
+    let db = rusqlite::Connection::open(f.store.path()).unwrap();
+    let count = || {
+        db.query_row("SELECT count(*) FROM durable_journal_facts", [], |r| {
+            r.get::<_, i64>(0)
+        })
         .unwrap()
-        .execute("UPDATE voice_calls SET next_poll=0", [])
-        .unwrap();
+    };
+    let before = count();
+    assert_eq!(f.store.request_voice_reconciliation(1).unwrap(), 1);
+    assert_eq!(f.store.request_voice_reconciliation(1).unwrap(), 0);
+    let job = f.store.claim_voice_job().unwrap().unwrap();
+    assert_eq!(job.action, VoiceAction::Poll);
+    assert_eq!(job.call.id, issued.id);
+    assert!(f.store.claim_voice_job().unwrap().is_none());
+    assert_eq!(before, count());
 }
 #[test]
 fn end_intent_survives_a_racing_poll_and_uncertain_end_is_not_repeated() {
     let f = fixture();
     let c = ready_call(&f);
-    force_poll(&f);
+    f.store.request_voice_observation(&c.id).unwrap();
     let poll = f.store.claim_voice_job().unwrap().unwrap();
     assert_eq!(poll.action, VoiceAction::Poll);
     let end = Operation::CallEnd {
@@ -378,7 +395,7 @@ fn end_intent_survives_a_racing_poll_and_uncertain_end_is_not_repeated() {
         .finish_voice_job(&end_job, "uncertain", None, None, None)
         .unwrap();
     f.store.recover_voice_calls().unwrap();
-    force_poll(&f);
+    f.store.request_voice_observation(&c.id).unwrap();
     let reconcile = f.store.claim_voice_job().unwrap().unwrap();
     assert_eq!(reconcile.action, VoiceAction::Poll);
     assert!(reconcile.call.end_requested);
@@ -523,6 +540,46 @@ fn inbound_fixture(f: &Fixture) -> connect_connector_api::InboundVoiceReceipt {
     })
 }
 #[test]
+fn inbound_discovery_updates_the_original_call_once_and_rejects_conflicting_event_ids() {
+    use connect_connector_api::lifecycle::VoiceState;
+    let f = fixture();
+    let ended = inbound_fixture(&f);
+    let mut active = incoming_receipt(&ended.call);
+    active.state = VoiceState::Active;
+    active.event_id = "verified-active".into();
+    active.call.state = "in-progress".into();
+    active.call.ended_reason = None;
+    assert!(f.store.import_voice_call(&f.route.id, &active).unwrap());
+    let id = f
+        .store
+        .voice_provider_binding(&active.call.provider_id)
+        .unwrap()
+        .unwrap();
+    assert!(!f.store.import_voice_call(&f.route.id, &ended).unwrap());
+    let db = rusqlite::Connection::open(f.store.path()).unwrap();
+    let count = || {
+        db.query_row(
+            "SELECT count(*) FROM durable_journal_facts WHERE subject_kind=50",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+    };
+    let before = count();
+    assert!(!f.store.import_voice_call(&f.route.id, &ended).unwrap());
+    active.event_id = ended.event_id.clone();
+    assert_eq!(
+        f.store
+            .import_voice_call(&f.route.id, &active)
+            .unwrap_err()
+            .code,
+        "conflict"
+    );
+    assert_eq!(count(), before);
+    assert_eq!(f.store.voice_evidence(&id).unwrap().0.state, "ended");
+    assert_eq!(f.store.voice_calls_for_test().unwrap().len(), 1);
+}
+#[test]
 fn inbound_import_atomically_binds_typed_receipt_and_rechecks_replays() {
     use connect_connector_api::lifecycle::{Projection, State, VoiceState};
     let f = fixture();
@@ -530,8 +587,19 @@ fn inbound_import_atomically_binds_typed_receipt_and_rechecks_replays() {
     assert!(f.store.import_voice_call(&f.route.id, &receipt).unwrap());
     assert!(!f.store.import_voice_call(&f.route.id, &receipt).unwrap());
     let db = rusqlite::Connection::open(f.store.path()).unwrap();
-    let (id, json):(String,String)=db.query_row("SELECT c.id,o.projection_json FROM voice_calls c JOIN connector_voice_observations o ON o.call_id=c.id WHERE c.provider_id=?1",[&receipt.call.provider_id],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
-    let p: Projection = serde_json::from_str(&json).unwrap();
+    let id = f
+        .store
+        .voice_provider_binding(&receipt.call.provider_id)
+        .unwrap()
+        .unwrap();
+    let p: Projection = f.store.voice_evidence(&id).unwrap().1.unwrap();
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM main.voice_calls", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(db.query_row("SELECT count(*) FROM durable_journal_facts WHERE subject_kind=50 AND instr(body, ?1)>0",[&receipt.call.provider_id],|r|r.get::<_,i64>(0)).unwrap(),0);
     assert_eq!(p.mutation_id, id);
     assert_eq!(
         p.external_id.as_deref(),
@@ -596,9 +664,11 @@ fn inbound_projection_storage_failure_rolls_back_call_and_journal() {
     let receipt = inbound_fixture(&f);
     let db = rusqlite::Connection::open(f.store.path()).unwrap();
     let before: u64 = db
-        .query_row("SELECT COUNT(*) FROM journal", [], |r| r.get(0))
+        .query_row("SELECT COUNT(*) FROM durable_journal_facts", [], |r| {
+            r.get(0)
+        })
         .unwrap();
-    db.execute_batch("CREATE TRIGGER refuse_voice_projection BEFORE INSERT ON connector_voice_observations BEGIN SELECT RAISE(ABORT, 'designated fixture storage failure'); END;").unwrap();
+    db.execute_batch("CREATE TRIGGER refuse_voice_projection BEFORE INSERT ON durable_journal_facts WHEN NEW.subject_kind=50 BEGIN SELECT RAISE(ABORT, 'designated fixture storage failure'); END;").unwrap();
     assert_eq!(
         f.store
             .import_voice_call(&f.route.id, &receipt)
@@ -613,11 +683,59 @@ fn inbound_projection_storage_failure_rolls_back_call_and_journal() {
         0
     );
     assert_eq!(
-        db.query_row("SELECT COUNT(*) FROM journal", [], |r| r.get::<_, u64>(0))
+        db.query_row("SELECT COUNT(*) FROM durable_journal_facts", [], |r| r
+            .get::<_, u64>(0))
             .unwrap(),
         before
     );
+    assert!(f
+        .store
+        .voice_provider_binding(&receipt.call.provider_id)
+        .unwrap()
+        .is_none());
     db.execute_batch("DROP TRIGGER refuse_voice_projection")
         .unwrap();
     assert!(f.store.import_voice_call(&f.route.id, &receipt).unwrap());
+}
+
+#[test]
+fn telephone_claim_reopens_twice_without_redial_or_a_second_recovery_write() {
+    let f = fixture();
+    let op = start(&f, "survive-start");
+    let accepted = f.store.execute(&f.key, &op).unwrap();
+    let id = call(accepted.clone()).id;
+    f.store.claim_voice_job().unwrap().unwrap();
+    let Fixture {
+        _dir: dir,
+        store,
+        _writer: writer,
+        key,
+        ..
+    } = f;
+    drop(writer);
+    drop(store);
+    for _ in 0..2 {
+        let store = Store::open(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+        let _writer = store.telephone_fixture().unwrap();
+        store.recover_voice_calls().unwrap();
+        assert!(store.claim_voice_job().unwrap().is_none());
+        assert_eq!(store.execute(&key, &op).unwrap(), accepted);
+        assert_eq!(store.voice_evidence(&id).unwrap().0.state, "uncertain");
+        let db = rusqlite::Connection::open(store.path()).unwrap();
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM durable_journal_facts WHERE subject_kind=50",
+                [],
+                |r| r.get::<_, u64>(0)
+            )
+            .unwrap(),
+            3
+        );
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM main.voice_calls", [], |r| r
+                .get::<_, u64>(0))
+                .unwrap(),
+            0
+        );
+    }
 }

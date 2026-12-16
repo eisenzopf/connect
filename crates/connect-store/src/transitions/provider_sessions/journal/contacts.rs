@@ -23,7 +23,11 @@ impl SealedContact {
             Some(id) => (2, id.to_owned()),
             None => (
                 1,
-                format!("voice_capture_{}", hex::encode(Sha256::digest(&body))),
+                format!(
+                    "{}{}",
+                    self.event.capture_prefix(),
+                    hex::encode(Sha256::digest(&body))
+                ),
             ),
         };
         Ok(Fact {
@@ -69,7 +73,9 @@ impl Store {
             || mutation_id.is_empty()
             || !matches!(f.revision, Some(1 | 2))
             || (f.revision == Some(1)
-                && *mutation_id != format!("voice_capture_{}", hex::encode(digest)))
+                && !["voice_capture_", "sms_capture_"]
+                    .iter()
+                    .any(|prefix| *mutation_id == format!("{prefix}{}", hex::encode(digest))))
             || <[u8; 32]>::from(Sha256::digest(&f.body)) != *digest
         {
             return Err(Error::storage());
@@ -109,7 +115,7 @@ pub(super) fn stage(
     if facts.len().saturating_add(events.len()) > MAX_FACTS {
         return Err(Error::new(
             "capacity-exceeded",
-            "Incoming voice scan exceeds journal capacity",
+            "Incoming contact scan exceeds journal capacity",
         ));
     }
     let mut issued = BTreeSet::new();
@@ -127,9 +133,11 @@ pub(super) fn stage(
         let (tenant, actor) = match principals.entry((e.tenant(), e.owner())) {
             std::collections::btree_map::Entry::Occupied(v) => *v.get(),
             std::collections::btree_map::Entry::Vacant(v) => {
-                let keys:(i64,i64)=tx.query_row(
-                  "SELECT durable_tenant_k,durable_principal_k FROM identities WHERE id=?1 AND tenant_id=?2 AND revoked=0",
-                  params![e.owner(),e.tenant()],|row|Ok((row.get(0)?,row.get(1)?))).map_err(err)?;
+                let owner = crate::identity::directory::lookup(tx, e.owner())?;
+                if owner.revoked || owner.tenant_id != e.tenant() {
+                    return Err(Error::forbidden());
+                }
+                let keys = owner.keys.ok_or_else(Error::forbidden)?;
                 *v.insert(keys)
             }
         };
@@ -163,12 +171,17 @@ pub(super) fn stage(
 #[derive(Default)]
 pub(super) struct Replay {
     pending: BTreeSet<String>,
+    sms: Option<(i64, [u8; 32], String, i64, i64)>,
     next: Option<(i64, [u8; 32])>,
     remaining: Option<u32>,
 }
 impl Replay {
     pub(super) fn finish(&self) -> Result<()> {
-        if self.pending.is_empty() && self.next.is_none() && self.remaining.is_none() {
+        if self.pending.is_empty()
+            && self.sms.is_none()
+            && self.next.is_none()
+            && self.remaining.is_none()
+        {
             Ok(())
         } else {
             Err(Error::storage())
@@ -205,6 +218,27 @@ impl Replay {
         let mut bytes = entry.fact.body.clone();
         let contact: SealedContact =
             serde_json::from_slice(vault.open_provider(&mut bytes)?).map_err(err)?;
+        if self.next.is_none() {
+            if let Some(hash) = contact.previous {
+                // A signed SMS immediately precedes its private suffix. Keep
+                // its required sequence and hash for the signed message fold.
+                self.finish()?;
+                if !matches!(contact.remaining, 1 | 2)
+                    || contact.seq <= 1
+                    || (contact.remaining == 2 && contact.event.capture_prefix() != "sms_capture_")
+                {
+                    return Err(Error::storage());
+                }
+                self.sms = Some((
+                    contact.seq - 1,
+                    hash,
+                    contact.event.id().into(),
+                    contact.tenant,
+                    contact.actor,
+                ));
+                self.next = Some((contact.seq, hash));
+            }
+        }
         if contact.installation != installation
             || contact.seq != entry.seq
             || self.next != contact.previous.map(|hash| (contact.seq, hash))
@@ -224,6 +258,24 @@ impl Replay {
                 rows.by_id.get(id).ok_or_else(Error::storage)?,
                 contact.tenant,
             )?;
+        }
+        if contact.event.message() != (self.sms.is_some() && contact.remaining == 1) {
+            return Err(Error::storage());
+        }
+        if let Some((seq, hash, id, tenant, actor)) = &self.sms {
+            if contact.event.id() != id || contact.tenant != *tenant || contact.actor != *actor {
+                return Err(Error::storage());
+            }
+            if contact.remaining == 1 {
+                if rows
+                    .sms_links
+                    .insert(*seq, (*hash, id.clone(), *tenant))
+                    .is_some()
+                {
+                    return Err(Error::storage());
+                }
+                self.sms = None;
+            }
         }
         rows.contacts.apply(contact.event)?;
         if contact.remaining == 1 {

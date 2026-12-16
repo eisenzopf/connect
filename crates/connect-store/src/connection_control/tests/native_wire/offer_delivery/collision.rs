@@ -35,18 +35,8 @@ async fn an_original_connection_row_cannot_be_reused_by_an_independent_signed_of
     assert_eq!(old.connection_id(), "connection-delivery");
     let db = issuer::writer(&f);
     let guest = f.store.revalidate(&f.keys[1]).unwrap().identity_id;
-    let name = guest.clone();
-    let principal = db
-        .write(move |tx| {
-            let tenant = tx.provision_tenant("tnt_default")?;
-            tx.provision_principal(tenant, &name)
-        })
-        .await
-        .unwrap()
-        .value;
-    f.store
-        .record_identity_durable_keys(&guest, principal.tenant().get(), principal.get())
-        .unwrap();
+    let (tenant, key) = f.store.identity_durable_keys(&guest).unwrap().keys.unwrap();
+    let principal = d::PrincipalKey::new(d::TenantKey::new(tenant), key);
     f.store.load_runtime_memberships().unwrap();
     let before = f.count("durable_operations");
     let request = f.native_request_for(1, 600, "delivery");
@@ -79,17 +69,8 @@ async fn a_journaled_name_cannot_be_reused_by_a_different_member_after_restart()
     assert_eq!(before[0].participant_id, f.pids[1]);
     assert_eq!(before[0].state, "retired");
     let host = f.store.revalidate(&f.keys[0]).unwrap().identity_id;
-    let guest = f.store.credential_metadata(&f.keys[1]).unwrap();
-    let tenant = d::TenantKey::new(guest.durable_keys.unwrap().0);
-    let name = host.clone();
-    let principal = db
-        .write(move |tx| tx.provision_principal(tenant, &name))
-        .await
-        .unwrap()
-        .value;
-    f.store
-        .record_identity_durable_keys(&host, tenant.get(), principal.get())
-        .unwrap();
+    let (tenant, key) = f.store.identity_durable_keys(&host).unwrap().keys.unwrap();
+    let principal = d::PrincipalKey::new(d::TenantKey::new(tenant), key);
     f.store.load_runtime_memberships().unwrap();
     let request = f.native_request_for(0, 600, "delivery");
     let proof = f.admit(&request);

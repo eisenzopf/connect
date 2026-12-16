@@ -59,32 +59,9 @@ pub(super) fn apply(
         Operation::ContactPairingRevoke { pairing_id, .. } => {
             crate::contacts::revoke(c, actor, pairing_id)
         }
-        Operation::CallStart {
-            conversation_id,
-            route_id,
-            destination,
-            ..
-        } => crate::voice::start(
-            c,
-            actor,
-            credential_id,
-            conversation_id,
-            route_id,
-            destination,
-            store,
-        ),
-        Operation::CallEnd {
-            conversation_id,
-            call_id,
-            ..
-        } => crate::voice::end(
-            c,
-            credential_id,
-            conversation_id,
-            call_id,
-            request_id,
-            store,
-        ),
+        Operation::CallStart { .. } | Operation::CallEnd { .. } => {
+            Err(connect_protocol::Error::storage())
+        }
         Operation::SessionInvite { .. }
         | Operation::SessionAccept { .. }
         | Operation::SessionReject { .. }

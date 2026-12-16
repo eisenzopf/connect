@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+import runpy
 import csv
 
 import tree_sitter as ts
@@ -124,7 +125,8 @@ def scan():
             ref = file, label(node), node.child_by_field_name('function').end_point.row+1
             if method in HOOK:
                 arg = node.child_by_field_name('arguments').named_children[0].text.decode() if method == 'create_scalar_function' else method
-                callbacks.add((arg, *ref))
+                arity = node.child_by_field_name('arguments').named_children[1].text.decode() if arg == 'PARENT_BIRTH_FUNCTION' else ''
+                callbacks.add((arg, arity, *ref))
             else:
                 appends.add((method, *ref))
         for node in sites.get('string', ()):
@@ -180,6 +182,10 @@ HOOKS = {
     'connect_bootstrap_operations_v1': (59, 'Resolve the journaled operation scope for the exact bootstrap principal and credential.'),
     'connect_withdrawn_v1': (59, 'Enforce current principal and credential withdrawals on bootstrap readers.'),
     'connect_grant_owner_v1': (59, 'Resolve the sealed credential owner.'),
+    'connect_identity_names_v1': (45, 'Enumerate installed identity names for historical joins.'),
+    'connect_identity_column_v1': (45, 'Read a field of the installed identity, including signed numeric ownership.'),
+    'connect_identity_ready_v1': (45, 'Exclude installation rows when the Rust directory is authoritative.'),
+    'connect_identity_parent_v161': (45, 'Require a live, assigned Conversation creator in the same tenant.'),
     'connect_issued_endpoint_v1': (45, 'Check the installed endpoint parent.'),
     'connect_issued_device_v1': (45, 'Check the installed device parent.'),
     'connect_issued_credential_v1': (45, 'Check the installed credential parent.'),
@@ -227,6 +233,8 @@ EMITTERS = {
     61:'runtime_membership/releases',
     62:'assistant_lifecycle assistant_lifecycle/session_context',
     63:'transitions/native_command/writes',
+    65:'participant_routes/bindings/journal',
+    66:'voice/journal voice/journal/commands',
     3:('runtime_journal runtime_journal/ends S/session_runtime/durable_open events/journal journal_append journal_append/bound '
        'D/transition D/worker_ending S/session_runtime/durable_binding S/session_runtime/ending '
        'S/session_runtime/ending/dispatch S/session_runtime/replace_recovery '
@@ -249,7 +257,7 @@ EMITTERS = {
         'peer_authority/connection_media/admission transitions/native_replacements/public_video '
         'transitions/native_replacements/public_video/runtime_observation transitions/native_replacements/public_video/closed_observation'),
     21:'transitions/native_consultations transitions/native_returns/custody',
-    22:'transitions/initial_telephone/media transitions/native_replacements/telephone/runtime/media/lifetime voice',
+    22:'transitions/initial_telephone/media transitions/native_replacements/telephone/runtime/media/lifetime',
     24:'transitions/provider_sessions/lifecycle provider_context',
     25:'peer_authority/connection_media/assistant/provider private_provider/authority private_provider/observations',
     30:'D/movement_ledger/device/write S/session_runtime/offer_journal S/session_runtime/offer_journal/delivery S/session_runtime/offer_journal/finish',
@@ -275,7 +283,7 @@ def location(file, symbol, line):
 
 def sql_hooks(scan):
     rows = []
-    for arg, file, symbol, line in scan['hooks']:
+    for arg, arity, file, symbol, line in scan['hooks']:
         text = (ROOT / file).read_text()
         if arg in HOOK:
             functions = [arg]
@@ -305,7 +313,14 @@ def sql_hooks(scan):
             group, role = HOOKS[fn]
             if symbol == 'register_runtime_journal_writer':
                 group, role = 3, 'Restrict the durable connection to active journal bookkeeping.'
-            rows.append(dict(name=fn, group=code(group), responsibility=role, **location(file,symbol,line)))
+            if fn=='connect_store_parent_birth_v1':
+                require(arity in ('3','5'), 'Unrecognized parent guard arity')
+                if arity=='5':
+                    group, role = 22, 'Bind a SIP leg audience to an original Session participant and epoch in the pending birth.'
+            row = dict(name=fn, group=code(group), responsibility=role, **location(file,symbol,line))
+            if arity:
+                row['arity'] = int(arity)
+            rows.append(row)
     require(set(HOOKS)=={r['name'] for r in rows}, 'Lost a SQL callback registration')
     return sorted(rows,key=lambda r:(r['group'],r['name'],r['source']))
 
@@ -359,7 +374,7 @@ def incoming_delivery_binding(schema, original):
 
 def incoming_parent_guards(db, schema, contact_tables, reference):
     """Compile the same generated trigger bodies, then report them as Rust-owned."""
-    actors = schema.split('fn incoming_actors(')[1].split('fn programs(')[0]
+    actors = schema.split('fn incoming_actors(')[1].split('fn sip_issuer(')[0]
     compact = re.sub(r'\s+', '', actors)
     targets = re.findall(r'"(incoming_contact_\w+)"',actors.split('let resource')[0])
     hold = '(SELECT resource_id FROM incoming_contact_holds WHERE id=NEW.hold_id)'
@@ -430,17 +445,30 @@ def participant_schema(store, binding, digest):
                re.findall(r'\.replace\(\s*("[^"]+")\s*,\s*("[^"]*")\s*,?\s*\)',declarations)]
     contact_tables = {'incoming_contact_deliveries','incoming_contact_audit','incoming_contact_rejections'}
     incoming = 'migrations/073_incoming_contact_routing.sql'
-    parent_pairs = {('provider_call_id TEXT REFERENCES provider_session_voice(id)','provider_call_id TEXT'),
-                    ('actor_credential_id TEXT NOT NULL REFERENCES credentials(id)','actor_credential_id TEXT NOT NULL')}
-    require(incoming in adapted and len(clauses)==declarations.count('.replace(')==5 and
-            set((a,b) for a,b in clauses if b)==parent_pairs and
+    creator = 'migrations/154_conversation_creator.sql'
+    parent_pairs = {
+        ('provider_call_id TEXT REFERENCES provider_session_voice(id)','provider_call_id TEXT'): incoming,
+        ('actor_credential_id TEXT NOT NULL REFERENCES credentials(id)','actor_credential_id TEXT NOT NULL'): incoming,
+        ('creator_identity TEXT REFERENCES identities(id)','creator_identity TEXT'): creator,
+        (' credential_id TEXT NOT NULL REFERENCES credentials(id),\n actor_id TEXT NOT NULL REFERENCES identities(id),\n destination TEXT NOT NULL,',
+         ' credential_id TEXT NOT NULL,\n actor_id TEXT NOT NULL,\n destination TEXT NOT NULL,'): 'migrations/009_sip_legs.sql',
+        (' credential_id TEXT REFERENCES credentials(id),\n wire_request_id TEXT,',
+         ' credential_id TEXT,\n wire_request_id TEXT,'): 'migrations/014_media_end_authority.sql',
+        (' FOREIGN KEY(owner_id,tenant_id) REFERENCES identities(id,tenant_id),\n FOREIGN KEY(conversation_id,tenant_id)',
+         ' FOREIGN KEY(conversation_id,tenant_id)'): 'migrations/019_gate6.sql',
+        (' owner_id TEXT NOT NULL REFERENCES identities(id),\n PRIMARY KEY(kind,id), UNIQUE(kind,id,conversation_id)',
+         ' owner_id TEXT NOT NULL,\n PRIMARY KEY(kind,id), UNIQUE(kind,id,conversation_id)'): 'migrations/021_membership_audiences.sql',
+    }
+    require(set(parent_pairs.values()) <= adapted and len(clauses)==declarations.count('.replace(')==10 and
+            set((a,b) for a,b in clauses if b)==set(parent_pairs) and
             all(' REFERENCES participants(' in a for a,b in clauses if not b),
             'Review parent declaration transformation')
     def prepare(file,sql):
         if file in adapted:
             for clause,replacement in clauses:
                 if replacement and clause in sql:
-                    require(file==incoming, f'Unexpected contact declaration in {file}')
+                    expected = parent_pairs[clause,replacement]
+                    require(file==expected, f'Unexpected parent declaration in {file}')
                 sql=sql.replace(clause,replacement)
         return sql
 
@@ -454,9 +482,18 @@ def participant_schema(store, binding, digest):
                   if parent=='participants' and col=='participant_id'}
         contacts = {(t,'actor_credential_id','credentials','id','NO ACTION','NO ACTION') for t in contact_tables}
         contacts.add(('incoming_contact_deliveries','provider_call_id','provider_session_voice','id','NO ACTION','NO ACTION'))
-        require(contacts.issubset(old) and
-                sorted(keys(db))==sorted(row for row in old if row[2]!='participants' and row not in contacts),
-                'Unexpected foreign key change during participant or contact binding')
+        replacements = contacts | {('conversations','creator_identity','identities','id','NO ACTION','NO ACTION')}
+        replacements.update((table, column, parent, key, 'NO ACTION', 'NO ACTION')
+                            for table,column,parent,key in (
+                                ('sip_legs','actor_id','identities','id'),
+                                ('sip_legs','credential_id','credentials','id'),
+                                ('media_end_intents','credential_id','credentials','id'),
+                                ('audience_resources','owner_id','identities','id'),
+                                ('operations','owner_id','identities','id'),
+                                ('operations','tenant_id','identities','tenant_id')))
+        require(replacements.issubset(old) and
+                sorted(keys(db))==sorted(row for row in old if row[2]!='participants' and row not in replacements),
+                'Unexpected foreign key change during participant, creator, media or contact binding')
         links = schema.split('const LINKS:')[1].split('= &[')[1].split('];')[0]
         targets = re.findall(r'\(\s*"(\w+)"\s*,\s*(PID|"\w+")\s*,',links)
         mapped = {(name,'participant_id' if col=='PID' else col.strip('"')) for name,col in targets}
@@ -494,6 +531,17 @@ def participant_schema(store, binding, digest):
                 for target,_ in sorted(mapped) for action in ['insert','update']]
         result.extend(reference('participants',name,name) for name in
                       ('connect_parent_v161_referenced','connect_parent_v161_owned'))
+        # Compile the same creator, issuer and media owner guards as the Session checker.
+        # Only the generated references survive this fixture savepoint.
+        guards = runpy.run_path(str(ROOT/'scripts/check-session-runtime-schema.py'))['parent_guards']
+        db.execute('SAVEPOINT creator_guards')
+        for target,name,marker,sql in guards(schema):
+            db.execute(sql)
+            require(db.execute("SELECT tbl_name FROM sqlite_schema WHERE type='trigger' AND name=?", (name,)).fetchone()==(target,),
+                    'Incorrect generated parent trigger '+name)
+            result.append(reference(target,name,marker))
+        db.execute('ROLLBACK TO creator_guards')
+        db.execute('RELEASE creator_guards')
         result.extend(incoming_parent_guards(db,schema,contact_tables,reference))
         return result
     return adapter,prepare,install
@@ -617,21 +665,27 @@ def map_writes(scan, tables):
                        'native_dtmf_established_gateways','native_dtmf_sources'}
     retired_media = {'native_private_lifetimes','native_webrtc_ice_operations','native_webrtc_ice_state',
                      'native_connection_flow_facts','native_replacement_media_steps'}
-    require(empty == retired_signals | retired_media | {'identity_subjects'},
+    retired_contacts = {'incoming_contact_receipts','incoming_contact_resources','incoming_contact_holds',
+                        'incoming_contact_deliveries','incoming_contact_audit','incoming_contact_rejections'}
+    retired_voice = {'voice_ingress','connector_voice_observations','provider_voice_ingress'}
+    # The legacy table still has one self-trigger. No Rust path can restart it.
+    require([(r.get('trigger_on'),r['symbol'],r['action']) for r in tables['voice_calls']['writes']]
+            == [('voice_calls','call_state_revision','UPDATE')], 'Ordinary voice-call writer returned')
+    require(empty == retired_signals | retired_media | retired_contacts | retired_voice | {'identity_subjects'},
             f'Review tables lacking a direct SQL write site {sorted(empty)}')
     return temporary
 
 def historical():
     # Positions do not establish coverage. Bind each original identity explicitly.
     authority = {
-        'ordinary-authority-mutations':[5,6,12,13,14,22,23],
+        'ordinary-authority-mutations':[5,6,12,13,14,22,23,45,64,65,66],
         'task-control-and-delegated-effects':[16], 'protected-graph-commits':[6,17,18,20],
         'trusted-session-facades':[6,7,18], 'held-composition':[1,12,13,17],
         'http-retry':[1,14], 'provider-runtime-writers':[24],
-        'voice-sip-runtime-writers':[22], 'provider-route-tenant-authority':[12,24],
-        'sms-policy-authority':[23], 'runtime-candidate-recheck':[2,18],
+        'voice-sip-runtime-writers':[22,66], 'provider-route-tenant-authority':[12,24,45,65],
+        'sms-policy-authority':[23,64,65], 'runtime-candidate-recheck':[2,18],
         'protected-provider-task-setup':[16,24], 'signed-callback-busy-retry':[1,24],
-        'operation-worker-and-bounded-recovery':[8,17,28], 'owned-runtime-startup':[4,26,29],
+        'operation-worker-and-bounded-recovery':[8,17,28], 'owned-runtime-startup':[4,26,29,45,64,65,66],
         'provider-message-dispatch-custody':[24], 'provider-read-only-reconciliation':[24],
         'schema33-conversation-control':[5,13], 'schema34-membership-control':[6,13],
         'schema34-canonical-subscriptions':[2,3,4], 'schema34-canonical-read-receipts':[14],
@@ -642,7 +696,7 @@ def historical():
     event = {
         'insert_event':[3,13,14], 'insert_session_event':[6,7,18], 'insert_artifact_event':[14],
         'event membership':[13], 'event history sharing':[13,14,15],
-        'voice.rs/event':[22], 'rows.rs/event':[17], 'acknowledge':[14],
+        'voice.rs/event':[22,66], 'rows.rs/event':[17], 'acknowledge':[14],
         'start':[7], 'append':[7],
     }
     rows = []
@@ -755,6 +809,7 @@ def validate(data):
         (42, 'stage', 'stage_application'),
         (43, 'stage', 'stage_application'),
         (43, 'open', 'stage_application'),
+        (45, 'register', 'append_application'),
         (45, 'append', 'append_application'),
         (45, 'commit', 'append_application_group'),
         (46, 'stage', 'stage_application'),
@@ -776,6 +831,10 @@ def validate(data):
         (61, 'commit_provider_release', 'append_application'),
         (62, 'append', 'append_application'),
         (63, 'commit', 'append_application'),
+        (65, 'commit', 'append_application'),
+        (65, 'stage_availability', 'stage_application'),
+        (66, 'commit', 'append_application'),
+        (66, 'stage', 'stage_application'),
         (4, 'append_session_facts', 'append_session_batch'),
         (4, 'append_session_batch', 'write_batch'),
         (4, 'write_batch', 'append'),
@@ -788,6 +847,9 @@ def validate(data):
         require(calls[code(group), caller, method] == 1,
                 f'Expected one {code(group)} call from {caller} to {method}')
     require({c['name'] for c in data['callbacks']}==set(HOOKS), 'Unmapped callback')
+    require(sorted((c.get('arity',0), c['group']) for c in data['callbacks']
+                   if c['name']=='connect_store_parent_birth_v1')==[(3,code(14)),(5,code(22))],
+            'Missing parent or Session appearance guard')
     require(all(g in owners for entry in data['history'] for g in entry['groups']), 'Historical reference lost')
 
 def build():
@@ -878,7 +940,7 @@ article:target,tr:target{background:#fff4c6}small{color:#345c64}summary{cursor:p
         parts.append('</article>')
     parts.append('</section>')
     section('callbacks','SQL registrations and Rust recipients',['Callback','Registration','Effect','Responsible group'],
-            ((esc(r['name']),source(r),esc(r['responsibility']),group(r['group'])) for r in data['callbacks']))
+            ((esc(r['name'] + (f"/{r['arity']}" if 'arity' in r else '')),source(r),esc(r['responsibility']),group(r['group'])) for r in data['callbacks']))
     parts.append('<p>Each append link identifies a call site in a writer, delegate or batch. Several sites can lead to the same SQL statement. Use measured traces for the number of writes. Calls to append are checked across all four libraries. The scanner excludes unrelated collection, capacity and attachment operations by exact module and function.</p>')
     section('append','Append, staging and delegation calls',['Owner','Caller','Append boundary'],
             ((group(r['group']),source(r),esc(r['method'])) for r in data['emitters']))
@@ -910,20 +972,28 @@ def main():
     data=build()
     if args.self_test:
         import copy
-        def remove_call(method, caller=None):
+        def remove_call(method, caller=None, group=None):
             def remove(data):
                 sites = data['emitters']
                 sites.remove(next(s for s in sites if s['method'] == method
-                                  and (caller is None or s['symbol'].split('::')[-1] == caller)))
+                                  and (caller is None or s['symbol'].split('::')[-1] == caller)
+                                  and (group is None or s['group'] == code(group))))
             return remove
         for remove in [lambda d:d['owners']['WR-005']['readers'].clear(),
                        lambda d:d['tables'].pop('journal'),
                        lambda d:d['callbacks'].clear(),
+                       lambda d:d['callbacks'].remove(next(s for s in d['callbacks'] if s.get('arity')==5)),
                        remove_call('stage_confirmed_topology'),
                        remove_call('append_confirmed_movement_group', 'stage_confirmed_topology_with_custody'),
                        remove_call('append_store_group', 'append_confirmed_movement_group'),
                        remove_call('append_store_group', 'append_application_group'),
                        remove_call('append', 'append_store_group'),
+                       remove_call('append_application','register',45),
+                       remove_call('append_application','commit',65),
+                       remove_call('stage_application','stage_availability',65),
+                       remove_call('append_application','commit',66),
+                       remove_call('stage_application','stage',66),
+                       remove_call('append_application_group','commit',58),
                        remove_call('stage_application','open'),
                        remove_call('stage_directory_fact','invitation_turn'),
                        remove_call('append_application','commit_if'),

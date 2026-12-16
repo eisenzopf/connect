@@ -23,6 +23,13 @@ esc = html.escape
 ORIGINAL = frozenset(f'ALIGN-{i:03d}' for i in range(1, 51))
 
 
+# Preserve the reviewed implementation scope independently of its live status.
+ACTIVE_BATCH = frozenset(f'ALIGN-{i:03d}' for i in (
+    4, 8, 11, 12, 13, 15, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29,
+    30, 34, 35, 36, 37, 41, 49, 50, 51, 52,
+))
+
+
 def tracker_counts(gaps):
     rows = list(gaps)
     open_items = [g for g in rows if not g.get('source_corrected')]
@@ -35,17 +42,99 @@ def tracker_summary(gaps):
             f'{remaining} remain open, including {p1} P1s.')
 
 
-def check_tracker_links(gaps, write):
+def check_batch_scope(active):
+    require(active.keys() == ACTIVE_BATCH, 'Unexpected or missing finding in the 28-item implementation batch')
+    # Preserve cross-cutting edges as well as the union of passing case IDs.
+    cases = {code: sorted(row['checks']) for code, row in active.items()}
+    digest = hashlib.sha256(json.dumps(cases, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+    require(digest == read('action-expectations')['batch_checks_sha256'],
+            'Review changed finding-to-regression links against the master index')
+
+
+def batch_results(active, index):
+    # Shared case IDs count once, even if several findings rely on them.
+    cases = {case for row in active.values() for case in row['checks']}
+    require(all(index.get(case, {}).get('kind') == 'Regression reference' for case in cases),
+            'Missing active batch regression')
+    tally = Counter(index[case]['status'] for case in cases)
+    return cases, (f'<strong>{len(cases)} distinct regression checks</strong> · '
+                   + ' · '.join(f'{n} {state.lower()}' for state, n in sorted(tally.items())))
+
+
+def check_batch_closure(workstreams, active, gaps, index):
+    check_batch_scope(active)
+    # Validate individual sign-offs even while other workstreams are open.
+    # Identifying reviewers and linking evidence makes the decision auditable.
+    # The reviewer still judges the evidence and its coverage.
+    corrected = {g['id'] for g in gaps if g.get('source_corrected')}
+    verified = set()
+    for code, row in active.items():
+        if row.get('coding') != 'Verified':
+            require('verification' not in row, f'Unexpected sign-off on unfinished {code}')
+            continue
+        require(code in corrected and row.get('next') is None, f'Work still pending on {code}')
+        require(row['checks'] or code == 'ALIGN-035', f'Missing batch checks for {code}')
+        pending = [case for case in row['checks'] if index.get(case, {}).get('status') != 'Passed']
+        require(not pending, f'Pending batch checks for {code} ' + ', '.join(pending))
+        record = row.get('verification')
+        require(isinstance(record, dict), f'Missing sign-off for {code}')
+        reviewers = record.get('reviewers')
+        require(isinstance(reviewers, list) and all(isinstance(r, str) and r.strip() for r in reviewers),
+                f'Missing reviewers for {code}')
+        names = {r.strip().casefold() for r in reviewers}
+        authors = {r.strip().casefold() for r in row['implementation'].split(',')}
+        require(len(names) >= 2 and names.isdisjoint(authors), f'Independent reviewers required for {code}')
+        evidence = record.get('evidence')
+        require(isinstance(evidence, list) and evidence and all(
+            isinstance(ref, str) and ref.startswith('docs/') and '..' not in Path(ref).parts
+            for ref in evidence), f'Missing behavior evidence for {code}')
+        for ref in evidence:
+            source(ref)
+        verified.add(code)
+    if all(state == 'done' for state in workstreams.values()):
+        require(verified == ACTIVE_BATCH, 'Migration cannot close before sign-off on '
+                + ', '.join(sorted(ACTIVE_BATCH - verified)))
+
+
+def check_tracker_links(gaps, index, write):
     """Keep the plans and the status page in sync with the checked data."""
+    status_page = 'session-runtime-migration-status.html'
+    active = read('runtime-active-batch')
+    check_batch_scope(active)
+    _, checks = batch_results(active, index)
+    verified = sum(row.get('coding') == 'Verified' for row in active.values())
+    require(f'{status_page}#batch-dependency' in TEMPLATE.read_text(),
+            'The active batch must link to the migration completion criteria')
     for page in ('session-runtime-migration-plan.html', 'session-runtime-migration-status.html',
                  'connect-journal-validation-plan.md'):
         file = DOC / page
         before = file.read_text()
+        if page.endswith('.html'):
+            require('id="batch-dependency"' in before
+                    and 'connect-runtime-edit-plan.html#active-batch' in before,
+                    f'Missing implementation prerequisite in {page}')
+            for finding in ('ALIGN-020', 'ALIGN-027', 'ALIGN-029'):
+                require(f'connect-runtime-edit-plan.html#batch-{finding}' in before,
+                        f'Missing storage dependency {finding} in {page}')
+        if page == status_page:
+            states = re.findall(r'^\["(RT-\d+)",\s*"[^"]+",\s*"([^"]+)"', before, re.M)
+            workstreams = dict(states)
+            require(len(states) == len(workstreams) and set(workstreams.values()) <= {'done', 'idle', 'prog'},
+                    'Duplicate workstream or invalid state')
+            require(set(workstreams) == {f'RT-{i}' for i in range(14)}, 'Missing migration workstream')
+            targets = set(re.findall(r'#row-(RT-\d+)', before))
+            require(targets <= workstreams.keys(), 'Unknown linked workstream')
+            check_batch_closure(workstreams, active, gaps, index)
         summary = tracker_summary(gaps)
         after, count = re.subn(r'\d+ of \d+ findings have source corrections\. \d+ remain open, including \d+ P1s\.',
                                summary, before)
         require(count == 1 and 'connect-runtime-edit-plan.html#gaps' in after,
                 'Missing migration tracker link or summary in ' + str(file))
+        if page.endswith('.html'):
+            line = (f'<p id="batch-checks">{checks}. Shared checks count once across the 28 changes. '
+                    f'{verified} of 28 have final behavior sign-off.</p>')
+            after, count = re.subn(r'<p id="batch-checks">.*?</p>', line, after)
+            require(count == 1, 'Missing active batch regression summary in ' + page)
         if write and after != before:
             file.write_text(after)
         require(after == file.read_text(), f'Stale {page} tracker summary. Run --write.')
@@ -611,31 +700,27 @@ def session_fixture_ports():
 
 def active_batch(gaps, index):
     entries = read('runtime-active-batch')
+    check_batch_scope(entries)
     by_id = {item['id']: item for item in gaps}
     require(set(entries) <= set(by_id), 'Unknown finding in the active batch')
-    require(all(v.get('coding') in ('Editing','In review') for v in entries.values()), 'Missing implementation status')
-    ready = [k for k,v in entries.items() if v['coding']=='In review']
+    require(all(v.get('coding') in ('Editing','In review','Verified') for v in entries.values()), 'Missing implementation status')
+    ready = [k for k,v in entries.items() if v['coding'] in ('In review', 'Verified')]
     p1 = sum(by_id[k]['priority']==1 for k in ready)
     corrected = sum(bool(by_id[k].get('source_corrected')) for k in entries)
     outstanding = [k for k in entries if not by_id[k].get('source_corrected')]
     require(all(entries[k].get('next') in ('Implementation', 'Verification') for k in outstanding),
             'Every open finding must identify its next step')
-    progress = f'<p><strong>{len(ready)} of {len(entries)} have code changes, including {p1} P1s.</strong> {corrected} have source corrections recorded. {len(outstanding)} remain open.</p>'
+    progress = f'<p><strong>{len(ready)} of {len(entries)} have code changes, including {p1} P1s.</strong> {corrected} have source corrections recorded. {len(outstanding)} source corrections remain open.</p>'
+    verified = sum(item['coding'] == 'Verified' for item in entries.values())
+    progress += f'<p><strong>{verified} of 28 have final behavior sign-off.</strong> Source review and focused regression results are tracked separately.</p>'
     for category, title in [('Implementation', 'More code or mapping needed'), ('Verification', 'Evidence or review needed')]:
         pending = [k for k in outstanding if entries[k]['next'] == category]
         if pending:
             progress += f'<p><strong>{title} ({len(pending)})</strong> ' + ' '.join(
                 f'<a class="ref" href="#batch-{k}">{k} · {esc(entries[k]["title"])}</a>'
                 for k in pending) + '</p>'
-    # One registered case can cover several findings. Summing table cells
-    # overstates coverage and can bury a failed case under a source correction.
-    unique = {test for item in entries.values() for test in item['checks']}
-    require(all(index.get(test, {}).get('kind') == 'Regression reference' for test in unique),
-            'Missing active batch regression')
-    tally = Counter(index[test]['status'] for test in unique)
-    progress += (f'<p><strong>{len(unique)} distinct regression checks</strong> · '
-                 + ' · '.join(f'{n} {state.lower()}' for state, n in sorted(tally.items()))
-                 + '. Shared checks count once. '
+    unique, checks = batch_results(entries, index)
+    progress += (f'<p>{checks}. Shared checks count once. '
                  + '<a href="connect-runtime-change-review.json">Review the test receipts</a>.</p>')
     for state in ('Failed', 'Unrun'):
         missing = sorted(test for test in unique if index[test]['status'] == state)
@@ -671,6 +756,10 @@ def active_batch(gaps, index):
                         ' · <a href="../../scripts/check-session-runtime-schema.py">Schema checks</a>'
                         ' · <a href="session-runtime-transactions.html">27 mappings</a>')
         disposition = 'Source corrected' if by_id[code].get('source_corrected') else item['next'] + ' pending'
+        if item['coding'] == 'Verified':
+            disposition = 'Verified'
+            signoff = item['verification']
+            evidence += details('Independent review', esc(', '.join(signoff['reviewers'])) + files(signoff['evidence']))
         rows.append(row(f'<span id="batch-{code}">P{priority}</span> ' + link(code) + '<br>' + esc(item['title']) + '<br>' + mapping,
                         '<strong>' + esc(disposition) + '</strong><br>' + esc(item['edits']) + details('Review source', '<p>Implementation by ' + esc(item['implementation']) + '</p>' + files(item['sources'])),
                         evidence, esc(item['remaining'])))
@@ -868,6 +957,49 @@ def render(index, edits, review, audit, gaps, journal, ids, changes):
 
 
 def self_test(data):
+    active = read('runtime-active-batch')
+    closed = {f'RT-{i}': 'done' for i in range(14)}
+    gaps = [dict(id=code, source_corrected=True) for code in sorted(ACTIVE_BATCH)]
+    passed = {case: {'status': 'Passed'} for row in active.values() for case in row['checks']}
+    record = dict(reviewers=['first reviewer', 'second reviewer'],
+                  evidence=['docs/developer/connect-journal-validation-plan.md'])
+    ready = {code: dict(row, coding='Verified', next=None, verification=record) for code, row in active.items()}
+    check_batch_closure(closed, ready, gaps, passed)
+    without_row = dict(ready)
+    del without_row['ALIGN-020']
+    unfinished = copy.deepcopy(ready)
+    unfinished['ALIGN-020'].pop('verification')
+    unfinished['ALIGN-020']['coding'] = 'In review'
+    case = ready['ALIGN-029']['checks'][0]
+    checks = ready['ALIGN-029']['checks']
+    substitute = next(key for key in passed if key not in checks)
+    for changed, findings, results in (
+        ({**ready, 'ALIGN-029': dict(ready['ALIGN-029'], checks=checks[1:])}, gaps, passed),
+        ({**ready, 'ALIGN-029': dict(ready['ALIGN-029'], checks=checks[1:] + [substitute])}, gaps, passed),
+        (without_row, gaps, passed),
+        (unfinished, gaps, passed),
+        ({**ready, 'ALIGN-035': dict(ready['ALIGN-035'], verification=None)}, gaps, passed),
+        ({**ready, 'ALIGN-035': dict(ready['ALIGN-035'], verification=dict(record, evidence=[]))}, gaps, passed),
+        ({**ready, 'ALIGN-035': dict(ready['ALIGN-035'], verification=dict(record, evidence=[
+            'docs/missing-batch-evidence.md']))}, gaps, passed),
+        ({**ready, 'ALIGN-035': dict(ready['ALIGN-035'], verification=dict(record, reviewers=['a', ' A ']))}, gaps, passed),
+        ({**ready, 'ALIGN-035': dict(ready['ALIGN-035'], verification=dict(record, reviewers=[
+            ready['ALIGN-035']['implementation'].split(',')[0], 'second reviewer']))}, gaps, passed),
+        ({**ready, 'ALIGN-035': dict(ready['ALIGN-035'], next='Verification')}, gaps, passed),
+        ({**ready, 'ALIGN-027': dict(ready['ALIGN-027'], coding='Editing')}, gaps, passed),
+        ({**ready, 'ALIGN-020': dict(ready['ALIGN-020'], next='Implementation')}, gaps, passed),
+        (ready, gaps[:-1], passed),
+        (ready, gaps, {**passed, case: {'status': 'Failed'}}),
+        (ready, gaps, {**passed, case: {'status': 'Unrun'}}),
+    ):
+        try:
+            check_batch_closure(closed, changed, findings, results)
+        except ValueError:
+            continue
+        raise ValueError('Accepted migration closure with incomplete batch evidence')
+    check_batch_closure({'RT-5': 'prog'}, active, data['gaps'], data['index'])
+    print('Rejected premature migration closure with missing rows, unfinished changes or missing evidence.')
+
     # A captured total, a different test or a re-used log cannot stand in
     # for any named behavior. Exercise both fingerprint and content checks.
     register = read('validation-ids')
@@ -1069,7 +1201,7 @@ if __name__ == '__main__':
     rendered = render(**data)
     if args.self_test:
         self_test(data)
-    check_tracker_links(data['gaps'], args.write)
+    check_tracker_links(data['gaps'], data['index'], args.write)
     if args.write:
         OUTPUT.write_text(rendered)
     require(OUTPUT.read_text() == rendered, 'Refresh the edit plan with --write after review')

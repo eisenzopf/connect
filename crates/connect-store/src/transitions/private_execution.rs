@@ -491,8 +491,16 @@ impl Index {
 /// Replayed by the same ordered reader as handoffs. A later handoff may
 /// depend on a private gate revision, or a return on a handoff's revision.
 #[derive(Default)]
-pub(crate) struct Replay(State);
+pub(crate) struct Replay(State, crate::identity::History);
 impl Replay {
+    pub(crate) fn original_issuer(
+        &mut self,
+        c: &Connection,
+        seq: i64,
+        id: &str,
+    ) -> Result<crate::identity::directory::Person> {
+        self.1.before(c, seq)?.identities.get(id).map_err(err)
+    }
     pub(crate) fn apply(
         &mut self,
         c: &Connection,
@@ -506,7 +514,7 @@ impl Replay {
             return s.links.restore(entry, w, controls);
         }
         if sip::handles(entry) {
-            return s.restore_sip(c, entry, w, controls, media);
+            return s.restore_sip(c, entry, w, controls, media, &mut self.1);
         }
         if provider::handles(entry) {
             return s.restore_provider(entry, w, controls);
@@ -534,13 +542,20 @@ impl Replay {
         let next = s.next(&e.data)?;
         if let Some(p) = parent {
             if next.runtime != p.admission.runtime
-                || !control::credential(c, &next.credential, &p.progress.issuer)?
+                // Later versions inherit the checked credential unchanged.
+                // A withdrawal cannot erase an already attempted effect.
+                || (next.version == 1 && !self.1.matches_credential(
+                    c,
+                    entry.seq,
+                    &next.credential,
+                    &p.progress.issuer,
+                )?)
             {
                 return Err(Error::storage());
             }
         } else if next.version == 1 {
             let valid:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM operations o
-                        JOIN credentials k ON k.id=?2 AND k.identity_id=o.owner_id
+                        JOIN main.credentials k ON k.id=?2 AND k.identity_id=o.owner_id
                         WHERE o.record_id=?1 AND (?3 IS NULL OR EXISTS(
                           SELECT 1 FROM operations p WHERE p.record_id=?3 AND p.command_type='session.consult'
                           AND p.tenant_id=o.tenant_id AND p.conversation_id=o.conversation_id AND p.session_id=o.session_id)))",

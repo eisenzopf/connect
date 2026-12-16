@@ -182,6 +182,8 @@ pub(crate) fn projected(c: &Connection, connection: &str) -> Result<Option<Snaps
     let current = crate::transitions::native_command::snapshot(c, connection)?;
     let stored = if current.is_some() {
         current
+    } else if let Some(index) = crate::participant_routes::bindings::installed(c) {
+        index.routing.physical.stream(connection)?
     } else {
         crate::authority_facts::row(
         c, "SELECT generation,stream_revision,available,projection_json FROM native_stream_snapshots WHERE connection_id=?1",

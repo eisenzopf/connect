@@ -4,6 +4,10 @@ use anyhow::Result;
 
 /// Report bound interfaces without credentials or private state.
 pub fn report(server: &RunningServer) {
+    #[cfg(unix)]
+    if server.telephone_worker().is_some() {
+        println!("voice_reconciliation=SIGUSR1 pid={}", std::process::id());
+    }
     if let Some(address) = server.webhook_address {
         println!("webhook_only={address}");
     }
@@ -33,6 +37,8 @@ pub(crate) struct Shutdown {
     interrupt: tokio::signal::unix::Signal,
     #[cfg(unix)]
     terminate: tokio::signal::unix::Signal,
+    #[cfg(unix)]
+    telephone: Option<tokio::signal::unix::Signal>,
 }
 impl Shutdown {
     pub(crate) fn install() -> Result<Self> {
@@ -41,7 +47,25 @@ impl Shutdown {
             interrupt: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?,
             #[cfg(unix)]
             terminate: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?,
+            #[cfg(unix)]
+            telephone: None,
         })
+    }
+    // Only this explicit connector composition owns the operator signal.
+    // Canonical listeners and unrelated CLI commands retain their own signals.
+    pub(crate) fn for_server(server: &RunningServer) -> Result<Self> {
+        let shutdown = Self::install()?;
+        #[cfg(unix)]
+        if server.telephone_worker().is_some() {
+            let mut shutdown = shutdown;
+            shutdown.telephone = Some(tokio::signal::unix::signal(
+                tokio::signal::unix::SignalKind::user_defined1(),
+            )?);
+            return Ok(shutdown);
+        }
+        #[cfg(not(unix))]
+        let _ = server;
+        Ok(shutdown)
     }
     pub(crate) async fn signal(&mut self) -> Result<()> {
         #[cfg(unix)]
@@ -55,12 +79,26 @@ impl Shutdown {
     }
     pub(crate) async fn wait(&mut self, server: &RunningServer) -> Result<()> {
         #[cfg(unix)]
-        {
-            tokio::select! {
-                _ = self.interrupt.recv() => {},
-                _ = self.terminate.recv() => {},
+        loop {
+            tokio::select! { biased;
+                _ = self.interrupt.recv() => break,
+                _ = self.terminate.recv() => break,
                 _ = server.service.readiness.failed() => {
                     tracing::error!("Worker failed; draining server without retrying uncertain work");
+                    break;
+                }
+                Some(()) = async {
+                    match self.telephone.as_mut() {
+                        Some(signal) => signal.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    if let Some(worker) = server.telephone_worker() {
+                        match worker.request_reconciliation() {
+                            Ok(count) => tracing::info!(scheduled=count,"Requested telephone reconciliation"),
+                            Err(_) => tracing::warn!("Telephone reconciliation is unavailable"),
+                        }
+                    }
                 }
             }
         }
@@ -78,7 +116,7 @@ impl Shutdown {
 /// Serve until shutdown and drain even when registering signal handlers fails.
 pub async fn run(server: RunningServer) -> Result<()> {
     let result = async {
-        let mut shutdown = Shutdown::install()?;
+        let mut shutdown = Shutdown::for_server(&server)?;
         report(&server);
         shutdown.wait(&server).await
     }

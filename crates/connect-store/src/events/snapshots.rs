@@ -458,12 +458,8 @@ pub(super) fn read_sources(
 ) -> Result<(Captured, Vec<AuthorityScope>)> {
     #[cfg(test)]
     CAPTURES.with(|count| count.set(count.get() + 1));
-    let (revision, closed, policy, key): (u64, bool, String, i64) = crate::authority_facts::one(
-        c,
-        "SELECT revision,closed,policy,conversation_k FROM conversations WHERE id=?1",
-        params![cid],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-    )?;
+    let room = crate::membership::journal::room(c, cid)?;
+    let (revision, closed, policy, key) = (room.revision, room.closed, room.policy, room.key);
     let watermark = Through::capture(c)?;
     // Read the SQL cut first. Every command that could have contributed
     // to this watermark keeps its receipt until the live view is installed.
@@ -477,7 +473,6 @@ pub(super) fn read_sources(
             }
         }
     }
-    let revision = crate::membership::journal::revision(c, cid, revision)?;
     let (revision, closed) = match crate::session_media::conversation_close(c, cid)? {
         Some(crate::RuntimeConversationClose::Closed { revision: at, .. }) => {
             (crate::session_media::closed_revision(revision, at)?, true)
@@ -579,7 +574,7 @@ pub(super) fn visit_sources(
         // Preserve the same total order across all three original owners.
         // Discovery provides IDs only. The shared renderer below rechecks
         // current access, charges the byte budget and captures dependencies.
-        let mut rows = crate::authority_facts::all(c, "SELECT created_at,record_id FROM operations WHERE owner_id=?1 AND conversation_id=?2 AND tombstoned=0 ORDER BY created_at,record_id", params![actor.identity_id, cid], |r| Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?)))?;
+        let mut rows = history::operations(c, &actor.identity_id, cid)?;
         let original_len = rows.len();
         rows.extend(crate::operations::application::snapshot_ids(c, actor, cid)?);
         rows.extend(crate::transitions::native_command::snapshot_ids(
@@ -620,6 +615,22 @@ fn roster(
         AuthorityScope::conversation(cid, AuthorityMode::Read)?,
         AuthorityScope::identity(&actor.identity_id, AuthorityMode::Read)?,
     ];
+    if crate::membership::journal::index(c).is_some() {
+        let tenant = crate::membership::journal::room(c, cid)?.tenant;
+        for m in crate::membership::journal::roster(c, cid, 1022)? {
+            scopes.push(AuthorityScope::identity(
+                &m.identity_id,
+                AuthorityMode::Read,
+            )?);
+            if actor.permits_recipient(&m.identity_id) {
+                let subject = crate::identity::directory::lookup(c, &m.identity_id)?;
+                if !subject.revoked && subject.tenant_id == tenant {
+                    visit(SnapshotItem::Participant(m))?
+                }
+            }
+        }
+        return Ok(scopes);
+    }
     let mut q = c
         .prepare_cached(
             "SELECT p.identity_id,p.participant_id,p.kind,p.role,p.membership_epoch,
@@ -685,7 +696,7 @@ fn read_topology(
     // Record discovery is independent of session_get. record_get authorizes
     // this bounded metadata hint, never other topology or private sources.
     if actor.permits("record_get") {
-        let mut sessions = crate::authority_facts::all(c, "SELECT session_id FROM session_record_intents WHERE conversation_id=?1 ORDER BY session_id", params![cid], |r| r.get::<_, String>(0))?;
+        let mut sessions = history::records(c, cid)?;
         sessions.extend(crate::records::objects::sessions(c, cid)?);
         sessions.sort_unstable();
         sessions.dedup();

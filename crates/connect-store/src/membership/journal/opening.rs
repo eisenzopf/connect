@@ -136,6 +136,25 @@ impl Opening {
         {
             return Err(Error::storage());
         }
+        let room = s.rooms.entry(cid.clone()).or_default();
+        if let Some(parent) = &room.parent {
+            if parent.tenant != self.conversation.tenant_id
+                || parent.key != self.room
+                || parent.policy != self.conversation.policy.as_str()
+                || parent.created != self.conversation.opened_at
+            {
+                return Err(Error::storage());
+            }
+        } else {
+            room.parent = Some(RoomInfo {
+                tenant: self.conversation.tenant_id.clone(),
+                key: self.room,
+                policy: self.conversation.policy.as_str().into(),
+                revision: self.conversation.revision,
+                closed: self.conversation.closed,
+                created: self.conversation.opened_at,
+            });
+        }
         let saved = Arc::new(self.saved());
         if self.task.is_none() {
             originals.install(crate::operations::application::Original {
@@ -240,24 +259,13 @@ pub(crate) fn open(
     let mut addresses = Vec::new();
     let mut tenant = None;
     let mut principal = None;
-    let mut q = c
-        .prepare_cached(
-            "SELECT i.id,i.kind,i.display_name,i.durable_tenant_k,i.durable_principal_k,
-        json_extract(p.value,'$.role') FROM json_each(?1) p
-        JOIN identities i ON i.id=json_extract(p.value,'$.identity_id')
-        WHERE i.tenant_id=?2 AND i.revoked=0 ORDER BY i.durable_principal_k",
-        )
-        .map_err(storage)?;
-    let mut rows = q
-        .query(params![
-            serde_json::to_string(&request.initial_participants).map_err(storage)?,
-            tenant_id
-        ])
-        .map_err(storage)?;
-    while let Some(r) = rows.next().map_err(storage)? {
-        let identity: String = r.get(0).map_err(storage)?;
-        let key: i64 = r.get(3).map_err(storage)?;
-        let address: i64 = r.get(4).map_err(storage)?;
+    for member in &request.initial_participants {
+        let person = originals.identities.get(&member.identity_id)?;
+        if person.revoked || person.tenant_id != tenant_id {
+            return Err(Error::forbidden());
+        }
+        let identity = person.id;
+        let (key, address) = person.keys.ok_or_else(Error::storage)?;
         if !actor.permits_recipient(&identity)
             || tenant.replace(key).is_some_and(|prior| prior != key)
         {
@@ -276,14 +284,13 @@ pub(crate) fn open(
         participants.push(Participant {
             identity_id: identity,
             participant_id: participant,
-            kind: serde_json::from_value(serde_json::Value::String(r.get(1).map_err(storage)?))
+            kind: serde_json::from_value(serde_json::Value::String(person.kind))
                 .map_err(storage)?,
-            display_name: r.get(2).map_err(storage)?,
-            role: r.get(5).map_err(storage)?,
+            display_name: person.display_name,
+            role: member.role.clone(),
         });
     }
-    drop(rows);
-    drop(q);
+    addresses.sort_unstable_by_key(|a| a.principal);
     if participants.len() != request.initial_participants.len() {
         return Err(Error::forbidden());
     }

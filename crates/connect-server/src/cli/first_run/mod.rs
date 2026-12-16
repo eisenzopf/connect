@@ -89,15 +89,12 @@ pub fn inspect(directory: &Path) -> Result<SetupState> {
     init::verify_existing(&store, &server.database)?;
     for name in [&state.human_config, &state.agent_config] {
         let client = ClientConfig::load(&directory.join(name))?;
-        let actor = store.authenticate(&client.credential)?;
+        let admission = Store::inspect_file_credential(&server.database, &client.credential)?;
+        let actor = admission.actor;
         anyhow::ensure!(
-            client.endpoint == state.bind
-                && actor.identity_id == client.identity_id
+            actor.identity_id == client.identity_id
                 && actor.credential_id == client.credential_id
-                && store
-                    .identity_durable_keys(&actor.identity_id)?
-                    .keys
-                    .is_some()
+                && admission.durable_keys.is_some()
                 && !actor.permits("admin"),
             "Local communication credential no longer matches setup"
         );

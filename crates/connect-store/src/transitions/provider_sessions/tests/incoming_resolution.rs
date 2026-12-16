@@ -1,10 +1,10 @@
 use super::incoming_custody::{another_room, incoming_import};
 use super::*;
 use connect_protocol::incoming_contacts::*;
-mod installed;
+pub(crate) mod installed;
 const RESOURCE: &str = "12345678-1234-1234-1234-123456789015";
 fn setup() -> (Fixture, Arc<ProviderSessionVoiceWorker>, IncomingContact) {
-    let f = Fixture::new();
+    let f = Fixture::incoming();
     let w = f.worker();
     let a = incoming_policy(&f, &w, "first");
     let _b = another_room(&f, &w, "second");
@@ -51,22 +51,22 @@ fn capture(
 }
 fn counts(f: &Fixture) -> (u64, u64, u64, u64, u64) {
     (
-        f.count("sessions"),
+        f.issued(),
         f.count("journal"),
         f.count("operations"),
-        f.count("incoming_contact_audit"),
-        f.count("provider_session_voice"),
+        f.count("durable_journal_deliveries"),
+        f.imported(),
     )
 }
 #[test]
 fn explicit_selection_imports_one_original_observed_session_and_returns_owned_origin() {
     let (f, w, contact) = setup();
     let s = selection(&contact, 1, "select-original");
-    let before = f.count("sessions");
+    let before = f.issued();
     let q = ticket(&f, &w, s.clone());
     let query = q.query().unwrap();
     assert_eq!(query.scan_until - query.scanned_until, 999);
-    assert_eq!(f.count("sessions"), before);
+    assert_eq!(f.issued(), before);
     let result = f
         .store
         .record_incoming_voice_resolution(&capture(q, "in-progress"))
@@ -75,7 +75,7 @@ fn explicit_selection_imports_one_original_observed_session_and_returns_owned_or
     let o = result.origin.unwrap();
     assert_eq!(o.conversation_id(), contact.candidates[1].conversation_id);
     assert_eq!(o.direction(), ProviderCallDirection::Inbound);
-    assert_eq!(f.count("sessions"), before + 1);
+    assert_eq!(f.issued(), before + 1);
     let decision = result.contact.decision.as_ref().unwrap();
     assert_eq!(decision.operation_id, s.operation_id);
     assert_eq!(decision.actor_identity_id, f._ids[0]);
@@ -90,17 +90,13 @@ fn explicit_selection_imports_one_original_observed_session_and_returns_owned_or
             .code,
         "unsupported-connector-operation"
     );
-    let state: String = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT state FROM session_participants WHERE session_id=?1 AND participant_id=?2",
-            params![o.session_id(), o.participant_id()],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(state, "invited");
+    assert_eq!(
+        f.store
+            .session_view(&f.keys[0], o.conversation_id(), o.session_id())
+            .unwrap()
+            .state,
+        "invited"
+    );
     let before = counts(&f);
     let ProviderIncomingVoiceResolutionPreparation::Completed(replayed) = f
         .store
@@ -209,7 +205,7 @@ fn competing_decisions_commit_one_session_and_one_attributed_delivery() {
             "in-progress",
         ),
     ];
-    let before = f.count("sessions");
+    let before = f.issued();
     let results = std::thread::scope(|scope| {
         let handles: Vec<_> = captures
             .iter()
@@ -228,10 +224,10 @@ fn competing_decisions_commit_one_session_and_one_attributed_delivery() {
             .count(),
         1
     );
-    assert_eq!(f.count("sessions"), before + 1);
-    assert_eq!(f.count("incoming_contact_deliveries"), 1);
-    assert_eq!(f.count("incoming_contact_audit"), 2);
-    assert_eq!(f.count("provider_session_voice"), 1);
+    assert_eq!(f.issued(), before + 1);
+    assert_eq!(f.resolved(), 1);
+    assert_eq!(f.count("incoming_contact_audit"), 0);
+    assert_eq!(f.imported(), 1);
 }
 #[test]
 fn delivery_storage_failure_rolls_back_session_and_decision_then_retries_once() {
@@ -239,9 +235,17 @@ fn delivery_storage_failure_rolls_back_session_and_decision_then_retries_once() 
     let s = selection(&contact, 0, "rollback-selection");
     let captured = capture(ticket(&f, &w, s), "in-progress");
     let before = counts(&f);
-    f.store.connection().unwrap().execute_batch("CREATE TRIGGER fail_incoming_selection BEFORE INSERT ON incoming_contact_deliveries BEGIN SELECT RAISE(ABORT,'fixture rollback'); END;").unwrap();
+    f.store.connection().unwrap().execute_batch("CREATE TRIGGER fail_incoming_selection BEFORE INSERT ON durable_journal_facts WHEN NEW.subject_kind=48 AND NEW.revision=2 BEGIN SELECT RAISE(ABORT,'fixture rollback'); END;").unwrap();
     assert!(f.store.record_incoming_voice_resolution(&captured).is_err());
-    assert_eq!(counts(&f), before);
+    // The invitation is a separate checkpoint. No provider binding, private
+    // decision, or public provider delivery may survive a failed append.
+    let mut issued = before;
+    issued.0 += 1;
+    assert_eq!(counts(&f), issued);
+    assert_eq!(
+        f.store.incoming_contact(&f.keys[0], &contact.id).unwrap(),
+        contact
+    );
     f.store
         .connection()
         .unwrap()

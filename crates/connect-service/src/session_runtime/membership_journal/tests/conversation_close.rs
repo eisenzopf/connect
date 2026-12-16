@@ -714,20 +714,22 @@ async fn dropping_a_close_waiter_cannot_abandon_the_queued_admission() {
 // Installed children cross the JRN-008 physical boundary. Require exactly
 // one private pair and verify its binding before comparing logical receipts.
 fn verified_close_entries(writer: &Writer, entries: &[Entry]) -> Vec<Entry> {
+    // Two verified assignment records precede the invite and close.
+    assert_eq!((entries[2].seq, entries[3].seq), (5, 6));
     let admission = &entries[2].fact;
     assert_eq!(admission.subject_kind, SUBJECT_SESSION);
     assert!(matches!(admission.phase, Phase::Admission { .. }));
     assert!(matches!(
         entries[3].fact.phase,
-        Phase::Attempt { original_seq: 3 }
+        Phase::Attempt { original_seq: 5 }
     ));
     assert!(entries[2..4].iter().all(|e| e.fact.deliveries.is_empty()));
     if let Some(receipt) = entries.get(4) {
         assert!(matches!(
             receipt.fact.phase,
             Phase::Settlement {
-                original_seq: 3,
-                attempt_seq: 4,
+                original_seq: 5,
+                attempt_seq: 6,
                 terminal: true
             }
         ));
@@ -743,7 +745,7 @@ fn verified_close_entries(writer: &Writer, entries: &[Entry]) -> Vec<Entry> {
                 &writer.journal.installation_id(),
             )
             .unwrap();
-        assert_eq!(private, matches!(entry.seq, 3 | 4));
+        assert_eq!(private, matches!(entry.seq, 5 | 6));
         if !private {
             receipts.push(entry);
         }
@@ -815,25 +817,27 @@ async fn joined_child_retries_only_the_receipt_after_precommit_denial() {
         .unwrap());
     let issued = writer
         .journal
-        .read(|r| r.session_recovery(0, 8))
+        .read(|r| r.session_recovery(0, 16))
         .await
         .unwrap()
         .value;
+    let issued = TestStore::after_assignments(&issued);
     assert_eq!(issued.len(), 4);
-    assert_eq!(verified_close_entries(writer, &issued).len(), 2);
+    assert_eq!(verified_close_entries(writer, issued).len(), 2);
     assert!(matches!(
         writer.close_explicit(close()).await,
-        Ok(Close::Closed { sequence: 6, .. })
+        Ok(Close::Closed { sequence: 8, .. })
     ));
     let settled = writer
         .journal
-        .read(|r| r.session_recovery(0, 8))
+        .read(|r| r.session_recovery(0, 16))
         .await
         .unwrap()
         .value;
+    let settled = TestStore::after_assignments(&settled);
     assert_eq!(settled.len(), 6);
-    assert_eq!(&settled[..4], issued.as_slice());
-    assert_eq!(verified_close_entries(writer, &settled).len(), 4);
+    assert_eq!(&settled[..4], issued);
+    assert_eq!(verified_close_entries(writer, settled).len(), 4);
     service.drain_canonical_runtime().await.unwrap();
 }
 
@@ -911,10 +915,11 @@ async fn unissued_child_needs_fresh_same_scope_authority_on_the_live_cut() {
         .is_err());
     let before = writer
         .journal
-        .read(|r| r.session_recovery(0, 8))
+        .read(|r| r.session_recovery(0, 16))
         .await
         .unwrap()
         .value;
+    let before = TestStore::after_assignments(&before);
     assert_eq!(before.len(), 2);
     assert!(matches!(before[1].fact.phase, Phase::Admission { .. }));
     assert!(before[1].fact.deliveries.is_empty());
@@ -931,20 +936,21 @@ async fn unissued_child_needs_fresh_same_scope_authority_on_the_live_cut() {
     }
     let after = writer
         .journal
-        .read(|r| r.session_recovery(0, 8))
+        .read(|r| r.session_recovery(0, 16))
         .await
         .unwrap()
         .value;
+    let after = TestStore::after_assignments(&after);
     assert_eq!(after.len(), 6);
-    assert_eq!(&after[..2], before.as_slice());
-    let after = verified_close_entries(writer, &after);
+    assert_eq!(&after[..2], before);
+    let after = verified_close_entries(writer, after);
     assert_eq!(after.len(), 4);
     assert_eq!(before[1].fact.body, after[1].fact.body);
     let body: Body = serde_json::from_slice(&after[2].fact.body).unwrap();
     assert!(body.terminal && matches!(body.request.action, Action::End { .. }));
     assert!(matches!(
         after[3].fact.phase,
-        Phase::Final { original_seq: 2 }
+        Phase::Final { original_seq: 4 }
     ));
     service.drain_canonical_runtime().await.unwrap();
 }

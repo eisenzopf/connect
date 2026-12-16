@@ -101,27 +101,28 @@ pub fn offer_name_taken_in(c: &Connection, id: &str) -> Result<bool> {
 /// of projecting a truncated chain as the current topology.
 pub fn visit_published_replacements_in(
     c: &Connection,
+    tenant: crate::TenantKey,
     conversation_key: i64,
     session: &str,
     limit: usize,
     mut visit: impl FnMut(OperationRecord) -> Result<()>,
 ) -> Result<()> {
     check::id(session, "session_id")?;
-    if conversation_key <= 0 || limit == 0 {
+    if tenant.get() <= 0 || conversation_key <= 0 || limit == 0 {
         return Err(Error::Invalid("invalid replacement history scope"));
     }
     let mut statement = c
         .prepare_cached(&format!(
             "SELECT {CORE},{ADMISSION},op_k,revision,{STATUS},{OUTCOME},{KEY} FROM durable_operations o
          INDEXED BY durable_operations_published
-         WHERE session_id IS NOT NULL AND state=3 AND command=2 AND journal_conversation_k=?1 AND session_id=?2
+         WHERE session_id IS NOT NULL AND state=3 AND command=2 AND journal_conversation_k=?1 AND session_id=?2 AND tenant_k=?3
          ORDER BY expected_revision"
         ))
         .map_err(storage)?;
     let mut rows = statement
-        .query(params![conversation_key, session])
+        .query(params![conversation_key, session, tenant.get()])
         .map_err(storage)?;
-    let mut found = crate::movement_ledger::published(c, conversation_key, session, limit)?;
+    let mut found = crate::movement_ledger::published(c, tenant, conversation_key, session, limit)?;
     while let Some(row) = rows.next().map_err(storage)? {
         if found.len() == limit {
             return Err(Error::Invalid(
@@ -202,7 +203,7 @@ pub(crate) fn restore_names(
     let receipts = if shared {
         concat!(
             "SELECT b.tenant_k,b.owner_k,b.operation_id,b.op_k,EXISTS (SELECT 1 FROM ",
-            crate::provisioning::public_owner!("b.owner_k"),
+            crate::provisioning::public_owner!("b.tenant_k", "b.owner_k"),
             " p LEFT JOIN main.operations o ON o.tenant_id=p.tenant_id AND o.owner_id=p.owner_id
                  AND o.operation_id=CAST(b.operation_id AS TEXT)
              WHERE p.tenant_k=b.tenant_k AND o.operation_id IS NULL) FROM durable_operations b"
@@ -278,7 +279,7 @@ macro_rules! append {
         if $shared {
             append!($column, $value, "SELECT ", concat!(
                 " WHERE EXISTS(SELECT 1 FROM ",
-                crate::provisioning::public_owner!("?2"),
+                crate::provisioning::public_owner!("?1","?2"),
                 " p LEFT JOIN main.operations o ON o.tenant_id=p.tenant_id AND o.owner_id=p.owner_id
                   AND o.operation_id=CAST(?3 AS TEXT) WHERE p.tenant_k=?1 AND o.operation_id IS NULL)"
             ))

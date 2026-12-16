@@ -3,6 +3,7 @@
 //! the same attempt may attach the observed Core result after that point.
 pub(crate) mod control;
 pub(crate) mod media;
+pub(crate) mod receivers;
 use super::*;
 use crate::transitions::native_command;
 use crate::{InstallationOwnership, OperationStateChange};
@@ -28,6 +29,7 @@ pub(super) struct Index(OnceLock<Ledger>);
 
 struct Ledger {
     signer: Seal,
+    receivers: RwLock<receivers::Receivers>,
     records: RwLock<HashMap<String, Arc<Attempt>>>,
     media: RwLock<media::Index>,
     controls: RwLock<control::State>,
@@ -301,6 +303,7 @@ pub(crate) fn restore(c: &Connection, owner: &InstallationOwnership) -> Result<(
     let signer = Seal::new_from_slice(key.as_bytes()).map_err(err)?;
     let mut records: HashMap<String, Arc<Attempt>> = HashMap::new();
     let mut media = media::Index::new();
+    let mut receivers = receivers::Receivers::restore(c)?;
     let mut private = crate::transitions::private_execution::Replay::default();
     let mut controls = control::State::default();
     let mut commands = native_command::Index::new(signer.clone());
@@ -377,6 +380,11 @@ pub(crate) fn restore(c: &Connection, owner: &InstallationOwnership) -> Result<(
                 for projection in media::fold(c, &media, &next.binding, &env.data.step)? {
                     media.insert(projection.connection.clone(), projection);
                 }
+                if let Some(change) =
+                    receivers::Publication::from_attempt(&next, controls.parent(&p.record))?
+                {
+                    receivers.publish(change);
+                }
                 records.insert(p.record.clone(), Arc::new(next));
             }
         }
@@ -388,6 +396,7 @@ pub(crate) fn restore(c: &Connection, owner: &InstallationOwnership) -> Result<(
         commands,
         signer,
         records: RwLock::new(records),
+        receivers: RwLock::new(receivers),
         media: RwLock::new(media),
         controls: RwLock::new(controls),
     });
@@ -780,7 +789,16 @@ impl Pending {
         // dispatch marker. The next operation is the first durable write.
         issue()?;
         writer.append_application(&tx, &self.fact).map_err(err)?;
-        let mut records = ledger(&self.owner)?.records.write().map_err(err)?;
+        let ledger = ledger(&self.owner)?;
+        let publication = receivers::Publication::from_attempt(
+            &self.next,
+            ledger
+                .controls
+                .read()
+                .map_err(err)?
+                .parent(&self.next.progress.record),
+        )?;
+        let mut records = ledger.records.write().map_err(err)?;
         let record = self.next.progress.record.clone();
         let expected = match (records.get(&record), self.before.as_ref()) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
@@ -796,8 +814,17 @@ impl Pending {
         let streams = if self.streams.is_empty() {
             None
         } else {
-            Some(ledger(&self.owner)?.media.write().map_err(err)?)
+            Some(ledger.media.write().map_err(err)?)
         };
+        let receivers = publication
+            .map(|change| {
+                ledger
+                    .receivers
+                    .write()
+                    .map(|index| (index, change))
+                    .map_err(err)
+            })
+            .transpose()?;
         let approved = approve()?;
         tx.commit().map_err(err)?;
         debit.committed();
@@ -807,6 +834,9 @@ impl Pending {
             }
         }
         records.insert(record, self.next);
+        if let Some((mut index, change)) = receivers {
+            index.publish(change);
+        }
         Ok(approved)
     }
 }

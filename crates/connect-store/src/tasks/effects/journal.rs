@@ -234,6 +234,12 @@ fn parent_matches(saved: &StoredEffect, kind: i64, name: &str, body: &[u8]) -> R
                 && matches!(saved.effect.outcome.as_deref(),Some(Outcome::Accepted{message_id,..})
                     if signed["change"]["message"].as_str()==Some(message_id.as_str()))
         }
+        Operation::CallStart { .. } | Operation::CallEnd { .. } => {
+            kind == connect_durable::session_journal::SUBJECT_TELEPHONE && name == wire
+        }
+        Operation::AvailabilitySet { .. } => {
+            kind == connect_durable::session_journal::SUBJECT_ROUTING && name == wire
+        }
         Operation::Send { .. } => kind == 21 && name == wire,
         Operation::ArtifactAppend { .. } => kind == 24 && name == wire,
         Operation::ArtifactBegin { .. }

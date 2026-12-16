@@ -75,8 +75,7 @@ fn load(arguments: &OwnerArguments) -> Result<(manifest::Manifest, ServerConfig)
     super::task_access::require_private(operator_path)?;
     let operator = ClientConfig::load(operator_path)?;
     Store::authorize_recovery(&config.database, &operator.credential)?;
-    let store = Store::open_administration(&config.database, config.limits.clone())?;
-    let actor = store.authenticate(&owner.credential)?;
+    let actor = Store::authenticate_file(&config.database, &owner.credential)?;
     anyhow::ensure!(
         actor.credential_id == manifest.definition.credential_id,
         "Task host manifest must use the authenticated task-owner credential reference"
@@ -90,7 +89,7 @@ async fn serve(arguments: Arguments) -> Result<()> {
         RunningServer::start_interfaces(config, arguments.http_bind, arguments.webhook_bind, true)
             .await?;
     let result = async {
-        let mut shutdown = super::serve::Shutdown::install()?;
+        let mut shutdown = super::serve::Shutdown::for_server(&server)?;
         let prepared = tokio::select! {
             result = host::prepare(&server, &manifest, Arc::new(provider)) => {
                 Some(result.context("Vapi task host setup did not complete; retain any original private intent")?)
@@ -111,10 +110,12 @@ async fn serve(arguments: Arguments) -> Result<()> {
 async fn reconcile(arguments: OwnerArguments, resource: &str) -> Result<()> {
     let (manifest, config) = load(&arguments)?;
     let _installation = crate::installation::InstallationLock::acquire(&config.database)?;
-    let service = connect_service::Service::new(Arc::new(Store::open_administration(
+    let service = connect_service::Service::new(Arc::new(Store::open_with_ownership(
         &config.database,
         config.limits,
+        _installation.proof(),
     )?));
+    service.install_connector_journal()?;
     crate::vapi_bootstrap::verify_prepared(
         service.clone(),
         &manifest.definition,

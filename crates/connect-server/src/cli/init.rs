@@ -10,9 +10,7 @@ use std::{
 
 /// Create an identity with its connect-durable keys, assigned at creation.
 pub(crate) fn identity(store: &Store, alias: &str) -> Result<connect_protocol::Identity> {
-    let identity = store.create_identity(alias)?;
-    connect_service::provision_identity_durable_keys_offline(store, &identity.id)?;
-    Ok(identity)
+    Ok(store.create_identity(alias)?)
 }
 
 pub fn private_directory(path: &Path) -> Result<()> {
@@ -100,6 +98,7 @@ pub(super) fn initialize_fresh(
     }
     private_directory(directory)?;
     let store = Store::initialize(&directory.join("state.sqlite3"), Limits::default())?;
+    connect_service::Service::mount_connector_store(&store)?;
     let generated = crate::tls::generate_local_certificate()?;
     private_write(
         &directory.join("certificate.der"),

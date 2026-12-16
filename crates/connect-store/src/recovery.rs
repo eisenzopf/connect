@@ -445,22 +445,7 @@ impl Store {
     }
 
     pub fn authorize_recovery(path: &Path, token: &str) -> Result<()> {
-        use rusqlite::OptionalExtension;
-        let c = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(|_| Error::storage())?;
-        if token.len() != 64 {
-            return Err(Error::unauthorized());
-        }
-        let id: Option<String> = c
-            .query_row(
-                "SELECT id FROM credentials WHERE verifier=?1",
-                [crate::verifier(token)],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|_| Error::storage())?;
-        crate::identity::actor_from_connection(&c, &id.ok_or_else(Error::unauthorized)?)?
-            .require("admin")
+        Self::authenticate_file(path, token)?.require("admin")
     }
 
     /// Read-only compatibility / integrity inspection, including previous schema.

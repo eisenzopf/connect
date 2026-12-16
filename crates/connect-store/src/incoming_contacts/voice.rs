@@ -1,4 +1,4 @@
-//! Mounted voice custody. A provider event identifies a receipt. The first
+//! Mounted voice and SMS custody. A provider event identifies a receipt. The first
 //! content seen on a resource fixes its hold, candidates and list position.
 //! The SQLite writer serializes batches; only publish changes after commit.
 use super::*;
@@ -16,6 +16,7 @@ const REJECT: &str = "incoming-contact.reject";
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct NewCapture {
+    pub(crate) channel: IncomingContactKind,
     pub(crate) namespace: String,
     pub(crate) tenant: String,
     pub(crate) owner: String,
@@ -53,9 +54,16 @@ enum Change {
     // Another authenticated observation of the same content carries no
     // replacement candidates or source. A retry cannot narrow a held route.
     Receipt {
+        channel: IncomingContactKind,
         namespace: String,
         event_id: String,
         event_digest: String,
+    },
+    Message {
+        operation: String,
+        command: String,
+        intent: String,
+        candidate: String,
     },
     Decide {
         operation: String,
@@ -97,10 +105,25 @@ impl Event {
     }
     pub(crate) fn operation(&self) -> Option<&str> {
         match &self.change {
-            Change::Decide { operation, .. } => Some(operation),
+            Change::Decide { operation, .. } | Change::Message { operation, .. } => Some(operation),
             _ => None,
         }
     }
+    pub(crate) fn message(&self) -> bool {
+        matches!(self.change, Change::Message { .. })
+    }
+    pub(crate) fn capture_prefix(&self) -> &'static str {
+        let channel = match &self.change {
+            Change::Capture { original } => original.channel,
+            Change::Receipt { channel, .. } => *channel,
+            _ => return "",
+        };
+        match channel {
+            IncomingContactKind::Voice => "voice_capture_",
+            IncomingContactKind::Sms => "sms_capture_",
+        }
+    }
+
     fn delivery(&self) -> Option<&Binding> {
         match &self.change {
             Change::Decide { delivery, .. } => delivery.as_ref(),
@@ -118,6 +141,7 @@ impl Event {
 
 #[derive(Clone)]
 pub(crate) struct Hold {
+    pub(crate) channel: IncomingContactKind,
     pub(crate) id: String,
     pub(crate) resource: String,
     pub(crate) tenant: String,
@@ -129,7 +153,7 @@ pub(crate) struct Hold {
     pub(crate) delivered: Option<(Candidate, String)>,
     namespace: String,
     provider: String,
-    provider_id: String,
+    pub(super) provider_id: String,
     at: i64,
     decision: Option<IncomingContactDecision>,
 }
@@ -144,7 +168,7 @@ impl Hold {
     pub(crate) fn view(&self) -> Result<IncomingContact> {
         Ok(IncomingContact {
             id: self.id.clone(),
-            kind: IncomingContactKind::Voice,
+            kind: self.channel,
             provider: self.provider.clone(),
             reason: serde_json::from_value(Value::String(self.reason.clone()))
                 .map_err(|_| invalid())?,
@@ -169,6 +193,7 @@ type OperationKey = (String, String, String);
 struct Changes {
     resources: HashMap<String, String>,
     holds: HashMap<String, Hold>,
+    sms_events: HashSet<String>,
     receipts: HashMap<(String, String), (String, String)>,
     decisions: HashMap<OperationKey, (String, String)>,
     delivered: HashSet<String>,
@@ -187,6 +212,9 @@ pub(crate) struct State {
 }
 
 impl State {
+    pub(super) fn has_sms_event(&self, id: &str) -> bool {
+        self.rows.sms_events.contains(id)
+    }
     pub(crate) fn hold(&self, id: &str) -> Option<Hold> {
         self.rows.holds.get(id).cloned()
     }
@@ -257,6 +285,7 @@ impl State {
         self.rows.resources.extend(changes.resources);
         self.rows.holds.extend(changes.holds);
         self.rows.receipts.extend(changes.receipts);
+        self.rows.sms_events.extend(changes.sms_events);
         self.rows.decisions.extend(changes.decisions);
         self.rows.delivered.extend(changes.delivered);
         self.rows.calls.extend(changes.calls);
@@ -331,10 +360,14 @@ impl Delta {
             at: new.at,
             room: String::new(),
             change: if let Some(original) = self.current(base, &id) {
-                if new.resource != original.resource || new.payload != original.payload {
+                if new.resource != original.resource
+                    || new.payload != original.payload
+                    || new.channel != original.channel
+                {
                     return Err(conflict());
                 }
                 Change::Receipt {
+                    channel: original.channel,
                     namespace: new.namespace,
                     event_id: new.event_id,
                     event_digest: new.event_digest,
@@ -362,6 +395,48 @@ impl Delta {
         self.stage(base, &event, limit)?;
         self.events.push(event);
         Ok(id)
+    }
+
+    pub(crate) fn message(
+        &mut self,
+        base: &State,
+        id: &str,
+        actor: &Actor,
+        operation: &str,
+        command: &str,
+        candidate: &Candidate,
+        limit: u64,
+    ) -> Result<Hold> {
+        actor.require("admin")?;
+        let original = self.current(base, id).ok_or_else(Error::forbidden)?;
+        let at = crate::now();
+        if original.owner != actor.identity_id
+            || actor.expires_at <= at
+            || original
+                .candidates
+                .iter()
+                .any(|c| !actor.permits_recipient(&c.identity_id))
+            || candidate.clone().seal()?.view.id != candidate.view.id
+        {
+            return Err(Error::forbidden());
+        }
+        let event = Event {
+            id: id.into(),
+            tenant: original.tenant.clone(),
+            owner: original.owner.clone(),
+            credential: actor.credential_id.clone(),
+            room: candidate.view.conversation_id.clone(),
+            at,
+            change: Change::Message {
+                operation: operation.into(),
+                command: command.into(),
+                intent: encoded(&(id, 0, &candidate.view.id))?,
+                candidate: candidate.view.id.clone(),
+            },
+        };
+        self.stage(base, &event, limit)?;
+        self.events.push(event);
+        self.hold(base, id).ok_or_else(Error::storage)
     }
 
     #[allow(clippy::too_many_arguments)]

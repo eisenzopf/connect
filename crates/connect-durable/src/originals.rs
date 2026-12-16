@@ -34,6 +34,7 @@ pub(crate) enum Owner {
 pub(crate) struct Originals {
     names: HashMap<Name, Owner>,
     pub(crate) principals: HashMap<i64, i64>,
+    pub(crate) addresses: crate::provisioning::Addresses,
     pub(crate) retired: std::sync::Arc<crate::replacement_expiry::Index>,
 }
 
@@ -42,6 +43,7 @@ impl Originals {
         Self {
             names: HashMap::new(),
             principals: HashMap::new(),
+            addresses: Default::default(),
             retired,
         }
     }

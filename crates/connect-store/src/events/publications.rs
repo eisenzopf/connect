@@ -35,6 +35,7 @@ impl Observer {
     fn read(
         &self,
         c: &Connection,
+        actor: &Actor,
         key: i64,
         cid: &str,
         sid: &str,
@@ -42,9 +43,15 @@ impl Observer {
         if let Some(cuts) = (self.live)(key, cid, sid)? {
             return Ok(cuts);
         }
+        let room = crate::membership::journal::room(c, cid)?;
+        if room.key != key {
+            return Err(Error::storage());
+        }
+        let (tenant, _) = crate::identity::directory::keys(c, &actor.identity_id, &room.tenant)?;
         let mut history = Vec::new();
         connect_durable::operations::visit_published_replacements_in(
             c,
+            connect_durable::TenantKey::new(tenant),
             key,
             sid,
             self.limit,
@@ -148,8 +155,8 @@ fn retire(state: &mut ConnectionState) -> Result<()> {
 }
 
 impl Reader {
-    /// The cached SQL projection is a base only. Merge freshly on *each*
-    /// capture, including two observations in the same clock tick.
+    /// Merge the original observation with current authority on every capture,
+    /// including two observations in the same clock tick.
     pub(super) fn merge(
         &self,
         store: &Store,
@@ -170,7 +177,7 @@ impl Reader {
                 break;
             };
             let mut previous = 0;
-            for mut cut in read.read(c, key, cid, &s.id)? {
+            for mut cut in read.read(c, actor, key, cid, &s.id)? {
                 if cut.target.session_id != s.id || cut.topology_revision <= previous {
                     return Err(Error::storage());
                 }

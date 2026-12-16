@@ -218,7 +218,11 @@ pub(super) struct Routes {
     pub(super) jobs: HashMap<String, Job>,
     early: early::EarlyFinals,
     rooms: HashMap<String, Vec<String>>,
+    // Only the rooms with pre-activation jobs can need a second status page.
+    // Never retain outcomes, recipients or permission checks from SQL.
+    historical_rooms: HashSet<String>,
     pending: BTreeSet<(i64, String)>,
+    pending_sms: HashMap<String, BTreeSet<(i64, String)>>,
     anchors: Vec<i64>,
     contexts: HashMap<(String, String, u64), Vec<(i64, String)>>,
     sending: HashSet<String>,
@@ -252,25 +256,17 @@ pub(super) fn plan(
         .iter()
         .map(|a| (a.identity.as_str(), a))
         .collect();
-    let mut q = c
-        .prepare_cached(
-            "SELECT id,identity_id,connector FROM connector_routes
-        WHERE enabled=1 AND conversation_id=?1 AND identity_id<>?2 ORDER BY id",
-        )
-        .map_err(storage)?;
-    let mut rows = q
-        .query(params![conversation_id, actor.identity_id])
-        .map_err(storage)?;
     let mut jobs = Vec::new();
-    while let Some(row) = rows.next().map_err(storage)? {
-        let identity: String = row.get(1).map_err(storage)?;
+    for (route, identity, connector) in
+        crate::participant_routes::bindings::outgoing(c, conversation_id, &actor.identity_id)?
+    {
         let Some(&target) = selected.get(identity.as_str()) else {
             continue;
         };
         jobs.push(Intent {
             id: uuid::Uuid::new_v4().to_string(),
-            route: row.get(0).map_err(storage)?,
-            connector: row.get(2).map_err(storage)?,
+            route,
+            connector,
             credential: actor.credential_id.clone(),
             target: target.clone(),
             installation: store.authority.state_identity().to_owned(),
@@ -282,7 +278,72 @@ pub(super) fn plan(
     jobs.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(jobs)
 }
+/// One private STOP fact covers every affected pending SMS. Both the
+/// queue and the public job/receipt projections change under this guard.
+pub(crate) struct PendingSms<'a>(std::sync::RwLockWriteGuard<'a, State>);
+impl Index {
+    pub(crate) fn pending_sms(&self) -> Result<PendingSms<'_>> {
+        Ok(PendingSms(self.0.write().map_err(storage)?))
+    }
+}
+impl PendingSms<'_> {
+    pub(crate) fn cancel_before(&mut self, route: &str, seq: i64, at: i64) -> Result<()> {
+        self.0
+            .routes
+            .stop_pending(route, |job| Ok((job < seq).then_some(at)))
+    }
+}
 impl Routes {
+    pub(super) fn load_historical_rooms(&mut self, c: &Connection) -> Result<()> {
+        let mut query = c
+            .prepare(
+                "SELECT DISTINCT r.conversation_id FROM main.provider_jobs j
+             JOIN main.connector_routes r ON r.id=j.route_id",
+            )
+            .map_err(storage)?;
+        let rooms = query
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(storage)?;
+        for room in rooms {
+            self.historical_rooms.insert(room.map_err(storage)?);
+        }
+        Ok(())
+    }
+
+    fn stop_pending(
+        &mut self,
+        route: &str,
+        mut cutoff: impl FnMut(i64) -> Result<Option<i64>>,
+    ) -> Result<()> {
+        let Some(queue) = self.pending_sms.get_mut(route) else {
+            return Ok(());
+        };
+        while let Some((seq, _)) = queue.first() {
+            let Some(at) = cutoff(*seq)? else { break };
+            let key = queue.pop_first().ok_or_else(Error::storage)?;
+            let job = self.jobs.get_mut(&key.1).ok_or_else(Error::storage)?;
+            if !self.pending.remove(&key) || job.state != "pending" || job.claim.is_some() {
+                return Err(Error::storage());
+            }
+            job.state = "cancelled".into();
+            job.denied = Some("opted-out".into());
+            job.rank = DeliveryState::Failed;
+            job.provenance = "provider_state".into();
+            job.reported = at;
+            job.updated = at;
+        }
+        Ok(())
+    }
+    pub(super) fn recover_stops(
+        &mut self,
+        routing: &crate::participant_routes::bindings::Directory,
+    ) -> Result<()> {
+        let routes = self.pending_sms.keys().cloned().collect::<Vec<_>>();
+        for route in routes {
+            self.stop_pending(&route, |seq| routing.first_stop_after(&route, seq))?;
+        }
+        Ok(())
+    }
     pub(super) fn len(&self) -> usize {
         self.jobs.len()
     }
@@ -398,6 +459,12 @@ impl Routes {
             };
             if j.supported {
                 self.pending.insert((seq, j.id.clone()));
+                if j.connector == "telnyx" {
+                    self.pending_sms
+                        .entry(j.route.clone())
+                        .or_default()
+                        .insert((seq, j.id.clone()));
+                }
             }
             self.rooms
                 .entry(job.cid.clone())
@@ -474,6 +541,9 @@ impl Routes {
         self.validate_progress(&p)?;
         let j = self.jobs.get_mut(&p.id).ok_or_else(Error::storage)?;
         self.pending.remove(&(j.seq, j.id.clone()));
+        if let Some(jobs) = self.pending_sms.get_mut(&j.route) {
+            jobs.remove(&(j.seq, j.id.clone()));
+        }
         if p.state == "sending" {
             self.sending.insert(j.id.clone());
             if !j.task {
@@ -657,8 +727,10 @@ pub(crate) fn status(
     actor: &Actor,
     cid: &str,
     limit: u32,
-) -> Result<Vec<ProviderDelivery>> {
-    let Some(i) = index(c) else { return Ok(vec![]) };
+) -> Result<(Vec<ProviderDelivery>, bool)> {
+    let Some(i) = index(c) else {
+        return Ok((vec![], true));
+    };
     let member = audience::member(c, &actor.identity_id, cid, true)?;
     let state = i.0.read().map_err(storage)?;
     let mut results = vec![];
@@ -691,7 +763,7 @@ pub(crate) fn status(
             }
         }
     }
-    Ok(results)
+    Ok((results, state.routes.historical_rooms.contains(cid)))
 }
 impl Store {
     pub(crate) fn message_jobs(
@@ -732,10 +804,15 @@ impl Store {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Incoming {
-    route: String,
-    mutation: String,
-    external: String,
-    digest: String,
+    pub(super) route: String,
+    pub(super) mutation: String,
+    pub(super) external: String,
+    pub(super) digest: String,
+    #[serde(default, skip_serializing_if = "absent")]
+    pub(super) sms_contact: bool,
+}
+fn absent(value: &bool) -> bool {
+    !value
 }
 pub(crate) fn receive(
     c: &Connection,
@@ -767,6 +844,7 @@ pub(crate) fn receive(
         };
     }
     let incoming = Incoming {
+        sms_contact: false,
         route: route.id.clone(),
         mutation: mutation.into(),
         external: external.into(),

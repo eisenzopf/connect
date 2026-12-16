@@ -10,6 +10,23 @@ pub(crate) fn set(
     expires_at: i64,
 ) -> Result<Availability> {
     let observed_at = now();
+    let value = observation(actor, state, preferred_route, expires_at, observed_at)?;
+    let state = &value.state;
+    c.execute(
+        "INSERT INTO availability(identity_id,state,preferred_route,expires_at,observed_at) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(identity_id) DO UPDATE SET state=excluded.state,preferred_route=excluded.preferred_route,expires_at=excluded.expires_at,observed_at=excluded.observed_at",
+        params![actor.identity_id, state, preferred_route, expires_at, observed_at],
+    )
+    .map_err(|_| Error::storage())?;
+    get(c, &actor.identity_id)
+}
+
+pub(crate) fn observation(
+    actor: &Actor,
+    state: &AvailabilityState,
+    preferred_route: Option<&str>,
+    expires_at: i64,
+    observed_at: i64,
+) -> Result<Availability> {
     if expires_at <= observed_at || expires_at > observed_at + 24 * 60 * 60 {
         return Err(Error::new(
             "invalid-request",
@@ -29,15 +46,32 @@ pub(crate) fn set(
         AvailabilityState::Available => "available",
         AvailabilityState::Unavailable => "unavailable",
     };
-    c.execute(
-        "INSERT INTO availability(identity_id,state,preferred_route,expires_at,observed_at) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(identity_id) DO UPDATE SET state=excluded.state,preferred_route=excluded.preferred_route,expires_at=excluded.expires_at,observed_at=excluded.observed_at",
-        params![actor.identity_id, state, preferred_route, expires_at, observed_at],
-    )
-    .map_err(|_| Error::storage())?;
-    get(c, &actor.identity_id)
+    Ok(Availability {
+        identity_id: actor.identity_id.clone(),
+        state: state.into(),
+        preferred_route: preferred_route.map(str::to_owned),
+        expires_at: Some(expires_at),
+        observed_at: Some(observed_at),
+    })
 }
 
 pub(crate) fn get(c: &Connection, identity_id: &str) -> Result<Availability> {
+    if let Some(index) = crate::participant_routes::bindings::installed(c) {
+        if crate::identity::directory::lookup(c, identity_id)?.revoked {
+            return Err(Error::forbidden());
+        }
+        return Ok(index
+            .routing
+            .availability(identity_id)?
+            .filter(|a| a.expires_at.is_some_and(|t| t > now()))
+            .unwrap_or_else(|| Availability {
+                identity_id: identity_id.into(),
+                state: "unknown".into(),
+                preferred_route: None,
+                expires_at: None,
+                observed_at: None,
+            }));
+    }
     let exists: bool = c
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM identities WHERE id=?1)",
@@ -77,7 +111,9 @@ pub(crate) fn get(c: &Connection, identity_id: &str) -> Result<Availability> {
 }
 
 pub(crate) fn get_for_actor(c: &Connection, actor: &Actor, identity: &str) -> Result<Availability> {
-    let same:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM identities target JOIN identities owner ON owner.tenant_id=target.tenant_id WHERE target.id=?1 AND owner.id=?2 AND target.revoked=0 AND owner.revoked=0)",params![identity,actor.identity_id],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let parent = crate::identity::directory::lookup(c, &actor.identity_id)?;
+    let target = crate::identity::directory::lookup(c, identity)?;
+    let same = !parent.revoked && !target.revoked && parent.tenant_id == target.tenant_id;
     if !same || !actor.permits_recipient(identity) {
         return Err(Error::forbidden());
     }

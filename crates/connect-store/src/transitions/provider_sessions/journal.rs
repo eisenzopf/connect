@@ -129,9 +129,15 @@ type Resource = (String, String, String, String);
 #[derive(Default)]
 struct Calls {
     contacts: voice::State,
+    selecting: BTreeSet<String>,
+    sms_links: BTreeMap<i64, ([u8; 32], String, i64)>,
     routes: routes::Routes,
     by_id: BTreeMap<String, Arc<Call>>,
     resources: BTreeMap<Resource, String>,
+    historical: BTreeSet<Resource>,
+    historical_ids: BTreeMap<String, Vec<String>>,
+    retained: u64,
+    active: u64,
     rooms: BTreeMap<String, BTreeSet<String>>,
     pending: BTreeSet<String>,
     interrupted: BTreeSet<String>,
@@ -141,6 +147,21 @@ struct Calls {
 }
 #[derive(Default)]
 pub(crate) struct Index(RwLock<Calls>);
+
+impl Index {
+    pub(crate) fn take_sms_links(&self) -> Result<BTreeMap<i64, ([u8; 32], String, i64)>> {
+        Ok(std::mem::take(&mut self.0.write().map_err(err)?.sms_links))
+    }
+
+    pub(crate) fn sms_hold(&self, id: &str) -> Result<voice::Hold> {
+        self.0
+            .read()
+            .map_err(err)?
+            .contacts
+            .hold(id)
+            .ok_or_else(Error::storage)
+    }
+}
 
 pub(super) fn installed(c: &Connection) -> Option<Arc<Index>> {
     let owner = crate::authority_facts::active_owner(c)?;
@@ -290,6 +311,40 @@ impl Store {
 }
 pub(crate) fn recover(c: &Connection, vault: &Vault) -> Result<Arc<Index>> {
     let mut rows = Calls::default();
+    // Unsigned private rows cannot establish a predecessor in this journal.
+    // Never start a second resource lineage for an earlier installation.
+    if c.query_row("SELECT EXISTS(SELECT 1 FROM main.incoming_contact_resources) OR EXISTS(SELECT 1 FROM main.provider_voice_ingress)", [], |r|r.get::<_,bool>(0)).map_err(err)? {
+        return Err(Error::storage());
+    }
+    // Retain the names and capacity of pre-installation outbound calls.
+    // They can block a duplicate, never supply an inbound origin or authority.
+    let mut historical = c
+        .prepare(
+            "SELECT json_extract(policy_json,'$.provider'),
+        json_extract(policy_json,'$.route_reference'), json_extract(source_json,'$.route_owner_id'),
+        provider_id, closed_at IS NULL, id, json_extract(source_json,'$.request.conversation_id')
+        FROM main.provider_session_voice",
+        )
+        .map_err(err)?;
+    let mut legacy = historical.query([]).map_err(err)?;
+    while let Some(row) = legacy.next().map_err(err)? {
+        // The ordinary provider binding is immutable. Mounted admissions
+        // always publish into rooms below, including on journal replay.
+        rows.historical_ids
+            .entry(row.get(6).map_err(err)?)
+            .or_default()
+            .push(row.get(5).map_err(err)?);
+        rows.retained += 1;
+        rows.active += u64::from(row.get::<_, bool>(4).map_err(err)?);
+        if let Some(id) = row.get::<_, Option<String>>(3).map_err(err)? {
+            rows.historical.insert((
+                row.get(0).map_err(err)?,
+                row.get(1).map_err(err)?,
+                row.get(2).map_err(err)?,
+                id,
+            ));
+        }
+    }
     let mut pending = contacts::Replay::default();
     let mut after = 0;
     let mut installation = None;
@@ -417,28 +472,30 @@ fn commit(
     Ok(true)
 }
 
+fn principal_room(c: &Connection, identity: &str, cid: &str) -> Result<(i64, i64, i64)> {
+    let who = crate::identity::directory::lookup(c, identity)?;
+    let room = crate::membership::journal::room(c, cid)?;
+    if who.revoked || who.tenant_id != room.tenant {
+        return Err(Error::forbidden());
+    }
+    let (tenant, actor) = who.keys.ok_or_else(Error::forbidden)?;
+    Ok((tenant, actor, room.key))
+}
 fn scope(tx: &Connection, source: &Source) -> Result<(i64, i64, i64, Vec<i64>)> {
-    let (tenant,actor,room):(i64,i64,i64)=tx.query_row("SELECT i.durable_tenant_k,i.durable_principal_k,v.conversation_k
-        FROM identities i JOIN conversations v ON v.tenant_id=i.tenant_id WHERE i.id=?1 AND v.id=?2 AND i.revoked=0",
-        params![source.caller.identity_id,source.request.conversation_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(err)?;
-    let principals = {
-        let names: Vec<_> = source.audience.iter().map(|a| &a.identity_id).collect();
-        let mut q = tx
-            .prepare_cached(
-                "SELECT i.durable_principal_k FROM json_each(?1) a JOIN identities i
-            ON i.id=a.value AND i.durable_tenant_k=?2 AND i.revoked=0 ORDER BY a.key",
-            )
-            .map_err(err)?;
-        let values = q
-            .query_map(
-                params![serde_json::to_string(&names).map_err(err)?, tenant],
-                |r| r.get(0),
-            )
-            .map_err(err)?
-            .collect::<rusqlite::Result<Vec<i64>>>()
-            .map_err(err)?;
-        values
-    };
+    let (tenant, actor, room) = principal_room(
+        tx,
+        &source.caller.identity_id,
+        &source.request.conversation_id,
+    )?;
+    let mut principals = Vec::with_capacity(source.audience.len());
+    for member in &source.audience {
+        let who = crate::identity::directory::lookup(tx, &member.identity_id)?;
+        let (t, k) = who.keys.ok_or_else(Error::forbidden)?;
+        if who.revoked || t != tenant {
+            return Err(Error::forbidden());
+        }
+        principals.push(k);
+    }
     Ok((tenant, actor, room, principals))
 }
 
@@ -492,10 +549,14 @@ pub(super) fn pending(c: &Connection) -> Result<Vec<String>> {
 }
 pub(super) fn ids(c: &Connection, cid: &str) -> Result<Vec<String>> {
     let Some(index) = installed(c) else {
-        return Ok(Vec::new());
+        return crate::authority_facts::all(c,
+            "SELECT id FROM provider_session_voice WHERE json_extract(source_json,'$.request.conversation_id')=?1 ORDER BY id",
+            rusqlite::params![cid],|r|r.get(0));
     };
     let rows = index.0.read().map_err(err)?;
-    Ok(rows.rooms.get(cid).into_iter().flatten().cloned().collect())
+    let mut ids = rows.historical_ids.get(cid).cloned().unwrap_or_default();
+    ids.extend(rows.rooms.get(cid).into_iter().flatten().cloned());
+    Ok(ids)
 }
 pub(super) fn reconcile_all(store: &Store) -> Result<usize> {
     let owner = store.require_runtime_owner()?;
@@ -689,3 +750,20 @@ pub(super) fn refuse(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(super) fn test_latest_since(c: &Connection) -> Result<i64> {
+    let index = installed(c).ok_or_else(Error::storage)?;
+    let state = index.0.read().map_err(err)?;
+    state.routes.test_latest_since()
+}
+#[cfg(test)]
+pub(super) fn test_route_position(c: &Connection, id: &str) -> Result<(i64, i64)> {
+    let index = installed(c).ok_or_else(Error::storage)?;
+    let state = index.0.read().map_err(err)?;
+    state.routes.test_position(id)
+}
+#[cfg(test)]
+pub(super) fn test_private_reason(c: &Connection, id: &str) -> Result<Option<String>> {
+    Ok(get(c, id)?.ok_or_else(Error::storage)?.reason.clone())
+}

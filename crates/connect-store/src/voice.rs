@@ -1,10 +1,6 @@
 //! Durable voice commands. Only a claimed start may create a provider call.
-use crate::{
-    conversations::{authorized_conversation, capacity},
-    identity::actor_from_connection,
-    Actor, Store,
-};
-use connect_protocol::{Call, Error, Outcome, Result};
+use crate::{identity::actor_from_connection, Actor, Store};
+use connect_protocol::{Call, Error, Result};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
@@ -39,12 +35,15 @@ mod custody;
 pub(crate) use custody::pause_after_admission;
 pub use custody::{CapturedVoiceResult, VoiceDispatch};
 mod dispatch;
-mod jobs;
+pub(crate) mod journal;
 
 fn invalid() -> Error {
     Error::new("invalid-request", "Invalid voice route or destination")
 }
-fn route(c: &Connection, id: &str) -> Result<VoiceRoute> {
+pub(crate) fn route(c: &Connection, id: &str) -> Result<VoiceRoute> {
+    if let Some(index) = crate::participant_routes::bindings::installed(c) {
+        return index.routing.voice(id)?.ok_or_else(Error::forbidden);
+    }
     let (conversation_id, identity_id, assistant_id, phone_number_id, destinations, enabled): (String,String,String,String,String,bool) = c.query_row("SELECT conversation_id,identity_id,assistant_id,phone_number_id,destinations,enabled FROM voice_routes WHERE id=?1", [id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional().map_err(|_| Error::storage())?.ok_or_else(Error::forbidden)?;
     Ok(VoiceRoute {
         id: id.into(),
@@ -57,149 +56,11 @@ fn route(c: &Connection, id: &str) -> Result<VoiceRoute> {
     })
 }
 pub(crate) fn get(c: &Connection, conversation: &str, id: &str) -> Result<Call> {
-    c.query_row("SELECT id,conversation_id,route_id,destination,state,provider_id,ended_reason,direction,end_requested FROM voice_calls WHERE id=?1 AND conversation_id=?2", params![id,conversation], |r| Ok(Call { id:r.get(0)?,conversation_id:r.get(1)?,route_id:r.get(2)?,destination:r.get(3)?,state:r.get(4)?,provider_id:r.get(5)?,ended_reason:r.get(6)?,direction:r.get(7)?,end_requested:r.get::<_,u8>(8)?>0 })).optional().map_err(|_| Error::storage())?.ok_or_else(Error::forbidden)
-}
-fn event(c: &Connection, call: &Call, store: &Store) -> Result<()> {
-    let mut stmt = c
-        .prepare(
-            "SELECT identity_id FROM participants WHERE conversation_id=?1 ORDER BY identity_id",
-        )
-        .map_err(|_| Error::storage())?;
-    let members = stmt
-        .query_map([&call.conversation_id], |r| r.get::<_, String>(0))
-        .map_err(|_| Error::storage())?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(|_| Error::storage())?;
-    if !capacity(c, members.len() as u64, 0, store)? {
-        return Err(Error::new(
-            "capacity-exceeded",
-            "Durable call event capacity exceeded",
-        ));
-    }
-    let json = serde_json::to_string(call).map_err(|_| Error::storage())?;
-    let rows: Vec<_> = members
-        .iter()
-        .map(|member| crate::journal_append::JournalRow {
-            call_json: Some(json.clone()),
-            ..crate::journal_append::JournalRow::new(
-                uuid::Uuid::new_v4().to_string(),
-                member,
-                &call.conversation_id,
-                "call_state",
-            )
-        })
-        .collect();
-    crate::journal_append::append_all(c, &rows)?;
-    Ok(())
-}
-pub(crate) fn start(
-    c: &Connection,
-    actor: &Actor,
-    credential: &str,
-    conversation: &str,
-    route_id: &str,
-    destination: &str,
-    store: &Store,
-) -> Result<Outcome> {
-    let conversation_value = authorized_conversation(c, actor, conversation)?;
-    if conversation_value.closed {
-        return Err(Error::new(
-            "conversation-closed",
-            "Conversation no longer accepts calls",
-        ));
-    }
-    let r = route(c, route_id)?;
-    if !r.enabled
-        || r.conversation_id != conversation
-        || !r.destinations.iter().any(|d| d == destination)
-    {
+    let row = journal::required(c)?.row(id)?;
+    if row.call.conversation_id != conversation {
         return Err(Error::forbidden());
     }
-    let count: u64 = c
-        .query_row("SELECT COUNT(*) FROM voice_calls", [], |r| r.get(0))
-        .map_err(|_| Error::storage())?;
-    if count >= store.limits.operation_receipts {
-        return Err(Error::new(
-            "capacity-exceeded",
-            "Durable call capacity exceeded",
-        ));
-    }
-    let call = Call {
-        end_requested: false,
-        direction: "outbound".into(),
-        id: uuid::Uuid::new_v4().to_string(),
-        conversation_id: conversation.into(),
-        route_id: route_id.into(),
-        destination: destination.into(),
-        state: "pending".into(),
-        provider_id: None,
-        ended_reason: None,
-    };
-    // Capacity checked before insertion, to allow a durable rejection receipt.
-    if !capacity(c, conversation_value.participants.len() as u64, 0, store)? {
-        return Err(Error::new(
-            "capacity-exceeded",
-            "Durable call event capacity exceeded",
-        ));
-    }
-    let birth = store
-        .authority_writer_boundary
-        .new_call_birth(c, &call.id, conversation)?;
-    c.execute("INSERT INTO voice_calls(id,conversation_id,route_id,credential_id,destination) VALUES(?1,?2,?3,?4,?5)", params![call.id,conversation,route_id,credential,destination]).map_err(|_| Error::storage())?;
-    event(c, &call, store)?;
-    drop(birth);
-    Ok(Outcome::Call(call))
-}
-pub(crate) fn end(
-    c: &Connection,
-    credential: &str,
-    conversation: &str,
-    id: &str,
-    request_id: &str,
-    store: &Store,
-) -> Result<Outcome> {
-    let mut call = get(c, conversation, id)?;
-    if ["ended", "failed", "cancelled", "forbidden"].contains(&call.state.as_str()) {
-        return Ok(Outcome::Call(call));
-    }
-    if call.state == "uncertain" && call.provider_id.is_none() {
-        return Err(Error::new(
-            "provider-uncertain",
-            "Provider creation is uncertain; reconcile it before ending",
-        ));
-    }
-    let members: u64 = c
-        .query_row(
-            "SELECT COUNT(*) FROM participants WHERE conversation_id=?1",
-            [conversation],
-            |r| r.get(0),
-        )
-        .map_err(|_| Error::storage())?;
-    if !capacity(c, members, 0, store)? {
-        return Err(Error::new(
-            "capacity-exceeded",
-            "Durable call event capacity exceeded",
-        ));
-    }
-    if call.state == "pending" {
-        call.state = "cancelled".into();
-    }
-    c.execute(
-        "UPDATE voice_calls SET end_requested=CASE WHEN ?2='cancelled' THEN 0 ELSE 1 END,end_credential_id=?3,state=?2,next_poll=0 WHERE id=?1",
-        params![id, call.state, credential],
-    )
-    .map_err(|_| Error::storage())?;
-    crate::media_end::record(
-        c,
-        crate::media_end::Kind::Call,
-        id,
-        credential,
-        request_id,
-        call.state != "cancelled",
-    )?;
-    call = get(c, conversation, id)?;
-    event(c, &call, store)?;
-    Ok(Outcome::Call(call))
+    Ok(row.call)
 }
 impl Store {
     /// Immutable operator binding. Enable/disable is the only in-place change.
@@ -222,23 +83,37 @@ impl Store {
         self.require_runtime_conversations(&tx, &authority, &targets)?;
         let actor = actor_from_connection(&tx, operator)?;
         actor.require("admin")?;
-        let allowed:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM conversations c JOIN participants p ON p.conversation_id=c.id WHERE c.id=?1 AND c.closed=0 AND p.identity_id=?2)",params![value.conversation_id,value.identity_id],|r|r.get(0)).map_err(|_|Error::storage())?;
-        if !allowed || crate::session_media::fenced(&tx, &value.conversation_id)? {
-            return Err(Error::forbidden());
-        }
-        let members = {
-            let mut st = tx
-                .prepare("SELECT identity_id FROM participants WHERE conversation_id=?1")
-                .map_err(|_| Error::storage())?;
-            let members = st
-                .query_map([&value.conversation_id], |r| r.get::<_, String>(0))
-                .map_err(|_| Error::storage())?
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .map_err(|_| Error::storage())?;
-            members
-        };
-        if members.iter().any(|p| !actor.permits_recipient(p)) {
-            return Err(Error::forbidden());
+        if crate::participant_routes::bindings::installed(&tx).is_some() {
+            let room = crate::membership::journal::room(&tx, &value.conversation_id)?;
+            if room.closed || crate::session_media::fenced(&tx, &value.conversation_id)? {
+                return Err(Error::forbidden());
+            }
+            crate::audience::member(&tx, &value.identity_id, &value.conversation_id, true)?;
+            if crate::membership::journal::roster(&tx, &value.conversation_id, 1022)?
+                .iter()
+                .any(|m| !actor.permits_recipient(&m.identity_id))
+            {
+                return Err(Error::forbidden());
+            }
+        } else {
+            let allowed:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM conversations c JOIN participants p ON p.conversation_id=c.id WHERE c.id=?1 AND c.closed=0 AND p.identity_id=?2)",params![value.conversation_id,value.identity_id],|r|r.get(0)).map_err(|_|Error::storage())?;
+            if !allowed || crate::session_media::fenced(&tx, &value.conversation_id)? {
+                return Err(Error::forbidden());
+            }
+            let members = {
+                let mut st = tx
+                    .prepare("SELECT identity_id FROM participants WHERE conversation_id=?1")
+                    .map_err(|_| Error::storage())?;
+                let members = st
+                    .query_map([&value.conversation_id], |r| r.get::<_, String>(0))
+                    .map_err(|_| Error::storage())?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .map_err(|_| Error::storage())?;
+                members
+            };
+            if members.iter().any(|p| !actor.permits_recipient(p)) {
+                return Err(Error::forbidden());
+            }
         }
         let e164 = |d: &str| {
             d.starts_with('+')
@@ -258,6 +133,15 @@ impl Store {
             || !value.destinations.iter().all(|d| e164(d))
         {
             return Err(invalid());
+        }
+        if crate::participant_routes::bindings::installed(&tx).is_some() {
+            return crate::participant_routes::bindings::commit(
+                self,
+                tx,
+                Some(&actor),
+                crate::participant_routes::bindings::Change::Voice(value.clone()),
+            )
+            .map(|_| ());
         }
         let exists: bool = tx
             .query_row(
@@ -291,40 +175,6 @@ impl Store {
                 ],
             )
             .map_err(|_| Error::storage())?;
-        }
-        tx.commit().map_err(|_| Error::storage())
-    }
-    /// Crashed starts are never retried: provider creation may have succeeded.
-    /// Interrupted end requests can be reconciled by read-only status polling.
-    pub fn recover_voice_calls(&self) -> Result<()> {
-        let authority =
-            self.runtime_query_authority(crate::authority_admission::runtime::VOICE_RECOVERY, &[])?;
-        let mut c = self.connection()?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
-        self.require_runtime_query(
-            &tx,
-            &authority,
-            crate::authority_admission::runtime::VOICE_RECOVERY,
-            &[],
-        )?;
-        let rows = {
-            let mut stmt=tx.prepare("SELECT id,conversation_id FROM voice_calls WHERE state IN ('starting','ending')").map_err(|_| Error::storage())?;
-            let rows = stmt
-                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-                .map_err(|_| Error::storage())?
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .map_err(|_| Error::storage())?;
-            rows
-        };
-        for (id, conv) in rows {
-            tx.execute(
-                "UPDATE voice_calls SET state='uncertain',end_requested=CASE WHEN end_requested>0 THEN 2 ELSE 0 END,next_poll=0 WHERE id=?1",
-                [&id],
-            )
-            .map_err(|_| Error::storage())?;
-            event(&tx, &get(&tx, &conv, &id)?, self)?;
         }
         tx.commit().map_err(|_| Error::storage())
     }
@@ -383,45 +233,46 @@ impl Store {
         {
             return Err(invalid());
         }
+        let index = self.telephone()?;
+        let cid = index.row(&job.call.id)?.call.conversation_id;
+        if job.call.conversation_id != cid {
+            return Err(Error::forbidden());
+        }
         let authority = if immediate {
             let c = self.try_connection()?;
-            let ids = crate::authority_admission::runtime::conversations(
+            let scopes = crate::authority_admission::conversation_scopes(
                 &c,
-                crate::authority_admission::runtime::VOICE_CALL,
-                &[&job.call.id],
+                &cid,
+                crate::AuthorityMode::Write,
             )?;
-            let mut needed = vec![];
-            for cid in ids {
-                needed.extend(crate::authority_admission::conversation_scopes(
-                    &c,
-                    &cid,
-                    crate::AuthorityMode::Write,
-                )?);
-            }
-            let needed = crate::AuthorityScope::merged(&needed)?;
             drop(c);
-            self.try_acquire_authority(&needed)?
+            self.try_acquire_authority(&crate::AuthorityScope::merged(&scopes)?)?
         } else {
-            self.runtime_query_authority(
-                crate::authority_admission::runtime::VOICE_CALL,
-                &[&job.call.id],
-            )?
+            self.runtime_conversation_authority(|_| Ok(vec![cid.clone()]))?
         };
         let mut c = if immediate {
             self.try_connection()?
         } else {
-            self.connection()?
+            self.connection_with_authority(&authority)?
         };
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
-        self.require_runtime_query(
-            &tx,
-            &authority,
-            crate::authority_admission::runtime::VOICE_CALL,
-            &[&job.call.id],
-        )?;
-        let old = get(&tx, &job.call.conversation_id, &job.call.id)?;
+        self.require_runtime_conversations(&tx, &authority, std::slice::from_ref(&cid))?;
+        let mut row = index.row(&job.call.id)?;
+        if job.action == VoiceAction::End && !row.accepts_end(job) {
+            return Err(Error::forbidden());
+        }
+        let old = row.call.clone();
+        if old.route_id != job.route.id
+            || old.destination != job.call.destination
+            || job.call.route_id != old.route_id
+        {
+            return Err(Error::forbidden());
+        }
+        if old.provider_id.is_none() && job.action != VoiceAction::Start && provider_id.is_some() {
+            return Err(invalid());
+        }
         if old.provider_id.is_some()
             && provider_id.is_some()
             && old.provider_id.as_deref() != provider_id
@@ -465,18 +316,8 @@ impl Store {
             {
                 return Err(invalid());
             }
-            let prior: Option<String> = tx
-                .query_row(
-                    "SELECT projection_json FROM connector_voice_observations WHERE call_id=?1",
-                    [&old.id],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(|_| Error::storage())?;
-            let mut projection = match prior {
-                Some(json) => {
-                    serde_json::from_str::<Projection>(&json).map_err(|_| Error::storage())?
-                }
+            let mut projection = match row.projection.take() {
+                Some(value) => value,
                 None => Projection::new(
                     old.id.clone(),
                     State::Voice(match old.state.as_str() {
@@ -492,18 +333,34 @@ impl Store {
             let applied = projection
                 .apply(observation.clone(), true)
                 .map_err(|_| Error::new("conflict", "Voice observation requires reconciliation"))?;
-            tx.execute("INSERT INTO connector_voice_observations VALUES(?1,?2) ON CONFLICT(call_id) DO UPDATE SET projection_json=excluded.projection_json", params![old.id,serde_json::to_string(&projection).map_err(|_| Error::storage())?]).map_err(|_| Error::storage())?;
-            if matches!(applied, Apply::Older | Apply::Duplicate) {
-                tx.commit().map_err(|_| Error::storage())?;
+            if matches!(applied, Apply::Duplicate) {
                 return Ok(());
             }
+            row.projection = Some(projection);
+            if matches!(applied, Apply::Older) {
+                return index.save(self, tx, row, false, i64::MAX);
+            }
         }
-        tx.execute("UPDATE voice_calls SET state=?2,provider_id=COALESCE(?3,provider_id),control_url=COALESCE(?4,control_url),ended_reason=?5,end_requested=CASE WHEN ?2 IN ('ended','failed') THEN 0 ELSE end_requested END WHERE id=?1",params![old.id,state,provider_id,control_url,reason]).map_err(|_| Error::storage())?;
-        let saved = get(&tx, &old.conversation_id, &old.id)?;
-        if saved != old {
-            event(&tx, &saved, self)?;
+        if job.action == VoiceAction::Poll
+            && matches!(old.state.as_str(), "starting" | "ending")
+            && !matches!(state, "ended" | "failed")
+        {
+            return Ok(());
         }
-        tx.commit().map_err(|_| Error::storage())
+        row.call.state = state.into();
+        if let Some(value) = provider_id {
+            row.call.provider_id = Some(value.into());
+        }
+        if let Some(value) = control_url {
+            row.control = Some(value.into());
+        }
+        row.call.ended_reason = reason.map(str::to_owned);
+        row.observe_end();
+        let announce = row.call != old;
+        if !announce && observation.is_none() && control_url.is_none() {
+            return Ok(());
+        }
+        index.save(self, tx, row, announce, i64::MAX)
     }
 }
 
@@ -530,118 +387,73 @@ impl Store {
         if uuid::Uuid::parse_str(phone).is_err() {
             return Err(invalid());
         }
-        let authority = self.admin_runtime_authority(
-            operator,
-            "SELECT conversation_id FROM voice_routes WHERE id=?1",
-            &[&route_id],
-        )?;
-        let mut c = self.connection()?;
+        let held =
+            self.runtime_conversation_authority(|c| Ok(vec![route(c, route_id)?.conversation_id]))?;
+        let mut c = self.connection_with_authority(&held)?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
-        let targets = self.admin_runtime_targets(
-            &tx,
-            operator,
-            "SELECT conversation_id FROM voice_routes WHERE id=?1",
-            &[&route_id],
-        )?;
-        self.require_runtime_conversations(&tx, &authority, &targets)?;
-        let actor = actor_from_connection(&tx, operator)?;
-        actor.require("admin")?;
         let r = route(&tx, route_id)?;
+        self.require_runtime_conversations(&tx, &held, std::slice::from_ref(&r.conversation_id))?;
+        let actor = actor_from_connection(&tx, operator)?;
         ingress_authority(&tx, &actor, &r)?;
-        let existing: Option<(String, String)> = tx
-            .query_row(
-                "SELECT phone_number_id,credential_id FROM voice_ingress WHERE route_id=?1",
-                [route_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()
-            .map_err(|_| Error::storage())?;
-        if let Some((p, k)) = existing {
-            if p != phone || k != operator {
-                return Err(Error::new("conflict", "Inbound bindings are immutable"));
-            }
-        } else {
-            tx.execute(
-                "INSERT INTO voice_ingress(route_id,phone_number_id,credential_id,since) VALUES(?1,?2,?3,?4)",
-                params![route_id, phone, operator, crate::now()],
-            )
-            .map_err(|_| Error::storage())?;
-        }
-        tx.commit().map_err(|_| Error::storage())
+        self.telephone()?.configure(self, tx, &actor, &r, phone)
     }
     pub fn voice_ingresses(&self) -> Result<Vec<VoiceIngress>> {
         let c = self.connection()?;
-        let mut stmt = c.prepare("SELECT i.route_id,i.phone_number_id,i.since,i.scanned_until,i.credential_id FROM voice_ingress i JOIN voice_routes r ON r.id=i.route_id WHERE r.enabled=1 ORDER BY i.route_id").map_err(|_| Error::storage())?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, i64>(3)?,
-                    r.get::<_, String>(4)?,
-                ))
-            })
-            .map_err(|_| Error::storage())?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(|_| Error::storage())?;
-        let mut bindings = Vec::new();
-        for (id, phone_number_id, since, scanned_until, key) in rows {
-            let r = route(&c, &id)?;
-            let authorized =
-                actor_from_connection(&c, &key).and_then(|a| ingress_authority(&c, &a, &r));
-            if authorized.is_ok() {
-                bindings.push(VoiceIngress {
-                    route: r,
-                    phone_number_id,
-                    since,
-                    scanned_until,
-                    scan_until: chrono::Utc::now().timestamp_millis() - 2000,
-                });
+        let mut result = Vec::new();
+        for entry in self.telephone()?.bindings()? {
+            let r = route(&c, &entry.route)?;
+            if !r.enabled {
+                continue;
             }
+            let admission = actor_from_connection(&c, &entry.credential)
+                .and_then(|a| ingress_authority(&c, &a, &r));
+            if crate::media_end::permitted(admission)?.is_none() {
+                continue;
+            }
+            result.push(VoiceIngress {
+                route: r,
+                phone_number_id: entry.phone,
+                since: entry.since,
+                scanned_until: entry.scanned,
+                scan_until: chrono::Utc::now().timestamp_millis() - 2000,
+            });
         }
-        Ok(bindings)
+        Ok(result)
     }
-    /// Advance only after every retrieved record was committed or denied by policy.
+    /// The provider scan and its evidence must refer to the same route and watermark.
     pub fn complete_voice_scan(&self, binding: &VoiceIngress) -> Result<()> {
-        let authority = self.runtime_query_authority(
-            crate::authority_admission::runtime::VOICE_ROUTE,
-            &[&binding.route.id],
-        )?;
-        let mut c = self.connection()?;
+        let index = self.telephone()?;
+        let held = self.runtime_conversation_authority(|c| {
+            Ok(vec![route(c, &binding.route.id)?.conversation_id])
+        })?;
+        let mut c = self.connection_with_authority(&held)?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
-        self.require_runtime_query(
-            &tx,
-            &authority,
-            crate::authority_admission::runtime::VOICE_ROUTE,
-            &[&binding.route.id],
-        )?;
         let r = route(&tx, &binding.route.id)?;
-        let key: String = tx
-            .query_row(
-                "SELECT credential_id FROM voice_ingress WHERE route_id=?1",
-                [&r.id],
-                |r| r.get(0),
-            )
-            .map_err(|_| Error::storage())?;
-        let actor = actor_from_connection(&tx, &key)?;
+        self.require_runtime_conversations(&tx, &held, std::slice::from_ref(&r.conversation_id))?;
+        let mut value = index.ingress(&r.id)?;
+        let actor = actor_from_connection(&tx, &value.credential)?;
         ingress_authority(&tx, &actor, &r)?;
         if !r.enabled
+            || r != binding.route
+            || value.phone != binding.phone_number_id
+            || value.since != binding.since
             || binding.scan_until > chrono::Utc::now().timestamp_millis()
             || binding.scan_until < binding.scanned_until
         {
             return Err(invalid());
         }
-        tx.execute(
-            "UPDATE voice_ingress SET scanned_until=MAX(scanned_until,?2) WHERE route_id=?1",
-            params![r.id, binding.scan_until],
-        )
-        .map_err(|_| Error::storage())?;
-        tx.commit().map_err(|_| Error::storage())
+        if binding.scan_until <= value.scanned {
+            return Ok(());
+        }
+        if value.scanned != binding.scanned_until {
+            return Err(invalid());
+        }
+        value.scanned = binding.scan_until;
+        index.complete_ingress(self, tx, value, actor.expires_at)
     }
     pub fn import_voice_call(
         &self,
@@ -677,28 +489,17 @@ impl Store {
         {
             return Err(invalid());
         }
-        let authority = self.runtime_query_authority(
-            crate::authority_admission::runtime::VOICE_ROUTE,
-            &[&route_id],
-        )?;
-        let mut c = self.connection()?;
+        let index = self.telephone()?;
+        let held =
+            self.runtime_conversation_authority(|c| Ok(vec![route(c, route_id)?.conversation_id]))?;
+        let mut c = self.connection_with_authority(&held)?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
-        self.require_runtime_query(
-            &tx,
-            &authority,
-            crate::authority_admission::runtime::VOICE_ROUTE,
-            &[&route_id],
-        )?;
         let r = route(&tx, route_id)?;
-        let (phone, key, since): (String, String, i64) = tx
-            .query_row(
-                "SELECT phone_number_id,credential_id,since FROM voice_ingress WHERE route_id=?1",
-                [route_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .map_err(|_| Error::forbidden())?;
+        self.require_runtime_conversations(&tx, &held, std::slice::from_ref(&r.conversation_id))?;
+        let binding = index.ingress(route_id)?;
+        let (key, phone, since) = (binding.credential, binding.phone, binding.since);
         let actor = actor_from_connection(&tx, &key)?;
         actor.require("admin")?;
         ingress_authority(&tx, &actor, &r)?;
@@ -710,25 +511,54 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
-        let existing: bool = tx
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM voice_calls WHERE provider_id=?1)",
-                [&incoming.provider_id],
-                |r| r.get(0),
-            )
-            .map_err(|_| Error::storage())?;
-        if existing {
+        if let Some(id) = index.provider(&incoming.provider_id)? {
+            let mut old = index.row(&id)?;
+            if old.call.route_id != route_id
+                || old.call.destination != incoming.caller
+                || old.call.direction != "inbound"
+            {
+                return Err(Error::new(
+                    "conflict",
+                    "Provider reference belongs to a different call",
+                ));
+            }
+            // Repeated discovery identifies the same call. Only newly
+            // authenticated evidence advances its original audience.
+            let applied = old
+                .projection
+                .as_mut()
+                .ok_or_else(Error::storage)?
+                .apply(
+                    Observation {
+                        mutation_id: id,
+                        external_id: Some(incoming.provider_id.clone()),
+                        event_id: receipt.event_id.clone(),
+                        state: State::Voice(receipt.state),
+                        verification: receipt.verification,
+                    },
+                    true,
+                )
+                .map_err(|_| Error::new("conflict", "Conflicting provider event"))?;
+            use connect_connector_api::lifecycle::Apply;
+            if matches!(applied, Apply::Duplicate) {
+                return Ok(false);
+            }
+            let previous = old.call.clone();
+            if matches!(applied, Apply::Applied)
+                && (old.call.state != "ending" || incoming.state == "ended")
+            {
+                old.call.state = incoming.state.clone();
+                old.call.ended_reason = incoming.ended_reason.clone();
+                if let Some(control) = &incoming.control_url {
+                    old.control = Some(control.clone());
+                }
+                old.observe_end();
+            }
+            let changed = old.call != previous;
+            index.save(self, tx, old, changed, actor.expires_at)?;
             return Ok(false);
-        } // Existing calls are updated by their owned lifecycle poll.
-        let count: u64 = tx
-            .query_row("SELECT COUNT(*) FROM voice_calls", [], |r| r.get(0))
-            .map_err(|_| Error::storage())?;
-        if count >= self.limits.operation_receipts {
-            return Err(Error::new(
-                "capacity-exceeded",
-                "Durable call capacity exceeded",
-            ));
         }
+        index.check_capacity(self)?;
         let id = uuid::Uuid::new_v4().to_string();
         let mut projection = Projection::new(id.clone(), State::Voice(VoiceState::Starting))
             .map_err(|_| invalid())?;
@@ -744,35 +574,41 @@ impl Store {
                 true,
             )
             .map_err(|_| invalid())?;
-        tx.execute("INSERT INTO voice_calls(id,conversation_id,route_id,credential_id,destination,state,provider_id,control_url,ended_reason,direction) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,'inbound')",params![id,r.conversation_id,route_id,key,incoming.caller,incoming.state,incoming.provider_id,incoming.control_url,incoming.ended_reason]).map_err(|_| Error::storage())?;
-        tx.execute(
-            "INSERT INTO connector_voice_observations VALUES(?1,?2)",
-            params![
-                id,
-                serde_json::to_string(&projection).map_err(|_| Error::storage())?
-            ],
-        )
-        .map_err(|_| Error::storage())?;
-        event(&tx, &get(&tx, &r.conversation_id, &id)?, self)?;
-        tx.commit().map_err(|_| Error::storage())?;
+        let call = Call {
+            id,
+            conversation_id: r.conversation_id,
+            route_id: route_id.into(),
+            direction: "inbound".into(),
+            destination: incoming.caller.clone(),
+            state: incoming.state.clone(),
+            provider_id: Some(incoming.provider_id.clone()),
+            ended_reason: incoming.ended_reason.clone(),
+            end_requested: false,
+        };
+        index.import(
+            self,
+            tx,
+            &actor,
+            call,
+            incoming.control_url.clone(),
+            projection,
+        )?;
         Ok(true)
     }
 }
 
 fn ingress_authority(c: &Connection, actor: &Actor, r: &VoiceRoute) -> Result<()> {
     actor.require("admin")?;
-    let open:bool = c.query_row("SELECT EXISTS(SELECT 1 FROM conversations c JOIN participants p ON p.conversation_id=c.id WHERE c.id=?1 AND c.closed=0 AND p.identity_id=?2)",params![r.conversation_id,r.identity_id],|r|r.get(0)).map_err(|_|Error::storage())?;
-    let mut st = c
-        .prepare("SELECT identity_id FROM participants WHERE conversation_id=?1")
-        .map_err(|_| Error::storage())?;
-    let members = st
-        .query_map([&r.conversation_id], |r| r.get::<_, String>(0))
-        .map_err(|_| Error::storage())?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(|_| Error::storage())?;
-    if !open
+    let room = crate::membership::journal::room(c, &r.conversation_id)?;
+    crate::identity::directory::keys(c, &actor.identity_id, &room.tenant)?;
+    let members =
+        crate::membership::journal::active(c, &r.conversation_id)?.ok_or_else(Error::storage)?;
+    if room.closed
+        || !members.iter().any(|(m, _)| m.identity_id == r.identity_id)
         || crate::session_media::fenced(c, &r.conversation_id)?
-        || members.iter().any(|m| !actor.permits_recipient(m))
+        || members
+            .iter()
+            .any(|(m, _)| !actor.permits_recipient(&m.identity_id))
     {
         return Err(Error::forbidden());
     }

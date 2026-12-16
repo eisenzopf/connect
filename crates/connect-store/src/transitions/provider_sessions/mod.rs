@@ -630,13 +630,7 @@ pub(crate) fn views_for_conversation(
     if !actor.permits("session_get") {
         return Ok(vec![]);
     }
-    let mut q=c.prepare("SELECT id FROM provider_session_voice WHERE json_extract(source_json,'$.request.conversation_id')=?1 ORDER BY id").map_err(|_|Error::storage())?;
-    let mut ids = q
-        .query_map([cid], |r| r.get::<_, String>(0))
-        .map_err(|_| Error::storage())?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(|_| Error::storage())?;
-    ids.extend(journal::ids(c, cid)?);
+    let mut ids = journal::ids(c, cid)?;
     ids.sort();
     if ids.windows(2).any(|v| v[0] == v[1]) {
         return Err(Error::storage());

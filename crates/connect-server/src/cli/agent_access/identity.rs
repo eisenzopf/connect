@@ -14,7 +14,13 @@ pub fn create(
     let owner = super::codex::load_source(config_path)?;
     let server = CanonicalServerConfig::load(server_path)?;
     server.require_durable_database()?;
-    let actor = connect_store::Store::authenticate_file(&server.database, &owner.credential)?;
+    let current = connect_store::Store::authenticate_file(&server.database, &owner.credential)?;
+    current.require("admin")?;
+    let _lock = crate::installation::InstallationLock::acquire(&server.database)?;
+    let store =
+        connect_store::Store::open_with_ownership(&server.database, server.limits, _lock.proof())?;
+    connect_service::Service::mount_connector_store(&store)?;
+    let actor = store.authenticate(&owner.credential)?;
     anyhow::ensure!(
         actor.identity_id == owner.identity_id,
         "Owner configuration does not match its current credential"
@@ -23,7 +29,6 @@ pub fn create(
     let id = request_id
         .map(str::to_owned)
         .unwrap_or_else(|| format!("identity-create-{alias}"));
-    let store = connect_store::Store::open_administration(&server.database, server.limits)?;
     let identity = store.create_identity_as(&actor, &id, alias).context(
         "Identity setup was not confirmed; reuse the original alias and request ID for recovery",
     )?;

@@ -6,6 +6,7 @@ use serde_json::json;
 struct F {
     _tmp: tempfile::TempDir,
     s: Store,
+    writer: std::sync::Arc<connect_durable::Durable>,
     root: String,
     owner: String,
     peer: String,
@@ -13,14 +14,12 @@ struct F {
 }
 impl F {
     fn new() -> Self {
-        Self::opening(|_, _, _| {})
-    }
-    fn opening(bind: impl FnOnce(&Store, &str, &str)) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let s = Store::initialize(&tmp.path().join("state.sqlite3"), Limits::default()).unwrap();
         let owner = s.create_identity("root").unwrap().id;
         let peer = s.create_identity("peer").unwrap().id;
-        bind(&s, &owner, &peer);
+        let writer = crate::artifacts::bind_test_writer(&s, &[&owner, &peer]);
+        s.load_runtime_memberships().unwrap();
         let root = s
             .issue(&owner, Scope::operator(), crate::now() + 600)
             .unwrap()
@@ -61,6 +60,7 @@ impl F {
         Self {
             _tmp: tmp,
             s,
+            writer,
             root,
             owner,
             peer,
@@ -68,36 +68,68 @@ impl F {
         }
     }
     fn proof<'a>(&'a self, event: &'a str, resource: &'a str) -> Capture<'a> {
-        Capture {
+        let mut proof = Capture {
             source: Source {
-                kind: IncomingContactKind::Sms,
-                provider: "telnyx",
+                kind: IncomingContactKind::Voice,
+                provider: "vapi",
                 account_reference: "SELECTED_ACCOUNT",
                 credential_id: &self.root,
-                binding: json!({"configured":"source-endpoint"}),
+                binding: Value::Null,
             },
             provider_id: resource,
             event_id: event,
             event_digest: event,
-            payload: json!({"body":"PRIVATE-INCOMING-BODY","from":"+15555550101","to":"+15555550102"}),
+            payload: Value::Null,
             candidates: self.candidates.clone(),
             reason: IncomingContactReason::AmbiguousRoute,
-        }
+        };
+        let tenant = tenant(&self.s.connection().unwrap(), &self.owner).unwrap();
+        voice::test_capture(&self.owner, &tenant, &mut proof);
+        proof
     }
-    fn save(&self, p: &Capture<'_>) -> Result<String> {
-        let mut c = self.s.connection()?;
+    fn save(&self, proof: &Capture<'_>) -> Result<String> {
+        self.save_on(&self.s, proof)
+    }
+    fn save_on(&self, store: &Store, proof: &Capture<'_>) -> Result<String> {
+        let mut c = store.connection()?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
-        if p.source.kind == IncomingContactKind::Voice {
-            let mut batch = incoming::Batch::decisions(&tx)?;
-            let id = capture_voice(&tx, p, &self.s, &mut batch)?;
-            batch.commit(&self.s, tx, || true)?;
-            return Ok(id);
-        }
-        let id = capture(&tx, p, &self.s)?;
-        tx.commit().map_err(|_| Error::storage())?;
+        let mut batch = incoming::Batch::decisions(&tx)?;
+        let hash = digest(proof.event_digest.as_bytes());
+        let evidence = Capture {
+            source: Source {
+                kind: proof.source.kind,
+                provider: proof.source.provider,
+                credential_id: proof.source.credential_id,
+                account_reference: proof.source.account_reference,
+                binding: proof.source.binding.clone(),
+            },
+            provider_id: proof.provider_id,
+            event_id: proof.event_id,
+            event_digest: if proof.event_digest.len() == 64 {
+                proof.event_digest
+            } else {
+                &hash
+            },
+            payload: proof.payload.clone(),
+            candidates: proof.candidates.clone(),
+            reason: proof.reason,
+        };
+        let id = capture_voice(&tx, &evidence, store, &mut batch)?;
+        batch.commit(store, tx, || true)?;
         Ok(id)
+    }
+    fn custody_facts(&self) -> u64 {
+        self.s
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM durable_journal_facts WHERE subject_kind=48",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
     }
     fn count(&self, t: &str) -> u64 {
         self.s
@@ -109,11 +141,7 @@ impl F {
 }
 #[test]
 fn incoming_voice_binds_the_current_journal_credential_to_the_account_owner() {
-    let mut writer = None;
-    let f = F::opening(|store, owner, peer| {
-        writer = Some(crate::artifacts::bind_test_writer(store, &[owner, peer]));
-    });
-    let _writer = writer.unwrap();
+    let f = F::new();
     let wrong =
         f.s.issue(&f.peer, Scope::operator(), crate::now() + 600)
             .unwrap()
@@ -209,7 +237,8 @@ fn account_custody_holding_is_private_and_does_not_create_communication() {
     let id = f.save(&f.proof("event", "resource")).unwrap();
     assert_eq!(f.count("journal"), before);
     assert_eq!(f.count("messages"), 0);
-    assert_eq!(f.count("incoming_contact_audit"), 1);
+    assert_eq!(f.count("incoming_contact_audit"), 0);
+    assert!(f.custody_facts() >= 1);
     let view = f.s.incoming_contact(&f.root, &id).unwrap();
     assert_eq!(view.state, IncomingContactState::Held);
     assert_eq!(view.candidates.len(), 2);
@@ -228,13 +257,21 @@ fn event_and_resource_replay_preserve_original_candidates_and_one_hold() {
     replay.candidates.truncate(1);
     replay.candidates[0].source = json!({"policy":"later"});
     assert_eq!(f.save(&replay).unwrap(), id);
-    assert_eq!(f.count("incoming_contact_holds"), 1);
-    assert_eq!(f.count("incoming_contact_audit"), 1);
+    assert_eq!(f.count("incoming_contact_holds"), 0);
+    assert_eq!(
+        f.s.incoming_contacts(&f.root, None, 32)
+            .unwrap()
+            .contacts
+            .len(),
+        1
+    );
+    assert_eq!(f.count("incoming_contact_audit"), 0);
+    assert!(f.custody_facts() >= 1);
     let old = f.s.incoming_contact(&f.root, &id).unwrap();
     assert_eq!(old.candidates.len(), 2);
     assert_eq!(
         old.candidates[0].id,
-        f.candidates
+        p.candidates
             .iter()
             .map(|c| c.view.id.clone())
             .min()
@@ -243,14 +280,15 @@ fn event_and_resource_replay_preserve_original_candidates_and_one_hold() {
     let mut conflicting = f.proof("event", "resource");
     conflicting.event_digest = "changed-data";
     assert_eq!(f.save(&conflicting).unwrap_err().code, "conflict");
-    assert_eq!(f.count("incoming_contact_receipts"), 2);
+    assert_eq!(f.count("incoming_contact_receipts"), 0);
+    assert_eq!(f.custody_facts(), 2);
 }
 #[test]
 fn reused_resource_content_is_quarantined_and_account_reference_scopes_ids() {
     let f = F::new();
     let first = f.save(&f.proof("event", "same-provider-id")).unwrap();
     let mut reused = f.proof("later-event", "same-provider-id");
-    reused.payload["body"] = json!("different private message");
+    reused.payload["created_at"] = json!(51);
     reused.candidates.truncate(1);
     let second = f.save(&reused).unwrap();
     assert_ne!(first, second);
@@ -260,9 +298,12 @@ fn reused_resource_content_is_quarantined_and_account_reference_scopes_ids() {
     );
     let mut other = f.proof("event", "same-provider-id");
     other.source.account_reference = "DIFFERENT_ACCOUNT";
+    let tenant = tenant(&f.s.connection().unwrap(), &f.owner).unwrap();
+    voice::test_capture(&f.owner, &tenant, &mut other);
     let third = f.save(&other).unwrap();
     assert_ne!(first, third);
-    assert_eq!(f.count("incoming_contact_resources"), 2);
+    assert_eq!(f.count("incoming_contact_resources"), 0);
+    assert_eq!(f.custody_facts(), 3);
     assert_eq!(f.count("messages"), 0);
 }
 #[test]
@@ -324,8 +365,9 @@ fn rejected_contact_has_one_attributed_current_receipt_and_no_delivery() {
             "No authorized destination"
         )
         .is_err());
-    assert_eq!(f.count("incoming_contact_rejections"), 1);
-    assert_eq!(f.count("incoming_contact_audit"), 2);
+    assert_eq!(f.count("incoming_contact_rejections"), 0);
+    assert_eq!(f.count("incoming_contact_audit"), 0);
+    assert_eq!(f.custody_facts(), 2);
     assert_eq!(f.count("messages"), 0);
     f.s.revoke(&f.s.revalidate(&f.root).unwrap(), &f.root)
         .unwrap();
@@ -362,7 +404,7 @@ fn private_cursor_is_bounded_owner_and_scope_bound() {
 #[test]
 fn receipt_audit_and_hold_rows_roll_back_together_on_storage_failure() {
     let f = F::new();
-    f.s.connection().unwrap().execute_batch("CREATE TRIGGER fail_incoming_audit BEFORE INSERT ON incoming_contact_audit BEGIN SELECT RAISE(ABORT,'fixture failure'); END;").unwrap();
+    f.s.connection().unwrap().execute_batch("CREATE TRIGGER fail_incoming_audit BEFORE INSERT ON durable_journal_facts WHEN NEW.subject_kind=48 BEGIN SELECT RAISE(ABORT,'fixture failure'); END;").unwrap();
     assert!(f.save(&f.proof("event", "resource")).is_err());
     for table in [
         "incoming_contact_resources",
@@ -377,7 +419,14 @@ fn receipt_audit_and_hold_rows_roll_back_together_on_storage_failure() {
         .execute_batch("DROP TRIGGER fail_incoming_audit")
         .unwrap();
     f.save(&f.proof("event", "resource")).unwrap();
-    assert_eq!(f.count("incoming_contact_holds"), 1);
+    assert_eq!(f.count("incoming_contact_holds"), 0);
+    assert_eq!(
+        f.s.incoming_contacts(&f.root, None, 32)
+            .unwrap()
+            .contacts
+            .len(),
+        1
+    );
 }
 #[test]
 fn original_custody_and_rejection_audit_are_immutable_and_in_snapshot_digest() {
@@ -390,31 +439,24 @@ fn original_custody_and_rejection_audit_are_immutable_and_in_snapshot_digest() {
     f.s.reject_incoming_contact(&f.root, "reject", &id, 0, "Unresolved ambiguity")
         .unwrap();
     let c = f.s.connection().unwrap();
-    for table in [
-        "incoming_contact_resources",
-        "incoming_contact_holds",
-        "incoming_contact_receipts",
-        "incoming_contact_rejections",
-        "incoming_contact_audit",
-    ] {
-        assert!(c.execute(&format!("DELETE FROM {table}"), []).is_err());
-    }
-    assert!(c
-        .execute("UPDATE incoming_contact_holds SET payload_json='{}'", [])
-        .is_err());
+    let leaked: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM durable_journal_facts WHERE subject_kind=48 AND (instr(body,'Unresolved ambiguity')>0 OR instr(body,'+15555550111')>0))", [], |r|r.get(0)).unwrap();
+    assert!(!leaked);
+    drop(c);
+    assert_eq!(f.custody_facts(), 2);
+    assert_ne!(
+        Store::inspect_snapshot(f.s.path()).unwrap().digest,
+        after.digest
+    );
 }
 
 #[test]
 fn administrative_store_cannot_capture_provider_evidence() {
     let f = F::new();
     let administration = Store::open_administration(f.s.path(), Limits::default()).unwrap();
-    let mut c = administration.connection().unwrap();
-    let tx = c
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .unwrap();
-    assert!(capture(&tx, &f.proof("event", "resource"), &administration).is_err());
-    drop(tx);
-    drop(c);
+    assert!(f
+        .save_on(&administration, &f.proof("event", "resource"))
+        .is_err());
+    assert_eq!(f.custody_facts(), 0);
     assert_eq!(f.count("incoming_contact_holds"), 0);
 }
 
@@ -481,13 +523,8 @@ fn delivery_sql_requires_original_candidate_real_message_and_one_resource() {
     let other_message = send(&f.candidates[1].view.conversation_id, "wrong-room");
     let original_message = send(&selected.view.conversation_id, "right-room");
     let c = f.s.connection().unwrap();
-    let resource: String = c
-        .query_row(
-            "SELECT resource_id FROM incoming_contact_holds WHERE id=?1",
-            [&id],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let (actor, name) = admin(&c, &f.root).unwrap();
+    let resource = visible(&c, &actor, &name, &id).unwrap().resource;
     let insert = |snapshot: &str, message: &str, credential: &str| {
         c.execute("INSERT INTO incoming_contact_deliveries(resource_id,hold_id,candidate_id,candidate_json,message_id,outcome_json,actor_identity_id,actor_credential_id,operation_id,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'fixture-resolve',?9)",params![resource,id,selected.view.id,snapshot,message,"{}",f.owner,credential,crate::now()])
     };
@@ -498,25 +535,18 @@ fn delivery_sql_requires_original_candidate_real_message_and_one_resource() {
     let mut changed = selected.clone();
     changed.source = json!({"policy":"different"});
     assert!(insert(&encoded(&changed).unwrap(), &original_message, &f.root).is_err());
-    insert(&snapshot, &original_message, &f.root).unwrap();
+    // Even an otherwise genuine ordinary message cannot authorize a
+    // delivery or alter the private journal's resource namespace.
     assert!(insert(&snapshot, &original_message, &f.root).is_err());
-    assert!(c
-        .execute(
-            "UPDATE incoming_contact_deliveries SET outcome_json='{}'",
-            []
-        )
-        .is_err());
-    assert!(c
-        .execute("DELETE FROM incoming_contact_deliveries", [])
-        .is_err());
     drop(c);
     assert_eq!(
         f.s.incoming_contact(&f.root, &id).unwrap().state,
-        IncomingContactState::Resolved
+        IncomingContactState::Held
     );
+    assert_eq!(f.custody_facts(), 1);
     assert!(f
         .s
-        .reject_incoming_contact(&f.root, "late-reject", &id, 0, "Already delivered")
+        .resolve_incoming_sms_contact(&f.root, "wrong-kind", &id, 0, &selected.view.id)
         .is_err());
 }
 
@@ -538,7 +568,10 @@ fn restored_custody_preserves_opaque_cursor_rejection_and_resource_replay() {
     let bytes = std::fs::read(&backup).unwrap();
     let path = f._tmp.path().join("restored.sqlite3");
     std::fs::copy(&backup, &path).unwrap();
+    Store::protected_sdp_snapshot(&backup, Some(f.writer.ids()), Some(&path)).unwrap();
     let restored = Store::open(&path, Limits::default()).unwrap();
+    let _writer = crate::artifacts::bind_test_writer(&restored, &[]);
+    restored.load_runtime_memberships().unwrap();
     assert_ne!(restored.runtime_epoch(), f.s.runtime_epoch());
     assert_eq!(restored.incoming_contact(&f.root, &id).unwrap(), rejected);
     assert_eq!(
@@ -555,19 +588,19 @@ fn restored_custody_preserves_opaque_cursor_rejection_and_resource_replay() {
             .len(),
         1
     );
-    let mut c = restored.connection().unwrap();
-    let tx = c
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .unwrap();
     assert_eq!(
-        capture(&tx, &f.proof("event-1", "resource-1"), &restored).unwrap(),
+        f.save_on(&restored, &f.proof("event-1", "resource-1"))
+            .unwrap(),
         id
     );
-    tx.commit().unwrap();
+    let c = restored.connection().unwrap();
     assert_eq!(
-        c.query_row("SELECT count(*) FROM incoming_contact_audit", [], |r| r
-            .get::<_, u64>(0))
-            .unwrap(),
+        c.query_row(
+            "SELECT count(*) FROM durable_journal_facts WHERE subject_kind=48",
+            [],
+            |r| r.get::<_, u64>(0)
+        )
+        .unwrap(),
         3
     );
     assert_eq!(

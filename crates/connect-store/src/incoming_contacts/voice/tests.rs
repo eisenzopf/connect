@@ -98,6 +98,7 @@ fn new(provider_id: &str, event_id: &str, identities: &[&str]) -> NewCapture {
         digest(encoded(&(&resource, &content)).unwrap().as_bytes())
     );
     NewCapture {
+        channel: IncomingContactKind::Voice,
         namespace,
         tenant: "tenant".into(),
         owner: "owner".into(),

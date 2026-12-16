@@ -24,28 +24,48 @@ impl std::fmt::Debug for ProviderMessageEndpoint {
         f.write_str("ProviderMessageEndpoint(redacted)")
     }
 }
-#[derive(Serialize, Deserialize, PartialEq, Eq)]
-struct Facts {
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Facts {
     route: Route,
     member: MemberView,
     target: Value,
     source: Option<Value>,
-    account_owner: String,
+    pub(crate) account_owner: String,
 }
 fn endpoint(c: &Connection, id: &str) -> Result<Value> {
+    if let Some(index) = crate::participant_routes::bindings::installed(c) {
+        let e = index.resources.endpoint(id)?.ok_or_else(Error::forbidden)?;
+        let d = &e.device;
+        let owner = crate::identity::directory::lookup(c, &d.identity)?;
+        if owner.revoked
+            || owner.tenant_id != d.tenant
+            || !e.verified()
+            || index.resources.device(&d.spec.id)?.as_ref() != Some(d)
+        {
+            return Err(Error::forbidden());
+        }
+        return Ok(
+            serde_json::json!({"id":e.id,"identity":d.identity,"tenant":d.tenant,"revision":e.revision,"address":e.address,"transport":e.transport.as_str(),"capabilities":e.capabilities,"secret_ref":e.secret_ref,"owner":e.route_owner,"device":d.spec.id,"kind":d.spec.kind,"platform":d.spec.platform}),
+        );
+    }
     let raw:String=c.query_row("SELECT json_object('id',e.id,'identity',e.identity_id,'tenant',e.tenant_id,'revision',e.revision,'address',e.address,'transport',e.transport,'capabilities',json(e.capabilities_json),'secret_ref',e.secret_ref,'owner',e.route_owner_id,'device',e.device_id,'kind',d.kind,'platform',d.platform) FROM endpoints e JOIN identities i ON i.id=e.identity_id AND i.revoked=0 JOIN devices d ON d.id=e.device_id AND d.identity_id=i.id AND d.revoked=0 WHERE e.id=?1 AND e.verification_state='verified'",[id],|r|r.get(0)).map_err(|_|Error::forbidden())?;
     serde_json::from_str(&raw).map_err(|_| Error::storage())
 }
 fn manifest(c: &Connection, connector: &str) -> Result<connect_connector_api::manifest::Manifest> {
-    let raw: String = c
-        .query_row(
-            "SELECT manifest FROM connector_manifests WHERE name=?1",
-            [connector],
-            |r| r.get(0),
-        )
-        .map_err(|_| Error::forbidden())?;
     let value: connect_connector_api::manifest::Manifest =
-        serde_json::from_str(&raw).map_err(|_| Error::storage())?;
+        if let Some(index) = crate::participant_routes::bindings::installed(c) {
+            index.routing.manifest(connector)?
+        } else {
+            let raw: String = c
+                .query_row(
+                    "SELECT manifest FROM connector_manifests WHERE name=?1",
+                    [connector],
+                    |r| r.get(0),
+                )
+                .map_err(|_| Error::forbidden())?;
+            serde_json::from_str(&raw).map_err(|_| Error::storage())?
+        };
     value.validate().map_err(|_| Error::forbidden())?;
     if value.name != connector || !value.messaging {
         return Err(Error::forbidden());
@@ -84,13 +104,7 @@ fn facts(c: &Connection, p: &ProviderMessageEndpoint) -> Result<Facts> {
         return Err(Error::forbidden());
     }
     let target = endpoint(c, &p.endpoint_id)?;
-    let tenant: String = c
-        .query_row(
-            "SELECT tenant_id FROM identities WHERE id=?1",
-            [&account.identity_id],
-            |r| r.get(0),
-        )
-        .map_err(|_| Error::forbidden())?;
+    let tenant = crate::identity::directory::lookup(c, &account.identity_id)?.tenant_id;
     if target["tenant"] != tenant {
         return Err(Error::forbidden());
     }
@@ -161,13 +175,7 @@ fn facts(c: &Connection, p: &ProviderMessageEndpoint) -> Result<Facts> {
         if p.source_endpoint_id.is_some() || r.source.is_some() {
             return Err(Error::forbidden());
         }
-        let ai: bool = c
-            .query_row(
-                "SELECT kind='ai' FROM identities WHERE id=?1",
-                [&r.identity_id],
-                |r| r.get(0),
-            )
-            .map_err(|_| Error::forbidden())?;
+        let ai = crate::identity::directory::lookup(c, &r.identity_id)?.kind == "ai";
         if transport == "vapi-chat" && !ai {
             return Err(Error::forbidden());
         }
@@ -183,6 +191,15 @@ fn facts(c: &Connection, p: &ProviderMessageEndpoint) -> Result<Facts> {
     })
 }
 pub(crate) fn current(c: &Connection, r: &Route) -> Result<Option<ProviderMessageEndpoint>> {
+    if let Some(index) = crate::participant_routes::bindings::installed(c) {
+        let Some(binding) = index.routing.binding(&r.id)? else {
+            return Ok(None);
+        };
+        if !r.enabled || binding.source != facts(c, &binding.policy)? {
+            return Err(Error::forbidden());
+        }
+        return Ok(Some(binding.policy));
+    }
     let old: Option<(String, String)> = c
         .query_row(
             "SELECT policy_json,source_json FROM provider_message_endpoints WHERE route_id=?1",
@@ -304,6 +321,21 @@ impl Store {
             .map_err(|_| Error::storage())?;
         if !self.authority_covers(&held, &scopes(&tx)?) {
             return Err(Error::forbidden());
+        }
+        if crate::participant_routes::bindings::installed(&tx).is_some() {
+            use crate::participant_routes::bindings::{commit, Binding, Change};
+            let actor = actor_from_connection(&tx, operator)?;
+            actor.require("admin")?;
+            let bindings = policies
+                .iter()
+                .map(|p| {
+                    Ok(Binding {
+                        policy: p.clone(),
+                        source: facts(&tx, p)?,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            return commit(self, tx, Some(&actor), Change::Bind(bindings)).map(|_| ());
         }
         for p in policies {
             let source = serde_json::to_string(&facts(&tx, p)?).map_err(|_| Error::storage())?;

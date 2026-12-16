@@ -5,6 +5,16 @@ use super::*;
 impl Directory {
     pub(crate) fn bootstrap(&self, c: &Connection) -> Result<()> {
         let mut state = self.state.write().map_err(err)?;
+        let mut operations=c.prepare("SELECT tenant_id,owner_id,operation_id FROM main.operations
+            WHERE command_type IN ('record-read-role.configure','identity.provision','participant.provision',
+            'endpoint.provision','endpoint.verify','endpoint.revoke','identity.revoke','signing-key.enroll',
+            'signing-key.revoke','device.revoke','credential.revoke','credential.issue')").map_err(err)?;
+        for name in operations
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(err)?
+        {
+            state.legacy_admin.insert(name.map_err(err)?);
+        }
         let mut devices = c
             .prepare("SELECT id,kind,platform,tenant_id,identity_id,revoked,revision FROM devices")
             .map_err(err)?;

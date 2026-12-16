@@ -18,7 +18,6 @@ const CHECK: &str = "SELECT
         COALESCE(?2,v.opened_at)
     ) + v.idle_close_secs,
     ?3
-    OR EXISTS(SELECT 1 FROM voice_calls WHERE conversation_id=v.id AND state NOT IN ('ended','cancelled','failed','forbidden'))
     OR EXISTS(SELECT 1 FROM sip_legs WHERE conversation_id=v.id AND state NOT IN ('ended','cancelled','failed','forbidden'))
     OR EXISTS(SELECT 1 FROM operations WHERE conversation_id=v.id AND ledger_version=1 AND state NOT IN ('completed','cancelled','failed'))
     FROM conversations v WHERE v.id=?1 AND v.closed=0 AND v.policy='ephemeral' AND v.idle_close_secs IS NOT NULL";
@@ -28,7 +27,10 @@ fn schedule(c: &Connection, cid: &str) -> Result<Option<IdleDecision>> {
         return Ok(Some(IdleDecision::Inactive));
     }
     let mut last = None;
-    let mut live = false;
+    let mut live = crate::voice::journal::installed(c)
+        .map(|index| index.busy(cid))
+        .transpose()?
+        .unwrap_or(false);
     for sid in crate::runtime_membership::conversation_sessions(c, cid)? {
         let session = crate::session_control::view(c, cid, &sid)?;
         last = Some(session.updated_at.max(last.unwrap_or_default()));

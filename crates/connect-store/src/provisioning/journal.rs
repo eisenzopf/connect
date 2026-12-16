@@ -2,6 +2,7 @@
 //! digest, outcome and signed private resource facts, including verification
 //! keys and domain-separated grant addresses. It excludes all bearers.
 use super::*;
+use crate::identity::directory::Person;
 use crate::operations::application::{self, Original, Originals};
 use connect_durable::{
     movement_ledger::session_address,
@@ -30,6 +31,8 @@ struct Decision {
     issued: Option<crate::identity::grants::Issued>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     resource: Option<super::resources::Change>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    person: Option<Person>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -48,14 +51,41 @@ impl Decision {
             .close_witness(&writer.installation_id(), &encoded))
     }
     fn fact(&self, body: Vec<u8>) -> Result<Fact> {
+        let binding = self
+            .person
+            .as_ref()
+            .map(|p| -> Result<i64> {
+                let (tenant, principal) = p.keys.ok_or_else(Error::storage)?;
+                let local = matches!(self.kind.as_str(), "identity.bind" | "identity.local");
+                if tenant != self.tenant_key
+                    || p.tenant_id != self.tenant
+                    || p.outcome()? != self.outcome
+                    || principal <= 0
+                    || p.revoked
+                    || self.resource.is_some()
+                    || self.issued.is_some()
+                    || self.grants.is_some()
+                    || self.binding.is_some()
+                    || (!local && self.kind != "identity.provision")
+                    || local != (self.principal == principal)
+                    || local
+                        && (self.owner != p.id
+                            || self.id != format!("identity_binding_{principal}"))
+                {
+                    return Err(Error::storage());
+                }
+                Ok(principal)
+            })
+            .transpose()?;
         Ok(Fact {
             tenant_k: self.tenant_key,
             actor_k: self.principal,
             conversation_k: None,
             session_k: None,
             subject_kind: SUBJECT_PROVISIONING,
-            subject_k: session_address(self.tenant_key, self.principal, &self.id),
-            revision: Some(1),
+            subject_k: binding
+                .unwrap_or_else(|| session_address(self.tenant_key, self.principal, &self.id)),
+            revision: Some(if binding.is_some() { 3 } else { 1 }),
             occurred_ms: self.at.checked_mul(1000).ok_or_else(Error::storage)?,
             phase: Phase::Immediate {
                 mutation_id: self.id.clone(),
@@ -65,7 +95,37 @@ impl Decision {
             deliveries: vec![],
         })
     }
-    fn install(self, index: &Originals) -> Result<()> {
+    fn publish_identity(&self, index: &crate::identity::directory::Directory) -> Result<()> {
+        if let Some(person) = &self.person {
+            if self.kind == "identity.provision" {
+                let owner = index.get(&self.owner)?;
+                if owner.revoked
+                    || owner.tenant_id != self.tenant
+                    || owner.keys != Some((self.tenant_key, self.principal))
+                {
+                    return Err(Error::storage());
+                }
+            }
+            index.install(person.clone(), self.kind == "identity.bind")?;
+        }
+        if let ProvisioningOutcome::Identity {
+            identity_id,
+            revision,
+            revoked: true,
+            ..
+        } = &self.outcome
+        {
+            index.withdraw(identity_id, *revision)?;
+        }
+        Ok(())
+    }
+    fn install(self, index: &Originals, replay: bool) -> Result<()> {
+        if !replay {
+            self.publish_identity(&index.identities)?;
+        }
+        if self.person.is_some() && self.kind != "identity.provision" {
+            return Ok(());
+        }
         if let Some(change) = self.resource {
             if self.issued.is_some() || self.binding.is_some() {
                 return Err(Error::storage());
@@ -174,7 +234,7 @@ pub(crate) fn fold(writer: &Durable, entry: &Entry, index: &Originals) -> Result
     if v.witness != v.decision.sign(writer)? {
         return Err(Error::storage());
     }
-    v.decision.install(index)
+    v.decision.install(index, true)
 }
 pub(super) fn replay(
     c: &Connection,
@@ -212,6 +272,7 @@ pub(super) fn commit(
     digest: &str,
     outcome: &ProvisioningOutcome,
     resource: Option<super::resources::Change>,
+    person: Option<Person>,
 ) -> Result<()> {
     let at = now();
     let grants = crate::membership::journal::AdminGrant::prepare(store, &tx, command, outcome, at)?;
@@ -227,6 +288,7 @@ pub(super) fn commit(
         grants,
     )?;
     decision.resource = resource;
+    decision.person = person;
     let mut until = actor.expires_at;
     if let ProvisioningCommand::SigningKey {
         key_id,
@@ -309,14 +371,7 @@ fn decision(
     outcome: ProvisioningOutcome,
     grants: Option<crate::membership::journal::AdminGrant>,
 ) -> Result<Decision> {
-    let (tenant_key, principal) = tx
-        .query_row(
-            "SELECT durable_tenant_k,durable_principal_k FROM identities
-         WHERE id=?1 AND tenant_id=?2",
-            params![actor.identity_id, tenant],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .map_err(err)?;
+    let (tenant_key, principal) = crate::identity::directory::keys(tx, &actor.identity_id, tenant)?;
     Ok(Decision {
         grants,
         tenant: tenant.into(),
@@ -331,6 +386,7 @@ fn decision(
         binding: None,
         issued: None,
         resource: None,
+        person: None,
     })
 }
 
@@ -363,5 +419,106 @@ fn append(
     if let Some(grants) = &env.decision.grants {
         grants.publish(&bound.grants)?;
     }
-    env.decision.install(&bound.originals)
+    env.decision.install(&bound.originals, false)
+}
+
+/// Internal bootstrap assignments have no user operation, delivery or
+/// receipt debit. One immutable fact publishes the alias and numeric owner.
+/// Caller holds either installation activation or the alias writer lock.
+pub(crate) fn register(
+    tx: rusqlite::Transaction<'_>,
+    writer: &Durable,
+    owner: &crate::InstallationOwnership,
+    index: &crate::identity::directory::Directory,
+    person: Person,
+    existing: bool,
+) -> Result<()> {
+    let (tenant_key, principal) = person.keys.ok_or_else(Error::storage)?;
+    let decision = Decision {
+        tenant: person.tenant_id.clone(),
+        tenant_key,
+        principal,
+        owner: person.id.clone(),
+        id: format!("identity_binding_{principal}"),
+        kind: if existing {
+            "identity.bind"
+        } else {
+            "identity.local"
+        }
+        .into(),
+        digest: Sha256::digest(serde_json::to_vec(&("identity-binding/v1", &person)).map_err(err)?)
+            .into(),
+        at: now(),
+        outcome: person.outcome()?,
+        grants: None,
+        binding: None,
+        issued: None,
+        resource: None,
+        person: Some(person),
+    };
+    let env = Envelope {
+        witness: decision.sign(writer)?,
+        decision,
+    };
+    let fact = env.decision.fact(serde_json::to_vec(&env).map_err(err)?)?;
+    let tx = MovementTransaction::new(tx);
+    writer.append_application(&tx, &fact).map_err(err)?;
+    if !owner.current() {
+        return Err(Error::storage());
+    }
+    tx.commit().map_err(err)?;
+    env.decision.publish_identity(index)
+}
+
+/// Validate identity parents before restoring a signed route or permission.
+/// The later application fold restores the associated receipt exactly once.
+pub(crate) fn recover_identities(
+    c: &Connection,
+    writer: &Durable,
+    index: &crate::identity::directory::Directory,
+) -> Result<()> {
+    let mut after = 0;
+    loop {
+        let page =
+            connect_durable::session_journal::provisioning_recovery(c, after).map_err(err)?;
+        if page.is_empty() {
+            return Ok(());
+        }
+        for entry in page {
+            after = entry.seq;
+            if crate::enrollment::journal::matches(&entry) {
+                continue;
+            }
+            let env = decode(&entry)?;
+            if env.witness != env.decision.sign(writer)? {
+                return Err(Error::storage());
+            }
+            env.decision.publish_identity(index)?;
+        }
+    }
+}
+
+/// Read-only setup verifies only identity and direct issuance consequences.
+/// Endpoint and signing changes have no bearing on a direct bearer.
+pub(crate) fn inspect(
+    entry: &Entry,
+    verifier: &connect_durable::InstallationVerifier,
+    index: &Originals,
+) -> Result<()> {
+    let env = decode(entry)?;
+    let bytes = serde_json::to_vec(&("provisioning/v1", &env.decision)).map_err(err)?;
+    if !verifier.verify(&bytes, &env.witness) {
+        return Err(Error::storage());
+    }
+    let d = env.decision;
+    d.publish_identity(&index.identities)?;
+    if d.issued.is_some()
+        || matches!(
+            &d.outcome,
+            ProvisioningOutcome::Credential { revoked: true, .. }
+        )
+    {
+        d.install(index, true)?;
+    }
+    Ok(())
 }

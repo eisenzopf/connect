@@ -1,107 +1,433 @@
-//! Claimed voice work rechecks current account and protected task authority.
-use super::{event, get, route, VoiceAction, VoiceJob};
-use crate::{conversations::authorized_conversation, identity::actor_from_connection, Store};
-use connect_protocol::{Error, Result};
-use rusqlite::{params, OptionalExtension, TransactionBehavior};
-type VoiceClaim = (String, String, String, u8, Option<String>);
-impl Store {
-    /// Claim one pending mutation or observation. Known authorization denial
-    /// is persisted without dispatch; infrastructure errors leave it unclaimed.
-    pub fn claim_voice_job(&self) -> Result<Option<VoiceJob>> {
-        let authority = self.runtime_query_authority(
-            crate::authority_admission::runtime::VOICE_PENDING,
-            &[&crate::now()],
+//! The durable claim fences physical creation and termination. Read-only
+//! reconciliation is driven by provider signals or unresolved startup work.
+use super::*;
+use connect_protocol::{membership::ContentKind, tasks::EffectState};
+
+impl Row {
+    fn allowed(&self, c: &Connection, route: &VoiceRoute, end: bool) -> Result<i64> {
+        let now = crate::now();
+        let (credential, permission, deadline) = if end {
+            let intent = self.end.as_ref().ok_or_else(Error::forbidden)?;
+            let index = crate::tasks::effect_journal::installed(c).ok_or_else(unavailable)?;
+            let effect = index.end("call_end", &self.call.id, &intent.request)?;
+            let until = match effect {
+                Some(e) => crate::tasks::effect_deadline(c, &e, now)?,
+                None => i64::MAX,
+            };
+            (&intent.credential, "call_end", until)
+        } else {
+            if !route.enabled
+                || self.call.end_requested
+                || !crate::audience::original_to_identity(
+                    c,
+                    &route.identity_id,
+                    &self.scope.cid,
+                    ContentKind::Call,
+                    &self.call.id,
+                )?
+            {
+                return Err(Error::forbidden());
+            }
+            let index = crate::tasks::effect_journal::installed(c).ok_or_else(unavailable)?;
+            let until = match (index.unique("call", &self.call.id)?, &self.start_task) {
+                (None, None) => i64::MAX,
+                (Some(effect), Some(task)) if &index.task(&effect)? == task => {
+                    crate::tasks::effect_deadline(c, &effect, now)?
+                }
+                _ => return Err(Error::forbidden()),
+            };
+            (&self.credential, "call_start", until)
+        };
+        let a = actor_from_connection(c, credential)?;
+        a.require(permission)?;
+        crate::audience::require_original(
+            c,
+            &a,
+            &self.scope.cid,
+            ContentKind::Call,
+            &self.call.id,
         )?;
-        let mut c = self.connection()?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
-        let row:Option<VoiceClaim>=tx.query_row("SELECT id,conversation_id,credential_id,end_requested,control_url FROM voice_calls WHERE state='pending' OR (provider_id IS NOT NULL AND state NOT IN ('ended','failed','cancelled','forbidden','starting','ending') AND next_poll<=?1) ORDER BY end_requested DESC,sequence LIMIT 1",[crate::now()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional().map_err(|_| Error::storage())?;
-        let Some((id, conv, credential, end_requested, control_url)) = row else {
+        let room = crate::conversations::authorized_conversation(c, &a, &self.scope.cid)?;
+        if !end && (room.closed || crate::session_media::fenced(c, &self.scope.cid)?) {
+            return Err(Error::forbidden());
+        }
+        Ok(a.expires_at.min(deadline))
+    }
+    pub(in crate::voice) fn deadline(&self, c: &Connection, job: &VoiceJob) -> Result<i64> {
+        match job.action {
+            VoiceAction::Poll
+                if self.call.provider_id.is_some()
+                    && !self.terminal()
+                    && !matches!(self.call.state.as_str(), "pending" | "starting" | "ending") =>
+            {
+                Ok(i64::MAX)
+            }
+            VoiceAction::Start if self.call.state == "starting" => {
+                self.allowed(c, &route(c, &self.call.route_id)?, false)
+            }
+            VoiceAction::End
+                if self.call.state == "ending"
+                    && self.end.as_ref().is_some_and(|e| {
+                        e.status == Status::Claimed && Some(&e.id) == job.end_intent_id.as_ref()
+                    }) =>
+            {
+                self.allowed(c, &job.route, true)
+            }
+            _ => Err(Error::forbidden()),
+        }
+    }
+    pub(in crate::voice) fn observe_end(&mut self) {
+        if self.terminal() {
+            self.call.end_requested = false;
+            if let Some(i) = &mut self.end {
+                i.status = if self.call.state == "ended" {
+                    Status::Fulfilled
+                } else {
+                    Status::Blocked
+                };
+            }
+        } else if let Some(i) = &mut self.end {
+            if i.status == Status::Claimed {
+                i.status = Status::Dispatched;
+            }
+        }
+    }
+}
+impl Index {
+    pub(in crate::voice) fn admit(&self, job: &VoiceJob) -> Result<bool> {
+        let mut rows = self.rows.write().map_err(err)?;
+        let row = rows.calls.get(&job.call.id).ok_or_else(Error::forbidden)?;
+        if row.call != job.call || row.control != job.control_url {
+            return Ok(false);
+        }
+        let key = match job.action {
+            VoiceAction::Start if row.call.state == "starting" => String::from("start"),
+            VoiceAction::End if row.call.state == "ending" => {
+                let i = row.end.as_ref().ok_or_else(Error::forbidden)?;
+                if i.status != Status::Claimed || job.end_intent_id.as_ref() != Some(&i.id) {
+                    return Ok(false);
+                }
+                i.id.clone()
+            }
+            VoiceAction::Poll
+                if row.call.provider_id.is_some()
+                    && !row.terminal()
+                    && !matches!(row.call.state.as_str(), "pending" | "starting" | "ending") =>
+            {
+                return Ok(true)
+            }
+            VoiceAction::Poll => return Err(Error::forbidden()),
+            _ => return Ok(false),
+        };
+        if rows.dispatched.get(&job.call.id) == Some(&key) {
+            return Ok(false);
+        }
+        rows.dispatched.insert(job.call.id.clone(), key);
+        Ok(true)
+    }
+    fn schedule(&self, id: &str) -> Result<()> {
+        let mut rows = self.rows.write().map_err(err)?;
+        let row = rows.calls.get(id).ok_or_else(Error::forbidden)?;
+        if row.terminal()
+            || row.call.provider_id.is_none()
+            || matches!(row.call.state.as_str(), "starting" | "ending")
+        {
+            return Ok(());
+        }
+        let order = row.order;
+        if rows.pending.insert((2, order, id.to_owned())) {
+            self.work.notify_one()
+        }
+        Ok(())
+    }
+    pub(crate) fn effect(
+        &self,
+        id: &str,
+        wire: Option<&str>,
+        outcome: &Call,
+    ) -> Result<EffectState> {
+        let rows = self.read()?;
+        // An enclosing task can inspect the staged command before commit.
+        let call = rows.calls.get(id).map(|r| &r.call).unwrap_or(outcome);
+        if let Some(request) = wire {
+            match rows.intents.get(&(id.to_owned(), request.into())) {
+                Some(Status::Blocked) => return Ok(EffectState::Failed),
+                Some(Status::Fulfilled) => return Ok(EffectState::Succeeded),
+                _ => (),
+            }
+            return Ok(match call.state.as_str() {
+                "ended" | "cancelled" => EffectState::Succeeded,
+                "failed" | "forbidden" => EffectState::Failed,
+                "uncertain" => EffectState::Uncertain,
+                _ => EffectState::Dispatched,
+            });
+        }
+        Ok(if call.provider_id.is_some() {
+            EffectState::Succeeded
+        } else if matches!(
+            call.state.as_str(),
+            "ended" | "cancelled" | "failed" | "forbidden"
+        ) {
+            EffectState::Failed
+        } else if call.state == "uncertain" {
+            EffectState::Uncertain
+        } else {
+            EffectState::Dispatched
+        })
+    }
+    pub(in crate::voice) fn complete_ingress(
+        &self,
+        store: &Store,
+        tx: rusqlite::Transaction<'_>,
+        value: Ingress,
+        until: i64,
+    ) -> Result<()> {
+        self.commit(store, tx, Change::Ingress(value), false, until)
+    }
+    pub(in crate::voice) fn configure(
+        &self,
+        store: &Store,
+        tx: rusqlite::Transaction<'_>,
+        actor: &Actor,
+        route: &VoiceRoute,
+        phone: &str,
+    ) -> Result<()> {
+        if let Some(old) = self.read()?.ingress.get(&route.id) {
+            return if old.phone == phone && old.credential == actor.credential_id {
+                self.discovery.notify_one();
+                Ok(())
+            } else {
+                Err(conflict())
+            };
+        }
+        let scope = Scope::new(&tx, &route.conversation_id, &actor.identity_id)?;
+        let value = Ingress {
+            scope,
+            route: route.id.clone(),
+            credential: actor.credential_id.clone(),
+            phone: phone.into(),
+            since: crate::now(),
+            scanned: 0,
+        };
+        self.complete_ingress(store, tx, value, actor.expires_at)
+    }
+    pub(in crate::voice) fn import(
+        &self,
+        store: &Store,
+        tx: rusqlite::Transaction<'_>,
+        actor: &Actor,
+        call: Call,
+        control: Option<String>,
+        projection: Projection,
+    ) -> Result<()> {
+        let mut row = Row::new(&tx, actor, call)?;
+        row.control = control;
+        row.projection = Some(projection);
+        self.save(store, tx, row, true, actor.expires_at)
+    }
+}
+impl Store {
+    pub(in crate::voice) fn telephone(&self) -> Result<Arc<Index>> {
+        let owner = self.require_runtime_owner()?;
+        let writer = owner
+            .session_writer
+            .get()
+            .filter(|v| v.available())
+            .ok_or_else(unavailable)?;
+        Ok(writer.telephone.clone())
+    }
+    pub async fn voice_work_ready(&self) -> Result<()> {
+        let index = self.telephone()?;
+        loop {
+            let wake = index.work.notified();
+            if !index.read()?.pending.is_empty() {
+                return Ok(());
+            }
+            wake.await;
+        }
+    }
+    pub async fn voice_ingress_changed(&self) -> Result<()> {
+        self.telephone()?.discovery.notified().await;
+        Ok(())
+    }
+    /// A trusted adapter can request a catch-up scan. A hint cannot supply
+    /// the route or the result and grants no access to a provider account.
+    pub fn notify_voice_ingress(&self) -> Result<()> {
+        self.telephone()?.discovery.notify_one();
+        Ok(())
+    }
+    /// One local operator signal schedules one bounded pass. The cursor and
+    /// hints are ephemeral. Only verified observations can change a call.
+    pub fn request_voice_reconciliation(&self, max: usize) -> Result<usize> {
+        use std::ops::Bound::{Excluded, Unbounded};
+        let index = self.telephone()?;
+        let mut rows = index.rows.write().map_err(err)?;
+        let start = rows.last_observed.as_ref().map_or(Unbounded, Excluded);
+        let keys: Vec<_> = rows
+            .observable
+            .range::<(i64, String), _>((start, Unbounded))
+            .chain(rows.observable.iter())
+            .take(max.min(1024).min(rows.observable.len()))
+            .cloned()
+            .collect();
+        rows.last_observed = keys.last().cloned();
+        let mut added = 0;
+        for (order, id) in keys {
+            if rows.pending.insert((2, order, id)) {
+                added += 1;
+            }
+        }
+        drop(rows);
+        if added > 0 {
+            index.work.notify_one();
+        }
+        index.discovery.notify_one();
+        Ok(added)
+    }
+    pub fn request_voice_observation(&self, id: &str) -> Result<()> {
+        self.telephone()?.schedule(id)
+    }
+    pub fn recover_voice_calls(&self) -> Result<()> {
+        let index = self.telephone()?;
+        let calls: Vec<_> = index
+            .read()?
+            .calls
+            .values()
+            .filter(|r| !r.terminal())
+            .map(|r| (r.call.id.clone(), r.scope.cid.clone()))
+            .collect();
+        for (id, cid) in calls {
+            let row = index.row(&id)?;
+            if matches!(row.call.state.as_str(), "starting" | "ending") {
+                let held = self.runtime_conversation_authority(|_| Ok(vec![cid.clone()]))?;
+                let mut c = self.connection_with_authority(&held)?;
+                let tx = c
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(err)?;
+                self.require_runtime_conversations(&tx, &held, std::slice::from_ref(&cid))?;
+                let mut current = index.row(&id)?;
+                if current.revision != row.revision {
+                    return Err(conflict());
+                }
+                current.call.state = "uncertain".into();
+                current.observe_end();
+                index.save(self, tx, current, true, i64::MAX)?;
+            }
+            if row.call.provider_id.is_some() {
+                index.schedule(&id)?;
+            }
+        }
+        Ok(())
+    }
+    pub fn claim_voice_job(&self) -> Result<Option<VoiceJob>> {
+        let index = self.telephone()?;
+        let Some(task) = index.read()?.pending.first().cloned() else {
             return Ok(None);
         };
-        let mut call = get(&tx, &conv, &id)?;
-        self.require_runtime_conversations(&tx, &authority, &[conv.clone()])?;
-        let r = route(&tx, &call.route_id)?;
+        let id = &task.2;
+        let cid = index.row(id)?.scope.cid;
+        let held = self.runtime_conversation_authority(|_| Ok(vec![cid.clone()]))?;
+        let mut c = self.connection_with_authority(&held)?;
+        let tx = c
+            .transaction_with_behavior(if task.0 == 2 {
+                TransactionBehavior::Deferred
+            } else {
+                TransactionBehavior::Immediate
+            })
+            .map_err(err)?;
+        self.require_runtime_conversations(&tx, &held, std::slice::from_ref(&cid))?;
+        if !index.read()?.pending.contains(&task) {
+            return Ok(None);
+        }
+        let mut row = index.row(id)?;
+        let r = route(&tx, &row.call.route_id)?;
         let mut end_intent_id = None;
-        let action = if call.state == "pending" {
-            let authorized = actor_from_connection(&tx, &credential).and_then(|a| {
-                a.require("call_start")?;
-                crate::audience::require_original(
-                    &tx,
-                    &a,
-                    &conv,
-                    connect_protocol::membership::ContentKind::Call,
-                    &id,
-                )?;
-                if !crate::audience::original_to_identity(
-                    &tx,
-                    &r.identity_id,
-                    &conv,
-                    connect_protocol::membership::ContentKind::Call,
-                    &id,
-                )? {
-                    return Err(Error::forbidden());
-                }
-                crate::tasks::authorize_effect_link(&tx, "call", &id, crate::now())?;
-                authorized_conversation(&tx, &a, &conv)
-            });
-            let authorized = crate::media_end::permitted(authorized)?;
-            if !r.enabled || !authorized.is_some_and(|c| !c.closed) {
-                call.state = "forbidden".into();
-                tx.execute(
-                    "UPDATE voice_calls SET state='forbidden' WHERE id=?1",
-                    [&id],
-                )
-                .map_err(|_| Error::storage())?;
-                event(&tx, &call, self)?;
-                tx.commit().map_err(|_| Error::storage())?;
+        let action = if task.0 == 2 {
+            index.rows.write().map_err(err)?.pending.remove(&task);
+            if row.terminal()
+                || row.call.provider_id.is_none()
+                || matches!(row.call.state.as_str(), "starting" | "ending")
+            {
                 return Ok(None);
             }
-            call.state = "starting".into();
-            VoiceAction::Start
-        } else if end_requested == 1 {
-            let authorized =
-                crate::media_end::authorize(&tx, crate::media_end::Kind::Call, &id, crate::now())
-                    .and_then(|(actor, intent)| {
-                        authorized_conversation(&tx, &actor, &conv)?;
-                        crate::audience::require_original(
-                            &tx,
-                            &actor,
-                            &conv,
-                            connect_protocol::membership::ContentKind::Call,
-                            &id,
-                        )?;
-                        Ok(intent)
-                    });
-            let Some(intent) = crate::media_end::permitted(authorized)? else {
-                crate::media_end::blocked(&tx, crate::media_end::Kind::Call, &id)?;
-                tx.execute("UPDATE voice_calls SET end_requested=0,end_credential_id=NULL,next_poll=0 WHERE id=?1",[&id]).map_err(|_|Error::storage())?;
-                event(&tx, &get(&tx, &conv, &id)?, self)?;
-                tx.commit().map_err(|_| Error::storage())?;
+            VoiceAction::Poll
+        } else {
+            let end = task.0 == 0;
+            let Some(deadline) = crate::media_end::permitted(row.allowed(&tx, &r, end))? else {
+                if end {
+                    row.end.as_mut().ok_or_else(Error::storage)?.status = Status::Blocked;
+                    row.call.end_requested = false;
+                } else {
+                    row.call.state = "forbidden".into();
+                }
+                index.save(self, tx, row, true, i64::MAX)?;
                 return Ok(None);
             };
-            crate::media_end::claimed(&tx, &intent)?;
-            end_intent_id = Some(intent);
-            tx.execute("UPDATE voice_calls SET end_requested=2 WHERE id=?1", [&id])
-                .map_err(|_| Error::storage())?;
-            call.state = "ending".into();
-            VoiceAction::End
-        } else {
-            VoiceAction::Poll
+            if end {
+                let intent = row.end.as_mut().ok_or_else(Error::storage)?;
+                intent.status = Status::Claimed;
+                end_intent_id = Some(intent.id.clone());
+                row.call.state = "ending".into();
+            } else {
+                row.call.state = "starting".into();
+            }
+            index.save(self, tx, row.clone(), false, deadline)?;
+            if end {
+                VoiceAction::End
+            } else {
+                VoiceAction::Start
+            }
         };
-        tx.execute(
-            "UPDATE voice_calls SET state=?2,next_poll=?3 WHERE id=?1",
-            params![id, call.state, crate::now() + 2],
-        )
-        .map_err(|_| Error::storage())?;
-        tx.commit().map_err(|_| Error::storage())?;
         Ok(Some(VoiceJob {
-            call,
+            call: row.call,
             route: r,
             action,
-            control_url,
+            control_url: row.control,
             end_intent_id,
         }))
+    }
+    #[cfg(feature = "test-support")]
+    pub fn telephone_fixture(&self) -> Result<Arc<connect_durable::Durable>> {
+        let writer = Arc::new(
+            connect_durable::Durable::open(
+                self.path(),
+                connect_durable::Config {
+                    installation_id: [4; 16],
+                    id_secret: [3; 32],
+                    transition_journal: Some(crate::runtime_transition_journal()),
+                    ..Default::default()
+                },
+            )
+            .map_err(err)?,
+        );
+        self.own_connector_journal(writer.clone())?;
+        Ok(writer)
+    }
+    #[cfg(feature = "test-support")]
+    pub fn voice_claims(&self) -> Result<usize> {
+        Ok(self.telephone()?.read()?.committed_claims)
+    }
+    #[cfg(feature = "test-support")]
+    pub fn voice_calls_for_test(&self) -> Result<Vec<Call>> {
+        Ok(self
+            .telephone()?
+            .read()?
+            .calls
+            .values()
+            .map(|r| r.call.clone())
+            .collect())
+    }
+    #[cfg(feature = "test-support")]
+    pub fn voice_evidence(&self, id: &str) -> Result<(Call, Option<Projection>)> {
+        let row = self.telephone()?.row(id)?;
+        Ok((row.call, row.projection))
+    }
+    #[cfg(feature = "test-support")]
+    pub fn voice_provider_binding(&self, provider: &str) -> Result<Option<String>> {
+        self.telephone()?.provider(provider)
+    }
+    #[cfg(feature = "test-support")]
+    pub fn voice_changes(&self) -> Result<tokio::sync::watch::Receiver<u64>> {
+        Ok(self.telephone()?.changes.subscribe())
     }
 }

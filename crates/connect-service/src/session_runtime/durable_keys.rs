@@ -1,61 +1,26 @@
-//! Provisioning of an identity's connect-durable keys (integrator ruling 1).
-//!
-//! `tenant_k` and `principal_k` are assigned once, when a credential or
-//! identity is created, by one connect-durable transaction (the tenant and
-//! principal rows, each written at most once), and recorded on the identity
-//! (connect-store migration 146). Credential admission then reads them with
-//! the facts it already reads, and the runtime's credential binding carries
-//! them to every switched command. Nothing here runs on a command's request
-//! path; accept takes the keys from the binding and writes one row.
+//! The signed identity fact owns numeric key allocation. A mounted service
+//! only reads the Rust assignment. Offline setup holds the installation
+//! lease until both the signed binding and its durable writer are settled.
 use connect_durable as durable;
 use connect_session_runtime::binding::DurableKeys;
 use connect_store::Store;
 
-/// Why provisioning failed.
-#[derive(Debug)]
-pub(crate) enum ProvisionError {
-    Store(connect_protocol::Error),
-    Durable(durable::Error),
-}
-
-/// Assign the identity's durable keys if it has none; return the recorded
-/// keys. Idempotent: a retry after a partial failure (durable rows written,
-/// identity not yet updated) finds the rows by ID and records the same keys.
+/// Installation setup can start with an identity whose first credential
+/// predates its principal. Bind any such parents before reading their keys.
 pub(crate) async fn provision(
     store: &Store,
     durable: &durable::Durable,
     identity_id: &str,
-) -> Result<DurableKeys, ProvisionError> {
-    let known = store
-        .identity_durable_keys(identity_id)
-        .map_err(ProvisionError::Store)?;
-    if let Some((tenant, principal)) = known.keys {
+) -> connect_protocol::Result<DurableKeys> {
+    if let Some((tenant, principal)) = store.identity_durable_keys(identity_id)?.keys {
         return Ok(DurableKeys { tenant, principal });
     }
-    let (tenant_id, principal_id) = (known.tenant_id, identity_id.to_owned());
-    let owner = durable
-        .write(move |tx| {
-            // Provisioning-time reads (rule P1/P2 refuse duplicates).
-            let tenant = match tx.reads().tenant_by_id(&tenant_id)? {
-                Some(tenant) => tenant,
-                None => tx.provision_tenant(&tenant_id)?,
-            };
-            match tx.reads().principal_by_id(tenant, &principal_id)? {
-                Some(owner) => Ok(owner),
-                None => tx.provision_principal(tenant, &principal_id),
-            }
-        })
-        .await
-        .map_err(ProvisionError::Durable)?
-        .value;
-    let keys = DurableKeys {
-        tenant: owner.tenant().get(),
-        principal: owner.get(),
-    };
-    store
-        .record_identity_durable_keys(identity_id, keys.tenant, keys.principal)
-        .map_err(ProvisionError::Store)?;
-    Ok(keys)
+    store.prepare_runtime_identities(durable)?;
+    let (tenant, principal) = store
+        .identity_durable_keys(identity_id)?
+        .keys
+        .ok_or_else(connect_protocol::Error::storage)?;
+    Ok(DurableKeys { tenant, principal })
 }
 
 #[cfg(test)]
@@ -149,22 +114,14 @@ pub fn provision_identity_durable_keys_offline(
             connect_protocol::Error::storage()
         }
     })?;
-    // Callers may be inside a tokio runtime; the write runs on its own
-    // thread with a current-thread runtime.
-    let provisioned = std::thread::scope(|scope| {
-        scope
-            .spawn(|| {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .map_err(|_| connect_protocol::Error::storage())?;
-                runtime
-                    .block_on(provision(store, &durable, identity_id))
-                    .map(|_| ())
-                    .map_err(|_| connect_protocol::Error::storage())
-            })
-            .join()
-            .map_err(|_| connect_protocol::Error::storage())?
+    // Store owns the journal transaction synchronously, so setup does
+    // not need a second runtime thread or a queue round trip.
+    let provisioned = store.prepare_runtime_identities(&durable).and_then(|()| {
+        store
+            .identity_durable_keys(identity_id)?
+            .keys
+            .ok_or_else(connect_protocol::Error::storage)
+            .map(drop)
     });
     // The writer stops before the ownership is released.
     durable.close();

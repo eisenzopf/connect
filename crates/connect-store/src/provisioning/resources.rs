@@ -123,6 +123,9 @@ impl Change {
 }
 #[derive(Default)]
 struct State {
+    // Import only operation names. Legacy results can be tombstoned after
+    // activation, so a matching replay must still verify current retention.
+    legacy_admin: BTreeSet<(String, String, String)>,
     endpoints: HashMap<String, Endpoint>,
     devices: HashMap<String, Device>,
     keys: HashMap<String, Signing>,
@@ -138,6 +141,13 @@ pub(crate) struct Directory {
     state: RwLock<State>,
 }
 impl Directory {
+    pub(crate) fn legacy_admin(&self, tenant: &str, owner: &str, id: &str) -> Result<bool> {
+        Ok(self.state.read().map_err(err)?.legacy_admin.contains(&(
+            tenant.into(),
+            owner.into(),
+            id.into(),
+        )))
+    }
     pub(crate) fn endpoint(&self, id: &str) -> Result<Option<Endpoint>> {
         Ok(self.state.read().map_err(err)?.endpoints.get(id).cloned())
     }
@@ -622,6 +632,7 @@ pub(crate) fn register(
     opening: Option<std::sync::Weak<crate::operations::application::Originals>>,
 ) -> Result<()> {
     use rusqlite::functions::FunctionFlags;
+    crate::identity::directory::register(c, owner, opening.clone())?;
     let live = owner.clone();
     let replay = opening.clone();
     c.create_scalar_function(

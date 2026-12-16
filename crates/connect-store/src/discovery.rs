@@ -3,7 +3,7 @@ use crate::{conversations::authorized_conversation, Actor};
 use connect_protocol::{
     BrowserBinding, Capabilities, CapabilityLimits, Error, Limits, Outcome, Result, RouteCapability,
 };
-use rusqlite::{params, Connection};
+use rusqlite::Connection;
 
 /// Immutable runtime inputs. No secrets, sockets or provider credentials enter the store.
 #[derive(Clone, Default)]
@@ -293,14 +293,11 @@ pub(crate) fn capabilities(
         );
     }
     if let Some(cid) = cid {
-        let mut st = c.prepare("SELECT id,connector FROM connector_routes WHERE enabled=1 AND conversation_id=?1 AND identity_id=?2 ORDER BY id").map_err(|_|Error::storage())?;
-        let rows = st
-            .query_map(params![cid, identity.id], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-            })
-            .map_err(|_| Error::storage())?;
-        for row in rows {
-            let (id, provider) = row.map_err(|_| Error::storage())?;
+        let messages = crate::participant_routes::bindings::outgoing(c, cid, "")?;
+        for (id, _, provider) in messages
+            .into_iter()
+            .filter(|(_, owner, _)| owner == &identity.id)
+        {
             add(
                 &id,
                 &provider,
@@ -309,13 +306,12 @@ pub(crate) fn capabilities(
                 runtime.providers.contains(&provider),
             );
         }
-        let mut st = c.prepare("SELECT id FROM voice_routes WHERE enabled=1 AND conversation_id=?1 AND identity_id=?2 ORDER BY id").map_err(|_|Error::storage())?;
-        let rows = st
-            .query_map(params![cid, identity.id], |r| r.get::<_, String>(0))
-            .map_err(|_| Error::storage())?;
-        for row in rows {
+        for row in crate::participant_routes::bindings::voices(c, Some(cid))?
+            .into_iter()
+            .filter(|r| r.enabled && r.identity_id == identity.id)
+        {
             add(
-                &row.map_err(|_| Error::storage())?,
+                &row.id,
                 "vapi-pstn-control",
                 &["audio"],
                 &["call_start", "call_status", "call_end"],

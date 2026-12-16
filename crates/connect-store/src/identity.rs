@@ -1,7 +1,12 @@
 pub(crate) mod direct;
+pub(crate) mod directory;
 pub(crate) mod grants;
+mod offline;
 use crate::{now, random_secret, verifier, Store};
 use connect_protocol::{Error, Identity, Result};
+#[cfg(test)]
+pub(crate) use offline::test_installation;
+pub(crate) use offline::History;
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -161,7 +166,41 @@ fn bearer_digest(token: &str) -> Result<String> {
 
 impl Store {
     pub fn create_identity(&self, alias: &str) -> Result<Identity> {
-        let connection = self.connection_for_local_mutation()?;
+        let mut connection = self.connection_for_local_mutation()?;
+        validate_alias(alias)?;
+        if let Some(index) = crate::operations::application::installed(&connection) {
+            let owner = self.require_runtime_owner()?;
+            let writer = owner
+                .session_writer
+                .get()
+                .and_then(|w| w.durable.upgrade())
+                .ok_or_else(Error::storage)?;
+            let _claims = index
+                .resources
+                .writer
+                .lock()
+                .map_err(|_| Error::storage())?;
+            let tx = connection
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(|_| Error::storage())?;
+            let person = index.identities.create(
+                &uuid::Uuid::new_v4().to_string(),
+                alias,
+                "tnt_default",
+                "human",
+                None,
+            )?;
+            crate::provisioning::journal::register(
+                tx,
+                &writer,
+                &owner,
+                &index.identities,
+                person.clone(),
+                false,
+            )?;
+            return Ok(person.identity());
+        }
+        directory::require_unmounted(&connection)?;
         create_identity_on_connection(&connection, alias)
     }
     /// Protected local provisioning with one atomic creation receipt. Current
@@ -190,15 +229,7 @@ impl Store {
         }
     }
     pub fn identity(&self, id: &str) -> Result<Identity> {
-        self.connection()?
-            .query_row(
-                "SELECT id,alias,capabilities FROM identities WHERE id=?1",
-                [id],
-                identity_row,
-            )
-            .optional()
-            .map_err(|_| Error::storage())?
-            .ok_or_else(Error::forbidden)
+        Ok(directory::lookup(&*self.connection()?, id)?.identity())
     }
     pub fn resolve(&self, actor: &Actor, address: &str) -> Result<Identity> {
         let actor = self.revalidate(&actor.credential_id)?;
@@ -207,16 +238,23 @@ impl Store {
             .strip_prefix("connect:")
             .and_then(|a| a.strip_suffix("@local"))
             .ok_or_else(|| Error::new("invalid-request", "Use connect:alias@local"))?;
-        let identity = self
-            .connection()?
-            .query_row(
-                "SELECT id,alias,capabilities FROM identities WHERE alias=?1",
+        let c = self.connection()?;
+        let identity = if let Some(index) = crate::operations::application::installed(&c) {
+            let person = index.identities.resolve(alias)?;
+            if person.revoked {
+                return Err(Error::forbidden());
+            }
+            person.identity()
+        } else {
+            c.query_row(
+                "SELECT id,alias,capabilities FROM identities WHERE alias=?1 AND revoked=0",
                 [alias],
                 identity_row,
             )
             .optional()
             .map_err(|_| Error::storage())?
-            .ok_or_else(Error::forbidden)?;
+            .ok_or_else(Error::forbidden)?
+        };
         if !actor.permits_recipient(&identity.id) {
             return Err(Error::forbidden());
         };
@@ -361,47 +399,14 @@ impl Store {
     /// journaling or artifact mutations. Intended for protected local installers;
     /// runtime operations must still revalidate inside their admission transaction.
     pub fn authenticate_file(path: &std::path::Path, token: &str) -> Result<Actor> {
-        if token.len() != 64 {
-            return Err(Error::unauthorized());
-        }
-        let connection =
-            rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-                .map_err(|_| Error::storage())?;
-        let id: Option<String> = connection
-            .query_row(
-                "SELECT id FROM credentials WHERE verifier=?1",
-                [verifier(token)],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|_| Error::storage())?;
-        actor_from_connection(&connection, &id.ok_or_else(Error::unauthorized)?)
+        Ok(Self::inspect_file_credential(path, token)?.actor)
     }
     /// Read-only current operator admission for installation-owned secret storage.
     /// No migration, cleanup, credential issue or journal mutation is performed.
     pub fn authorize_secret_storage_file(path: &std::path::Path, token: &str) -> Result<String> {
-        if token.len() != 64 {
-            return Err(Error::unauthorized());
-        }
-        let mut connection =
-            rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-                .map_err(|_| Error::storage())?;
-        let tx = connection.transaction().map_err(|_| Error::storage())?;
-        let id: Option<String> = tx
-            .query_row(
-                "SELECT id FROM credentials WHERE verifier=?1",
-                [verifier(token)],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|_| Error::storage())?;
-        actor_from_connection(&tx, &id.ok_or_else(Error::unauthorized)?)?.require("admin")?;
-        crate::authority_facts::one(
-            &tx,
-            "SELECT id FROM installation WHERE singleton=1",
-            rusqlite::params![],
-            |r| r.get(0),
-        )
+        let metadata = Self::inspect_file_credential(path, token)?;
+        metadata.actor.require("admin")?;
+        Ok(metadata.installation_id)
     }
     pub fn revalidate(&self, credential_id: &str) -> Result<Actor> {
         let connection = self.connection()?;
@@ -502,10 +507,7 @@ impl Store {
         direct::Directory::retire(&connection, id)
     }
 }
-fn create_identity_on_connection(
-    connection: &rusqlite::Connection,
-    alias: &str,
-) -> Result<Identity> {
+fn validate_alias(alias: &str) -> Result<()> {
     if alias.is_empty()
         || alias.len() > 64
         || !alias
@@ -517,6 +519,12 @@ fn create_identity_on_connection(
             "Alias must be 1–64 lowercase ASCII letters, digits or hyphens",
         ));
     }
+    Ok(())
+}
+fn create_identity_on_connection(
+    connection: &rusqlite::Connection,
+    alias: &str,
+) -> Result<Identity> {
     let identity = Identity {
         id: uuid::Uuid::new_v4().to_string(),
         alias: alias.into(),
@@ -581,14 +589,8 @@ fn issue_on_connection(
     expires_at: i64,
     until: i64,
 ) -> Result<IssuedCredential> {
-    let exists: bool = connection
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM identities WHERE id=?1 AND revoked=0)",
-            [identity_id],
-            |r| r.get(0),
-        )
-        .map_err(|_| Error::storage())?;
-    if !exists {
+    let installed = crate::operations::application::installed(&connection).is_some();
+    if !installed && directory::lookup(&connection, identity_id)?.revoked {
         return Err(Error::forbidden());
     }
     if expires_at <= now() || expires_at > now() + 365 * 24 * 60 * 60 {
@@ -607,8 +609,8 @@ fn issue_on_connection(
         id: uuid::Uuid::new_v4().to_string(),
         token: random_secret(),
     };
-    if crate::operations::application::installed(&connection).is_some() {
-        if let Some(grant) = grants::Issued::prepare(
+    if installed {
+        let grant = grants::Issued::prepare(
             &connection,
             &issued.id,
             identity_id,
@@ -616,11 +618,12 @@ fn issue_on_connection(
             now(),
             expires_at,
             &verifier(&issued.token),
-        )? {
-            grants::local_issue(store, connection, grant, until)?;
-            return Ok(issued);
-        }
+        )?
+        .ok_or_else(Error::storage)?;
+        grants::local_issue(store, connection, grant, until)?;
+        return Ok(issued);
     }
+    directory::require_unmounted(&connection)?;
     connection.execute("INSERT INTO main.credentials(id,identity_id,verifier,operations,recipients,expires_at,issued_at) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![issued.id,identity_id,verifier(&issued.token),serde_json::to_string(&scope.operations).map_err(|_|Error::storage())?,serde_json::to_string(&scope.recipients).map_err(|_|Error::storage())?,expires_at,now()]).map_err(|_|Error::storage())?;
     connection.commit().map_err(|_| Error::storage())?;
     Ok(issued)

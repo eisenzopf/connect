@@ -119,12 +119,13 @@ pub(crate) fn occupied(
         return Ok(false);
     };
     let state = index.0.read().map_err(err)?;
-    Ok(state.resources.contains_key(&(
+    let key = (
         policy.provider.clone(),
         policy.route_reference.clone(),
         owner.into(),
         id.into(),
-    )))
+    );
+    Ok(state.resources.contains_key(&key) || state.historical.contains(&key))
 }
 impl Index {
     pub(crate) fn require_disjoint(

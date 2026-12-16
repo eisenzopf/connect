@@ -3,6 +3,8 @@ pub(crate) mod admission;
 mod connection_revision;
 mod device_inbox;
 pub(crate) use device_inbox::addressed;
+mod history;
+pub(crate) use history::History;
 mod journal;
 mod movement_inbox;
 mod order;

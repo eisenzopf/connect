@@ -37,24 +37,20 @@ pub(in crate::events) fn endpoint_visible(
                 && permits(&member.identity_id, Some(entry.principal_k))
                 && directory.current());
         }
-        // History can be read after the last live room owner released its
-        // directory. The participant view includes journal membership changes.
-        let principal: Option<i64> = crate::authority_facts::row(
-            c,
-            "SELECT i.durable_principal_k FROM participants p
-             JOIN identities i ON i.id=p.identity_id AND i.tenant_id=p.tenant_id AND i.revoked=0
-             WHERE p.conversation_id=?1 AND p.participant_id=?2 AND p.membership_epoch=?3
-               AND p.active=1 AND p.identity_id=?4 AND p.tenant_id=?5 AND i.durable_principal_k>0",
-            params![
-                cid,
-                state.participant_id,
-                state.membership_epoch,
-                device.identity,
-                device.tenant
-            ],
-            |r| r.get(0),
-        )?;
-        return Ok(principal.is_some() && permits(&device.identity, principal));
+        // A released room keeps only its journal-derived grant directory.
+        let member = match crate::audience::member(c, &device.identity, cid, true) {
+            Ok(m) => m,
+            Err(e) if e.code == "forbidden" => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        let subject = crate::identity::directory::lookup(c, &device.identity)?;
+        let principal = subject.keys.map(|(_, key)| key).filter(|key| *key > 0);
+        return Ok(!subject.revoked
+            && subject.tenant_id == device.tenant
+            && member.participant_id == state.participant_id
+            && member.membership_epoch == state.membership_epoch
+            && principal.is_some()
+            && permits(&device.identity, principal));
     }
     // Standalone Store readers have no mounted provisioning directory.
     let parent: Option<(String, Option<i64>)> = crate::authority_facts::row(

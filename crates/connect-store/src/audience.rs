@@ -66,6 +66,15 @@ pub(crate) fn session_history(
     cid: &str,
     sid: &str,
 ) -> Result<bool> {
+    if crate::membership::journal::index(c).is_some() {
+        return match member(c, identity, cid, true) {
+            Ok(current) => {
+                crate::membership::journal::shared(c, &current, ContentKind::Session, sid)
+            }
+            Err(e) if e.code == "forbidden" => Ok(false),
+            Err(e) => Err(e),
+        };
+    }
     c.prepare_cached(
         "SELECT EXISTS(
             SELECT 1 FROM participants p
@@ -87,6 +96,9 @@ pub(crate) fn source_owner(
     kind: ContentKind,
     id: &str,
 ) -> Result<Option<String>> {
+    if kind == ContentKind::Call {
+        return crate::voice::journal::owner(c, conversation, id);
+    }
     if kind == ContentKind::Record {
         if let Some(d) = crate::records::objects::current(c, id)? {
             return Ok(
@@ -150,6 +162,9 @@ fn identity_audience(
         if crate::membership::journal::shared(c, &current, kind, id)? {
             return Ok(true);
         }
+    }
+    if kind == ContentKind::Call {
+        return crate::voice::journal::original(c, conversation, id, identity);
     }
     if kind == ContentKind::Record {
         if let Some(d) = crate::records::objects::current(c, id)? {
@@ -261,6 +276,9 @@ pub(crate) fn visible(
     if !actor.permits_recipient(&owner) {
         return Ok(false);
     }
+    if kind == ContentKind::Call {
+        return visible_to_identity(c, &actor.identity_id, conversation, kind, id);
+    }
     let same_tenant: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM identities i JOIN conversations v ON v.tenant_id=i.tenant_id WHERE i.id=?1 AND v.id=?2)",params![owner,conversation],|r|r.get(0)).map_err(|_|Error::storage())?;
     if !same_tenant {
         return Ok(false);
@@ -344,6 +362,9 @@ pub(crate) fn source_members(
     kind: ContentKind,
     id: &str,
 ) -> Result<Vec<String>> {
+    if kind == ContentKind::Call {
+        return crate::voice::journal::members(c, conversation, id);
+    }
     if matches!(kind, ContentKind::Message | ContentKind::Artifact) {
         let original = if kind == ContentKind::Artifact {
             Some(

@@ -1,6 +1,10 @@
 //! SMS enrollment is supplied by a trusted application authority, never by an agent.
 //! A fresh grant and absence of a durable STOP are both required at dispatch.
-use crate::{providers::admit_event, Store};
+use crate::{
+    participant_routes::bindings::{self, Change, Control, SmsChange},
+    providers::admit_event,
+    Store,
+};
 use connect_protocol::{Error, Result};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -82,6 +86,9 @@ impl Store {
             crate::authority_admission::runtime::SMS_GRANTS,
             &[],
         )?;
+        if let Some(index) = bindings::installed(&tx) {
+            return index.routing.expire();
+        }
         tx.execute("UPDATE sms_authorities SET valid_until=0", [])
             .map_err(|_| Error::storage())?;
         tx.commit().map_err(|_| Error::storage())
@@ -110,11 +117,15 @@ impl Store {
         let serialized = serde_json::to_vec(snapshot).map_err(|_| Error::storage())?;
         let digest = crate::provider_event_digest(&serialized);
         let targets = |c: &rusqlite::Connection| -> Result<Vec<String>> {
-            let mut ids = crate::authority_admission::runtime::conversations(
-                c,
-                "SELECT DISTINCT conversation_id FROM sms_grants WHERE source=?1",
-                &[&source],
-            )?;
+            let mut ids = if let Some(index) = bindings::installed(c) {
+                index.routing.grants(Some(source), None)?
+            } else {
+                crate::authority_admission::runtime::conversations(
+                    c,
+                    "SELECT DISTINCT conversation_id FROM sms_grants WHERE source=?1",
+                    &[&source],
+                )?
+            };
             ids.extend(snapshot.grants.iter().map(|g| g.conversation_id.clone()));
             Ok(ids)
         };
@@ -124,6 +135,27 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
         self.require_runtime_conversations(&tx, &authority, &targets(&tx)?)?;
+        if let Some(index) = bindings::installed(&tx) {
+            if index.routing.renew(
+                source,
+                snapshot.revision,
+                &digest,
+                crate::now() + SMS_LEASE_SECONDS,
+            )? {
+                return Ok(());
+            }
+            return bindings::commit(
+                self,
+                tx,
+                None,
+                Change::Sms(SmsChange::Refresh {
+                    source: source.into(),
+                    snapshot: snapshot.clone(),
+                    until: crate::now() + SMS_LEASE_SECONDS,
+                }),
+            )
+            .map(|_| ());
+        }
         let old: Option<(i64, String)> = tx
             .query_row(
                 "SELECT revision,digest FROM sms_authorities WHERE source=?1",
@@ -241,6 +273,35 @@ impl Store {
             crate::authority_admission::runtime::SMS_PHONE,
             &[&phone],
         )?;
+        if let Some(index) = bindings::installed(&tx) {
+            if event_id.is_empty() || event_id.len() > 256 || digest.len() > 128 {
+                return Err(Error::new("invalid-request", "Invalid event ID or digest"));
+            }
+            if let Some(routes) = routes {
+                if !index.routing.sender(sender, routes)? {
+                    return Err(Error::forbidden());
+                }
+            }
+            if crate::incoming_contacts::has_sms_event(&tx, event_id)? {
+                return Err(Error::new(
+                    "conflict",
+                    "Provider event ID has different content",
+                ));
+            }
+            return bindings::commit(
+                self,
+                tx,
+                None,
+                Change::Sms(SmsChange::Control(Control {
+                    id: event_id.into(),
+                    digest: digest.into(),
+                    phone: phone.into(),
+                    sender: sender.into(),
+                    keyword,
+                    at: occurred_at,
+                })),
+            );
+        }
         if let Some(routes) = routes {
             let scope = serde_json::to_string(routes).map_err(|_| Error::storage())?;
             let owned: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM connector_routes r JOIN provider_message_endpoints b ON b.route_id=r.id WHERE r.connector='telnyx' AND r.source=?1 AND r.id IN (SELECT value FROM json_each(?2)))", params![sender, scope], |r| r.get(0)).map_err(|_| Error::storage())?;
@@ -306,6 +367,9 @@ pub(crate) fn eligible(
     sender: &str,
     conversation: &str,
 ) -> Result<std::result::Result<String, &'static str>> {
+    if let Some(index) = bindings::installed(c) {
+        return index.routing.eligible(phone, sender, conversation);
+    }
     if suppressed(c, phone)? {
         return Ok(Err("opted-out"));
     }
@@ -313,9 +377,24 @@ pub(crate) fn eligible(
     Ok(grant.ok_or("enrollment-required-or-expired"))
 }
 pub(crate) fn suppressed(c: &Connection, phone: &str) -> Result<bool> {
+    if let Some(index) = bindings::installed(c) {
+        return index.routing.suppressed(phone);
+    }
     c.query_row(
         "SELECT EXISTS(SELECT 1 FROM sms_controls WHERE phone=?1 AND stopped=1)",
         [phone],
+        |r| r.get(0),
+    )
+    .map_err(|_| Error::storage())
+}
+
+pub(crate) fn has_control_event(c: &Connection, event_id: &str) -> Result<bool> {
+    if let Some(index) = bindings::installed(c) {
+        return index.routing.has_control(event_id);
+    }
+    c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sms_control_events WHERE id=?1)",
+        [event_id],
         |r| r.get(0),
     )
     .map_err(|_| Error::storage())

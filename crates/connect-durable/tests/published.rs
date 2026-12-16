@@ -44,9 +44,15 @@ async fn publish(d: &Durable, fx: Fixture, key: i64, sid: &str, rev: u64, succes
     .expect("publish");
 }
 
-fn read(c: &Connection, key: i64, session: &str, max: usize) -> Result<Vec<u64>> {
+fn read(
+    c: &Connection,
+    tenant: TenantKey,
+    key: i64,
+    session: &str,
+    max: usize,
+) -> Result<Vec<u64>> {
     let mut revisions = Vec::new();
-    operations::visit_published_replacements_in(c, key, session, max, |record| {
+    operations::visit_published_replacements_in(c, tenant, key, session, max, |record| {
         assert_eq!(record.outcome.as_deref(), Some(&[23][..]));
         let source = record.source.as_ref().expect("source");
         assert_eq!(source.session_id, session);
@@ -69,11 +75,13 @@ async fn publication_history_is_bounded_ordered_and_specific_to_the_journal_key_
     publish(&durable, fx, 43, "one", 3, true).await;
     durable.close();
     let reader = Connection::open(&path).expect("read");
-    assert_eq!(read(&reader, 45, "one", 2), Ok(vec![5, 6]));
-    assert_eq!(read(&reader, 45, "another", 1), Ok(vec![2]));
-    assert!(read(&reader, 45, "one", 1).is_err());
-    assert!(read(&reader, 0, "one", 2).is_err());
-    assert_eq!(read(&reader, 41, "one", 1), Ok(vec![]));
+    assert_eq!(read(&reader, fx.tenant, 45, "one", 2), Ok(vec![5, 6]));
+    let foreign = TenantKey::new(fx.tenant.get() + 1);
+    assert_eq!(read(&reader, foreign, 45, "one", 2), Ok(vec![]));
+    assert_eq!(read(&reader, fx.tenant, 45, "another", 1), Ok(vec![2]));
+    assert!(read(&reader, fx.tenant, 45, "one", 1).is_err());
+    assert!(read(&reader, fx.tenant, 0, "one", 2).is_err());
+    assert_eq!(read(&reader, fx.tenant, 41, "one", 1), Ok(vec![]));
     // A v6 installation already has the full original source and result.
     fixture_before_invitations(&reader);
     reader
@@ -82,17 +90,17 @@ async fn publication_history_is_bounded_ordered_and_specific_to_the_journal_key_
         )
         .expect("v6");
     assert!(
-        read(&reader, 45, "one", 2).is_err(),
+        read(&reader, fx.tenant, 45, "one", 2).is_err(),
         "never degrade to a scan"
     );
     drop(reader);
     let reopened = open(&path);
     let reader = Connection::open(&path).expect("read");
-    assert_eq!(read(&reader, 45, "one", 2), Ok(vec![5, 6]));
+    assert_eq!(read(&reader, fx.tenant, 45, "one", 2), Ok(vec![5, 6]));
     reopened.close_period().await.expect("close");
     let report = reopened.purge_operations(i64::MAX, 2).await.expect("purge");
     assert_eq!(report.removed, 5);
-    assert_eq!(read(&reader, 45, "one", 2), Ok(vec![]));
+    assert_eq!(read(&reader, fx.tenant, 45, "one", 2), Ok(vec![]));
     println!(
         "published purge {:?} (5 records across 3 batches)",
         report.cost
@@ -110,7 +118,7 @@ async fn missing_result_never_silently_revives_the_original_source() {
     reader
         .execute("DELETE FROM durable_operation_outcomes", [])
         .expect("damage");
-    assert!(read(&reader, 45, "one", 1).is_err());
+    assert!(read(&reader, fx.tenant, 45, "one", 1).is_err());
 }
 
 #[tokio::test]
@@ -156,10 +164,12 @@ async fn publication_index_size_and_recovery_seek_are_measurable_without_a_table
     let bytes = c
         .query_row("PRAGMA page_size", [], |r| r.get::<_, u64>(0))
         .expect("size");
-    let mut stmt=c.prepare("SELECT op_k FROM durable_operations INDEXED BY durable_operations_published WHERE session_id IS NOT NULL AND state=3 AND command=2 AND journal_conversation_k=42 AND session_id=?1 ORDER BY expected_revision").expect("prepare");
+    let mut stmt=c.prepare("SELECT op_k FROM durable_operations INDEXED BY durable_operations_published WHERE session_id IS NOT NULL AND state=3 AND command=2 AND journal_conversation_k=42 AND session_id=?1 AND tenant_k=?2 ORDER BY expected_revision").expect("prepare");
     let sid = format!("sid-{:032}", 577);
     let found = stmt
-        .query_row([&sid], |r| r.get::<_, i64>(0))
+        .query_row(rusqlite::params![&sid, fx.tenant.get()], |r| {
+            r.get::<_, i64>(0)
+        })
         .expect("found");
     assert_eq!(found, 578);
     assert_eq!(stmt.get_status(rusqlite::StatementStatus::FullscanStep), 0);

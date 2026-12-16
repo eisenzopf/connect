@@ -304,25 +304,17 @@ impl Directory {
         for issued in originals.credentials.active(subject, at)? {
             // Only the original tenant, installation and non-revoked parent
             // may restore a grant. This runs at activation or provisioning.
-            let alive: bool = c
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM identities i CROSS JOIN installation n
-                WHERE n.singleton=1 AND i.id=?1 AND i.tenant_id=?2 AND i.durable_tenant_k=?3
-                AND i.durable_principal_k=?4 AND n.id=?5 AND i.revoked=0)",
-                    params![
-                        issued.identity,
-                        issued.tenant,
-                        issued.keys.0,
-                        issued.keys.1,
-                        issued.metadata(at)?.installation_id
-                    ],
-                    |r| r.get(0),
-                )
-                .map_err(err)?;
-            if !alive {
+            let parent = originals.identities.get(&issued.identity)?;
+            let mut meta = issued.metadata(at)?;
+            if parent.tenant_id != issued.tenant
+                || parent.keys != Some(issued.keys)
+                || meta.installation_id != originals.identities.installation()?
+            {
+                return Err(Error::storage());
+            }
+            if parent.revoked {
                 continue;
             }
-            let mut meta = issued.metadata(at)?;
             if let Some(consent) = &issued.consent {
                 match consent.authorize(c, &originals.credentials, &issued, at) {
                     Ok(authorization) => meta.user_authorization = Some(authorization),

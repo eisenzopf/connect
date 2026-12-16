@@ -130,7 +130,7 @@ impl State {
             if self
                 .published
                 .sequence
-                .adopt(&mut self.keys.session_seq, &mut self.live.originals)
+                .adopt(&mut self.keys, &mut self.live.originals)
                 .is_err()
             {
                 self.fenced = true;

@@ -18,7 +18,9 @@ use std::{
     sync::{Arc, RwLock},
 };
 mod admin;
+mod directory;
 pub(crate) use admin::AdminGrant;
+pub(crate) use directory::{appearance, current_epoch, participant, room, roster, RoomInfo};
 mod command;
 mod opening;
 pub(crate) use opening::open;
@@ -47,6 +49,7 @@ struct State {
 }
 #[derive(Default)]
 struct Room {
+    parent: Option<RoomInfo>,
     // Only journaled increases are additive. A close advances a separate
     // revision and the old provisioning row is not advanced by grant turns.
     advances: u64,
@@ -147,6 +150,22 @@ struct Envelope {
     seal: [u8; 32],
 }
 
+#[cfg(test)]
+pub(crate) fn withdraw_for_test(c: &Connection, cid: &str, id: &str) {
+    index(c)
+        .unwrap()
+        .0
+        .write()
+        .unwrap()
+        .rooms
+        .get_mut(cid)
+        .unwrap()
+        .members
+        .get_mut(id)
+        .unwrap()
+        .member
+        .active = false;
+}
 pub(crate) fn index(c: &Connection) -> Option<Arc<Index>> {
     let owner = crate::authority_facts::active_owner(c)?;
     let grants = owner.session_writer.get()?.grants.clone();
@@ -400,6 +419,7 @@ impl Index {
         originals: &crate::operations::application::Originals,
     ) -> Result<Arc<Self>> {
         let mut state = State::default();
+        directory::bootstrap(c, &mut state)?;
         state.invitation_high = c
             .query_row(
                 "SELECT COALESCE(MAX(sequence),0) FROM main.membership_invitations",
@@ -496,25 +516,21 @@ pub(crate) fn changed_member(
     let Some(index) = index(c) else {
         return Ok(None);
     };
-    let member = index
-        .0
-        .read()
-        .map_err(storage)?
-        .rooms
-        .get(cid)
-        .and_then(|room| room.members.get(who))
-        .map(|a| a.member.clone());
-    let Some(m) = member else { return Ok(None) };
-    if (active && !m.active)
-        || !c
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM identities i
-        JOIN conversations v ON v.tenant_id=i.tenant_id WHERE i.id=?1 AND v.id=?2 AND i.revoked=0)",
-                params![who, cid],
-                |r| r.get::<_, bool>(0),
-            )
-            .map_err(storage)?
-    {
+    let (m, tenant) = {
+        let state = index.0.read().map_err(storage)?;
+        let row = state.rooms.get(cid).ok_or_else(Error::forbidden)?;
+        let member = row.members.get(who).ok_or_else(Error::forbidden)?;
+        (
+            member.member.clone(),
+            row.parent
+                .as_ref()
+                .ok_or_else(Error::storage)?
+                .tenant
+                .clone(),
+        )
+    };
+    let person = crate::identity::directory::lookup(c, who)?;
+    if (active && !m.active) || person.revoked || person.tenant_id != tenant {
         return Err(Error::forbidden());
     }
     Ok(Some(m))
@@ -545,62 +561,24 @@ pub(crate) fn shared(c: &Connection, m: &MemberView, kind: ContentKind, id: &str
     }))
 }
 
-/// One bounded identity lookup for the provisioned baseline and all admitted
-/// appearances. A later grant always shadows its own older baseline row.
-/// Only changed identity IDs are bound, no bodies or query results are cached.
+/// Resolve active appearances in the same principal order as durable delivery.
 pub(crate) fn active(c: &Connection, cid: &str) -> Result<Option<Vec<(MemberView, i64)>>> {
-    let Some(index) = index(c) else {
+    if index(c).is_none() {
         return Ok(None);
+    }
+    let tenant = match room(c, cid) {
+        Ok(row) => row.tenant,
+        Err(e) if e.code == "forbidden" => return Ok(Some(Vec::new())),
+        Err(e) => return Err(e),
     };
-    let changes = index
-        .0
-        .read()
-        .map_err(storage)?
-        .rooms
-        .get(cid)
-        .map(|r| {
-            r.members
-                .iter()
-                .map(|(id, row)| (id.clone(), row.member.clone()))
-                .collect::<BTreeMap<_, _>>()
-        })
-        .unwrap_or_default();
-    let added = changes
-        .iter()
-        .filter(|(_, m)| m.active)
-        .map(|(id, _)| id.as_str())
-        .collect::<Vec<_>>();
-    let names = serde_json::to_string(&added).map_err(storage)?;
-    let rows=crate::authority_facts::all(c,"SELECT p.identity_id,p.participant_id,p.kind,p.role,p.membership_epoch,i.durable_principal_k
-        FROM main.participants p JOIN identities i ON i.id=p.identity_id AND i.tenant_id=p.tenant_id AND i.revoked=0
-        WHERE p.conversation_id=?1 AND p.active=1
-        UNION ALL SELECT i.id,NULL,NULL,NULL,NULL,i.durable_principal_k FROM json_each(?2) a
-        JOIN identities i ON i.id=a.value AND i.revoked=0 JOIN conversations v ON v.id=?1 AND v.tenant_id=i.tenant_id",
-        params![cid,names],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,Option<String>>(2)?,
-            r.get::<_,Option<String>>(3)?,r.get::<_,Option<u64>>(4)?,r.get::<_,i64>(5)?)))?;
-    let mut result = Vec::with_capacity(rows.len());
-    for (identity, pid, kind, role, epoch, principal) in rows {
-        let m = if let Some(participant_id) = pid {
-            if changes.contains_key(&identity) {
-                continue;
-            }
-            MemberView {
-                participant_id,
-                conversation_id: cid.into(),
-                identity_id: identity,
-                active: true,
-                removal_reason: None,
-                role: role.ok_or_else(Error::storage)?,
-                membership_epoch: epoch.ok_or_else(Error::storage)?,
-                kind: serde_json::from_value(serde_json::Value::String(
-                    kind.ok_or_else(Error::storage)?,
-                ))
-                .map_err(storage)?,
-            }
-        } else {
-            changes.get(&identity).cloned().ok_or_else(Error::storage)?
-        };
-        if !m.active || m.membership_epoch == 0 || principal <= 0 {
+    let mut result = Vec::new();
+    for m in roster(c, cid, usize::MAX)? {
+        let person = crate::identity::directory::lookup(c, &m.identity_id)?;
+        if person.revoked || person.tenant_id != tenant {
+            continue;
+        }
+        let (_, principal) = person.keys.ok_or_else(Error::storage)?;
+        if m.membership_epoch == 0 || principal <= 0 {
             return Err(Error::storage());
         }
         result.push((m, principal));

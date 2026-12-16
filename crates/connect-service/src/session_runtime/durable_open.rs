@@ -336,6 +336,7 @@ impl TestStore {
         runtime: &tokio::runtime::Runtime,
     ) {
         use super::replace_wiring;
+        self.store.prepare_runtime_identities(db).unwrap();
         self.store.load_runtime_memberships().unwrap();
         let observer: std::sync::Arc<dyn connect_store::RuntimeSessionMedia> =
             runtime.block_on(async {
@@ -373,8 +374,14 @@ impl TestStore {
         use connect_protocol::{Operation, Outcome};
         let store = std::sync::Arc::new(store);
         store.load_runtime_memberships().unwrap();
-        let owner = store.create_identity("owner").unwrap().id;
-        let peer = store.create_identity("peer").unwrap().id;
+        // Activation binds existing identities in (tenant, identity) order.
+        // Select the first one as owner so TEST_KEYS always names the issuer.
+        let mut identities = [
+            store.create_identity("first").unwrap().id,
+            store.create_identity("second").unwrap().id,
+        ];
+        identities.sort();
+        let [owner, peer] = identities;
         let expiry = chrono::Utc::now().timestamp() + 3600;
         let key = store
             .issue(&owner, connect_store::Scope::operator(), expiry)
@@ -420,26 +427,13 @@ impl TestStore {
     /// Actual participants for this test conversation, including the
     /// actor's original epoch. No manufactured reader grant.
     pub(crate) fn replacement_authority(&self, source: &str) -> durable::ReplacementAuthority {
-        use connect_protocol::events::{SnapshotItem, SnapshotQuery};
-        let page = self
+        // This can run after the principal assignments, before a Session
+        // reader is installed. Only the authorized memberships are needed.
+        let members = self
             .store
-            .conversation_snapshot(
-                &self.key,
-                &self.conversation,
-                SnapshotQuery {
-                    page: None,
-                    limit: Some(100),
-                },
-            )
-            .unwrap();
-        let members: Vec<_> = page
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                SnapshotItem::Participant(member) => Some(member),
-                _ => None,
-            })
-            .collect();
+            .membership_snapshot(&self.key, &self.conversation)
+            .unwrap()
+            .participants;
         let actor = members
             .iter()
             .find(|p| p.identity_id == self.owner)
@@ -459,6 +453,30 @@ impl TestStore {
             candidate_connection_id: Some("conn-target".to_owned()),
             video: None,
         }
+    }
+
+    /// Verify both private bootstrap decisions before examining the exact
+    /// command suffix. Do not filter away later provisioning or grant writes.
+    pub(crate) fn after_assignments(
+        facts: &[durable::session_journal::Entry],
+    ) -> &[durable::session_journal::Entry] {
+        use durable::session_journal::{Phase, SUBJECT_PROVISIONING};
+        assert!(facts.len() >= 2);
+        for (row, key) in facts[..2].iter().zip([1_i64, 2]) {
+            let f = &row.fact;
+            assert_eq!(
+                (row.seq, f.tenant_k, f.actor_k, f.subject_k),
+                (key, TEST_KEYS.tenant, key, key)
+            );
+            assert_eq!(
+                (f.subject_kind, f.revision),
+                (SUBJECT_PROVISIONING, Some(3))
+            );
+            assert!(f.conversation_k.is_none() && f.session_k.is_none() && f.deliveries.is_empty());
+            assert!(matches!(&f.phase, Phase::Immediate { mutation_id, .. }
+                if mutation_id == &format!("identity_binding_{key}")));
+        }
+        &facts[2..]
     }
 
     /// A position before anything appended next.

@@ -21,15 +21,35 @@ fn receipt(id: &str) -> VoiceReceipt {
     }
 }
 fn state(f: &Fixture) -> (String, Option<String>) {
-    f.store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT state,provider_id FROM voice_calls LIMIT 1",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap()
+    let calls = f.store.voice_calls_for_test().unwrap();
+    assert_eq!(calls.len(), 1);
+    (calls[0].state.clone(), calls[0].provider_id.clone())
+}
+#[test]
+fn telephone_command_claim_admission_and_observation_have_separate_write_budgets() {
+    use crate::append_budget::measure;
+    let (f, _) = call_setup();
+    let start = call_start(&f, "measure-dial");
+    let call = measure(&f.store, "telephone start", (1, 1), || {
+        f.store.execute(&f.key.id, &start).unwrap()
+    });
+    let job = measure(&f.store, "telephone claim", (1, 0), || {
+        f.store.claim_voice_job().unwrap().unwrap()
+    });
+    let dispatch = measure(&f.store, "telephone transport admission", (0, 0), || {
+        f.store.begin_voice_dispatch(&job).unwrap().unwrap()
+    });
+    let captured = dispatch.capture(Ok(receipt(&job.call.id)));
+    measure(&f.store, "telephone result", (1, 1), || {
+        f.store.record_voice_dispatch(&captured).unwrap()
+    });
+    measure(&f.store, "telephone duplicate result", (0, 0), || {
+        f.store.record_voice_dispatch(&captured).unwrap()
+    });
+    let replay = measure(&f.store, "telephone replay", (0, 0), || {
+        f.store.execute(&f.key.id, &start).unwrap()
+    });
+    assert_eq!(call, replay);
 }
 #[test]
 fn retained_voice_transport_blocks_revoke_then_captured_result_records_once_after_withdrawal() {
@@ -87,7 +107,8 @@ fn withdrawal_between_durable_admission_and_transport_read_never_issues_a_permit
             r.get(0)
         })
         .unwrap();
-    assert_eq!(n, 1);
+    assert_eq!(n, 0);
+    assert_eq!(f.store.voice_claims().unwrap(), 1);
 }
 #[test]
 fn forged_voice_route_or_poll_cannot_consume_admission_or_rebind_an_attempt() {
@@ -137,7 +158,7 @@ fn captured_voice_recording_outage_preserves_same_result_through_revoke_and_dupl
         .unwrap()
         .unwrap()
         .capture(Ok(receipt(&job.call.id)));
-    f.store.connection().unwrap().execute_batch("CREATE TRIGGER fail_capture BEFORE INSERT ON connector_voice_observations BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
+    f.store.connection().unwrap().execute_batch("CREATE TRIGGER fail_capture BEFORE INSERT ON durable_journal_facts WHEN NEW.subject_kind=50 BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
     let before = Store::inspect_snapshot(f.store.path()).unwrap();
     assert_eq!(
         f.store.record_voice_dispatch(&captured).unwrap_err().code,
@@ -280,6 +301,7 @@ fn retired_runtime_stops_voice_permit_and_original_custody_blocks_a_second_owner
     let next = crate::InstallationOwnership::acquire(&path).unwrap();
     let next_store = Store::open_with_ownership(&path, Limits::default(), &next).unwrap();
     assert_ne!(store.runtime_epoch(), next_store.runtime_epoch());
+    let _next_writer = next_store.telephone_fixture().unwrap();
     next_store.recover_voice_calls().unwrap();
     assert!(next_store.claim_voice_job().unwrap().is_none());
 }

@@ -12,18 +12,8 @@ pub(super) async fn original(
 ) {
     let db = writer(f);
     let guest = f.store.revalidate(&f.keys[1]).unwrap().identity_id;
-    let identity = guest.clone();
-    let owner = db
-        .write(move |tx| {
-            let tenant = tx.provision_tenant("tnt_default")?;
-            tx.provision_principal(tenant, &identity)
-        })
-        .await
-        .unwrap()
-        .value;
-    f.store
-        .record_identity_durable_keys(&guest, owner.tenant().get(), owner.get())
-        .unwrap();
+    let (tenant, key) = f.store.identity_durable_keys(&guest).unwrap().keys.unwrap();
+    let owner = d::PrincipalKey::new(d::TenantKey::new(tenant), key);
     f.store.load_runtime_memberships().unwrap();
     let request = f.native_request_for(1, 600, "delivery");
     dispatch(f, db, 1, owner, &request).await

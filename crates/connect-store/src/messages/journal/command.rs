@@ -9,49 +9,31 @@ fn addresses(
     cid: &str,
     members: &[MemberView],
 ) -> Result<(i64, i64, String, Vec<Address>)> {
-    let ids: Vec<_> = members.iter().map(|m| &m.identity_id).collect();
-    let mut q = c
-        .prepare_cached(
-            "SELECT i.id,i.durable_tenant_k,i.durable_principal_k,v.conversation_k,i.tenant_id
-        FROM json_each(?1) a JOIN identities i ON i.id=a.value JOIN conversations v ON v.id=?2
-        AND v.tenant_id=i.tenant_id WHERE i.revoked=0 ORDER BY a.key",
-        )
-        .map_err(storage)?;
-    let mut rows = q
-        .query(params![serde_json::to_string(&ids).map_err(storage)?, cid])
-        .map_err(storage)?;
+    let room = crate::membership::journal::room(c, cid)?;
     let mut scope = None;
-    let mut tenant_name = None;
     let mut result = Vec::with_capacity(members.len());
     for m in members {
-        let row = rows.next().map_err(storage)?.ok_or_else(Error::forbidden)?;
-        let identity: String = row.get(0).map_err(storage)?;
-        if tenant_name.is_none() {
-            tenant_name = Some(row.get(4).map_err(storage)?);
-        }
-        let pair: (i64, i64) = (row.get(1).map_err(storage)?, row.get(3).map_err(storage)?);
-        if identity != m.identity_id
-            || !m.active
+        let owner = crate::identity::directory::lookup(c, &m.identity_id)?;
+        let (tenant, principal) = owner.keys.ok_or_else(Error::forbidden)?;
+        if !m.active
+            || owner.revoked
+            || owner.tenant_id != room.tenant
             || m.conversation_id != cid
-            || scope.replace(pair).is_some_and(|p| p != pair)
+            || scope.replace(tenant).is_some_and(|p| p != tenant)
         {
             return Err(Error::forbidden());
         }
         result.push(Address {
-            principal: row.get(2).map_err(storage)?,
-            identity,
+            principal,
+            identity: m.identity_id.clone(),
             participant: m.participant_id.clone(),
             epoch: m.membership_epoch,
         });
     }
-    if rows.next().map_err(storage)?.is_some() {
-        return Err(Error::storage());
-    }
-    let (tenant, conversation) = scope.ok_or_else(Error::forbidden)?;
     Ok((
-        tenant,
-        conversation,
-        tenant_name.ok_or_else(Error::storage)?,
+        scope.ok_or_else(Error::forbidden)?,
+        room.key,
+        room.tenant,
         result,
     ))
 }
@@ -125,7 +107,7 @@ impl Store {
         })?;
         Ok(answer)
     }
-    fn prepare_message(
+    pub(super) fn prepare_message(
         &self,
         tx: &Connection,
         actor: &Actor,
@@ -172,19 +154,19 @@ impl Store {
                     .msg_id
                     .clone()
                     .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-                let exists: bool = tx
+                let exists: bool;
+                (anchor, ordinary_anchor, exists) = tx
                     .query_row(
-                        "SELECT EXISTS(SELECT 1 FROM messages WHERE id=?1)",
+                        "SELECT COALESCE(MAX(sequence),0),
+                    COALESCE((SELECT seq FROM main.sqlite_sequence WHERE name='journal'),0),
+                    EXISTS(SELECT 1 FROM messages WHERE id=?1) FROM messages",
                         [&name],
-                        |r| r.get(0),
+                        |r| Ok((r.get(0)?, Some(r.get(1)?), r.get(2)?)),
                     )
                     .map_err(storage)?;
                 if exists {
                     return Err(conflict());
                 }
-                (anchor,ordinary_anchor)=tx.query_row("SELECT COALESCE(MAX(sequence),0),
-                    COALESCE((SELECT seq FROM main.sqlite_sequence WHERE name='journal'),0) FROM messages",
-                    [],|r|Ok((r.get(0)?,Some(r.get(1)?)))).map_err(storage)?;
                 message_id = Some(name);
                 publish = true;
                 members

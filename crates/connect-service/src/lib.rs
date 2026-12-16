@@ -220,6 +220,24 @@ impl Service {
             blocking_boundary: None,
         })
     }
+    /// Standalone connector hosts and offline route configuration share
+    /// the canonical writer and all Store reducers. Never start a second
+    /// media controller to serve an adapter or an operator command.
+    pub fn install_connector_journal(&self) -> Result<()> {
+        Self::mount_connector_store(&self.store)
+    }
+
+    pub fn mount_connector_store(store: &Store) -> Result<()> {
+        if store.has_session_journal() {
+            return Ok(());
+        }
+        store.verify_durable_bindings()?;
+        let writer = Arc::new(
+            crate::session_runtime::durable_open::open_for_store(store, false)
+                .map_err(|_| Error::storage())?,
+        );
+        store.own_connector_journal(writer)
+    }
     /// Install the canonical Core/QUIC composition before accepting peers.
     pub fn install_canonical_runtime(&self) -> Result<()> {
         self.install_canonical_runtime_with_session_owner(false)
@@ -242,18 +260,53 @@ impl Service {
         model: RuntimeModel,
         native_session_observe_owner: bool,
     ) -> Result<()> {
-        if self.canonical_runtime.get().is_some() {
+        let runtime = self.restore_canonical_runtime(model, native_session_observe_owner)?;
+        self.publish_canonical_runtime(runtime)
+    }
+
+    /// Resolve configured providers against the recovered credential, key and
+    /// endpoint owners. The service is private until all host checks succeed.
+    pub fn with_canonical_discovery<T, E>(
+        store: Arc<Store>,
+        model: RuntimeModel,
+        native_session_observe_owner: bool,
+        assurance: Vec<connect_protocol::user_delegation::UserAssuranceRule>,
+        discover: impl FnOnce(&Store) -> std::result::Result<(connect_store::DiscoveryRuntime, T), E>,
+    ) -> std::result::Result<(Arc<Self>, T), E>
+    where
+        E: From<Error>,
+    {
+        let mut service = Self::new(store);
+        service.install_canonical_assurance(assurance)?;
+        let runtime = service.restore_canonical_runtime(model, native_session_observe_owner)?;
+        let (discovery, prepared) = discover(&service.store)?;
+        Arc::get_mut(&mut service)
+            .ok_or_else(Error::storage)?
+            .runtime = discovery;
+        service.publish_canonical_runtime(runtime)?;
+        Ok((service, prepared))
+    }
+
+    fn restore_canonical_runtime(
+        &self,
+        model: RuntimeModel,
+        native_session_observe_owner: bool,
+    ) -> Result<Arc<canonical_runtime::Runtime>> {
+        if self.canonical_runtime.get().is_some() || self.store.has_session_journal() {
             return Err(Error::new(
                 "conflict",
-                "Canonical runtime is already installed",
+                "Runtime journal is already installed",
             ));
         }
-        let runtime = canonical_runtime::Runtime::with_control_owners(
+        canonical_runtime::Runtime::with_control_owners(
             self.store.clone(),
             self.control_owners.clone(),
             model,
             native_session_observe_owner,
-        )?;
+        )
+    }
+
+    fn publish_canonical_runtime(&self, runtime: Arc<canonical_runtime::Runtime>) -> Result<()> {
         runtime
             .journal_changes
             .set(self.changed.clone())

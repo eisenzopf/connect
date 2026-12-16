@@ -33,6 +33,11 @@ pub(crate) fn declarations(source: &'static str) -> String {
       .replace(" REFERENCES participants(participant_id)","")
       .replace("provider_call_id TEXT REFERENCES provider_session_voice(id)","provider_call_id TEXT")
       .replace("actor_credential_id TEXT NOT NULL REFERENCES credentials(id)","actor_credential_id TEXT NOT NULL")
+      .replace("creator_identity TEXT REFERENCES identities(id)","creator_identity TEXT")
+      .replace(" credential_id TEXT NOT NULL REFERENCES credentials(id),\n actor_id TEXT NOT NULL REFERENCES identities(id),\n destination TEXT NOT NULL,", " credential_id TEXT NOT NULL,\n actor_id TEXT NOT NULL,\n destination TEXT NOT NULL,")
+      .replace(" credential_id TEXT REFERENCES credentials(id),\n wire_request_id TEXT,", " credential_id TEXT,\n wire_request_id TEXT,")
+      .replace(" owner_id TEXT NOT NULL REFERENCES identities(id),\n PRIMARY KEY(kind,id), UNIQUE(kind,id,conversation_id)", " owner_id TEXT NOT NULL,\n PRIMARY KEY(kind,id), UNIQUE(kind,id,conversation_id)")
+      .replace(" FOREIGN KEY(owner_id,tenant_id) REFERENCES identities(id,tenant_id),\n FOREIGN KEY(conversation_id,tenant_id)", " FOREIGN KEY(conversation_id,tenant_id)")
 }
 
 /// Preserve the original join, credential, role, active, epoch and tenant
@@ -273,9 +278,172 @@ fn incoming_actors(definitions: &mut BTreeMap<String, String>) {
     definitions.insert(name.into(),format!("CREATE TRIGGER {name} BEFORE DELETE ON credentials WHEN {refs} BEGIN SELECT RAISE(ABORT,'incoming credential still referenced'); END"));
 }
 
+/// SQL parent guards can see bootstrap rows and journal grants, never
+/// resurrect a departed member or fall back from a withdrawn grant. The
+/// caller supplies only fixed expressions from the trigger compiler.
+pub(crate) fn sip_issuer(row: &str) -> String {
+    format!(
+        "NOT connect_withdrawn_v1({row}.actor_id,{row}.credential_id)
+         AND EXISTS(
+          WITH issued(value) AS MATERIALIZED (SELECT connect_issued_credential_v1({row}.credential_id))
+          SELECT 1 FROM issued WHERE CASE WHEN value IS NULL THEN
+              EXISTS(SELECT 1 FROM credentials k WHERE k.id={row}.credential_id
+                  AND k.identity_id={row}.actor_id AND k.revoked=0
+                  AND k.issued_at<={row}.created_at AND k.expires_at>{row}.created_at)
+          ELSE json_extract(value,'$.id')={row}.credential_id
+              AND json_extract(value,'$.identity_id')={row}.actor_id
+              AND json_extract(value,'$.revoked')=0
+              AND json_extract(value,'$.issued_at')<={row}.created_at
+              AND json_extract(value,'$.expires_at')>{row}.created_at END)"
+    )
+}
+
+fn media_parents(definitions: &mut BTreeMap<String, String>) {
+    // The issuer of an end can differ from the dialer. Retain the exact
+    // issuer for the final dispatch check and reject reassignment.
+    let name = "connect_parent_v161_media_end_issuer";
+    definitions.insert(name.into(), format!("CREATE TRIGGER {name} BEFORE INSERT ON media_end_intents
+        WHEN NEW.credential_id IS NOT NULL AND NOT EXISTS(
+          WITH issued(value) AS MATERIALIZED (SELECT connect_issued_credential_v1(NEW.credential_id))
+          SELECT 1 FROM issued WHERE CASE WHEN value IS NULL THEN
+              EXISTS(SELECT 1 FROM credentials k WHERE k.id=NEW.credential_id
+                  AND NOT connect_withdrawn_v1(k.identity_id,k.id) AND k.revoked=0
+                  AND k.issued_at<=unixepoch() AND k.expires_at>unixepoch())
+          ELSE json_extract(value,'$.id')=NEW.credential_id
+              AND NOT connect_withdrawn_v1(json_extract(value,'$.identity_id'),NEW.credential_id)
+              AND json_extract(value,'$.revoked')=0
+              AND json_extract(value,'$.issued_at')<=unixepoch()
+              AND json_extract(value,'$.expires_at')>unixepoch() END)
+        BEGIN SELECT RAISE(ABORT,'media end issuer missing'); END"));
+    let name = "connect_parent_v161_sip_issuer";
+    let valid = sip_issuer("NEW");
+    definitions.insert(
+        name.into(),
+        format!(
+            "CREATE TRIGGER {name} BEFORE INSERT ON sip_legs
+        WHEN NOT ({valid})
+        BEGIN SELECT RAISE(ABORT,'SIP actor and issuer mismatch'); END"
+        ),
+    );
+    for (table, column, tenant) in [
+        (
+            "sip_legs",
+            "actor_id",
+            "(SELECT tenant_id FROM conversations WHERE id=NEW.conversation_id)",
+        ),
+        (
+            "audience_resources",
+            "owner_id",
+            "(SELECT tenant_id FROM conversations WHERE id=NEW.conversation_id)",
+        ),
+    ] {
+        let name = format!("connect_parent_v161_{table}_identity");
+        definitions.insert(name.clone(),format!("CREATE TRIGGER {name} BEFORE INSERT ON {table}
+            WHEN NOT COALESCE(connect_identity_parent_v161(NEW.{column},{tenant}),
+                EXISTS(SELECT 1 FROM identities i WHERE i.id=NEW.{column} AND i.tenant_id={tenant} AND i.revoked=0))
+            BEGIN SELECT RAISE(ABORT,'invalid identity parent'); END"));
+    }
+    // Standalone provisioning writes the receipt after revoking the
+    // administrator. Only that completed, same-tenant self-revocation
+    // describes a historical owner. It cannot create work or a grant.
+    let name = "connect_parent_v161_operations_identity";
+    definitions.insert(
+        name.into(),
+        format!(
+            "CREATE TRIGGER {name} BEFORE INSERT ON operations
+        WHEN NOT COALESCE(connect_identity_parent_v161(NEW.owner_id,NEW.tenant_id),
+            EXISTS(SELECT 1 FROM identities i WHERE i.id=NEW.owner_id AND i.tenant_id=NEW.tenant_id
+                AND (i.revoked=0 OR (
+                    NEW.command_type='identity.revoke' AND NEW.ledger_version=0
+                    AND NEW.state='completed' AND NEW.tombstoned=0 AND NEW.conversation_id IS NULL
+                    AND json_extract(NEW.intent_json,'$.type')='revoke_identity'
+                    AND json_extract(NEW.intent_json,'$.identity_id')=i.id
+                    AND json_extract(NEW.intent_json,'$.expected_revision')=i.revision-1
+                    AND json_extract(NEW.result_json,'$.kind')='identity'
+                    AND json_extract(NEW.result_json,'$.identity_id')=i.id
+                    AND json_type(NEW.result_json,'$.revoked')='true'
+                    AND json_extract(NEW.result_json,'$.revision')=i.revision
+                    AND NOT EXISTS(SELECT 1 FROM operations o
+                        WHERE o.tenant_id=i.tenant_id AND o.owner_id=i.id
+                          AND o.command_type='identity.revoke'
+                          AND (o.digest=NEW.digest OR json_extract(o.intent_json,'$.identity_id')=i.id))))))
+        BEGIN SELECT RAISE(ABORT,'invalid operation owner'); END"
+        ),
+    );
+    // Operation ownership is already fixed by operation_intent_immutable.
+    for (table, columns) in [
+        (
+            "sip_legs",
+            "actor_id,credential_id,conversation_id,session_id",
+        ),
+        ("media_end_intents", "credential_id"),
+        ("audience_resources", "owner_id,conversation_id"),
+    ] {
+        let name = format!("connect_parent_v161_{table}_fixed");
+        let changed = columns
+            .split(',')
+            .map(|column| format!("NEW.{column} IS NOT OLD.{column}"))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        definitions.insert(
+            name.clone(),
+            format!(
+                "CREATE TRIGGER {name} BEFORE UPDATE OF {columns} ON {table}
+            WHEN {changed} BEGIN SELECT RAISE(ABORT,'immutable media source'); END"
+            ),
+        );
+    }
+    for (table, columns, refs) in [
+        ("identities", "id,tenant_id",
+         "EXISTS(SELECT 1 FROM sip_legs WHERE actor_id=OLD.id) OR EXISTS(SELECT 1 FROM audience_resources WHERE owner_id=OLD.id) OR EXISTS(SELECT 1 FROM operations WHERE owner_id=OLD.id AND tenant_id=OLD.tenant_id)"),
+        ("credentials", "id,identity_id",
+         "EXISTS(SELECT 1 FROM sip_legs WHERE credential_id=OLD.id) OR EXISTS(SELECT 1 FROM media_end_intents WHERE credential_id=OLD.id)"),
+    ] {
+        let changed = columns.split(',').map(|column| format!("NEW.{column} IS NOT OLD.{column}")).collect::<Vec<_>>().join(" OR ");
+        for (suffix, event, condition) in [
+            ("delete", "DELETE".into(), "1".into()),
+            ("move", format!("UPDATE OF {columns}"), changed),
+        ] {
+            let name = format!("connect_parent_v161_{table}_media_{suffix}");
+            definitions.insert(name.clone(),format!("CREATE TRIGGER {name} BEFORE {event} ON {table}
+                WHEN ({condition}) AND ({refs}) BEGIN SELECT RAISE(ABORT,'media parent still referenced'); END"));
+        }
+    }
+}
+
 fn programs() -> BTreeMap<String, String> {
     let mut definitions = BTreeMap::new();
     incoming_actors(&mut definitions);
+    media_parents(&mut definitions);
+    // SQLite cannot declare a foreign key to the runtime directory. Its
+    // assignment is immutable, and a new room requires a live same-tenant
+    // creator. Keep the parent restriction on deletion or reassignment.
+    for (suffix, event) in [("insert", "INSERT"), ("tenant", "UPDATE OF tenant_id")] {
+        let name = format!("connect_parent_v161_creator_{suffix}");
+        definitions.insert(name.clone(),format!("CREATE TRIGGER {name} BEFORE {event} ON conversations
+            WHEN NEW.creator_identity IS NOT NULL AND NOT COALESCE(
+              connect_identity_parent_v161(NEW.creator_identity,NEW.tenant_id),
+              EXISTS(SELECT 1 FROM identities i WHERE i.id=NEW.creator_identity AND i.tenant_id=NEW.tenant_id AND i.revoked=0))
+            BEGIN SELECT RAISE(ABORT,'conversation creator missing'); END"));
+    }
+    for (suffix, event, changed) in [
+        ("delete", "DELETE", "1"),
+        (
+            "move",
+            "UPDATE OF id,tenant_id",
+            "(NEW.id IS NOT OLD.id OR NEW.tenant_id IS NOT OLD.tenant_id)",
+        ),
+    ] {
+        let name = format!("connect_parent_v161_creator_{suffix}");
+        definitions.insert(
+            name.clone(),
+            format!(
+                "CREATE TRIGGER {name} BEFORE {event} ON identities
+           WHEN {changed} AND EXISTS(SELECT 1 FROM conversations WHERE creator_identity=OLD.id)
+           BEGIN SELECT RAISE(ABORT,'conversation creator still referenced'); END"
+            ),
+        );
+    }
     let mut references = Vec::new();
     for &(table, pid, room, identity, epoch, history) in LINKS {
         let mut invalid = Vec::<String>::new();
@@ -448,6 +616,10 @@ pub(crate) fn install(c: &Connection) -> Result<()> {
 pub(crate) fn validate(c: &Connection) -> Result<()> {
     let stale:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM main.sqlite_schema t, pragma_foreign_key_list(t.name,'main') fk
         WHERE t.type='table' AND (fk.\"table\"='participants' OR
+        (t.name='conversations' AND fk.\"from\"='creator_identity') OR
+        (t.name='sip_legs' AND fk.\"from\" IN('actor_id','credential_id')) OR
+        (t.name='media_end_intents' AND fk.\"from\"='credential_id') OR
+        (t.name IN('audience_resources','operations') AND fk.\"from\"='owner_id') OR
         (t.name IN('incoming_contact_deliveries','incoming_contact_audit','incoming_contact_rejections')
             AND fk.\"from\" IN('actor_credential_id','provider_call_id'))))",[],|r|r.get(0)).map_err(storage)?;
     if stale {

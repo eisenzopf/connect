@@ -329,6 +329,20 @@ fn journal_only_appearance_fences_the_previous_connection_before_writer_activati
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))
     ).unwrap();
     assert_eq!(row, ("interrupted".into(), 5, true));
+    let physical = &owner
+        .session_writer
+        .get()
+        .unwrap()
+        .originals
+        .routing
+        .physical;
+    let rows = physical
+        .connections(&c, "journal-session", Some("journal-connection"))
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0.state, "interrupted");
+    assert_eq!(rows[0].0.generation, 5);
+    assert_eq!(rows[0].0.stream_revision, None);
 }
 
 #[test]

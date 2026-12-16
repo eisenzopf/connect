@@ -8,34 +8,34 @@ const PAGE: usize = 128;
 
 pub(crate) fn published(
     c: &Connection,
+    tenant: crate::TenantKey,
     conversation_key: i64,
     session: &str,
     limit: usize,
 ) -> Result<Vec<OperationRecord>> {
     check::id(session, "session_id")?;
-    if conversation_key <= 0 || limit == 0 {
+    if tenant.get() <= 0 || conversation_key <= 0 || limit == 0 {
         return Err(Error::Invalid("invalid replacement history scope"));
     }
-    // The cold reader has a conversation key but no tenant argument. Drive
-    // the indexed conversation ranges from the installation tenant keys.
+    let address = session_address(tenant.get(), conversation_key, session);
     // Keep this cursor open so all phase pages see the same read snapshot.
     let mut query = c
-        .prepare_cached(&crate::session_journal::published_movements())
+        .prepare_cached(crate::session_journal::PUBLISHED_MOVEMENTS)
         .map_err(check::storage)?;
     let mut rows = query
-        .query(rusqlite::params![conversation_key, SUBJECT_MOVEMENT])
+        .query(rusqlite::params![
+            tenant.get(),
+            conversation_key,
+            address,
+            SUBJECT_MOVEMENT
+        ])
         .map_err(check::storage)?;
     let mut records = Vec::new();
     let mut originals = Vec::new();
     while let Some(row) = rows.next().map_err(check::storage)? {
-        let tenant: i64 = row.get(0).map_err(check::storage)?;
-        let address: i64 = row.get(1).map_err(check::storage)?;
-        if address != session_address(tenant, conversation_key, session) {
-            continue;
-        }
         originals.push((
-            row.get(2).map_err(check::storage)?,
-            OpKey(row.get(3).map_err(check::storage)?),
+            row.get(0).map_err(check::storage)?,
+            OpKey(row.get(1).map_err(check::storage)?),
         ));
         if originals.len() == PAGE {
             fold_page(
@@ -79,6 +79,7 @@ fn fold_page(
     // Attempt folding derives an idempotency key. This read exports only
     // OperationRecords and discards every provisional attempt and key.
     let read = Reads {
+        addresses: None,
         sql: c,
         installation: &[0; 16],
         originals: None,

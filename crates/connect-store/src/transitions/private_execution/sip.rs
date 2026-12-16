@@ -47,30 +47,20 @@ impl Start {
         expires: i64,
         worker: String,
     ) -> Result<Self> {
-        let identities = source
-            .audience
-            .iter()
-            .map(|m| m.identity_id.as_str())
-            .collect::<Vec<_>>();
-        let keys=crate::authority_facts::all(c,
-            "SELECT i.durable_principal_k FROM json_each(?1) j JOIN identities i ON i.id=j.value ORDER BY j.key",
-            params![serde_json::to_string(&identities).map_err(err)?],|r|r.get::<_,i64>(0))?;
-        if keys.len() != source.audience.len() {
-            return Err(Error::forbidden());
-        }
         let audience = source
             .audience
             .iter()
-            .zip(keys)
-            .map(|(m, key)| {
-                (
+            .map(|member| {
+                let person = crate::identity::directory::lookup(c, &member.identity_id)?;
+                let (_, key) = person.keys.ok_or_else(Error::forbidden)?;
+                Ok((
                     key,
-                    m.identity_id.clone(),
-                    m.participant_id.clone(),
-                    m.membership_epoch,
-                )
+                    member.identity_id.clone(),
+                    member.participant_id.clone(),
+                    member.membership_epoch,
+                ))
             })
-            .collect();
+            .collect::<Result<Vec<_>>>()?;
         Ok(Self {
             source,
             policy,
@@ -408,27 +398,39 @@ pub(crate) fn projection(body: &[u8]) -> Result<Option<(Progress, String, Option
         s.sip.notice,
     )))
 }
-fn validate_target(c: &Connection, start: &Start, tenant: i64) -> Result<()> {
+fn validate_target(
+    c: &Connection,
+    start: &Start,
+    tenant: i64,
+    history: Option<&crate::identity::directory::Directory>,
+) -> Result<()> {
+    // This verifies the original scope only. Recovery cannot turn a withdrawn
+    // grant back into permission for fresh media.
+    let person = |id: &str| match history {
+        Some(index) => index.get(id).map_err(err),
+        None => crate::identity::directory::lookup(c, id).map_err(err),
+    };
     if let Some(v) = &start.public {
-        let valid:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM identities i JOIN conversations c ON c.tenant_id=i.tenant_id
-            WHERE i.id=?1 AND c.id=?2 AND i.tenant_id=?3 AND i.durable_tenant_k=?4 AND i.durable_principal_k=?5 AND c.conversation_k=?6)",
-            params![start.source.caller.identity_id,start.source.conversation_id,v.tenant,v.origin.tenant,v.origin.actor,v.origin.room],|r|r.get(0)).map_err(err)?;
-        if !valid {
+        let caller = person(&start.source.caller.identity_id)?;
+        let room: bool = c
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM conversations
+            WHERE id=?1 AND tenant_id=?2 AND conversation_k=?3)",
+                params![start.source.conversation_id, v.tenant, v.origin.room],
+                |r| r.get(0),
+            )
+            .map_err(err)?;
+        if !room
+            || caller.tenant_id != v.tenant
+            || caller.keys != Some((v.origin.tenant, v.origin.actor))
+        {
             return Err(Error::storage());
         }
     }
-    let valid: bool = c
-        .query_row(
-            "SELECT NOT EXISTS (
-        SELECT 1 FROM json_each(?1) j LEFT JOIN identities i ON i.id=json_extract(j.value,'$[1]')
-        AND i.durable_principal_k=json_extract(j.value,'$[0]') AND i.durable_tenant_k=?2
-        WHERE i.id IS NULL)",
-            params![serde_json::to_string(&start.audience).map_err(err)?, tenant],
-            |r| r.get(0),
-        )
-        .map_err(err)?;
-    if !valid {
-        return Err(Error::storage());
+    for (key, id, _, _) in &start.audience {
+        if person(id)?.keys != Some((tenant, *key)) {
+            return Err(Error::storage());
+        }
     }
     Ok(())
 }
@@ -842,6 +844,7 @@ impl State {
         w: &Signer,
         controls: &native_control::State,
         media: &mut media::Index,
+        history: &mut crate::identity::History,
     ) -> Result<()> {
         let env = decode(entry)?;
         let d = env.sip;
@@ -854,7 +857,12 @@ impl State {
             return Err(Error::storage());
         }
         if let Action::Prepare(start) = &d.action {
-            validate_target(c, start, d.origin.tenant)?;
+            validate_target(
+                c,
+                start,
+                d.origin.tenant,
+                Some(&history.before(c, entry.seq)?.identities),
+            )?;
         }
         let (child, p, notice) = self.sip_step(&parent, &d)?;
         if p != d.progress || notice != d.notice {
@@ -932,7 +940,7 @@ pub(crate) fn commit_if(
         _ => i64::MAX,
     };
     if let Action::Prepare(start) = &d.action {
-        validate_target(&tx, start, d.origin.tenant)?;
+        validate_target(&tx, start, d.origin.tenant, None)?;
     }
     if let Some(p) = &d.progress {
         store
@@ -1509,10 +1517,14 @@ impl Start {
         runtime: String,
     ) -> Result<Self> {
         let s = &self.source;
-        let (t,actor,room)=c.query_row(
-            "SELECT i.durable_tenant_k,i.durable_principal_k,v.conversation_k FROM identities i
-             JOIN conversations v ON v.id=?2 AND v.tenant_id=i.tenant_id WHERE i.id=?1 AND i.tenant_id=?3",
-            params![s.caller.identity_id,s.conversation_id,tenant],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(err)?;
+        let (t, actor) = crate::identity::directory::keys(c, &s.caller.identity_id, &tenant)?;
+        let room = c
+            .query_row(
+                "SELECT conversation_k FROM conversations WHERE id=?1 AND tenant_id=?2",
+                params![s.conversation_id, tenant],
+                |r| r.get(0),
+            )
+            .map_err(err)?;
         let origin = Origin {
             tenant: t,
             actor,

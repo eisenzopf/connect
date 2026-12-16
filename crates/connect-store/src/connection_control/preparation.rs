@@ -189,14 +189,14 @@ pub(crate) fn endpoint(
         return Ok(None);
     };
     crate::authority_facts::used_process_state();
-    let Some(e) = owner.resources.endpoint(id)? else {
-        return Ok(None);
-    };
+    // None denotes standalone operation only. A missing installed parent
+    // must not let a caller retry against an old verified endpoint row.
+    let e = owner.resources.endpoint(id)?.ok_or_else(Error::forbidden)?;
     if !e.verified()
         || owner
             .resources
             .device(&e.device.spec.id)?
-            .is_some_and(|device| device.revoked || device != e.device)
+            .is_none_or(|device| device.revoked || device != e.device)
     {
         return Err(Error::forbidden());
     }

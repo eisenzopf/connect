@@ -72,6 +72,7 @@ pub(crate) fn with_contacts<T>(
 pub(crate) struct Batch {
     pub(crate) contacts: voice::Delta,
     index: Option<Arc<Index>>,
+    sms: Option<crate::messages::journal::contact::Prepared>,
     planned: BTreeMap<String, Call>,
     facts: Vec<Fact>,
     order: Vec<String>,
@@ -110,6 +111,7 @@ impl Batch {
             contacts: Default::default(),
             cursor,
             planned: Default::default(),
+            sms: None,
             facts: Vec::new(),
             order: Vec::new(),
             resources: Default::default(),
@@ -121,11 +123,47 @@ impl Batch {
     pub(crate) fn decisions(c: &Connection) -> Result<Self> {
         Self::new(c, None)
     }
+    pub(crate) fn address_sms(
+        &mut self,
+        c: &Connection,
+        store: &Store,
+        sender: &crate::Actor,
+        hold: &voice::Hold,
+        members: &[connect_protocol::membership::MemberView],
+        until: i64,
+    ) -> Result<()> {
+        if !self.enabled()
+            || !self.facts.is_empty()
+            || self.cursor.is_some()
+            || self
+                .contacts
+                .events()
+                .last()
+                .is_none_or(|e| !e.message() || e.id() != hold.id)
+        {
+            return Err(Error::storage());
+        }
+        let (fact, mut prepared) = store.sms_message(c, sender, hold, members)?;
+        prepared.until = prepared.until.min(until);
+        self.facts.push(fact);
+        self.sms = Some(prepared);
+        Ok(())
+    }
     pub(crate) fn enabled(&self) -> bool {
         self.index.is_some()
     }
-    pub(in crate::transitions::provider_sessions) fn counts(&self) -> (u64, u64) {
-        (self.planned.len() as u64, self.open)
+    pub(in crate::transitions::provider_sessions) fn counts(&self) -> Result<(u64, u64)> {
+        let state = self
+            .index
+            .as_ref()
+            .ok_or_else(Error::forbidden)?
+            .0
+            .read()
+            .map_err(err)?;
+        Ok((
+            state.retained + state.by_id.len() as u64 + self.planned.len() as u64,
+            state.active + state.pending.len() as u64 + self.open,
+        ))
     }
     pub(in crate::transitions::provider_sessions) fn origin(
         &self,
@@ -155,6 +193,12 @@ impl Batch {
             id.into(),
         );
         let state = index.0.read().map_err(err)?;
+        if state.historical.contains(&resource) {
+            return Err(Error::new(
+                "provider-binding-conflict",
+                "Incoming resource already has a provider binding",
+            ));
+        }
         let Some(id) = self
             .resources
             .get(&resource)
@@ -312,6 +356,16 @@ impl Batch {
             }
             return tx.commit().map_err(err);
         }
+        if self
+            .contacts
+            .events()
+            .iter()
+            .filter(|e| e.message())
+            .count()
+            != usize::from(self.sms.is_some())
+        {
+            return Err(Error::storage());
+        }
         let owner = store.require_runtime_owner()?;
         let writer = owner.session_writer.get().ok_or_else(Error::storage)?;
         if !Arc::ptr_eq(
@@ -370,6 +424,9 @@ impl Batch {
         let tx = MovementTransaction::new(tx);
         let count = self.facts.iter().map(|f| f.deliveries.len()).sum();
         let debit = store.reserve_journal_deliveries(&tx, count)?;
+        if self.sms.is_some() {
+            receipts.push(store.reserve_application_receipt(&tx)?);
+        }
         for _ in self
             .contacts
             .events()
@@ -393,10 +450,15 @@ impl Batch {
                 .1
                 .push((r.conversation_id.clone(), r.session_id.clone(), key));
         }
-        if !current() || !owner.current() || crate::now() >= until {
-            return Err(Error::forbidden());
-        }
-        let mut seq = tx.commit().map_err(err)?;
+        let valid = || current() && owner.current() && crate::now() < until;
+        let mut seq = if let Some(sms) = self.sms.take() {
+            sms.commit(tx, writer, valid)?
+        } else {
+            if !valid() {
+                return Err(Error::forbidden());
+            }
+            tx.commit().map_err(err)?
+        };
         holds.1.clear();
         for receipt in receipts {
             receipt.committed();
@@ -423,4 +485,35 @@ impl Drop for Holds<'_> {
             let _ = self.0.retire_provider_release(&cid, &sid, key);
         }
     }
+}
+
+/// An invitation crosses an authority boundary. Keep competing decisions for
+/// the same private hold out until the original command returns and the
+/// account binding is committed. No SQLite or authority lock spans that call.
+pub(crate) struct Selection {
+    index: Arc<Index>,
+    id: String,
+}
+impl Drop for Selection {
+    fn drop(&mut self) {
+        self.index
+            .0
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .selecting
+            .remove(&self.id);
+    }
+}
+pub(crate) fn reserve_selection(c: &Connection, id: &str) -> Result<Selection> {
+    let index = installed(c).ok_or_else(Error::forbidden)?;
+    if !index.0.write().map_err(err)?.selecting.insert(id.into()) {
+        return Err(Error::new(
+            "conflict",
+            "Incoming decision already in progress",
+        ));
+    }
+    Ok(Selection {
+        index,
+        id: id.into(),
+    })
 }

@@ -1,43 +1,147 @@
-//! The only writer of `durable_tenants` and `durable_principals`.
-//!
-//! Tenants and principals are written by provisioning, when a tenant,
-//! identity, credential or device is created: rare, never per call. Each is
-//! one INSERT with a writer-assigned key; the text ID's UNIQUE index lets
-//! provisioning refuse a duplicate. The shared-file operation guard resolves
-//! a bound numeric owner by primary key inside the admission INSERT.
-//! The runtime holds the keys in its credential binding and passes them to
-//! every write, so the durable writer keeps no string-to-key map.
+//! Numeric addresses for installation setup and the mounted journal.
+//! The mounted writer receives the principal with its signed identity fact.
+//! Only isolated setup uses the original provisioning relations.
 use crate::check::{self, storage};
 use crate::keys::{Keys, PrincipalKey, TenantKey};
 use crate::worker::{Reads, Tx};
 use crate::{Error, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 
-// A relation usable inside the shared-file INSERT. Keep both name lookups
-// here, with the provisioner. No separate request-path statement or cache.
+// Revision three on the existing private provisioning subject binds the
+// installation-wide principal (subject_k) to a tenant. A new identity and
+// its numeric owner never commit separately.
+#[derive(Default)]
+pub(crate) struct Addresses {
+    tenants: std::collections::HashMap<String, i64>,
+    principals: std::collections::HashMap<(i64, String), i64>,
+    names: std::collections::HashMap<i64, String>,
+}
+pub(crate) struct Assignment {
+    tenant: i64,
+    principal: i64,
+    tenant_id: String,
+    id: String,
+}
+
+pub(crate) fn assignment(f: &crate::session_journal::Fact) -> Result<Option<Assignment>> {
+    if f.subject_kind != crate::session_journal::SUBJECT_PROVISIONING || f.revision != Some(3) {
+        return Ok(None);
+    }
+    // Store authenticates the full decision and its matched command.
+    // This worker only needs immutable numeric and public addresses.
+    #[derive(serde::Deserialize)]
+    struct Envelope {
+        decision: Decision,
+    }
+    #[derive(serde::Deserialize)]
+    struct Decision {
+        tenant: String,
+        tenant_key: i64,
+        principal: i64,
+        person: Person,
+    }
+    #[derive(serde::Deserialize)]
+    struct Person {
+        id: String,
+        tenant_id: String,
+        keys: (i64, i64),
+    }
+    let d = serde_json::from_slice::<Envelope>(&f.body)
+        .map_err(|_| Error::Storage)?
+        .decision;
+    if d.tenant != d.person.tenant_id
+        || d.tenant_key != f.tenant_k
+        || d.principal != f.actor_k
+        || d.person.keys != (f.tenant_k, f.subject_k)
+        || f.subject_k <= 0
+        || f.tenant_k <= 0
+        || f.session_k.is_some()
+        || f.conversation_k.is_some()
+        || !f.deliveries.is_empty()
+        || !matches!(f.phase, crate::session_journal::Phase::Immediate { .. })
+    {
+        return Err(Error::Invalid("crossed identity binding"));
+    }
+    check::id(&d.tenant, "tenant_id")?;
+    check::id(&d.person.id, "principal_id")?;
+    Ok(Some(Assignment {
+        tenant: f.tenant_k,
+        principal: f.subject_k,
+        tenant_id: d.tenant,
+        id: d.person.id,
+    }))
+}
+
+pub(crate) fn adopt(
+    keys: &mut Keys,
+    originals: &mut crate::originals::Originals,
+    assignment: Assignment,
+) -> Result<()> {
+    let Assignment {
+        tenant,
+        principal,
+        tenant_id,
+        id,
+    } = assignment;
+    let addresses = &mut originals.addresses;
+    if originals
+        .principals
+        .insert(principal, tenant)
+        .is_some_and(|prior| prior != tenant)
+        || addresses
+            .tenants
+            .insert(tenant_id, tenant)
+            .is_some_and(|prior| prior != tenant)
+        || addresses.names.insert(principal, id.clone()).is_some()
+        || addresses
+            .principals
+            .insert((tenant, id), principal)
+            .is_some()
+    {
+        return Err(Error::Invalid("crossed identity binding"));
+    }
+    keys.tenant = keys.tenant.max(tenant);
+    keys.principal = keys.principal.max(principal);
+    Ok(())
+}
+
+// Only mixed-file operation guards need text addresses. Constrain both
+// branches to the numeric key. The second branch seeks journal_subject,
+// including its tenant prefix. It runs only for a journal-assigned principal.
 macro_rules! public_owner {
-    ($key:literal) => {
+    ($tenant:literal,$key:literal) => {
         concat!(
             "(SELECT t.tenant_id, p.tenant_k, p.principal_id AS owner_id
               FROM durable_principals p JOIN durable_tenants t ON t.tenant_k=p.tenant_k
               WHERE p.principal_k=",
             $key,
+            " AND p.tenant_k=",
+            $tenant,
+            " UNION ALL ",
+            crate::session_journal::assigned_owner!($tenant, $key),
             ")"
         )
     };
 }
 pub(crate) use public_owner;
 
-// The independent Store writer still shares a file with this worker.
-// Check its existing unique key under the INSERT lock, with no extra
-// statement. Standalone worker files do not reference Store tables.
+// Private bootstrap grants itself its first address. Only a self-binding
+// with a reserved internal name can lack an earlier owner. Check the name
+// against both operation namespaces even for that first commit. CASE is
+// lazy in SQLite. A boolean OR could evaluate json_extract on another
+// subject's opaque binary evidence during the shared-file replay scan.
 pub(crate) const STORE_DISJOINT: &str = concat!(
-    "(b.mutation_id IS NULL OR (EXISTS (
-        SELECT 1 FROM durable_principals p
-          JOIN durable_tenants t ON t.tenant_k=p.tenant_k
-          LEFT JOIN main.operations o ON o.tenant_id=t.tenant_id AND o.owner_id=p.principal_id
-                                     AND o.operation_id=b.mutation_id
-         WHERE p.principal_k=b.actor_k AND p.tenant_k=b.tenant_k AND o.operation_id IS NULL)
+    "(b.mutation_id IS NULL OR ((CASE WHEN b.subject_kind=28 AND b.revision=3
+         AND b.subject_k=b.actor_k AND b.mutation_id GLOB 'identity_binding_*'
+     THEN NOT EXISTS (SELECT 1 FROM main.operations o
+            WHERE o.tenant_id=json_extract(CAST(b.body AS TEXT),'$.decision.tenant')
+              AND o.owner_id=json_extract(CAST(b.body AS TEXT),'$.decision.person.id')
+              AND o.operation_id=b.mutation_id)
+     ELSE EXISTS (SELECT 1 FROM ",
+    public_owner!("b.tenant_k", "b.actor_k"),
+    " k LEFT JOIN main.operations o ON o.tenant_id=k.tenant_id AND o.owner_id=k.owner_id
+                                    AND o.operation_id=b.mutation_id
+       WHERE o.operation_id IS NULL) END)
      AND (b.mutation_id NOT GLOB 'topology_*' OR ",
     crate::operations::external_movement_available!(),
     ")))"
@@ -65,7 +169,10 @@ impl Tx<'_> {
     /// refused with a conflict.
     pub fn provision_tenant(&mut self, id: &str) -> Result<TenantKey> {
         check::id(id, "tenant_id")?;
-        let key = self.keys.tenant + 1;
+        if self.live.originals.addresses.tenants.contains_key(id) {
+            return Err(Error::Conflict("tenant is already provisioned"));
+        }
+        let key = self.keys.tenant.checked_add(1).ok_or(Error::Storage)?;
         let inserted = self
             .sql
             .prepare_cached("INSERT INTO durable_tenants(tenant_k,tenant_id) VALUES(?1,?2)")
@@ -88,7 +195,16 @@ impl Tx<'_> {
     pub fn provision_principal(&mut self, tenant: TenantKey, id: &str) -> Result<PrincipalKey> {
         check::id(id, "principal_id")?;
         check::assigned(tenant.0, self.keys.tenant, "tenant key")?;
-        let key = self.keys.principal + 1;
+        if self
+            .live
+            .originals
+            .addresses
+            .principals
+            .contains_key(&(tenant.0, id.to_owned()))
+        {
+            return Err(Error::Conflict("principal is already provisioned"));
+        }
+        let key = self.keys.principal.checked_add(1).ok_or(Error::Storage)?;
         let inserted = self
             .sql
             .prepare_cached(
@@ -133,6 +249,9 @@ impl Reads<'_> {
     /// Provisioning and administration only, never the call path: the key
     /// of a provisioned tenant.
     pub fn tenant_by_id(&self, id: &str) -> Result<Option<TenantKey>> {
+        if let Some(key) = self.addresses.and_then(|a| a.tenants.get(id)) {
+            return Ok(Some(TenantKey(*key)));
+        }
         self.sql
             .prepare_cached("SELECT tenant_k FROM durable_tenants WHERE tenant_id=?1")
             .map_err(storage)?
@@ -144,6 +263,15 @@ impl Reads<'_> {
 
     /// Provisioning and administration only: a principal's key.
     pub fn principal_by_id(&self, tenant: TenantKey, id: &str) -> Result<Option<PrincipalKey>> {
+        if let Some(key) = self
+            .addresses
+            .and_then(|a| a.principals.get(&(tenant.0, id.to_owned())))
+        {
+            return Ok(Some(PrincipalKey {
+                key: *key,
+                tenant: tenant.0,
+            }));
+        }
         self.sql
             .prepare_cached(
                 "SELECT principal_k FROM durable_principals WHERE tenant_k=?1 AND principal_id=?2",
@@ -162,6 +290,13 @@ impl Reads<'_> {
 
     /// A principal's text ID, for presenting a stored key.
     pub fn principal_id(&self, principal: PrincipalKey) -> Result<Option<String>> {
+        if let Some(a) = self.addresses {
+            if let Some(id) = a.names.get(&principal.key) {
+                return Ok((a.principals.get(&(principal.tenant, id.clone()))
+                    == Some(&principal.key))
+                .then(|| id.clone()));
+            }
+        }
         self.sql
             .prepare_cached(
                 "SELECT principal_id FROM durable_principals WHERE principal_k=?1 AND tenant_k=?2",
@@ -172,9 +307,3 @@ impl Reads<'_> {
             .map_err(storage)
     }
 }
-
-/// Current principals for a scoped membership join. Only this module names
-/// the provisioning relation.
-pub(crate) const PROVISIONED: &str = "(SELECT principal_k,tenant_k FROM durable_principals)";
-
-pub(crate) const TENANT_KEYS: &str = "(SELECT tenant_k FROM durable_tenants)";

@@ -19,6 +19,14 @@ pub(crate) struct Saved {
     pub authority: String,
 }
 pub(crate) fn receipt(c: &Connection, actor: &str, id: &str) -> Result<Option<Saved>> {
+    if let Some(index) = crate::participant_routes::bindings::installed(c) {
+        if let Some(saved) = index.routing.receipt(actor, id)? {
+            return Ok(Some(saved));
+        }
+    }
+    if let Some(saved) = crate::voice::journal::saved(c, actor, id)? {
+        return Ok(Some(saved));
+    }
     if let Some(saved) = crate::connection_control::preparation::receipt(c, actor, id)? {
         return Ok(Some(saved));
     }
@@ -341,13 +349,7 @@ pub(super) fn save(
     } else {
         origin.map(|o| o.authority).unwrap_or("unbound")
     };
-    let tenant: String = c
-        .query_row_cached(
-            "SELECT tenant_id FROM identities WHERE id=?1",
-            [&actor.identity_id],
-            |r| r.get(0),
-        )
-        .map_err(|_| Error::storage())?;
+    let tenant = crate::identity::directory::lookup(c, &actor.identity_id)?.tenant_id;
     let (state, value, problem) = match result {
         Ok(v) => (
             "completed",

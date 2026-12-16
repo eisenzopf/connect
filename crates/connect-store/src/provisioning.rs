@@ -31,14 +31,11 @@ fn storage(error: rusqlite::Error) -> Error {
     }
 }
 fn identity_tenant(c: &Connection, identity: &str, active: bool) -> Result<String> {
-    c.query_row(
-        "SELECT tenant_id FROM identities WHERE id=?1 AND (?2=0 OR revoked=0)",
-        params![identity, active],
-        |r| r.get(0),
-    )
-    .optional()
-    .map_err(|_| Error::storage())?
-    .ok_or_else(Error::forbidden)
+    let person = crate::identity::directory::lookup(c, identity)?;
+    if active && person.revoked {
+        return Err(Error::forbidden());
+    }
+    Ok(person.tenant_id)
 }
 pub(crate) fn require_identity(
     c: &Connection,
@@ -70,23 +67,7 @@ fn endpoint(c: &Connection, id: &str) -> Result<ProvisioningOutcome> {
     })
 }
 fn identity(c: &Connection, id: &str) -> Result<ProvisioningOutcome> {
-    let (alias, kind, revision, revoked): (String, String, u64, bool) = c
-        .query_row(
-            "SELECT alias,kind,revision,revoked FROM identities WHERE id=?1",
-            [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )
-        .optional()
-        .map_err(|_| Error::storage())?
-        .ok_or_else(Error::forbidden)?;
-    Ok(ProvisioningOutcome::Identity {
-        identity_id: id.into(),
-        alias,
-        identity_kind: serde_json::from_value(serde_json::Value::String(kind))
-            .map_err(|_| Error::storage())?,
-        revision,
-        revoked,
-    })
+    crate::identity::directory::lookup(c, id)?.outcome()
 }
 fn credential(c: &Connection, id: &str) -> Result<ProvisioningOutcome> {
     if let Some(g) = crate::identity::grants::find(c, id)? {
@@ -229,6 +210,9 @@ impl Store {
         // Reserve addresses across identity fences until publication. Acquire
         // before the SQL writer and release after the private fact is visible.
         let installed = crate::operations::application::installed(&connection);
+        if installed.is_none() {
+            crate::identity::directory::require_unmounted(&connection)?;
+        }
         let _claims = installed
             .as_ref()
             .map(|i| i.resources.writer.lock())
@@ -253,8 +237,20 @@ impl Store {
         if let Some(value) = journal::replay(&tx, &actor, &tenant, &command, &digest)? {
             return Ok(value);
         }
-        let saved: Option<(String,String,Option<String>,bool)> = tx.query_row("SELECT digest,command_type,result_json,tombstoned FROM operations WHERE tenant_id=?1 AND owner_id=?2 AND operation_id=?3",params![tenant,actor.identity_id,command.operation_id()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))
-            .optional().map_err(|_|Error::storage())?;
+        let legacy = installed
+            .as_ref()
+            .map(|i| {
+                i.resources
+                    .legacy_admin(&tenant, &actor.identity_id, command.operation_id())
+            })
+            .transpose()?
+            .unwrap_or(true);
+        let saved: Option<(String, String, Option<String>, bool)> = if legacy {
+            tx.query_row("SELECT digest,command_type,result_json,tombstoned FROM operations WHERE tenant_id=?1 AND owner_id=?2 AND operation_id=?3",params![tenant,actor.identity_id,command.operation_id()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))
+            .optional().map_err(|_|Error::storage())?
+        } else {
+            None
+        };
         if let Some((old_digest, kind, result, tombstoned)) = saved {
             if old_digest != digest || kind != command.command_type() {
                 return Err(conflict());
@@ -277,13 +273,39 @@ impl Store {
             .map(|i| i.resources.prepare(&tx, self, &actor, &tenant, &command))
             .transpose()?
             .flatten();
-        let outcome = match &resource {
-            Some(r) => r.outcome(),
-            None => apply(&tx, &actor, &tenant, &command, self)?,
+        let person = if let (
+            Some(installed),
+            ProvisioningCommand::Identity {
+                alias,
+                kind,
+                display_name,
+                ..
+            },
+        ) = (&installed, &command)
+        {
+            let id = format!("id_{}", uuid::Uuid::new_v4());
+            if !actor.permits_recipient(&id) {
+                return Err(Error::forbidden());
+            }
+            Some(installed.identities.create(
+                &id,
+                alias,
+                &tenant,
+                kind.as_str(),
+                display_name.clone(),
+            )?)
+        } else {
+            None
+        };
+        let outcome = match (&resource, &person) {
+            (Some(r), None) => r.outcome(),
+            (None, Some(person)) => person.outcome()?,
+            (None, None) => apply(&tx, &actor, &tenant, &command, self)?,
+            _ => return Err(Error::storage()),
         };
         if installed.is_some() {
             journal::commit(
-                self, tx, &actor, &tenant, &command, &digest, &outcome, resource,
+                self, tx, &actor, &tenant, &command, &digest, &outcome, resource, person,
             )?;
             match &command {
                 ProvisioningCommand::VerifyEndpoint { .. } => {

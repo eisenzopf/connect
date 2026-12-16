@@ -9,7 +9,7 @@ use connect_protocol::{Limits, Operation, Outcome};
 use connect_server::voice::Worker;
 use connect_service::Service;
 use connect_store::{Scope, Store, VoiceRoute};
-use rusqlite::OptionalExtension;
+
 use std::{
     sync::{
         atomic::{AtomicUsize, Ordering},
@@ -19,6 +19,9 @@ use std::{
 };
 struct Driver {
     discoveries: AtomicUsize,
+    discovered: tokio::sync::Notify,
+    reads: AtomicUsize,
+    finish_on_read: bool,
     starts: AtomicUsize,
     ends: AtomicUsize,
     normalization_fails: bool,
@@ -58,6 +61,7 @@ impl VoiceConnector for Driver {
     async fn inbound(&self, q: &VoiceQuery) -> Result<Vec<InboundCall>, Failure> {
         assert!(self.discover, "undeclared discovery was dispatched");
         self.discoveries.fetch_add(1, Ordering::SeqCst);
+        self.discovered.notify_one();
         Ok(vec![InboundCall {
             provider_id: self.remote().id,
             assistant_id: q.assistant_id.clone(),
@@ -74,8 +78,14 @@ impl VoiceConnector for Driver {
         self.starts.fetch_add(1, Ordering::SeqCst);
         Ok(self.remote())
     }
-    async fn status(&self, _: &str) -> Result<RemoteCall, Failure> {
-        Ok(self.remote())
+    async fn status(&self, id: &str) -> Result<RemoteCall, Failure> {
+        let mut remote = self.remote();
+        assert_eq!(remote.id, id);
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        if self.finish_on_read {
+            remote.state = "ended".into();
+        }
+        Ok(remote)
     }
     async fn end(&self, _: &str, _: Option<&str>) -> Result<RemoteCall, Failure> {
         self.ends.fetch_add(1, Ordering::SeqCst);
@@ -130,6 +140,8 @@ impl Fixture {
         else {
             panic!("room")
         };
+        let service = Service::new(store.clone());
+        service.install_connector_journal().unwrap();
         store
             .configure_voice_route(
                 &key,
@@ -146,7 +158,7 @@ impl Fixture {
             .unwrap();
         Self {
             _dir: dir,
-            service: Service::new(store),
+            service,
             key,
             cid: c.id,
         }
@@ -172,6 +184,7 @@ impl Fixture {
     }
     async fn wait(&self, id: &str, state: &str) {
         let until = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut changed = self.service.store.voice_changes().unwrap();
         loop {
             let Outcome::Call(call) = self
                 .service
@@ -195,19 +208,14 @@ impl Fixture {
                 "state {} expected {state}",
                 call.state
             );
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            tokio::time::timeout_at(until, changed.changed())
+                .await
+                .unwrap()
+                .unwrap();
         }
     }
     fn projection(&self, id: &str) -> Projection {
-        let c = rusqlite::Connection::open(self.service.store.path()).unwrap();
-        let s: String = c
-            .query_row(
-                "SELECT projection_json FROM connector_voice_observations WHERE call_id=?1",
-                [id],
-                |r| r.get(0),
-            )
-            .unwrap();
-        serde_json::from_str(&s).unwrap()
+        self.service.store.voice_evidence(id).unwrap().1.unwrap()
     }
 }
 #[tokio::test]
@@ -215,6 +223,9 @@ async fn worker_uses_declared_receipts_for_start_status_end_and_replays_once() {
     let f = Fixture::new();
     let d = Arc::new(Driver {
         discoveries: AtomicUsize::new(0),
+        discovered: tokio::sync::Notify::new(),
+        reads: AtomicUsize::new(0),
+        finish_on_read: false,
         starts: AtomicUsize::new(0),
         ends: AtomicUsize::new(0),
         normalization_fails: false,
@@ -244,10 +255,43 @@ async fn worker_uses_declared_receipts_for_start_status_end_and_replays_once() {
     assert_eq!(d.ends.load(Ordering::SeqCst), 1);
 }
 #[tokio::test]
+async fn operator_observation_reads_an_existing_binding_without_redial_or_hangup() {
+    let f = Fixture::new();
+    let d = Arc::new(Driver {
+        discoveries: AtomicUsize::new(0),
+        discovered: tokio::sync::Notify::new(),
+        reads: AtomicUsize::new(0),
+        finish_on_read: true,
+        starts: AtomicUsize::new(0),
+        ends: AtomicUsize::new(0),
+        normalization_fails: false,
+        can_start: true,
+        discover: false,
+    });
+    let id = f.start();
+    let w = Worker::with_driver(f.service.clone(), d.clone()).unwrap();
+    f.wait(&id, "in-progress").await;
+    // Ordinary status reads produce no connector requests.
+    f.wait(&id, "in-progress").await;
+    assert_eq!(d.reads.load(Ordering::SeqCst), 0);
+    assert_eq!(w.request_reconciliation().unwrap(), 1);
+    f.wait(&id, "ended").await;
+    assert_eq!(w.request_reconciliation().unwrap(), 0);
+    w.shutdown().await.unwrap();
+    assert_eq!(d.starts.load(Ordering::SeqCst), 1);
+    assert_eq!(d.reads.load(Ordering::SeqCst), 1);
+    assert_eq!(d.ends.load(Ordering::SeqCst), 0);
+    assert_eq!(d.discoveries.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
 async fn failed_normalization_after_start_is_uncertain_and_restart_never_redials() {
     let f = Fixture::new();
     let d = Arc::new(Driver {
         discoveries: AtomicUsize::new(0),
+        discovered: tokio::sync::Notify::new(),
+        reads: AtomicUsize::new(0),
+        finish_on_read: false,
         starts: AtomicUsize::new(0),
         ends: AtomicUsize::new(0),
         normalization_fails: true,
@@ -269,6 +313,9 @@ async fn missing_start_capability_refuses_before_io_and_records_typed_failure() 
     let f = Fixture::new();
     let d = Arc::new(Driver {
         discoveries: AtomicUsize::new(0),
+        discovered: tokio::sync::Notify::new(),
+        reads: AtomicUsize::new(0),
+        finish_on_read: false,
         starts: AtomicUsize::new(0),
         ends: AtomicUsize::new(0),
         normalization_fails: false,
@@ -292,6 +339,9 @@ async fn discovery_imports_terminal_typed_receipt_once_without_dial_and_replays_
         .unwrap();
     let d = Arc::new(Driver {
         discoveries: AtomicUsize::new(0),
+        discovered: tokio::sync::Notify::new(),
+        reads: AtomicUsize::new(0),
+        finish_on_read: false,
         starts: AtomicUsize::new(0),
         ends: AtomicUsize::new(1),
         normalization_fails: false,
@@ -300,35 +350,37 @@ async fn discovery_imports_terminal_typed_receipt_once_without_dial_and_replays_
     });
     let w = Worker::with_driver(f.service.clone(), d.clone()).unwrap();
     let until = tokio::time::Instant::now() + Duration::from_secs(5);
-    let db = rusqlite::Connection::open(f.service.store.path()).unwrap();
+    let mut changed = f.service.store.voice_changes().unwrap();
     let id = loop {
-        let id: Option<String> = db
-            .query_row(
-                "SELECT id FROM voice_calls WHERE direction='inbound'",
-                [],
-                |r| r.get(0),
-            )
-            .optional()
-            .unwrap();
-        if let Some(id) = id {
+        if let Some(id) = f
+            .service
+            .store
+            .voice_provider_binding(&d.remote().id)
+            .unwrap()
+        {
             break id;
         }
-        assert!(
-            tokio::time::Instant::now() < until,
-            "no inbound receipt imported"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::time::timeout_at(until, changed.changed())
+            .await
+            .unwrap()
+            .unwrap();
     };
+    assert_eq!(
+        f.service.store.voice_evidence(&id).unwrap().0.direction,
+        "inbound"
+    );
     assert_eq!(f.projection(&id).state, State::Voice(VoiceState::Ended));
     w.shutdown().await.unwrap();
     let w = Worker::with_driver(f.service.clone(), d.clone()).unwrap();
     tokio::time::sleep(Duration::from_millis(150)).await;
     w.shutdown().await.unwrap();
+    assert_eq!(f.service.store.voice_calls_for_test().unwrap().len(), 1);
     assert_eq!(
-        db.query_row("SELECT COUNT(*) FROM voice_calls", [], |r| r
-            .get::<_, u64>(0))
+        f.service
+            .store
+            .voice_provider_binding(&d.remote().id)
             .unwrap(),
-        1
+        Some(id)
     );
     assert_eq!(d.starts.load(Ordering::SeqCst), 0);
 }
@@ -343,6 +395,9 @@ async fn discovery_decoder_failure_keeps_scan_cursor_without_import_or_dial() {
     let before = f.service.store.voice_ingresses().unwrap()[0].scanned_until;
     let d = Arc::new(Driver {
         discoveries: AtomicUsize::new(0),
+        discovered: tokio::sync::Notify::new(),
+        reads: AtomicUsize::new(0),
+        finish_on_read: false,
         starts: AtomicUsize::new(0),
         ends: AtomicUsize::new(1),
         normalization_fails: true,
@@ -351,15 +406,20 @@ async fn discovery_decoder_failure_keeps_scan_cursor_without_import_or_dial() {
     });
     let w = Worker::with_driver(f.service.clone(), d.clone()).unwrap();
     let until = tokio::time::Instant::now() + Duration::from_secs(5);
-    while d.discoveries.load(Ordering::SeqCst) == 0 {
-        assert!(tokio::time::Instant::now() < until, "discovery did not run");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    tokio::time::timeout_at(until, d.discovered.notified())
+        .await
+        .unwrap();
+    assert_eq!(w.request_reconciliation().unwrap(), 0);
+    tokio::time::timeout_at(until, d.discovered.notified())
+        .await
+        .unwrap();
+    assert!(d.discoveries.load(Ordering::SeqCst) >= 2);
     w.shutdown().await.unwrap();
     assert_eq!(
         f.service.store.voice_ingresses().unwrap()[0].scanned_until,
         before
     );
+    assert!(f.service.store.voice_calls_for_test().unwrap().is_empty());
     let db = rusqlite::Connection::open(f.service.store.path()).unwrap();
     assert_eq!(
         db.query_row("SELECT COUNT(*) FROM voice_calls", [], |r| r
@@ -380,6 +440,9 @@ impl PendingDriver {
         Arc::new(Self {
             inner: Driver {
                 discoveries: AtomicUsize::new(0),
+                discovered: tokio::sync::Notify::new(),
+                reads: AtomicUsize::new(0),
+                finish_on_read: false,
                 starts: AtomicUsize::new(0),
                 ends: AtomicUsize::new(0),
                 normalization_fails: false,
@@ -420,21 +483,16 @@ impl VoiceConnector for PendingDriver {
 }
 async fn raw_state(f: &Fixture, id: &str, expected: &str) {
     let until = tokio::time::Instant::now() + Duration::from_secs(6);
+    let mut changed = f.service.store.voice_changes().unwrap();
     loop {
-        let c = rusqlite::Connection::open(f.service.store.path()).unwrap();
-        let state: String = c
-            .query_row("SELECT state FROM voice_calls WHERE id=?1", [id], |r| {
-                r.get(0)
-            })
-            .unwrap();
+        let state = f.service.store.voice_evidence(id).unwrap().0.state;
         if state == expected {
             return;
         }
-        assert!(
-            tokio::time::Instant::now() < until,
-            "{state} expected {expected}"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::time::timeout_at(until, changed.changed())
+            .await
+            .unwrap_or_else(|_| panic!("{state} expected {expected}"))
+            .unwrap();
     }
 }
 #[tokio::test]
@@ -520,7 +578,7 @@ async fn captured_voice_worker_retries_only_metadata_through_record_outage_and_r
     let f = Fixture::new();
     let id = f.start();
     let c = rusqlite::Connection::open(f.service.store.path()).unwrap();
-    c.execute_batch("CREATE TRIGGER fail_capture BEFORE INSERT ON connector_voice_observations BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
+    c.execute_batch("CREATE TRIGGER fail_capture BEFORE INSERT ON durable_journal_facts WHEN NEW.subject_kind=50 AND NEW.revision>=3 BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
     let d = PendingDriver::new();
     let worker = Worker::with_driver(f.service.clone(), d.clone()).unwrap();
     tokio::time::timeout(Duration::from_secs(3), d.entered.notified())

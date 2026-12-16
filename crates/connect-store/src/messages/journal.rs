@@ -19,6 +19,7 @@ use std::{
 };
 
 mod command;
+pub(crate) mod contact;
 pub(crate) mod native;
 pub(crate) mod providers;
 mod task;
@@ -322,8 +323,10 @@ impl Index {
         records: &crate::records::mutations::journal::Records,
         effects: &crate::tasks::EffectIndex,
         grants: &crate::tasks::grants::journal::Index,
+        voice: &crate::transitions::provider_sessions::journal::Index,
     ) -> Result<Arc<Self>> {
         let mut state = State::default();
+        let mut sms = voice.take_sms_links()?;
         // Historical messages share the byte ceiling with journal history.
         state.bytes = c
             .query_row(
@@ -332,6 +335,7 @@ impl Index {
                 |r| r.get(0),
             )
             .map_err(storage)?;
+        state.routes.load_historical_rooms(c)?;
         state.bootstrap_reports(c)?;
         state.replies.restore_pending(c)?;
         // An invoking task publishes its effect before the receiving task's
@@ -427,6 +431,18 @@ impl Index {
                     source.verify(c)?;
                 }
                 state.check(&env.change)?;
+                let incoming_sms = env.change.incoming.as_ref().is_some_and(|r| r.sms_contact);
+                if let Some((digest, id, tenant)) = sms.remove(&cursor) {
+                    if !incoming_sms
+                        || tenant != env.change.tenant
+                        || digest != <[u8; 32]>::from(Sha256::digest(&entry.fact.body))
+                    {
+                        return Err(Error::storage());
+                    }
+                    contact::validate(&env.change, &voice.sms_hold(&id)?)?;
+                } else if incoming_sms {
+                    return Err(Error::storage());
+                }
                 if env.change.task.is_some() {
                     required_effect = Some(cursor.checked_add(1).ok_or_else(Error::storage)?);
                 }
@@ -439,13 +455,14 @@ impl Index {
             }
         }
         enrollment.finish()?;
-        if required_effect.is_some() {
+        if required_effect.is_some() || !sms.is_empty() {
             return Err(Error::storage());
         }
         if let Some((last, change)) = reply {
             state.install_extras(&change, effects, work)?;
             state.apply(last, change, originals)?;
         }
+        state.routes.recover_stops(&originals.routing)?;
         Ok(Arc::new(Self(RwLock::new(state))))
     }
 }

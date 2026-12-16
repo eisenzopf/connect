@@ -351,8 +351,10 @@ async fn main() -> Result<()> {
             let operator = ClientConfig::load(&config)?;
             let server = ServerConfig::load(&server_config)?;
             let store = connect_store::Store::open(&server.database, server.limits)?;
-            let authority = store.authenticate(&operator.credential)?;
-            store.discard_failed_chat_job(&authority, &job_id)?;
+            let service = connect_service::Service::new(std::sync::Arc::new(store));
+            service.install_connector_journal()?;
+            let authority = service.store.authenticate(&operator.credential)?;
+            service.store.discard_failed_chat_job(&authority, &job_id)?;
             println!("Definite rejected chat job acknowledged; no provider retry was made.");
         }
         Command::Demo {
@@ -463,6 +465,9 @@ async fn main() -> Result<()> {
             let server = ServerConfig::load(&server_config)?;
             let _lock = connect_server::installation::InstallationLock::acquire(&server.database)?;
             let store = connect_store::Store::open(&server.database, server.limits)?;
+            let service = connect_service::Service::new(std::sync::Arc::new(store));
+            service.install_connector_journal()?;
+            let store = &service.store;
             let actor = store.authenticate(&config.credential)?;
             store.configure_voice_ingress(&actor.credential_id, &route, &phone_number_id)?;
             println!("Inbound voice route configured");
@@ -476,6 +481,9 @@ async fn main() -> Result<()> {
             let server = ServerConfig::load(&server_config)?;
             let _lock = connect_server::installation::InstallationLock::acquire(&server.database)?;
             let store = connect_store::Store::open(&server.database, server.limits)?;
+            let service = connect_service::Service::new(std::sync::Arc::new(store));
+            service.install_connector_journal()?;
+            let store = &service.store;
             let actor = store.authenticate(&config.credential)?;
             let route: connect_store::VoiceRoute = serde_json::from_slice(&std::fs::read(input)?)?;
             store.configure_voice_route(&actor.credential_id, &route)?;
@@ -490,6 +498,9 @@ async fn main() -> Result<()> {
             let server = ServerConfig::load(&server_config)?;
             let _lock = connect_server::installation::InstallationLock::acquire(&server.database)?;
             let store = connect_store::Store::open(&server.database, server.limits)?;
+            let service = connect_service::Service::new(std::sync::Arc::new(store));
+            service.install_connector_journal()?;
+            let store = &service.store;
             let actor = store.authenticate(&config.credential)?;
             let route: connect_store::Route = serde_json::from_slice(&std::fs::read(input)?)?;
             store.configure_route(&actor.credential_id, &route)?;

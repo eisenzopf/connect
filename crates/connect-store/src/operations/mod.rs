@@ -260,6 +260,13 @@ fn execute_context(
             "Durable request receipt capacity exceeded; no acceptance recorded",
         ));
     }
+    if matches!(operation, Operation::AvailabilitySet { .. }) && application::installed(c).is_some()
+    {
+        current_actor(c, actor)?;
+        return crate::participant_routes::bindings::stage_availability(
+            c, store, actor, operation, resources, &digest, context,
+        );
+    }
     if let Operation::ConnectionPrepare { request } = operation {
         if context.is_none() && application::installed(c).is_some() {
             current_actor(c, actor)?;
@@ -267,6 +274,15 @@ fn execute_context(
                 store, c, actor, request, resources, &digest,
             );
         }
+    }
+    if matches!(
+        operation,
+        Operation::CallStart { .. } | Operation::CallEnd { .. }
+    ) {
+        current_actor(c, actor)?;
+        return crate::voice::journal::stage(
+            c, store, actor, operation, resources, &digest, context,
+        );
     }
     // A rejected operation must not commit partial SQL writes. The enclosing
     // transaction retains its canonical rejection, except on storage failure.
@@ -324,7 +340,14 @@ fn execute_context(
         .map_err(|_| Error::storage())?;
     // Task invocation IDs remain in their task namespace. Do not label one as
     // a core operation that can be queried through operation.get/request_status.
-    if context.is_none() {
+    // SIP queues and end intents produce no SQL journal events. Avoid
+    // writing a synthetic context row that also assumes a SQL principal.
+    let journal_context = context.is_none()
+        && !matches!(
+            operation,
+            Operation::SipDial { .. } | Operation::SipEnd { .. }
+        );
+    if journal_context {
         c.execute(
             "INSERT INTO journal_context VALUES(1,?1,?2)",
             params![actor.identity_id, id],
@@ -374,8 +397,10 @@ fn execute_context(
             .authority_writer_boundary
             .restore_operations(notices)?;
     }
-    c.execute("DELETE FROM journal_context WHERE singleton=1", [])
-        .map_err(|_| Error::storage())?;
+    if journal_context {
+        c.execute("DELETE FROM journal_context WHERE singleton=1", [])
+            .map_err(|_| Error::storage())?;
+    }
     c.execute_batch("RELEASE connect_operation")
         .map_err(|_| Error::storage())?;
     if result

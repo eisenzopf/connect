@@ -12,10 +12,10 @@
     "contracts/connect-events.md:11",
     "crates/connect-durable/migrations/013_session_journal.sql:4",
     "crates/connect-durable/migrations/013_session_journal.sql:40",
-    "crates/connect-durable/src/session_journal.rs:619",
-    "crates/connect-durable/src/session_journal.rs:685",
-    "crates/connect-durable/src/session_journal.rs:929",
-    "crates/connect-durable/src/session_journal.rs:994"
+    "crates/connect-durable/src/session_journal.rs:632",
+    "crates/connect-durable/src/session_journal.rs:698",
+    "crates/connect-durable/src/session_journal.rs:944",
+    "crates/connect-durable/src/session_journal.rs:1010"
   ],
   "flows": {
     "invite": {

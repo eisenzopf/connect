@@ -487,6 +487,13 @@ impl Ledger {
                 if let Some(history) = History::required(f)? {
                     pending_history = Some((entry.seq.checked_add(1).ok_or(BAD)?, history));
                 }
+                if let Some(binding) = crate::provisioning::assignment(f)? {
+                    crate::provisioning::adopt(keys, originals, binding)?;
+                    // Local bootstrap does not own a public receipt.
+                    if f.actor_k == f.subject_k {
+                        return Ok(());
+                    }
+                }
                 match f.subject_kind {
                     crate::session_journal::SUBJECT_CREDENTIAL_GRANT
                     | crate::session_journal::SUBJECT_PROTECTED_PARENT => {
@@ -499,6 +506,24 @@ impl Ledger {
                         {
                             return Err(BAD);
                         }
+                        return Ok(());
+                    }
+                    crate::session_journal::SUBJECT_ROUTING
+                    | crate::session_journal::SUBJECT_TELEPHONE => {
+                        if !crate::movement::sealed_application(f) {
+                            return Err(BAD);
+                        }
+                        if (f.subject_kind == crate::session_journal::SUBJECT_ROUTING
+                            && f.revision == Some(2))
+                            || f.subject_kind == crate::session_journal::SUBJECT_TELEPHONE
+                                && !matches!(&f.phase,crate::session_journal::Phase::Immediate{mutation_id,..} if mutation_id.starts_with("telephone_progress_"))
+                        {
+                            application_receipts =
+                                application_receipts.checked_add(1).ok_or(BAD)?;
+                        }
+                        deliveries = deliveries
+                            .checked_add(f.deliveries.len() as u64)
+                            .ok_or(BAD)?;
                         return Ok(());
                     }
                     crate::session_journal::SUBJECT_INCOMING_CONTACT => {

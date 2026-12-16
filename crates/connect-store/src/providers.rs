@@ -44,6 +44,9 @@ impl std::fmt::Debug for ProviderJob {
     }
 }
 pub(crate) fn route(c: &Connection, id: &str) -> Result<Route> {
+    if let Some(index) = crate::participant_routes::bindings::installed(c) {
+        return index.routing.route(id)?.ok_or_else(Error::forbidden);
+    }
     c.query_row("SELECT id,identity_id,credential_id,conversation_id,connector,target,source,enabled,incoming_to_json FROM connector_routes WHERE id=?1", [id], |r| Ok(Route { id:r.get(0)?,identity_id:r.get(1)?,credential_id:r.get(2)?,conversation_id:r.get(3)?,connector:r.get(4)?,target:r.get(5)?,source:r.get(6)?,enabled:r.get(7)?,incoming_to:serde_json::from_str(&r.get::<_,String>(8)?).map_err(|_|rusqlite::Error::InvalidQuery)? })).map_err(|_|Error::forbidden())
 }
 pub(crate) fn enqueue(
@@ -102,9 +105,9 @@ pub(crate) fn status(
     conversation: &str,
     limit: u32,
 ) -> Result<Vec<ProviderDelivery>> {
-    let mut current = installed::status(c, actor, conversation, limit)?;
+    let (mut current, has_history) = installed::status(c, actor, conversation, limit)?;
     let limit = limit.saturating_sub(current.len() as u32);
-    if limit == 0 {
+    if !has_history || limit == 0 {
         return Ok(current);
     }
     let mut st=c.prepare("SELECT j.id,j.message_id,r.connector,j.state,j.provider_id,j.sms_decision,j.sms_grant_id,j.refusal_code FROM provider_jobs j JOIN connector_routes r ON j.route_id=r.id JOIN messages m ON m.id=j.message_id WHERE r.conversation_id=?1 AND (m.sender=?3 OR EXISTS(SELECT 1 FROM json_each(?4) WHERE value IN(m.sender,'*'))) AND (m.sender=?3 OR r.identity_id=?3) AND (r.identity_id=?3 OR EXISTS(SELECT 1 FROM json_each(?4) WHERE value IN(r.identity_id,'*'))) AND EXISTS(SELECT 1 FROM content_audiences a JOIN participants p ON p.participant_id=a.participant_id AND p.membership_epoch=a.membership_epoch AND p.active=1 WHERE a.kind='message' AND a.id=m.id AND p.identity_id=?3) ORDER BY j.sequence DESC LIMIT ?2").map_err(|_|Error::storage())?;
@@ -160,7 +163,8 @@ impl Store {
         self.require_runtime_conversations(&tx, &authority, &targets)?;
         let administrator = actor_from_connection(&tx, operator)?;
         administrator.require("admin")?;
-        let tenant:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM identities i JOIN conversations c ON c.tenant_id=i.tenant_id WHERE i.id=?1 AND c.id=?2)",params![administrator.identity_id,value.conversation_id],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let tenant = crate::membership::journal::room(&tx, &value.conversation_id)?.tenant
+            == crate::identity::directory::lookup(&tx, &administrator.identity_id)?.tenant_id;
         if !tenant || !administrator.permits_recipient(&value.identity_id) {
             return Err(Error::forbidden());
         }
@@ -188,8 +192,9 @@ impl Store {
         }
         if let connect_protocol::messages::MessageAudience::Participants(ids) = &value.incoming_to {
             for id in ids {
-                let identity:Option<String>=tx.query_row("SELECT identity_id FROM participants WHERE participant_id=?1 AND conversation_id=?2 AND active=1",params![id,value.conversation_id],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
-                let identity = identity.ok_or_else(Error::forbidden)?;
+                let identity =
+                    crate::membership::journal::participant(&tx, &value.conversation_id, id)?
+                        .identity_id;
                 if !administrator.permits_recipient(&identity)
                     || !sender.permits_recipient(&identity)
                 {
@@ -199,6 +204,15 @@ impl Store {
         }
         let descriptor = self.connector(&value.connector)?;
         crate::connector_registry::validate(descriptor, &value.target, value.source.as_deref())?;
+        if crate::participant_routes::bindings::installed(&tx).is_some() {
+            return crate::participant_routes::bindings::commit(
+                self,
+                tx,
+                Some(&administrator),
+                crate::participant_routes::bindings::Change::Message(value.clone()),
+            )
+            .map(|_| ());
+        }
         let exists: bool = tx
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM connector_routes WHERE id=?1)",
@@ -635,6 +649,30 @@ impl Store {
             .transpose()
             .map_err(|_| Error::storage())?;
         let (source, target) = pair.unwrap_or(("", ""));
+        if crate::participant_routes::bindings::installed(&*self.connection()?).is_some()
+            && pair.is_some()
+        {
+            let mut c = self.connection()?;
+            let tx = c
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|_| Error::storage())?;
+            let ids = crate::participant_routes::bindings::sms_ids(&tx, target, source, &scope)?;
+            let [id] = ids.as_slice() else {
+                return Err(Error::forbidden());
+            };
+            crate::provider_message_endpoints::current(&tx, &route(&tx, id)?)?;
+            if installed::sms_job(&tx, provider_id, routes)?.is_some() {
+                return Err(Error::new(
+                    "authority-unavailable",
+                    "SMS dispatch was bound during admission",
+                ));
+            }
+            let tx = crate::artifacts::Transaction::new(self, tx);
+            let accepted =
+                installed::early::admit(self, &tx, id, provider_id, event_id, digest, state)?;
+            tx.commit()?;
+            return Ok(accepted);
+        }
         // Retaining an early signed fact changes no Conversation. Do not
         // acquire a writer behind the original transport's read custody. Only
         // already-attributed jobs need the journal/effect mutation authority.
@@ -742,13 +780,18 @@ pub(crate) fn sms_final_key(
     provider: &str,
     state: &str,
 ) -> Result<String> {
-    let bound: bool = c
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM provider_message_endpoints WHERE route_id=?1)",
-            [route],
-            |r| r.get(0),
-        )
-        .map_err(|_| Error::storage())?;
+    let bound = if let Some(index) = crate::participant_routes::bindings::installed(c) {
+        index.routing.binding(route)?.is_some()
+    } else {
+        let bound: bool = c
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM provider_message_endpoints WHERE route_id=?1)",
+                [route],
+                |r| r.get(0),
+            )
+            .map_err(|_| Error::storage())?;
+        bound
+    };
     Ok(if bound {
         format!(
             "telnyx-final-route:{}:{state}",

@@ -5517,12 +5517,12 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Service::execute_with_expiry",
      "path": "crates/connect-service/src/lib.rs",
-     "line": 1194
+     "line": 1247
     },
     {
      "symbol": "Service::publish_session_observation",
      "path": "crates/connect-service/src/lib.rs",
-     "line": 1343
+     "line": 1396
     }
    ],
    "chart": [],
@@ -5914,7 +5914,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "listener": "Application HTTPS or combined listener",
    "family": "artifact",
    "mode": "read + byte delivery",
-   "service": "Service::execute (crates/connect-service/src/lib.rs:1184)",
+   "service": "Service::execute (crates/connect-service/src/lib.rs:1237)",
    "client": "HttpClient.download_artifact_chunk (sdk/python/connect_sdk/http.py:78) | HttpClient.downloadArtifactChunk (sdk/typescript/src/http.ts:124) | BrowserHttpClient.downloadArtifactChunk (sdk/typescript/src/browser_http.ts:94)",
    "operations": [
     {
@@ -5939,7 +5939,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "listener": "Application HTTPS or combined listener",
    "family": "artifact",
    "mode": "staged write",
-   "service": "Service::execute (crates/connect-service/src/lib.rs:1184)",
+   "service": "Service::execute (crates/connect-service/src/lib.rs:1237)",
    "client": "HttpClient.upload_artifact_chunk (sdk/python/connect_sdk/http.py:69) | HttpClient.uploadArtifactChunk (sdk/typescript/src/http.ts:95) | BrowserHttpClient.uploadArtifactChunk (sdk/typescript/src/browser_http.ts:66)",
    "operations": [
     {
@@ -5964,7 +5964,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "listener": "Application HTTPS or combined listener",
    "family": "artifact",
    "mode": "read + byte delivery",
-   "service": "Service::execute (crates/connect-service/src/lib.rs:1184)",
+   "service": "Service::execute (crates/connect-service/src/lib.rs:1237)",
    "client": null,
    "operations": [
     {
@@ -5990,7 +5990,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "listener": "Application HTTPS or combined listener",
    "family": "artifact",
    "mode": "staged write",
-   "service": "Service::execute (crates/connect-service/src/lib.rs:1184)",
+   "service": "Service::execute (crates/connect-service/src/lib.rs:1237)",
    "client": null,
    "operations": [
     {
@@ -6026,7 +6026,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "listener": "Application HTTPS or combined listener",
    "family": "dispatch",
    "mode": "dispatch",
-   "service": "Service::execute_authenticated (crates/connect-service/src/authenticated_operations.rs:98) → Service::execute_with_expiry (crates/connect-service/src/lib.rs:1191)",
+   "service": "Service::execute_authenticated (crates/connect-service/src/authenticated_operations.rs:98) → Service::execute_with_expiry (crates/connect-service/src/lib.rs:1244)",
    "client": "ApplicationClient::execute (crates/connect-client/src/application.rs:122) | HttpClient.request (sdk/python/connect_sdk/http.py:26) | HttpClient.request (sdk/typescript/src/http.ts:33) | BrowserHttpClient.request (sdk/typescript/src/browser_http.ts:39)",
    "operations": [
     {
@@ -6409,7 +6409,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "availability_set",
      "family": "availability",
      "mode": "write",
-     "implementation": "Operation::AvailabilitySet (crates/connect-store/src/operations/mutations.rs:117)",
+     "implementation": "Operation::AvailabilitySet (crates/connect-store/src/operations/mutations.rs:94)",
      "sdk": "Operations.availability_set (sdk/python/connect_sdk/operations.py:210) | Operations.availabilitySet (sdk/typescript/src/operations.ts:480)",
      "response": "availability",
      "flow": "admin"
@@ -6911,14 +6911,14 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "listener": "Administration HTTPS or combined listener",
    "family": "identity",
    "mode": "write",
-   "service": "Store::issue_scoped_credential (crates/connect-store/src/credential_issuance.rs:168)",
+   "service": "Store::issue_scoped_credential (crates/connect-store/src/credential_issuance.rs:166)",
    "client": "ApplicationClient::issue_scoped_credential (crates/connect-client/src/application/credential_issuance.rs:8)",
    "operations": [
     {
      "name": "issueScopedCredential",
      "family": "identity",
      "mode": "write",
-     "implementation": "Store::issue_scoped_credential (crates/connect-store/src/credential_issuance.rs:168)",
+     "implementation": "Store::issue_scoped_credential (crates/connect-store/src/credential_issuance.rs:166)",
      "flow": "identity"
     }
    ],
@@ -7305,14 +7305,14 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "listener": "Callbacks HTTPS, standalone webhook listener or combined listener",
    "family": "provider",
    "mode": "conditional write",
-   "service": "Store::receive_sms (crates/connect-store/src/providers.rs:587) | Store::delivery_sms (crates/connect-store/src/providers.rs:597)",
+   "service": "Store::receive_sms (crates/connect-store/src/providers.rs:601) | Store::delivery_sms (crates/connect-store/src/providers.rs:611)",
    "client": null,
    "operations": [
     {
      "name": "message.received",
      "family": "provider",
      "mode": "conditional write",
-     "implementation": "Store::receive_sms (crates/connect-store/src/providers.rs:587)",
+     "implementation": "Store::receive_sms (crates/connect-store/src/providers.rs:601)",
      "note": "STOP, START and HELP take receive_sms_control or receive_sms_control_for_routes. Outbound echoes are ignored.",
      "flow": "external"
     },
@@ -7320,7 +7320,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "message.finalized",
      "family": "provider",
      "mode": "conditional write",
-     "implementation": "Store::delivery_sms (crates/connect-store/src/providers.rs:597)",
+     "implementation": "Store::delivery_sms (crates/connect-store/src/providers.rs:611)",
      "flow": "external"
     }
    ],
@@ -7383,7 +7383,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
   {
    "transport": "Signed native QUIC",
    "path": null,
-   "registration": "crates/connect-server/src/canonical.rs:583",
+   "registration": "crates/connect-server/src/canonical.rs:607",
    "client": "CanonicalClient::request (crates/connect-client/src/canonical.rs:676) | Client::connect (crates/connect-client/src/sdk.rs:152) | CanonicalNativeClient.request (sdk/typescript/src/canonical_native.ts:103)",
    "handler": "CanonicalHandler::handle_replies_body (crates/connect-service/src/canonical.rs:465)",
    "family": "dispatch",
@@ -7403,7 +7403,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
   {
    "transport": "Canonical WebTransport",
    "path": "configured mount_path",
-   "registration": "crates/connect-server/src/canonical.rs:568",
+   "registration": "crates/connect-server/src/canonical.rs:592",
    "client": "BrowserClient.request (sdk/typescript/src/browser_client.ts:692)",
    "handler": "CanonicalHandler::handle_replies_body (crates/connect-service/src/canonical.rs:465)",
    "family": "dispatch",
@@ -7413,9 +7413,9 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
   {
    "transport": "UCTP application profile",
    "path": null,
-   "registration": "start_interfaces_inner (crates/connect-server/src/runtime.rs:93) | websocket::peer (crates/connect-server/src/transports/websocket.rs:94)",
+   "registration": "start_interfaces_inner (crates/connect-server/src/runtime.rs:97) | websocket::peer (crates/connect-server/src/transports/websocket.rs:94)",
    "client": "ConnectClient::request (crates/connect-client/src/client.rs:189)",
-   "handler": "Service::handle_body (crates/connect-service/src/lib.rs:1368)",
+   "handler": "Service::handle_body (crates/connect-service/src/lib.rs:1421)",
    "service": "Service::execute_authenticated (crates/connect-service/src/authenticated_operations.rs:98)",
    "family": "dispatch",
    "operations_ref": "POST /v1/operations",

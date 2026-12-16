@@ -40,14 +40,7 @@ pub(super) fn incoming_import(
     id: &str,
     state: &str,
 ) -> ProviderVoiceImport {
-    let at: i64 = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row("SELECT max(since) FROM provider_voice_ingress", [], |r| {
-            r.get(0)
-        })
-        .unwrap();
+    let at = journal::test_latest_since(&f.store.connection().unwrap()).unwrap();
     let scan = f
         .store
         .begin_provider_voice_scan(w, p, &manifest())
@@ -61,17 +54,17 @@ fn page(f: &Fixture) -> connect_protocol::incoming_contacts::IncomingContactPage
 }
 fn public_counts(f: &Fixture) -> (u64, u64, u64, u64, u64) {
     (
-        f.count("sessions"),
+        f.issued(),
         f.count("operations"),
         f.count("journal"),
-        f.count("provider_session_voice"),
+        f.imported(),
         f.count("external_effects"),
     )
 }
 
 #[test]
 fn overlap_is_held_before_any_session_from_either_scanner() {
-    let f = Fixture::new();
+    let f = Fixture::incoming();
     let w = f.worker();
     let a = incoming_policy(&f, &w, "first");
     let b = another_room(&f, &w, "second");
@@ -99,13 +92,14 @@ fn overlap_is_held_before_any_session_from_either_scanner() {
     let raw = serde_json::to_string(&contacts).unwrap();
     assert!(!raw.contains("overlapping-resource"));
     assert!(!raw.contains("/control"));
-    assert_eq!(f.count("incoming_contact_resources"), 1);
-    assert_eq!(f.count("incoming_contact_audit"), 1);
+    assert_eq!(f.count("incoming_contact_resources"), 0);
+    assert_eq!(f.count("incoming_contact_audit"), 0);
+    assert_eq!(page(&f).contacts.len(), 1);
 }
 
 #[test]
 fn held_call_cannot_narrow_into_remaining_room_after_closure() {
-    let f = Fixture::new();
+    let f = Fixture::incoming();
     let w = f.worker();
     let a = incoming_policy(&f, &w, "first");
     let b = another_room(&f, &w, "second");
@@ -127,12 +121,13 @@ fn held_call_cannot_narrow_into_remaining_room_after_closure() {
     assert!(retry.calls.is_empty());
     assert_eq!(page(&f), original);
     assert_eq!(public_counts(&f), before);
-    assert_eq!(f.count("incoming_contact_holds"), 1);
+    assert_eq!(f.count("incoming_contact_holds"), 0);
+    assert_eq!(page(&f).contacts.len(), 1);
 }
 
 #[test]
 fn preexisting_withdrawn_route_still_prevents_new_call_from_choosing_a_room() {
-    let f = Fixture::new();
+    let f = Fixture::incoming();
     let w = f.worker();
     let a = incoming_policy(&f, &w, "first");
     let b = another_room(&f, &w, "second");
@@ -157,7 +152,7 @@ fn preexisting_withdrawn_route_still_prevents_new_call_from_choosing_a_room() {
 
 #[test]
 fn unique_call_keeps_one_attributed_delivery_while_lifecycle_observations_change() {
-    let f = Fixture::new();
+    let f = Fixture::incoming();
     let w = f.worker();
     let p = incoming_policy(&f, &w, "unique");
     let first = incoming_import(&f, &w, &p, "unique-resource", "in-progress");
@@ -179,35 +174,26 @@ fn unique_call_keeps_one_attributed_delivery_while_lifecycle_observations_change
     assert_eq!(retry.calls[0].id(), first.calls[0].id());
     assert_eq!(public_counts(&f), before);
     assert_eq!(page(&f), original);
-    assert_eq!(f.count("incoming_contact_holds"), 1);
-    assert_eq!(f.count("incoming_contact_deliveries"), 1);
-    assert_eq!(f.count("incoming_contact_audit"), 2);
+    assert_eq!(f.count("incoming_contact_holds"), 0);
+    assert_eq!(page(&f).contacts.len(), 1);
+    assert_eq!(f.resolved(), 1);
+    assert_eq!(f.count("incoming_contact_audit"), 0);
+    assert_eq!(page(&f).contacts[0].state, IncomingContactState::Resolved);
 }
 
 #[test]
 fn a_reused_provider_id_with_different_caller_is_held_without_rebinding() {
-    let f = Fixture::new();
+    let f = Fixture::incoming();
     let w = f.worker();
     let a = incoming_policy(&f, &w, "first");
     let first = incoming_import(&f, &w, &a, "reused-resource", "in-progress");
-    {
-        let writer = f
-            .store
-            .try_acquire_authority(&[crate::AuthorityScope::identity(
-                &f._ids[1],
-                crate::AuthorityMode::Write,
-            )
-            .unwrap()])
-            .unwrap();
-        let c = f.store.connection_with_authority(&writer).unwrap();
-        c.execute("INSERT INTO endpoints(id,identity_id,tenant_id,device_id,transport,address,capabilities_json,verification_state,verification_evidence,verified_at,secret_ref,route_owner_id) SELECT 'other-phone',identity_id,tenant_id,device_id,transport,'+15555550112',capabilities_json,verification_state,verification_evidence,verified_at,secret_ref,route_owner_id FROM endpoints WHERE id='initial-phone'",[]).unwrap();
-    }
+    let phone = verified_endpoint(&f, &f.keys[0], 1, "other-phone", "+15555550112");
     let mut b = ProviderVoiceIngressPolicy {
         id: "other-caller".into(),
         conversation_id: a.conversation_id.clone(),
         policy: a.policy.clone(),
     };
-    b.policy.endpoint_id = "other-phone".into();
+    b.policy.endpoint_id = phone;
     f.store
         .configure_provider_voice_ingress(&w, b.clone())
         .unwrap();
@@ -233,7 +219,7 @@ fn a_reused_provider_id_with_different_caller_is_held_without_rebinding() {
         .iter()
         .any(|c| c.reason == IncomingContactReason::ResourceConflict
             && c.state == IncomingContactState::Held));
-    assert_eq!(f.count("incoming_contact_deliveries"), 1);
+    assert_eq!(f.resolved(), 1);
     assert_eq!(
         f.store
             .provider_session_voice_view(&f.keys[0], first.calls[0].id())
@@ -245,7 +231,7 @@ fn a_reused_provider_id_with_different_caller_is_held_without_rebinding() {
 
 #[test]
 fn contradictory_same_event_rolls_back_custody_and_cursor() {
-    let f = Fixture::new();
+    let f = Fixture::incoming();
     let w = f.worker();
     let p = incoming_policy(&f, &w, "unique");
     incoming_import(&f, &w, &p, "unique-resource", "in-progress");
@@ -256,7 +242,7 @@ fn contradictory_same_event_rolls_back_custody_and_cursor() {
     let query = scan.query().unwrap();
     let mut receipt = incoming_receipt(query.since, "unique-resource", "in-progress");
     receipt.call.control_url = Some("https://fixture.vapi.ai/contradiction/control".into());
-    let before = (public_counts(&f), f.count("incoming_contact_receipts"));
+    let before = (public_counts(&f), f.count("durable_journal_facts"));
     assert_eq!(
         f.store
             .record_provider_voice_scan(&scan.capture(vec![receipt]).unwrap())
@@ -265,7 +251,7 @@ fn contradictory_same_event_rolls_back_custody_and_cursor() {
         "conflict"
     );
     assert_eq!(
-        (public_counts(&f), f.count("incoming_contact_receipts")),
+        (public_counts(&f), f.count("durable_journal_facts")),
         before
     );
     assert_eq!(
@@ -281,7 +267,7 @@ fn contradictory_same_event_rolls_back_custody_and_cursor() {
 
 #[test]
 fn rejecting_held_voice_cannot_create_session_on_a_later_scan() {
-    let f = Fixture::new();
+    let f = Fixture::incoming();
     let w = f.worker();
     let a = incoming_policy(&f, &w, "first");
     let _b = another_room(&f, &w, "second");
@@ -308,10 +294,10 @@ fn rejecting_held_voice_cannot_create_session_on_a_later_scan() {
 
 #[test]
 fn delivery_failure_rolls_back_invitation_journal_receipts_and_cursor() {
-    let f = Fixture::new();
+    let f = Fixture::incoming();
     let w = f.worker();
     let p = incoming_policy(&f, &w, "unique");
-    f.store.connection().unwrap().execute_batch("CREATE TRIGGER deny_voice_delivery BEFORE INSERT ON incoming_contact_deliveries BEGIN SELECT RAISE(ABORT,'fixture rollback'); END;").unwrap();
+    f.store.connection().unwrap().execute_batch("CREATE TRIGGER deny_voice_delivery BEFORE INSERT ON durable_journal_facts WHEN NEW.subject_kind=48 BEGIN SELECT RAISE(ABORT,'fixture rollback'); END;").unwrap();
     let before = public_counts(&f);
     let scan = f
         .store
@@ -350,44 +336,41 @@ fn delivery_failure_rolls_back_invitation_journal_receipts_and_cursor() {
             .imported,
         1
     );
-    assert_eq!(f.count("incoming_contact_deliveries"), 1);
+    assert_eq!(f.resolved(), 1);
 }
 
 #[test]
 fn configured_account_cannot_acquire_another_owner_even_after_original_policy_withdrawal() {
-    let f = Fixture::new();
+    let f = Fixture::incoming();
     let w = f.worker();
     let original = incoming_policy(&f, &w, "first");
     // A separate valid Endpoint pair has another owner and different caller,
     // but cannot claim the retained original configured provider account.
-    {
-        // Both existing endpoint owners are copied/withdrawn, including the
-        // original assistant. Changing route_owner_id does not change row owner.
-        let writer = f
-            .store
-            .try_acquire_authority(&[
-                crate::AuthorityScope::identity(&f._ids[0], crate::AuthorityMode::Write).unwrap(),
-                crate::AuthorityScope::identity(&f._ids[1], crate::AuthorityMode::Write).unwrap(),
-            ])
+    let next_phone = verified_endpoint(&f, &f.keys[1], 1, "new-phone", "+15555550112");
+    let next_ai = verified_endpoint(
+        &f,
+        &f.keys[1],
+        0,
+        "new-assistant",
+        "12345678-1234-1234-1234-123456789014",
+    );
+    for id in [&f.policy.endpoint_id, &f.policy.assistant_endpoint_id] {
+        f.store
+            .execute_provisioning(
+                &f.keys[0],
+                connect_protocol::provisioning::ProvisioningCommand::RevokeEndpoint {
+                    operation_id: format!("withdraw-{id}"),
+                    endpoint_id: id.clone(),
+                    expected_revision: 1,
+                },
+            )
             .unwrap();
-        let c = f.store.connection_with_authority(&writer).unwrap();
-        for (old, new, address) in [
-            ("initial-phone", "new-phone", "+15555550112"),
-            (
-                "provider-assistant",
-                "new-assistant",
-                "12345678-1234-1234-1234-123456789014",
-            ),
-        ] {
-            c.execute("INSERT INTO endpoints(id,identity_id,tenant_id,device_id,transport,address,capabilities_json,verification_state,verification_evidence,verified_at,secret_ref,route_owner_id) SELECT ?1,identity_id,tenant_id,device_id,transport,?2,capabilities_json,verification_state,verification_evidence,verified_at,secret_ref,?3 FROM endpoints WHERE id=?4",params![new,address,f._ids[1],old]).unwrap();
-        }
-        c.execute("UPDATE endpoints SET verification_state='revoked',revision=revision+1 WHERE id IN ('initial-phone','provider-assistant')",[]).unwrap();
     }
     let mut replacement = original.clone();
     replacement.id = "new-owner".into();
     replacement.policy.route_credential_id = f.keys[1].clone();
-    replacement.policy.endpoint_id = "new-phone".into();
-    replacement.policy.assistant_endpoint_id = "new-assistant".into();
+    replacement.policy.endpoint_id = next_phone;
+    replacement.policy.assistant_endpoint_id = next_ai;
     replacement.policy.assistant_id = "12345678-1234-1234-1234-123456789014".into();
     assert_eq!(
         f.store
@@ -396,13 +379,14 @@ fn configured_account_cannot_acquire_another_owner_even_after_original_policy_wi
             .code,
         "conflict"
     );
-    assert_eq!(f.count("provider_voice_ingress"), 1);
+    assert_eq!(f.count("provider_voice_ingress"), 0);
+    assert!(journal::test_route_position(&f.store.connection().unwrap(), &original.id).is_ok());
     assert_eq!(f.count("incoming_contact_resources"), 0);
 }
 
 #[test]
 fn a_held_original_candidate_survives_worker_restart_without_rebasing() {
-    let f = Fixture::new();
+    let f = Fixture::incoming();
     let w = f.worker();
     let a = incoming_policy(&f, &w, "first");
     let _b = another_room(&f, &w, "second");
@@ -426,18 +410,11 @@ fn a_held_original_candidate_survives_worker_restart_without_rebasing() {
 
 #[test]
 fn independent_scanners_compete_without_choosing_or_duplicating_a_room() {
-    let f = Fixture::new();
+    let f = Fixture::incoming();
     let w = f.worker();
     let a = incoming_policy(&f, &w, "first");
     let b = another_room(&f, &w, "second");
-    let at: i64 = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row("SELECT max(since) FROM provider_voice_ingress", [], |r| {
-            r.get(0)
-        })
-        .unwrap();
+    let at = crate::now();
     let captures = [&a, &b].map(|p| {
         let scan = f
             .store
@@ -460,5 +437,71 @@ fn independent_scanners_compete_without_choosing_or_duplicating_a_room() {
     });
     assert_eq!(public_counts(&f), before);
     assert_eq!(page(&f).contacts.len(), 1);
-    assert_eq!(f.count("incoming_contact_audit"), 1);
+    assert_eq!(f.count("incoming_contact_audit"), 0);
+    assert_eq!(page(&f).contacts.len(), 1);
+}
+
+pub(super) fn verified_endpoint(
+    f: &Fixture,
+    key: &str,
+    index: usize,
+    name: &str,
+    address: &str,
+) -> String {
+    issue_endpoint(&f.store, key, &f._ids[index], index, name, address)
+}
+
+pub(super) fn issue_endpoint(
+    store: &Store,
+    key: &str,
+    identity: &str,
+    index: usize,
+    name: &str,
+    address: &str,
+) -> String {
+    use connect_protocol::provisioning::{
+        DeviceSpec, EndpointTransport, ProvisioningCommand, ProvisioningOutcome,
+    };
+    let (kind, transport) = if index == 0 {
+        ("ai-provider", EndpointTransport::VapiVoice)
+    } else {
+        ("telephone", EndpointTransport::Telephone)
+    };
+    let ProvisioningOutcome::Endpoint {
+        endpoint_id,
+        revision,
+        ..
+    } = store
+        .execute_provisioning(
+            key,
+            ProvisioningCommand::Endpoint {
+                operation_id: format!("issue-{name}"),
+                identity_id: identity.into(),
+                device: DeviceSpec {
+                    id: format!("device-{name}"),
+                    kind: kind.into(),
+                    platform: "isolated-fixture".into(),
+                },
+                transport,
+                address: address.into(),
+                capabilities: vec!["audio".into()],
+                secret_ref: Some("initial-trunk".into()),
+            },
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    store
+        .execute_provisioning(
+            key,
+            ProvisioningCommand::VerifyEndpoint {
+                operation_id: format!("verify-{name}"),
+                endpoint_id: endpoint_id.clone(),
+                expected_revision: revision,
+                evidence_ref: "isolated-fixture".into(),
+            },
+        )
+        .unwrap();
+    endpoint_id
 }

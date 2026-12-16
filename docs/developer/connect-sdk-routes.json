@@ -88,13 +88,13 @@
       {
         "layer": "store",
         "fn": "operations::execute_context",
-        "ref": "crates/connect-store/src/operations/mod.rs:334",
+        "ref": "crates/connect-store/src/operations/mod.rs:357",
         "note": "Resolve replay before applying a fresh mutation within a savepoint. Save its receipt before commit."
       },
       {
         "layer": "store",
         "fn": "operations::mutations::apply",
-        "ref": "crates/connect-store/src/operations/mutations.rs:124",
+        "ref": "crates/connect-store/src/operations/mutations.rs:101",
         "note": "Dispatch Operation::Create with the selected conversation ID."
       },
       {
@@ -106,7 +106,7 @@
       {
         "layer": "store",
         "fn": "conversations::insert_events",
-        "ref": "crates/connect-store/src/conversations.rs:323",
+        "ref": "crates/connect-store/src/conversations.rs:341",
         "note": "Build recipient journal rows for the accepted mutation."
       },
       {
@@ -118,7 +118,7 @@
       {
         "layer": "store",
         "fn": "operations::receipts::save",
-        "ref": "crates/connect-store/src/operations/receipts.rs:248",
+        "ref": "crates/connect-store/src/operations/receipts.rs:256",
         "note": "Insert the namespaced operation and operation_control_receipts row for the original."
       },
       {
@@ -214,13 +214,13 @@
       {
         "layer": "store",
         "fn": "operations::execute_context",
-        "ref": "crates/connect-store/src/operations/mod.rs:334",
+        "ref": "crates/connect-store/src/operations/mod.rs:357",
         "note": "Resolve replay before applying a fresh mutation within a savepoint. Save its receipt before commit."
       },
       {
         "layer": "store",
         "fn": "operations::mutations::apply",
-        "ref": "crates/connect-store/src/operations/mutations.rs:138",
+        "ref": "crates/connect-store/src/operations/mutations.rs:115",
         "note": "Call messages::write for the Conversation audience."
       },
       {
@@ -238,7 +238,7 @@
       {
         "layer": "store",
         "fn": "conversations::insert_events",
-        "ref": "crates/connect-store/src/conversations.rs:323",
+        "ref": "crates/connect-store/src/conversations.rs:341",
         "note": "Build recipient journal rows for the accepted mutation."
       },
       {
@@ -250,7 +250,7 @@
       {
         "layer": "store",
         "fn": "operations::receipts::save",
-        "ref": "crates/connect-store/src/operations/receipts.rs:248",
+        "ref": "crates/connect-store/src/operations/receipts.rs:256",
         "note": "Insert the namespaced operation and operation_control_receipts row for the original."
       },
       {
@@ -334,13 +334,13 @@
       {
         "layer": "store",
         "fn": "Store::conversation_snapshot_with_peer",
-        "ref": "crates/connect-store/src/events/mod.rs:178",
+        "ref": "crates/connect-store/src/events/mod.rs:180",
         "note": "Run the bounded snapshot attempt."
       },
       {
         "layer": "store",
         "fn": "Store::snapshot_attempt",
-        "ref": "crates/connect-store/src/events/mod.rs:192",
+        "ref": "crates/connect-store/src/events/mod.rs:194",
         "note": "Capture the initial page or reauthorize a retained page under the current membership epoch."
       },
       {
@@ -472,7 +472,7 @@
       {
         "layer": "store",
         "fn": "operations::execute_context",
-        "ref": "crates/connect-store/src/operations/mod.rs:334",
+        "ref": "crates/connect-store/src/operations/mod.rs:357",
         "note": "Resolve replay before applying a fresh mutation within a savepoint. Save its receipt before commit."
       },
       {
@@ -514,7 +514,7 @@
       {
         "layer": "store",
         "fn": "operations::receipts::save",
-        "ref": "crates/connect-store/src/operations/receipts.rs:248",
+        "ref": "crates/connect-store/src/operations/receipts.rs:256",
         "note": "Insert the namespaced operation and operation_control_receipts row for the original."
       },
       {
@@ -634,7 +634,7 @@
       {
         "layer": "store",
         "fn": "operations::execute_context",
-        "ref": "crates/connect-store/src/operations/mod.rs:334",
+        "ref": "crates/connect-store/src/operations/mod.rs:357",
         "note": "Resolve replay before applying a fresh mutation within a savepoint. Save its receipt before commit."
       },
       {
@@ -676,7 +676,7 @@
       {
         "layer": "store",
         "fn": "operations::receipts::save",
-        "ref": "crates/connect-store/src/operations/receipts.rs:248",
+        "ref": "crates/connect-store/src/operations/receipts.rs:256",
         "note": "Insert the namespaced operation and operation_control_receipts row for the original."
       },
       {
@@ -796,7 +796,7 @@
       {
         "layer": "store",
         "fn": "operations::execute_context",
-        "ref": "crates/connect-store/src/operations/mod.rs:334",
+        "ref": "crates/connect-store/src/operations/mod.rs:357",
         "note": "Resolve replay before applying a fresh mutation within a savepoint. Save its receipt before commit."
       },
       {
@@ -844,7 +844,7 @@
       {
         "layer": "store",
         "fn": "operations::receipts::save",
-        "ref": "crates/connect-store/src/operations/receipts.rs:248",
+        "ref": "crates/connect-store/src/operations/receipts.rs:256",
         "note": "Insert the namespaced operation and operation_control_receipts row for the original."
       },
       {
@@ -934,7 +934,7 @@
       {
         "layer": "service",
         "fn": "RunningCanonicalServer::start_inner",
-        "ref": "crates/connect-server/src/canonical.rs:472",
+        "ref": "crates/connect-server/src/canonical.rs:496",
         "note": "Server setup binds the verified peer profile and CanonicalHandler. This is the transport boundary."
       },
       {
@@ -1192,25 +1192,25 @@
       {
         "layer": "durable",
         "fn": "Tx::append_session_facts",
-        "ref": "crates/connect-durable/src/session_journal.rs:740",
+        "ref": "crates/connect-durable/src/session_journal.rs:753",
         "note": "Reject a second session batch in the same job."
       },
       {
         "layer": "durable",
         "fn": "Tx::append_session_batch",
-        "ref": "crates/connect-durable/src/session_journal.rs:791",
+        "ref": "crates/connect-durable/src/session_journal.rs:806",
         "note": "Pass the current journal high watermark to append and retain the new sequence."
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:988",
+        "ref": "crates/connect-durable/src/session_journal.rs:1004",
         "note": "Build and execute one INSERT into durable_journal_facts."
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1005",
+        "ref": "crates/connect-durable/src/session_journal.rs:1021",
         "note": "Only for addressed facts, insert all durable_journal_deliveries in one further statement."
       },
       {
@@ -1501,7 +1501,7 @@
       {
         "layer": "service",
         "fn": "RunningCanonicalServer::start_inner",
-        "ref": "crates/connect-server/src/canonical.rs:472",
+        "ref": "crates/connect-server/src/canonical.rs:496",
         "note": "Server setup binds the verified peer profile and CanonicalHandler. This is the transport boundary."
       },
       {
@@ -1765,25 +1765,25 @@
       {
         "layer": "durable",
         "fn": "Tx::append_session_facts",
-        "ref": "crates/connect-durable/src/session_journal.rs:740",
+        "ref": "crates/connect-durable/src/session_journal.rs:753",
         "note": "Reject a second session batch in the same job."
       },
       {
         "layer": "durable",
         "fn": "Tx::append_session_batch",
-        "ref": "crates/connect-durable/src/session_journal.rs:791",
+        "ref": "crates/connect-durable/src/session_journal.rs:806",
         "note": "Pass the current journal high watermark to append and retain the new sequence."
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:988",
+        "ref": "crates/connect-durable/src/session_journal.rs:1004",
         "note": "Build and execute one INSERT into durable_journal_facts."
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1005",
+        "ref": "crates/connect-durable/src/session_journal.rs:1021",
         "note": "Only for addressed facts, insert all durable_journal_deliveries in one further statement."
       },
       {
@@ -2017,7 +2017,7 @@
       {
         "layer": "service",
         "fn": "RunningCanonicalServer::start_inner",
-        "ref": "crates/connect-server/src/canonical.rs:472",
+        "ref": "crates/connect-server/src/canonical.rs:496",
         "note": "Server setup binds the verified peer profile and CanonicalHandler. This is the transport boundary."
       },
       {
@@ -2281,25 +2281,25 @@
       {
         "layer": "durable",
         "fn": "Tx::append_session_facts",
-        "ref": "crates/connect-durable/src/session_journal.rs:740",
+        "ref": "crates/connect-durable/src/session_journal.rs:753",
         "note": "Reject a second session batch in the same job."
       },
       {
         "layer": "durable",
         "fn": "Tx::append_session_batch",
-        "ref": "crates/connect-durable/src/session_journal.rs:791",
+        "ref": "crates/connect-durable/src/session_journal.rs:806",
         "note": "Pass the current journal high watermark to append and retain the new sequence."
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:988",
+        "ref": "crates/connect-durable/src/session_journal.rs:1004",
         "note": "Build and execute one INSERT into durable_journal_facts."
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1005",
+        "ref": "crates/connect-durable/src/session_journal.rs:1021",
         "note": "Only for addressed facts, insert all durable_journal_deliveries in one further statement."
       },
       {
@@ -2533,7 +2533,7 @@
       {
         "layer": "service",
         "fn": "RunningCanonicalServer::start_inner",
-        "ref": "crates/connect-server/src/canonical.rs:472",
+        "ref": "crates/connect-server/src/canonical.rs:496",
         "note": "Server setup binds the verified peer profile and CanonicalHandler. This is the transport boundary."
       },
       {
@@ -2773,25 +2773,25 @@
       {
         "layer": "durable",
         "fn": "Tx::append_session_facts",
-        "ref": "crates/connect-durable/src/session_journal.rs:740",
+        "ref": "crates/connect-durable/src/session_journal.rs:753",
         "note": "Reject a second session batch in the same job."
       },
       {
         "layer": "durable",
         "fn": "Tx::append_session_batch",
-        "ref": "crates/connect-durable/src/session_journal.rs:791",
+        "ref": "crates/connect-durable/src/session_journal.rs:806",
         "note": "Pass the current journal high watermark to append and retain the new sequence."
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:988",
+        "ref": "crates/connect-durable/src/session_journal.rs:1004",
         "note": "Build and execute one INSERT into durable_journal_facts."
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1005",
+        "ref": "crates/connect-durable/src/session_journal.rs:1021",
         "note": "Only for addressed facts, insert all durable_journal_deliveries in one further statement."
       },
       {
@@ -3097,25 +3097,25 @@
       {
         "layer": "durable",
         "fn": "Durable::append_confirmed_movement",
-        "ref": "crates/connect-durable/src/movement.rs:177",
+        "ref": "crates/connect-durable/src/movement.rs:229",
         "note": "Use the existing Store transaction to write the topology receipt."
       },
       {
         "layer": "durable",
         "fn": "Sequence::head",
-        "ref": "crates/connect-durable/src/movement.rs:66",
+        "ref": "crates/connect-durable/src/movement.rs:104",
         "note": "Read the installation sequence in Rust under the active writer transaction. Movement requires no SQL seed."
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:929",
+        "ref": "crates/connect-durable/src/session_journal.rs:944",
         "note": "Insert facts and, when addressed, the delivery batch."
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:994",
+        "ref": "crates/connect-durable/src/session_journal.rs:1010",
         "note": "Optional second INSERT with the full addressed delivery batch."
       },
       {
@@ -3295,25 +3295,25 @@
       {
         "layer": "durable",
         "fn": "Durable::append_confirmed_movement",
-        "ref": "crates/connect-durable/src/movement.rs:177",
+        "ref": "crates/connect-durable/src/movement.rs:229",
         "note": "Use the existing Store transaction to write the topology receipt."
       },
       {
         "layer": "durable",
         "fn": "Sequence::head",
-        "ref": "crates/connect-durable/src/movement.rs:66",
+        "ref": "crates/connect-durable/src/movement.rs:104",
         "note": "Read the installation sequence in Rust under the active writer transaction. Movement requires no SQL seed."
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:929",
+        "ref": "crates/connect-durable/src/session_journal.rs:944",
         "note": "Insert facts and, when addressed, the delivery batch."
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:994",
+        "ref": "crates/connect-durable/src/session_journal.rs:1010",
         "note": "Optional second INSERT with the full addressed delivery batch."
       },
       {
@@ -3487,25 +3487,25 @@
       {
         "layer": "durable",
         "fn": "Durable::append_confirmed_movement",
-        "ref": "crates/connect-durable/src/movement.rs:177",
+        "ref": "crates/connect-durable/src/movement.rs:229",
         "note": "Use the existing Store transaction to write the topology receipt."
       },
       {
         "layer": "durable",
         "fn": "Sequence::head",
-        "ref": "crates/connect-durable/src/movement.rs:66",
+        "ref": "crates/connect-durable/src/movement.rs:104",
         "note": "Read the installation sequence in Rust under the active writer transaction. Movement requires no SQL seed."
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:929",
+        "ref": "crates/connect-durable/src/session_journal.rs:944",
         "note": "Insert facts and, when addressed, the delivery batch."
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:994",
+        "ref": "crates/connect-durable/src/session_journal.rs:1010",
         "note": "Optional second INSERT with the full addressed delivery batch."
       },
       {
@@ -3607,7 +3607,7 @@
       {
         "layer": "service",
         "fn": "RunningCanonicalServer::start_inner",
-        "ref": "crates/connect-server/src/canonical.rs:472",
+        "ref": "crates/connect-server/src/canonical.rs:496",
         "note": "Server setup binds the verified peer profile and CanonicalHandler. This is the transport boundary."
       },
       {
@@ -3865,25 +3865,25 @@
       {
         "layer": "durable",
         "fn": "Tx::append_session_facts",
-        "ref": "crates/connect-durable/src/session_journal.rs:740",
+        "ref": "crates/connect-durable/src/session_journal.rs:753",
         "note": "Reject a second session batch in the same job."
       },
       {
         "layer": "durable",
         "fn": "Tx::append_session_batch",
-        "ref": "crates/connect-durable/src/session_journal.rs:791",
+        "ref": "crates/connect-durable/src/session_journal.rs:806",
         "note": "Pass the current journal high watermark to append and retain the new sequence."
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:988",
+        "ref": "crates/connect-durable/src/session_journal.rs:1004",
         "note": "Build and execute one INSERT into durable_journal_facts."
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1005",
+        "ref": "crates/connect-durable/src/session_journal.rs:1021",
         "note": "Only for addressed facts, insert all durable_journal_deliveries in one further statement."
       },
       {
@@ -4141,7 +4141,7 @@
       {
         "layer": "service",
         "fn": "RunningCanonicalServer::start_inner",
-        "ref": "crates/connect-server/src/canonical.rs:472",
+        "ref": "crates/connect-server/src/canonical.rs:496",
         "note": "Server setup binds the verified peer profile and CanonicalHandler. This is the transport boundary."
       },
       {
@@ -4417,25 +4417,25 @@
       {
         "layer": "durable",
         "fn": "Tx::append_session_facts",
-        "ref": "crates/connect-durable/src/session_journal.rs:740",
+        "ref": "crates/connect-durable/src/session_journal.rs:753",
         "note": "Reject a second session batch in the same job."
       },
       {
         "layer": "durable",
         "fn": "Tx::append_session_batch",
-        "ref": "crates/connect-durable/src/session_journal.rs:791",
+        "ref": "crates/connect-durable/src/session_journal.rs:806",
         "note": "Pass the current journal high watermark to append and retain the new sequence."
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:988",
+        "ref": "crates/connect-durable/src/session_journal.rs:1004",
         "note": "Build and execute one INSERT into durable_journal_facts."
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1005",
+        "ref": "crates/connect-durable/src/session_journal.rs:1021",
         "note": "Only for addressed facts, insert all durable_journal_deliveries in one further statement."
       },
       {
@@ -4747,7 +4747,7 @@
       {
         "layer": "durable",
         "fn": "Tx::finish_kept",
-        "ref": "crates/connect-durable/src/operations.rs:585",
+        "ref": "crates/connect-durable/src/operations.rs:586",
         "note": "Validate the exact device attempt. Stage only its observed disposition in Rust."
       },
       {
@@ -4783,7 +4783,7 @@
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:870",
+        "ref": "crates/connect-durable/src/session_journal.rs:885",
         "note": "One fact INSERT and one batched delivery INSERT when addressed. A later observed release is independent."
       }
     ],
@@ -4945,7 +4945,7 @@
       {
         "layer": "durable",
         "fn": "Tx::finish_kept",
-        "ref": "crates/connect-durable/src/operations.rs:585",
+        "ref": "crates/connect-durable/src/operations.rs:586",
         "note": "Validate the exact device attempt. Stage only its observed disposition in Rust."
       },
       {
@@ -4981,7 +4981,7 @@
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:870",
+        "ref": "crates/connect-durable/src/session_journal.rs:885",
         "note": "One fact INSERT and one batched delivery INSERT when addressed. A later observed release is independent."
       }
     ],
@@ -5077,7 +5077,7 @@
       {
         "layer": "durable",
         "fn": "Tx::accept_with_source",
-        "ref": "crates/connect-durable/src/operations.rs:335",
+        "ref": "crates/connect-durable/src/operations.rs:336",
         "note": "The installed native adapter routes the scoped original and reserve to the Rust movement owner. Other transports still require migration."
       },
       {
@@ -5155,7 +5155,7 @@
       {
         "layer": "durable",
         "fn": "Tx::finish_kept",
-        "ref": "crates/connect-durable/src/operations.rs:585",
+        "ref": "crates/connect-durable/src/operations.rs:586",
         "note": "Stage the result in Rust. Reject a superseded device signal even if the operation revision matches."
       },
       {
@@ -5185,7 +5185,7 @@
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:870",
+        "ref": "crates/connect-durable/src/session_journal.rs:885",
         "note": "Write immutable facts and any addressed deliveries in at most two INSERTs. Roll back both on conflict."
       }
     ],
@@ -5353,7 +5353,7 @@
       {
         "layer": "durable",
         "fn": "Tx::finish_kept",
-        "ref": "crates/connect-durable/src/operations.rs:585",
+        "ref": "crates/connect-durable/src/operations.rs:586",
         "note": "Validate the exact device attempt. Stage only its observed disposition in Rust."
       },
       {
@@ -5389,7 +5389,7 @@
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:870",
+        "ref": "crates/connect-durable/src/session_journal.rs:885",
         "note": "One fact INSERT and one batched delivery INSERT when addressed. A later observed release is independent."
       }
     ],
@@ -5569,7 +5569,7 @@
       {
         "layer": "durable",
         "fn": "Tx::finish_kept",
-        "ref": "crates/connect-durable/src/operations.rs:585",
+        "ref": "crates/connect-durable/src/operations.rs:586",
         "note": "Validate the exact device attempt. Stage only its observed disposition in Rust."
       },
       {
@@ -5605,7 +5605,7 @@
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:870",
+        "ref": "crates/connect-durable/src/session_journal.rs:885",
         "note": "One fact INSERT and one batched delivery INSERT when addressed. A later observed release is independent."
       }
     ],
@@ -5785,7 +5785,7 @@
       {
         "layer": "durable",
         "fn": "Tx::finish_kept",
-        "ref": "crates/connect-durable/src/operations.rs:585",
+        "ref": "crates/connect-durable/src/operations.rs:586",
         "note": "Validate the exact device attempt. Stage only its observed disposition in Rust."
       },
       {
@@ -5821,7 +5821,7 @@
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:870",
+        "ref": "crates/connect-durable/src/session_journal.rs:885",
         "note": "One fact INSERT and one batched delivery INSERT when addressed. A later observed release is independent."
       }
     ],
@@ -6157,19 +6157,19 @@
       {
         "layer": "durable",
         "fn": "Tx::append_session_facts",
-        "ref": "crates/connect-durable/src/session_journal.rs:740",
+        "ref": "crates/connect-durable/src/session_journal.rs:753",
         "note": "Append one private decision fact for the selected branch. A saved retry skips this entire append."
       },
       {
         "layer": "durable",
         "fn": "Tx::append_session_batch",
-        "ref": "crates/connect-durable/src/session_journal.rs:791",
+        "ref": "crates/connect-durable/src/session_journal.rs:806",
         "note": "Claim the issuer-scoped mutation ID and submit exactly one ordered batch."
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:988",
+        "ref": "crates/connect-durable/src/session_journal.rs:1004",
         "note": "Insert the immutable decision in durable_journal_facts. A private decision has no delivery rows."
       }
     ],
@@ -6409,13 +6409,13 @@
       {
         "layer": "store",
         "fn": "Store::conversation_events_with_peer",
-        "ref": "crates/connect-store/src/events/mod.rs:339",
+        "ref": "crates/connect-store/src/events/mod.rs:341",
         "note": "Pass the peer scope and query to events_held."
       },
       {
         "layer": "store",
         "fn": "Store::events_held",
-        "ref": "crates/connect-store/src/events/mod.rs:353",
+        "ref": "crates/connect-store/src/events/mod.rs:355",
         "note": "Check epoch, cursor and lease under an immediate transaction. A missing or expired boundary can return a snapshot."
       },
       {
@@ -7219,7 +7219,7 @@
       {
         "layer": "store",
         "fn": "execute_context",
-        "ref": "crates/connect-store/src/operations/mod.rs:334",
+        "ref": "crates/connect-store/src/operations/mod.rs:357",
         "note": "Select the peer or HTTP authority once. Report an explicit read on behalf of the authenticated participant. The Store still writes mutable receipt state. Move live decisions into the Rust owner. Follow the journal plan for any durable checkpoint."
       },
       {

@@ -21,6 +21,8 @@ struct State {
 }
 #[derive(Default)]
 pub(crate) struct Originals {
+    pub(crate) identities: Arc<crate::identity::directory::Directory>,
+    pub(crate) routing: crate::participant_routes::bindings::Directory,
     pub(crate) enrollment_rows: crate::enrollment::installed::Registry,
     pub(crate) credentials: crate::identity::grants::Credentials,
     pub(crate) resources: crate::provisioning::resources::Directory,
@@ -140,6 +142,13 @@ impl Original {
     }
 }
 impl Originals {
+    pub(crate) fn with_identities(identities: Arc<crate::identity::directory::Directory>) -> Self {
+        Self {
+            identities,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn enrollment(
         &self,
         tenant: &str,

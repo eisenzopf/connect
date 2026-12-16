@@ -552,13 +552,17 @@
     "title": "Operation ledger and worker obligations",
     "storage": "Store SQL",
     "transactions": [
+      "TX-001",
       "TX-005",
       "TX-006",
+      "TX-014",
       "TX-018",
       "TX-020",
+      "TX-023",
+      "TX-026",
       "TX-027"
     ],
-    "responsibility": "Residual transition operations, resource bindings, control receipts and effect evidence still use Store SQL. The protected admission and reconciliation surface must be reviewed per adapter.",
+    "responsibility": "Residual transition operations, resource bindings, control receipts and effect evidence still use Store SQL. The protected admission and reconciliation surface must be reviewed per adapter. Guard residual operation IDs against the mounted owner's signed assignment or an assignment awaiting activation.",
     "owners": [
       "operations/mod#execute_context",
       "operations/receipts#save",
@@ -566,7 +570,8 @@
       "transitions/effects#record_transition_evidence",
       "transitions/workers#recover_one",
       "external_effects#settle",
-      "operations/application#Originals::install"
+      "operations/application#Originals::install",
+      "operations/namespace#execute"
     ],
     "readers": [
       "transitions/rows#by_record",
@@ -574,7 +579,9 @@
       "operations/reads#read",
       "external_effects#exists",
       "operations/application#row",
-      "operations/application#snapshot_ids"
+      "operations/application#snapshot_ids",
+      "identity/directory#lookup",
+      "identity/directory/projection#register"
     ],
     "tables": [
       "external_effects",
@@ -733,28 +740,36 @@
     ]
   },
   "WR-022": {
-    "title": "Telephone and voice",
+    "title": "Telephone media and installation parents",
     "storage": "Store SQL",
     "transactions": [
       "TX-004",
       "TX-005",
       "TX-009",
       "TX-019",
+      "TX-020",
       "TX-025",
+      "TX-026",
       "TX-027"
     ],
-    "responsibility": "Keep telephone answer evidence, publication and cleanup separate from native setup. Validate the established endpoint and current route before exposing a telephone projection.",
+    "responsibility": "Keep telephone answer evidence, publication and cleanup separate from native setup. Retain installation route import and detect unresolved legacy calls. WR-066 owns current voice work. Bind each SIP leg to its current issuer and freeze the original Session participant epochs for its audience.",
     "owners": [
       "transitions/initial_telephone#prepare_initial_telephone",
       "transitions/native_replacements/telephone/runtime/media/lifetime#prepare_telephone_publication",
       "sip_legs#end",
-      "voice#finish_voice_job"
+      "voice#configure_voice_route",
+      "sip_legs#dial"
     ],
     "readers": [
       "transitions/native_replacements/telephone/runtime/media/lifetime#telephone_route_projection",
       "transitions/native_replacements/telephone/runtime/media/lifetime#try_telephone_media_read",
       "sip_legs#get",
-      "voice#get"
+      "participant_routes/bindings#Directory::bootstrap",
+      "voice/journal#recover",
+      "runtime_membership/snapshots#Index::original_epochs",
+      "authority_writer_boundary#sip_audience",
+      "authority_writer_boundary/schema#pending_sip_birth",
+      "membership/journal/parent_schema#sip_issuer"
     ],
     "tables": [
       "initial_telephone_answers",
@@ -781,11 +796,10 @@
       "TX-024",
       "TX-025"
     ],
-    "responsibility": "Pairing, contact decisions and SMS authority can change delivery permissions. Enforce each current route and grant on retry.",
+    "responsibility": "Pairing and installation SMS evidence can change delivery permissions. WR-064 owns incoming decisions, and WR-065 owns installed grant and control changes. No installed contact decision writes an ordinary contact table.",
     "owners": [
       "contacts#complete",
       "contacts#revoke",
-      "incoming_contacts#capture",
       "sms_eligibility#refresh_sms_grants",
       "sms_eligibility#receive_sms_control"
     ],
@@ -830,7 +844,7 @@
       "connector_registry#connector",
       "provider_dispatch#recovery_rows",
       "recipient_receipts#provider_fact",
-      "voice#voice_ingresses"
+      "connector_registry#require_operation"
     ],
     "tables": [
       "connector_incoming",
@@ -1416,7 +1430,7 @@
       "TX-024",
       "TX-027"
     ],
-    "responsibility": "Seal the provisioning outcome and exact binding without recording bearer material. Validate owner, device and credential relationships before making the restored directory available.",
+    "responsibility": "Sign the provisioning outcome, immutable identity, numeric tenant and principal, and exact device or credential binding without recording bearer material. Restore installation parents and signed key ownership before dependent domains accept work.",
     "owners": [
       "provisioning/journal#commit",
       "provisioning/journal#issue",
@@ -1424,7 +1438,12 @@
       "enrollment/journal#commit",
       "peer_credentials/bindings#Bindings::insert",
       "provisioning/resources#Directory::install",
-      "enrollment/installed#complete"
+      "enrollment/installed#complete",
+      "identity/directory#prepare_runtime_identities",
+      "identity/directory#Directory::create",
+      "identity/directory#Directory::bind",
+      "provisioning/journal#register",
+      "provisioning/journal#Decision::publish_identity"
     ],
     "readers": [
       "provisioning/journal#fold",
@@ -1435,7 +1454,13 @@
       "peer_credentials/signing#attach_issued",
       "provisioning/resources/bootstrap#Directory::bootstrap",
       "enrollment/journal#bootstrap",
-      "provisioning/resources#Directory::enrollment"
+      "provisioning/resources#Directory::enrollment",
+      "identity/directory#Directory::bootstrap",
+      "identity/directory#lookup",
+      "identity/directory#keys",
+      "identity/directory/projection#register",
+      "provisioning/journal#recover_identities",
+      "identity/offline#inspect_file_credential"
     ],
     "tables": [],
     "subject": "SUBJECT_PROVISIONING"
@@ -1579,7 +1604,7 @@
       "TX-025",
       "TX-027"
     ],
-    "responsibility": "Bind job transitions and early provider results to the original addressed message. Verify the job and current route before provider work.",
+    "responsibility": "Bind job transitions and early provider results to the original addressed message. Verify the job and current route before provider work. Read historical SQL status only in rooms with provider jobs at activation.",
     "owners": [
       "messages/journal/providers#stage",
       "messages/journal/providers/early#admit",
@@ -1588,7 +1613,10 @@
     "readers": [
       "messages/journal/providers#Routes::fold",
       "messages/journal/providers/early#EarlyFinals::fold",
-      "messages/journal/providers#message_jobs"
+      "messages/journal/providers#message_jobs",
+      "messages/journal/providers#Routes::load_historical_rooms",
+      "messages/journal/providers#status",
+      "providers#status"
     ],
     "tables": [],
     "subject": "SUBJECT_PROVIDER_JOB"
@@ -1765,11 +1793,14 @@
     "responsibility": "Seal the provider request before dispatch. Reconcile uncertain outcomes against the same resource and operation.",
     "owners": [
       "transitions/provider_sessions/journal#commit",
-      "transitions/provider_sessions/journal#issue"
+      "transitions/provider_sessions/journal#issue",
+      "transitions/provider_sessions/ingress#configure_provider_voice_ingress",
+      "transitions/provider_sessions/journal/routes#configure"
     ],
     "readers": [
       "transitions/provider_sessions/journal#recover",
-      "transitions/provider_sessions/journal#pending"
+      "transitions/provider_sessions/journal#pending",
+      "transitions/provider_sessions/journal/routes#current"
     ],
     "tables": [],
     "subject": "SUBJECT_PROVIDER_EFFECT"
@@ -1906,7 +1937,7 @@
     "subject": "SUBJECT_NATIVE_DATA_WRITE"
   },
   "WR-064": {
-    "title": "Private incoming voice contacts",
+    "title": "Private incoming voice and SMS contacts",
     "storage": "Rust and facts",
     "transactions": [
       "TX-004",
@@ -1919,19 +1950,129 @@
       "TX-025",
       "TX-027"
     ],
-    "responsibility": "Hold authenticated voice observations and decisions under the route account. Append encrypted evidence with the related scan or imported call. Restore original candidates, owner and immutable decisions without provider IO.",
+    "responsibility": "Hold authenticated voice and SMS observations under the route account. Append private evidence with its corresponding scan, imported call or addressed SMS. Restore the original audience, message and immutable resolution without provider IO.",
     "owners": [
       "incoming_contacts#capture_voice",
       "incoming_contacts/voice#Delta::decide",
       "transitions/provider_sessions/journal/contacts#stage",
-      "transitions/provider_sessions/journal/incoming#Batch::commit"
+      "transitions/provider_sessions/journal/incoming#Batch::commit",
+      "incoming_contacts/sms#receive",
+      "incoming_contacts/sms#resolve_incoming_sms_contact",
+      "incoming_contacts/voice#Delta::message",
+      "messages/journal/contact#sms_message",
+      "transitions/provider_sessions/journal/incoming#Batch::address_sms",
+      "messages/journal/contact#Prepared::commit"
     ],
     "readers": [
       "transitions/provider_sessions/journal/contacts#Replay::contact",
       "incoming_contacts/voice#State::replay",
-      "incoming_contacts#visible_voice"
+      "incoming_contacts#visible",
+      "incoming_contacts#replay",
+      "messages/journal/contact#validate",
+      "incoming_contacts/sms#checked"
     ],
     "tables": [],
     "subject": "SUBJECT_INCOMING_CONTACT"
+  },
+  "WR-065": {
+    "title": "Installation routing, consent and availability",
+    "storage": "Rust and facts",
+    "transactions": [
+      "TX-001",
+      "TX-005",
+      "TX-009",
+      "TX-010",
+      "TX-011",
+      "TX-012",
+      "TX-013",
+      "TX-014",
+      "TX-018",
+      "TX-020",
+      "TX-021",
+      "TX-022",
+      "TX-023",
+      "TX-024",
+      "TX-025",
+      "TX-026",
+      "TX-027"
+    ],
+    "responsibility": "Install route, manifest, endpoint and consent parents once. Publish sealed policy changes and availability receipts after commit. Read current membership, endpoint and slot generations in Rust. Unchanged grant sets renew a local lease without appending. An effective STOP cancels earlier pending SMS jobs even after START. Restart restores the cancellations and expires leases.",
+    "owners": [
+      "connector_registry#persist_extension_manifest",
+      "providers#configure_route",
+      "voice#configure_voice_route",
+      "provider_message_endpoints#bind_provider_message_endpoints",
+      "sms_eligibility#refresh_sms_grants",
+      "sms_eligibility#receive_sms_control",
+      "participant_routes/bindings/journal#commit",
+      "participant_routes/bindings/journal#stage_availability",
+      "participant_routes/bindings/journal#Decision::apply",
+      "messages/journal/providers#cancel_before"
+    ],
+    "readers": [
+      "participant_routes/bindings#Directory::bootstrap",
+      "participant_routes/bindings/journal#restore",
+      "participant_routes/bindings/journal#check_routing",
+      "participant_routes/bindings/policy#Directory::eligible",
+      "participant_routes/bindings/policy#Directory::dispatch_deadline",
+      "connector_registry#require_operation",
+      "participant_routes#resolve",
+      "participant_routes#authorize_selected_endpoint",
+      "membership/journal/directory#participant",
+      "membership/journal/directory#room",
+      "participant_routes/physical#Directory::connections",
+      "events/snapshots/connections#capture",
+      "events/snapshots/connections#revalidate",
+      "availability#get",
+      "messages/journal/providers#recover_stops",
+      "participant_routes/bindings/policy#first_stop_after"
+    ],
+    "tables": [],
+    "subject": "SUBJECT_ROUTING"
+  },
+  "WR-066": {
+    "title": "Telephone commands, dispatch and recovery",
+    "storage": "Rust and facts",
+    "transactions": [
+      "TX-004",
+      "TX-012",
+      "TX-018",
+      "TX-020",
+      "TX-021",
+      "TX-022",
+      "TX-023",
+      "TX-024",
+      "TX-025",
+      "TX-026",
+      "TX-027"
+    ],
+    "responsibility": "Stage call commands with original recipient epochs. Commit ingress and dispatch checkpoints against the prior sealed generation. Keep control addresses private, preserve interrupted work for reconciliation and deliver only to authorized appearances.",
+    "owners": [
+      "voice/journal/commands#stage",
+      "voice/journal#Index::commit",
+      "voice/journal#Rows::publish",
+      "voice#configure_voice_ingress",
+      "voice#import_voice_call",
+      "voice#complete_voice_scan",
+      "voice/jobs#claim_voice_job",
+      "voice/custody#begin_voice_dispatch",
+      "voice/custody#record_voice_dispatch",
+      "voice#finish_voice_result"
+    ],
+    "readers": [
+      "voice/journal#recover",
+      "voice/journal#check_telephone",
+      "voice/journal#Rows::validate",
+      "voice/jobs#recover_voice_calls",
+      "voice#voice_ingresses",
+      "voice#get",
+      "voice/journal/commands#saved",
+      "voice/journal/commands#original",
+      "voice/journal/commands#event",
+      "voice/journal/commands#inbox",
+      "voice/jobs#Index::effect"
+    ],
+    "tables": [],
+    "subject": "SUBJECT_TELEPHONE"
   }
 }

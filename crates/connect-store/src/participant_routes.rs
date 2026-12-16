@@ -1,7 +1,9 @@
 //! Current membership, verified endpoint, configured route and fresh observation.
 use crate::{audience, identity::actor_from_connection, Actor, DiscoveryRuntime, Store};
 use connect_protocol::{provisioning::EndpointTransport, routing::*, Error, Result};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection};
+pub(crate) mod bindings;
+mod physical;
 const ENDPOINTS_PER_PARTICIPANT: usize = 64;
 
 struct Endpoint {
@@ -60,19 +62,10 @@ fn authority(
         }
     }
     audience::member(c, &actor.identity_id, &request.conversation_id, true)?;
-    let identity: Option<String> = c
-        .query_row(
-            "SELECT identity_id FROM participants WHERE participant_id=?1 AND conversation_id=?2",
-            params![request.participant_id, request.conversation_id],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(|_| Error::storage())?;
-    let target = audience::member(
+    let target = crate::membership::journal::participant(
         c,
-        &identity.ok_or_else(Error::forbidden)?,
         &request.conversation_id,
-        true,
+        &request.participant_id,
     )?;
     if !actor.permits_recipient(&target.identity_id)
         || (request.direction == RouteDirection::Incoming
@@ -140,27 +133,51 @@ fn configured(
         }
         Sms | VapiChat => {
             let connector = if e.transport == Sms { "telnyx" } else { "vapi" };
-            let mut st=c.prepare("SELECT id,credential_id,source FROM connector_routes WHERE conversation_id=?1 AND identity_id=?2 AND connector=?3 AND target=?4 AND enabled=1 AND (?5 IS NULL OR id IN(SELECT value FROM json_each(?5))) ORDER BY id LIMIT 2").map_err(|_|Error::storage())?;
-            let routes = st
-                .query_map(
-                    params![
-                        request.conversation_id,
-                        target,
-                        connector,
-                        e.address,
-                        runtime.endpoints.message_route_ids()?
-                    ],
-                    |r| {
-                        Ok((
-                            r.get::<_, String>(0)?,
-                            r.get::<_, String>(1)?,
-                            r.get::<_, Option<String>>(2)?,
-                        ))
-                    },
-                )
-                .map_err(|_| Error::storage())?
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .map_err(|_| Error::storage())?;
+            let routes = if let Some(index) = bindings::installed(c) {
+                let ids = runtime
+                    .endpoints
+                    .message_route_ids()?
+                    .map(|raw| serde_json::from_str::<std::collections::BTreeSet<String>>(&raw))
+                    .transpose()
+                    .map_err(|_| Error::storage())?;
+                index
+                    .routing
+                    .messages(&request.conversation_id)?
+                    .into_iter()
+                    .filter(|r| {
+                        r.identity_id == target
+                            && r.enabled
+                            && r.connector == connector
+                            && r.target == e.address
+                            && ids.as_ref().is_none_or(|v| v.contains(&r.id))
+                    })
+                    .take(2)
+                    .map(|r| (r.id, r.credential_id, r.source))
+                    .collect::<Vec<_>>()
+            } else {
+                let mut st=c.prepare("SELECT id,credential_id,source FROM connector_routes WHERE conversation_id=?1 AND identity_id=?2 AND connector=?3 AND target=?4 AND enabled=1 AND (?5 IS NULL OR id IN(SELECT value FROM json_each(?5))) ORDER BY id LIMIT 2").map_err(|_|Error::storage())?;
+                let routes = st
+                    .query_map(
+                        params![
+                            request.conversation_id,
+                            target,
+                            connector,
+                            e.address,
+                            runtime.endpoints.message_route_ids()?
+                        ],
+                        |r| {
+                            Ok((
+                                r.get::<_, String>(0)?,
+                                r.get::<_, String>(1)?,
+                                r.get::<_, Option<String>>(2)?,
+                            ))
+                        },
+                    )
+                    .map_err(|_| Error::storage())?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .map_err(|_| Error::storage())?;
+                routes
+            };
             if routes.len() > 1 {
                 return Ok(RouteReason::Ambiguous);
             }
@@ -203,14 +220,12 @@ fn configured(
         Telephone => {
             // A voice route's identity is its assistant, while this endpoint's
             // identity owns the dialed phone. Never relabel one as the other.
-            let mut st=c.prepare("SELECT identity_id FROM voice_routes r WHERE conversation_id=?1 AND enabled=1 AND EXISTS(SELECT 1 FROM json_each(r.destinations) WHERE value=?2) ORDER BY id LIMIT 2").map_err(|_|Error::storage())?;
-            let identities = st
-                .query_map(params![request.conversation_id, e.address], |r| {
-                    r.get::<_, String>(0)
-                })
-                .map_err(|_| Error::storage())?
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .map_err(|_| Error::storage())?;
+            let identities = bindings::voices(c, Some(&request.conversation_id))?
+                .into_iter()
+                .filter(|r| r.enabled && r.destinations.contains(&e.address))
+                .take(2)
+                .map(|r| r.identity_id)
+                .collect::<Vec<_>>();
             if identities.is_empty() {
                 return Ok(RouteReason::Unconfigured);
             }
@@ -245,7 +260,30 @@ fn configured(
                     Err(e) => return Err(e),
                 }
             }
-            let count:u64=c.query_row("SELECT COUNT(*) FROM (SELECT assistant_id FROM voice_routes WHERE conversation_id=?1 AND identity_id=?2 AND enabled=1 AND assistant_id=?3 UNION SELECT target FROM connector_routes WHERE conversation_id=?1 AND identity_id=?2 AND enabled=1 AND connector='vapi' AND target=?3)",params![request.conversation_id,target,e.address],|r|r.get(0)).map_err(|_|Error::storage())?;
+            let count = if let Some(index) = bindings::installed(c) {
+                u64::from(
+                    index
+                        .routing
+                        .voices(Some(&request.conversation_id))?
+                        .iter()
+                        .any(|r| {
+                            r.enabled && r.identity_id == target && r.assistant_id == e.address
+                        })
+                        || index
+                            .routing
+                            .messages(&request.conversation_id)?
+                            .iter()
+                            .any(|r| {
+                                r.enabled
+                                    && r.identity_id == target
+                                    && r.connector == "vapi"
+                                    && r.target == e.address
+                            }),
+                )
+            } else {
+                let count:u64=c.query_row("SELECT COUNT(*) FROM (SELECT assistant_id FROM voice_routes WHERE conversation_id=?1 AND identity_id=?2 AND enabled=1 AND assistant_id=?3 UNION SELECT target FROM connector_routes WHERE conversation_id=?1 AND identity_id=?2 AND enabled=1 AND connector='vapi' AND target=?3)",params![request.conversation_id,target,e.address],|r|r.get(0)).map_err(|_|Error::storage())?;
+                count
+            };
             if count == 0 {
                 return Ok(RouteReason::Unconfigured);
             }
@@ -340,21 +378,19 @@ pub(crate) fn resolve(
 ) -> Result<ParticipantRoute> {
     request.normalize()?;
     let target = authority(c, actor, &request)?;
-    let (revision, closed): (u64, bool) = c
-        .query_row(
-            "SELECT revision,closed FROM conversations WHERE id=?1",
-            [&request.conversation_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .map_err(|_| Error::storage())?;
-    let revision = crate::membership::journal::revision(c, &request.conversation_id, revision)?;
+    let room = crate::membership::journal::room(c, &request.conversation_id)?;
+    let revision = room.revision;
+    let closed = room.closed;
     if closed || crate::session_media::fenced(c, &request.conversation_id)? {
         return Err(Error::new("conversation-closed", "Conversation is closed"));
     }
     let rows = inventory(c, &target.identity_id)?;
-    let installation: String = c
-        .query_row("SELECT id FROM installation", [], |r| r.get(0))
-        .map_err(|_| Error::storage())?;
+    let installation: String = if let Some(index) = bindings::installed(c) {
+        index.routing.installation()?
+    } else {
+        c.query_row("SELECT id FROM installation", [], |r| r.get(0))
+            .map_err(|_| Error::storage())?
+    };
     let availability = crate::availability::get(c, &target.identity_id)?;
     let mut candidates = vec![];
     for e in rows {
@@ -488,17 +524,70 @@ pub(crate) fn resolve(
 }
 
 impl Store {
+    /// The routing decision spans independent membership, endpoint and
+    /// provider registries. The account holding a provider credential need
+    /// not be a room member. Include that identity in the same read interval.
+    fn participant_route_authority(
+        &self,
+        credential: &str,
+        request: &ParticipantRouteRequest,
+    ) -> Result<std::sync::Arc<crate::AuthorityGuardSet>> {
+        use crate::{AuthorityMode, AuthorityScope, AuthorityWait};
+        self.stable_authority(
+            &AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
+            || {
+                let c = self.connection()?;
+                let actor = actor_from_connection(&c, credential)?;
+                let target = authority(&c, &actor, request)?;
+                let mut scopes = crate::authority_admission::conversation_scopes(
+                    &c,
+                    &request.conversation_id,
+                    AuthorityMode::Read,
+                )?;
+                if request
+                    .transports
+                    .iter()
+                    .any(|v| matches!(v, EndpointTransport::Sms | EndpointTransport::VapiChat))
+                {
+                    if let Some(index) = bindings::installed(&c) {
+                        for route in index.routing.messages(&request.conversation_id)? {
+                            if route.enabled && route.identity_id == target.identity_id {
+                                if let Some(binding) = index.routing.binding(&route.id)? {
+                                    scopes.push(AuthorityScope::identity(
+                                        &binding.source.account_owner,
+                                        AuthorityMode::Read,
+                                    )?);
+                                }
+                            }
+                        }
+                    }
+                }
+                scopes.push(AuthorityScope::identity(
+                    &actor.identity_id,
+                    AuthorityMode::Read,
+                )?);
+                scopes.push(AuthorityScope::identity(
+                    &target.identity_id,
+                    AuthorityMode::Read,
+                )?);
+                AuthorityScope::merged(&scopes)
+            },
+        )
+    }
     pub fn participant_route(
         &self,
         credential: &str,
         request: ParticipantRouteRequest,
         runtime: &DiscoveryRuntime,
     ) -> Result<ParticipantRoute> {
-        let mut connection = self.connection()?;
+        let held = self.participant_route_authority(credential, &request)?;
+        let mut connection = self.connection_with_authority(&held)?;
         let c = connection.transaction().map_err(|_| Error::storage())?;
         let actor = actor_from_connection(&c, credential)?;
         let value = resolve(&c, &actor, request, runtime, self)?;
-        actor_from_connection(&c, credential)?;
+        if actor.expires_at <= crate::now() {
+            return Err(Error::unauthorized());
+        }
         Ok(value)
     }
     /// Re-resolve after asynchronous preparation. A stale or forged selection
@@ -510,7 +599,8 @@ impl Store {
         selected: &ParticipantRoute,
         runtime: &DiscoveryRuntime,
     ) -> Result<SelectedEndpointBinding> {
-        let mut connection = self.connection()?;
+        let held = self.participant_route_authority(credential, &request)?;
+        let mut connection = self.connection_with_authority(&held)?;
         let c = connection.transaction().map_err(|_| Error::storage())?;
         let actor = actor_from_connection(&c, credential)?;
         let current = resolve(&c, &actor, request, runtime, self)?;
@@ -548,7 +638,12 @@ impl Store {
                 )
                 .map_err(|_| Error::storage())?
             };
-        actor_from_connection(&c, credential)?;
+        if candidate.valid_until.is_some_and(|end| end <= crate::now()) {
+            return Err(Error::new("conflict", "Endpoint observation expired"));
+        }
+        if actor.expires_at <= crate::now() {
+            return Err(Error::unauthorized());
+        }
         Ok(SelectedEndpointBinding {
             selection: current,
             address,

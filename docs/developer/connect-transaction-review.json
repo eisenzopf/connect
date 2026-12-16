@@ -16,8 +16,8 @@
       "refs": [
         "crates/connect-service/src/canonical_sessions.rs:108",
         "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:201",
-        "crates/connect-durable/src/session_journal.rs:929",
-        "crates/connect-durable/src/session_journal.rs:994"
+        "crates/connect-durable/src/session_journal.rs:944",
+        "crates/connect-durable/src/session_journal.rs:1010"
       ],
       "authority": {
         "model": "Session start · Participant join · Conversation continue",
@@ -59,8 +59,8 @@
         "crates/connect-service/src/canonical_sessions.rs:900",
         "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:77",
         "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:184",
-        "crates/connect-durable/src/session_journal.rs:929",
-        "crates/connect-durable/src/session_journal.rs:994"
+        "crates/connect-durable/src/session_journal.rs:944",
+        "crates/connect-durable/src/session_journal.rs:1010"
       ],
       "authority": {
         "model": "Session start · Participant join",
@@ -100,8 +100,8 @@
         "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:221",
         "crates/connect-service/src/canonical_session_codecs/aggregate/coordinator.rs:244",
         "crates/connect-service/src/canonical_session_codecs/runtime.rs:236",
-        "crates/connect-durable/src/session_journal.rs:929",
-        "crates/connect-durable/src/session_journal.rs:994"
+        "crates/connect-durable/src/session_journal.rs:944",
+        "crates/connect-durable/src/session_journal.rs:1010"
       ],
       "authority": {
         "model": "Session upgrade · Participant leave · scoped role change",
@@ -143,8 +143,8 @@
         "crates/connect-service/src/canonical_sessions.rs:163",
         "crates/connect-service/src/canonical_sessions.rs:197",
         "crates/connect-service/src/session_runtime/membership_journal/host.rs:92",
-        "crates/connect-durable/src/session_journal.rs:929",
-        "crates/connect-durable/src/session_journal.rs:994"
+        "crates/connect-durable/src/session_journal.rs:944",
+        "crates/connect-durable/src/session_journal.rs:1010"
       ],
       "authority": {
         "model": "Session end · Connection terminate · Stream close",
@@ -187,12 +187,12 @@
         "crates/connect-service/src/session_runtime/offer_journal/finish.rs:70",
         "crates/connect-service/src/session_runtime/offer_journal/finish.rs:194",
         "crates/connect-service/src/session_runtime/offer_journal.rs:260",
-        "crates/connect-durable/src/operations.rs:291",
+        "crates/connect-durable/src/operations.rs:292",
         "crates/connect-durable/src/external_effects.rs:172",
         "crates/connect-durable/src/external_effects.rs:181",
-        "crates/connect-durable/src/operations.rs:798",
-        "crates/connect-durable/src/operations.rs:649",
-        "crates/connect-durable/src/operations.rs:311",
+        "crates/connect-durable/src/operations.rs:799",
+        "crates/connect-durable/src/operations.rs:650",
+        "crates/connect-durable/src/operations.rs:312",
         "crates/connect-durable/src/external_effects.rs:231",
         "crates/connect-durable/src/transition.rs:107",
         "crates/connect-store/src/runtime_journal.rs:184",
@@ -245,15 +245,15 @@
         "crates/connect-service/src/canonical_native_streams/control/chart.rs:65",
         "crates/connect-service/src/session_runtime/offer_journal.rs:211",
         "crates/connect-service/src/session_runtime/offer_journal.rs:260",
-        "crates/connect-durable/src/operations.rs:291",
+        "crates/connect-durable/src/operations.rs:292",
         "crates/connect-durable/src/external_effects.rs:172",
         "crates/connect-durable/src/external_effects.rs:181",
-        "crates/connect-durable/src/operations.rs:798",
+        "crates/connect-durable/src/operations.rs:799",
         "crates/connect-service/src/session_runtime/offer_journal/finish.rs:42",
         "crates/connect-service/src/session_runtime/offer_journal/finish.rs:70",
         "crates/connect-service/src/session_runtime/offer_journal/finish.rs:194",
-        "crates/connect-durable/src/operations.rs:649",
-        "crates/connect-durable/src/operations.rs:311",
+        "crates/connect-durable/src/operations.rs:650",
+        "crates/connect-durable/src/operations.rs:312",
         "crates/connect-durable/src/external_effects.rs:231",
         "crates/connect-durable/src/transition.rs:107",
         "crates/connect-store/src/runtime_journal.rs:184",
@@ -345,15 +345,15 @@
         "crates/connect-service/src/canonical_native_streams/selection.rs:166",
         "crates/connect-service/src/session_runtime/offer_journal.rs:211",
         "crates/connect-service/src/session_runtime/offer_journal.rs:260",
-        "crates/connect-durable/src/operations.rs:291",
+        "crates/connect-durable/src/operations.rs:292",
         "crates/connect-durable/src/external_effects.rs:172",
         "crates/connect-durable/src/external_effects.rs:181",
-        "crates/connect-durable/src/operations.rs:798",
+        "crates/connect-durable/src/operations.rs:799",
         "crates/connect-service/src/session_runtime/offer_journal/finish.rs:42",
         "crates/connect-service/src/session_runtime/offer_journal/finish.rs:70",
         "crates/connect-service/src/session_runtime/offer_journal/finish.rs:194",
-        "crates/connect-durable/src/operations.rs:649",
-        "crates/connect-durable/src/operations.rs:311",
+        "crates/connect-durable/src/operations.rs:650",
+        "crates/connect-durable/src/operations.rs:312",
         "crates/connect-durable/src/external_effects.rs:231",
         "crates/connect-durable/src/transition.rs:107",
         "crates/connect-store/src/runtime_journal.rs:184",
@@ -408,8 +408,8 @@
         "crates/connect-service/src/session_runtime/durable_mapping.rs:186",
         "crates/connect-service/src/session_runtime/durable_journal.rs:97",
         "crates/connect-service/src/session_runtime/replace_finish.rs:103",
-        "crates/connect-durable/src/operations.rs:649",
-        "crates/connect-durable/src/operations.rs:311",
+        "crates/connect-durable/src/operations.rs:650",
+        "crates/connect-durable/src/operations.rs:312",
         "crates/connect-durable/src/external_effects.rs:231",
         "crates/connect-durable/src/transition.rs:107",
         "crates/connect-store/src/runtime_journal.rs:184",
@@ -418,9 +418,9 @@
         "crates/connect-service/src/session_runtime/durable_admission.rs:67",
         "crates/connect-service/src/session_runtime/durable_begin.rs:207",
         "crates/connect-service/src/session_runtime/durable_binding/finish.rs:49",
-        "crates/connect-durable/src/operations.rs:291",
+        "crates/connect-durable/src/operations.rs:292",
         "crates/connect-durable/src/external_effects.rs:172",
-        "crates/connect-durable/src/operations.rs:798",
+        "crates/connect-durable/src/operations.rs:799",
         "crates/connect-service/src/session_runtime/durable_open.rs:164",
         "crates/connect-durable/src/transition_capacity.rs:215",
         "crates/connect-durable/src/transition_capacity.rs:221",
@@ -507,7 +507,7 @@
         "crates/connect-store/src/transitions/native_handoffs.rs:675",
         "crates/connect-store/src/transitions/native_handoffs.rs:683",
         "crates/connect-store/src/transitions/native_handoffs.rs:684",
-        "crates/connect-durable/src/movement.rs:177",
+        "crates/connect-durable/src/movement.rs:229",
         "crates/connect-store/src/transitions/native_handoffs.rs:683",
         "crates/connect-store/src/transitions/native_handoffs.rs:683"
       ],
@@ -546,7 +546,7 @@
       "guard": "Hold a child across expiry. Verify no idle query loop, immediate wake on release and truthful replay of a failed explicit close.",
       "refs": [
         "crates/connect-service/src/idle_policy.rs:243",
-        "crates/connect-store/src/conversation_control/idle.rs:40",
+        "crates/connect-store/src/conversation_control/idle.rs:42",
         "crates/connect-service/src/idle_policy.rs:246"
       ],
       "authority": {
@@ -895,9 +895,9 @@
       "refs": [
         "crates/connect-store/src/events/journal.rs:68",
         "crates/connect-store/src/events/journal.rs:94",
-        "crates/connect-store/src/events/mod.rs:388",
-        "crates/connect-store/src/events/mod.rs:423",
-        "crates/connect-store/src/events/mod.rs:465",
+        "crates/connect-store/src/events/mod.rs:390",
+        "crates/connect-store/src/events/mod.rs:425",
+        "crates/connect-store/src/events/mod.rs:467",
         "crates/connect-store/src/events/admission.rs:235"
       ],
       "authority": {
@@ -1272,7 +1272,7 @@
           ]
         }
       ],
-      "route_sha256": "d5e48fe98ca27b4530f41d287eb72b708e791964d57b1c6b160ef015ecfa8135"
+      "route_sha256": "3a29d0ed7020673443075baa2903c0319545ac1b25ba5d81f2907f0ba5adc294"
     },
     "message.private": {
       "stages": [
@@ -1379,7 +1379,7 @@
           ]
         }
       ],
-      "route_sha256": "f1917d9e047337f3c2d4dd830ffd6195ce53c81d5911c81dcb1536fe6651b6ea"
+      "route_sha256": "90d7d58e89d6fdd5fabf47a1601b628c5139ca4cf413b38360c99c9917148408"
     },
     "conversation.snapshot": {
       "stages": [
@@ -1427,8 +1427,8 @@
           "refs": [
             "crates/connect-client/src/sdk/snapshot.rs:30",
             "crates/connect-client/src/sdk/snapshot.rs:83",
-            "crates/connect-store/src/events/mod.rs:248",
-            "crates/connect-store/src/events/mod.rs:256"
+            "crates/connect-store/src/events/mod.rs:250",
+            "crates/connect-store/src/events/mod.rs:258"
           ]
         },
         {
@@ -1437,9 +1437,9 @@
           "why": "The installed observer checks publication after the SQL watermark. Only session_get readers enter the Session index branch. Record discovery is separately authorized.",
           "guard": "A pending Session publication must block capture. record_get alone must reveal no Session topology.",
           "refs": [
-            "crates/connect-store/src/events/snapshots.rs:467",
-            "crates/connect-store/src/events/snapshots.rs:671",
-            "crates/connect-store/src/events/snapshots.rs:685"
+            "crates/connect-store/src/events/snapshots.rs:463",
+            "crates/connect-store/src/events/snapshots.rs:682",
+            "crates/connect-store/src/events/snapshots.rs:696"
           ]
         },
         {
@@ -1448,9 +1448,9 @@
           "why": "Replace the identity scan plus member lookup per participant with one ordered join projecting MemberView fields, then apply the actor recipient ceiling.",
           "guard": "Match active, tenant and revocation filters and participant ID order. Compare a restricted caller’s visible items and page boundaries.",
           "refs": [
-            "crates/connect-store/src/events/snapshots.rs:670",
+            "crates/connect-store/src/events/snapshots.rs:681",
             "crates/connect-store/src/audience.rs:39",
-            "crates/connect-store/src/events/snapshots.rs:569"
+            "crates/connect-store/src/events/snapshots.rs:564"
           ]
         },
         {
@@ -1479,7 +1479,7 @@
           ]
         }
       ],
-      "route_sha256": "cdff293092dde3149d98d806fcd0fedb1d11d468377f203b16e3e65c96404c5d"
+      "route_sha256": "28c97ceed054551c378ad7befa3e9aa92a378d23771112d3af97580d4d5a9370"
     },
     "participant.add": {
       "stages": [
@@ -1599,7 +1599,7 @@
           ]
         }
       ],
-      "route_sha256": "f6aadf0dfb86eee756ad23ba2755531ef0a0af122b2d0ab0051602607baea473"
+      "route_sha256": "599a58ebe75524eb899b0d74b1dbab605463bc98745491c7c2113ae9a9c95f75"
     },
     "participant.update": {
       "stages": [
@@ -1719,7 +1719,7 @@
           ]
         }
       ],
-      "route_sha256": "cb8d5ab39656cd483ced56a216827dcc32a63bf6778e3f165f03f963b41ed461"
+      "route_sha256": "39c3492a62b15dc213f9df11135d132113501c014f48828db7d5ddb586a08bad"
     },
     "participant.remove": {
       "stages": [
@@ -1852,7 +1852,7 @@
           ]
         }
       ],
-      "route_sha256": "b986880f0a1682ccab87cfd88bf25ccd01ab38ca89f17cdfcd74d9d020e31526"
+      "route_sha256": "27b0dae91ced30be9eda8bfdb89f9af9d9dd78b888d0af268311987c3f20bcb1"
     },
     "session.invite": {
       "stages": [
@@ -1923,7 +1923,7 @@
           "why": "Count listener and peer profile installation once at server startup. The running listener receives each exchange.",
           "guard": "The established listener must still authenticate the signed peer before dispatch.",
           "refs": [
-            "crates/connect-server/src/canonical.rs:472",
+            "crates/connect-server/src/canonical.rs:496",
             "crates/connect-service/src/peer_authority.rs:474"
           ]
         },
@@ -1971,7 +1971,7 @@
           "refs": [
             "crates/connect-service/src/canonical_sessions.rs:141",
             "crates/connect-service/src/canonical_sessions.rs:149",
-            "crates/connect-service/src/lib.rs:1215",
+            "crates/connect-service/src/lib.rs:1268",
             "crates/connect-service/src/canonical_invitations.rs:272",
             "crates/connect-service/src/canonical_http.rs:59",
             "crates/connect-service/src/canonical.rs:299",
@@ -2022,7 +2022,7 @@
             "crates/connect-service/src/session_runtime/membership_journal.rs:717",
             "crates/connect-service/src/session_runtime/membership_journal.rs:777",
             "crates/connect-service/src/session_runtime/membership_journal.rs:813",
-            "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:601"
+            "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:611"
           ]
         },
         {
@@ -2068,8 +2068,8 @@
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:169",
             "crates/connect-durable/src/worker_receipt.rs:68",
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:203",
-            "crates/connect-durable/src/session_journal.rs:740",
-            "crates/connect-durable/src/session_journal.rs:988"
+            "crates/connect-durable/src/session_journal.rs:753",
+            "crates/connect-durable/src/session_journal.rs:1004"
           ]
         },
         {
@@ -2078,8 +2078,8 @@
           "why": "Batch addressed deliveries only when the fact has recipients. Never run a separate insert for each recipient.",
           "guard": "A fact without recipients costs one data write. With recipients it costs two and an invalid recipient rolls back both.",
           "refs": [
-            "crates/connect-durable/src/session_journal.rs:992",
-            "crates/connect-durable/src/session_journal.rs:1005"
+            "crates/connect-durable/src/session_journal.rs:1008",
+            "crates/connect-durable/src/session_journal.rs:1021"
           ]
         },
         {
@@ -2173,7 +2173,7 @@
           ]
         }
       ],
-      "route_sha256": "b0122e5b7c0b01352aa8ad642dac134fac2ddf8770197ac7da5710ff26f831a5"
+      "route_sha256": "4e423c2973bd0ba29cad5cc81658a21073e8d901d9d03ed64b376a6c3dec0bd0"
     },
     "session.accept": {
       "stages": [
@@ -2233,7 +2233,7 @@
           "why": "Count listener and peer profile installation once at server startup. The running listener receives each exchange.",
           "guard": "The established listener must still authenticate the signed peer before dispatch.",
           "refs": [
-            "crates/connect-server/src/canonical.rs:472",
+            "crates/connect-server/src/canonical.rs:496",
             "crates/connect-service/src/peer_authority.rs:474"
           ]
         },
@@ -2281,7 +2281,7 @@
           "refs": [
             "crates/connect-service/src/canonical_sessions.rs:141",
             "crates/connect-service/src/canonical_sessions.rs:149",
-            "crates/connect-service/src/lib.rs:1215",
+            "crates/connect-service/src/lib.rs:1268",
             "crates/connect-service/src/canonical_invitations.rs:272",
             "crates/connect-service/src/canonical_http.rs:59",
             "crates/connect-service/src/canonical.rs:299",
@@ -2343,7 +2343,7 @@
             "crates/connect-service/src/session_runtime/membership_journal.rs:717",
             "crates/connect-service/src/session_runtime/membership_journal.rs:777",
             "crates/connect-service/src/session_runtime/membership_journal.rs:813",
-            "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:601"
+            "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:611"
           ]
         },
         {
@@ -2399,8 +2399,8 @@
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:169",
             "crates/connect-durable/src/worker_receipt.rs:68",
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:203",
-            "crates/connect-durable/src/session_journal.rs:740",
-            "crates/connect-durable/src/session_journal.rs:988"
+            "crates/connect-durable/src/session_journal.rs:753",
+            "crates/connect-durable/src/session_journal.rs:1004"
           ]
         },
         {
@@ -2409,8 +2409,8 @@
           "why": "Batch addressed deliveries only when the fact has recipients. Never run a separate insert for each recipient.",
           "guard": "A fact without recipients costs one data write. With recipients it costs two and an invalid recipient rolls back both.",
           "refs": [
-            "crates/connect-durable/src/session_journal.rs:992",
-            "crates/connect-durable/src/session_journal.rs:1005"
+            "crates/connect-durable/src/session_journal.rs:1008",
+            "crates/connect-durable/src/session_journal.rs:1021"
           ]
         },
         {
@@ -2493,7 +2493,7 @@
           ]
         }
       ],
-      "route_sha256": "f76467c31bd702b0c1e12e5186ee24f2e3631e2c322aa6399ccecc9709c5e278"
+      "route_sha256": "1f24b6a6640247199e2e9e5f9d0575bb070c512bca2b36b7fd552b2102f9f439"
     },
     "session.reject": {
       "stages": [
@@ -2553,7 +2553,7 @@
           "why": "Count listener and peer profile installation once at server startup. The running listener receives each exchange.",
           "guard": "The established listener must still authenticate the signed peer before dispatch.",
           "refs": [
-            "crates/connect-server/src/canonical.rs:472",
+            "crates/connect-server/src/canonical.rs:496",
             "crates/connect-service/src/peer_authority.rs:474"
           ]
         },
@@ -2601,7 +2601,7 @@
           "refs": [
             "crates/connect-service/src/canonical_sessions.rs:141",
             "crates/connect-service/src/canonical_sessions.rs:149",
-            "crates/connect-service/src/lib.rs:1215",
+            "crates/connect-service/src/lib.rs:1268",
             "crates/connect-service/src/canonical_invitations.rs:272",
             "crates/connect-service/src/canonical_http.rs:59",
             "crates/connect-service/src/canonical.rs:299",
@@ -2673,7 +2673,7 @@
             "crates/connect-service/src/session_runtime/membership_journal.rs:717",
             "crates/connect-service/src/session_runtime/membership_journal.rs:777",
             "crates/connect-service/src/session_runtime/membership_journal.rs:813",
-            "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:601"
+            "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:611"
           ]
         },
         {
@@ -2729,8 +2729,8 @@
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:169",
             "crates/connect-durable/src/worker_receipt.rs:68",
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:203",
-            "crates/connect-durable/src/session_journal.rs:740",
-            "crates/connect-durable/src/session_journal.rs:988"
+            "crates/connect-durable/src/session_journal.rs:753",
+            "crates/connect-durable/src/session_journal.rs:1004"
           ]
         },
         {
@@ -2739,8 +2739,8 @@
           "why": "Batch addressed deliveries only when the fact has recipients. Never run a separate insert for each recipient.",
           "guard": "A fact without recipients costs one data write. With recipients it costs two and an invalid recipient rolls back both.",
           "refs": [
-            "crates/connect-durable/src/session_journal.rs:992",
-            "crates/connect-durable/src/session_journal.rs:1005"
+            "crates/connect-durable/src/session_journal.rs:1008",
+            "crates/connect-durable/src/session_journal.rs:1021"
           ]
         },
         {
@@ -2823,7 +2823,7 @@
           ]
         }
       ],
-      "route_sha256": "9593ad369161488068a86f7a4bb237478c917272134af5c3c441b46b2c26015c"
+      "route_sha256": "09a14e056440bcdb17d12743d82021eb379afaa8f653e5103051b62641b26ca9"
     },
     "session.cancel": {
       "stages": [
@@ -2883,7 +2883,7 @@
           "why": "Count listener and peer profile installation once at server startup. The running listener receives each exchange.",
           "guard": "The established listener must still authenticate the signed peer before dispatch.",
           "refs": [
-            "crates/connect-server/src/canonical.rs:472",
+            "crates/connect-server/src/canonical.rs:496",
             "crates/connect-service/src/peer_authority.rs:474"
           ]
         },
@@ -2931,7 +2931,7 @@
           "refs": [
             "crates/connect-service/src/canonical_sessions.rs:141",
             "crates/connect-service/src/canonical_sessions.rs:149",
-            "crates/connect-service/src/lib.rs:1215",
+            "crates/connect-service/src/lib.rs:1268",
             "crates/connect-service/src/canonical_invitations.rs:272",
             "crates/connect-service/src/canonical_http.rs:59",
             "crates/connect-service/src/canonical.rs:299",
@@ -2992,7 +2992,7 @@
             "crates/connect-service/src/session_runtime/membership_journal.rs:717",
             "crates/connect-service/src/session_runtime/membership_journal.rs:777",
             "crates/connect-service/src/session_runtime/membership_journal.rs:813",
-            "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:601"
+            "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:611"
           ]
         },
         {
@@ -3037,8 +3037,8 @@
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:169",
             "crates/connect-durable/src/worker_receipt.rs:68",
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:203",
-            "crates/connect-durable/src/session_journal.rs:740",
-            "crates/connect-durable/src/session_journal.rs:988"
+            "crates/connect-durable/src/session_journal.rs:753",
+            "crates/connect-durable/src/session_journal.rs:1004"
           ]
         },
         {
@@ -3047,8 +3047,8 @@
           "why": "Batch addressed deliveries only when the fact has recipients. Never run a separate insert for each recipient.",
           "guard": "A fact without recipients costs one data write. With recipients it costs two and an invalid recipient rolls back both.",
           "refs": [
-            "crates/connect-durable/src/session_journal.rs:992",
-            "crates/connect-durable/src/session_journal.rs:1005"
+            "crates/connect-durable/src/session_journal.rs:1008",
+            "crates/connect-durable/src/session_journal.rs:1021"
           ]
         },
         {
@@ -3131,7 +3131,7 @@
           ]
         }
       ],
-      "route_sha256": "1ebe332061e55c6907c5c33b6acc573653e4e460eb8e0a209ef87aeda266f34e"
+      "route_sha256": "a5d424f12b1a7b27a64e8f62b0bcfca12b304b0253f15caa2d918a4badff0b6d"
     },
     "session.consult": {
       "stages": [
@@ -3239,8 +3239,8 @@
           "guard": "Check zero and multiple recipients, preserve exact epochs and sequence ordering under competing writers. The two-write limit here covers the append alone.",
           "refs": [
             "crates/connect-durable/src/session_journal.rs:87",
-            "crates/connect-durable/src/session_journal.rs:929",
-            "crates/connect-durable/src/session_journal.rs:994"
+            "crates/connect-durable/src/session_journal.rs:944",
+            "crates/connect-durable/src/session_journal.rs:1010"
           ]
         },
         {
@@ -3268,7 +3268,7 @@
           ]
         }
       ],
-      "route_sha256": "4fd8354359946c12e56bb64834c213c0eb41bbf9b3e51f164d645a61ba1e158f"
+      "route_sha256": "2ee4fbc71634cabbe21be0e3958e4522d6b6da6933519db8c83be2b674eb1faa"
     },
     "session.consult.return": {
       "stages": [
@@ -3376,8 +3376,8 @@
           "guard": "Check zero and multiple recipients, preserve exact epochs and sequence ordering under competing writers. The two-write limit here covers the append alone.",
           "refs": [
             "crates/connect-durable/src/session_journal.rs:87",
-            "crates/connect-durable/src/session_journal.rs:929",
-            "crates/connect-durable/src/session_journal.rs:994"
+            "crates/connect-durable/src/session_journal.rs:944",
+            "crates/connect-durable/src/session_journal.rs:1010"
           ]
         },
         {
@@ -3405,7 +3405,7 @@
           ]
         }
       ],
-      "route_sha256": "c25ba2ad91f9af9a9d46d90ec3fa2cbc1f3a72b05cd10254fff60b5414a3ddf6"
+      "route_sha256": "d4134095d7cdafaad5d6184b4665de20a46e657615ce930cbc669a923eb8f11d"
     },
     "session.handoff": {
       "stages": [
@@ -3513,8 +3513,8 @@
           "guard": "Check zero and multiple recipients, preserve exact epochs and sequence ordering under competing writers. The two-write limit here covers the append alone.",
           "refs": [
             "crates/connect-durable/src/session_journal.rs:87",
-            "crates/connect-durable/src/session_journal.rs:929",
-            "crates/connect-durable/src/session_journal.rs:994"
+            "crates/connect-durable/src/session_journal.rs:944",
+            "crates/connect-durable/src/session_journal.rs:1010"
           ]
         },
         {
@@ -3542,7 +3542,7 @@
           ]
         }
       ],
-      "route_sha256": "74c5875f7322a98a790f40ecc4e0cecbc1a1ad03167009268f7d1dddcf269f6b"
+      "route_sha256": "08bdc115159868a417622ea9273b300f2f4af0697841cf0df21b11559166cb62"
     },
     "session.update": {
       "stages": [
@@ -3602,7 +3602,7 @@
           "why": "Count listener and peer profile installation once at server startup. The running listener receives each exchange.",
           "guard": "The established listener must still authenticate the signed peer before dispatch.",
           "refs": [
-            "crates/connect-server/src/canonical.rs:472",
+            "crates/connect-server/src/canonical.rs:496",
             "crates/connect-service/src/peer_authority.rs:474"
           ]
         },
@@ -3650,7 +3650,7 @@
           "refs": [
             "crates/connect-service/src/canonical_sessions.rs:141",
             "crates/connect-service/src/canonical_sessions.rs:149",
-            "crates/connect-service/src/lib.rs:1215",
+            "crates/connect-service/src/lib.rs:1268",
             "crates/connect-service/src/canonical_invitations.rs:272",
             "crates/connect-service/src/canonical_http.rs:59",
             "crates/connect-service/src/canonical.rs:299",
@@ -3701,7 +3701,7 @@
             "crates/connect-service/src/session_runtime/membership_journal.rs:717",
             "crates/connect-service/src/session_runtime/membership_journal.rs:777",
             "crates/connect-service/src/session_runtime/membership_journal.rs:813",
-            "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:601"
+            "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:611"
           ]
         },
         {
@@ -3758,8 +3758,8 @@
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:169",
             "crates/connect-durable/src/worker_receipt.rs:68",
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:203",
-            "crates/connect-durable/src/session_journal.rs:740",
-            "crates/connect-durable/src/session_journal.rs:988"
+            "crates/connect-durable/src/session_journal.rs:753",
+            "crates/connect-durable/src/session_journal.rs:1004"
           ]
         },
         {
@@ -3768,8 +3768,8 @@
           "why": "Batch addressed deliveries only when the fact has recipients. Never run a separate insert for each recipient.",
           "guard": "A fact without recipients costs one data write. With recipients it costs two and an invalid recipient rolls back both.",
           "refs": [
-            "crates/connect-durable/src/session_journal.rs:992",
-            "crates/connect-durable/src/session_journal.rs:1005"
+            "crates/connect-durable/src/session_journal.rs:1008",
+            "crates/connect-durable/src/session_journal.rs:1021"
           ]
         },
         {
@@ -3864,7 +3864,7 @@
           ]
         }
       ],
-      "route_sha256": "b574353e309bc433ed9e1f806daccf1964ebfda68c948919ccf2ab1eee3b5583"
+      "route_sha256": "2b42d7d59c00d0be4dac746aa18950e1a6c80432a54b752101ea6a0374da2855"
     },
     "session.end": {
       "stages": [
@@ -3924,7 +3924,7 @@
           "why": "Count listener and peer profile installation once at server startup. The running listener receives each exchange.",
           "guard": "The established listener must still authenticate the signed peer before dispatch.",
           "refs": [
-            "crates/connect-server/src/canonical.rs:472",
+            "crates/connect-server/src/canonical.rs:496",
             "crates/connect-service/src/peer_authority.rs:474"
           ]
         },
@@ -3972,7 +3972,7 @@
           "refs": [
             "crates/connect-service/src/canonical_sessions.rs:141",
             "crates/connect-service/src/canonical_sessions.rs:149",
-            "crates/connect-service/src/lib.rs:1215",
+            "crates/connect-service/src/lib.rs:1268",
             "crates/connect-service/src/canonical_invitations.rs:272",
             "crates/connect-service/src/canonical_http.rs:59",
             "crates/connect-service/src/canonical.rs:299",
@@ -4043,7 +4043,7 @@
             "crates/connect-service/src/session_runtime/membership_journal.rs:717",
             "crates/connect-service/src/session_runtime/membership_journal.rs:777",
             "crates/connect-service/src/session_runtime/membership_journal.rs:813",
-            "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:601"
+            "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:611"
           ]
         },
         {
@@ -4100,8 +4100,8 @@
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:169",
             "crates/connect-durable/src/worker_receipt.rs:68",
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:203",
-            "crates/connect-durable/src/session_journal.rs:740",
-            "crates/connect-durable/src/session_journal.rs:988"
+            "crates/connect-durable/src/session_journal.rs:753",
+            "crates/connect-durable/src/session_journal.rs:1004"
           ]
         },
         {
@@ -4110,8 +4110,8 @@
           "why": "Batch addressed deliveries only when the fact has recipients. Never run a separate insert for each recipient.",
           "guard": "A fact without recipients costs one data write. With recipients it costs two and an invalid recipient rolls back both.",
           "refs": [
-            "crates/connect-durable/src/session_journal.rs:992",
-            "crates/connect-durable/src/session_journal.rs:1005"
+            "crates/connect-durable/src/session_journal.rs:1008",
+            "crates/connect-durable/src/session_journal.rs:1021"
           ]
         },
         {
@@ -4194,7 +4194,7 @@
           ]
         }
       ],
-      "route_sha256": "31bb632f0ee8aecc7bccb8a1278808896ac3361413621be6ba8d6f9ab25a8e54"
+      "route_sha256": "50b278d8c80770407e8442d572a8d3bfddc7d799c84f07e05fa47aa8ddf55374"
     },
     "connection.offer": {
       "stages": [
@@ -4300,7 +4300,7 @@
           "refs": [
             "crates/connect-durable/src/movement_ledger/write.rs:337",
             "crates/connect-durable/src/movement_ledger/device/write.rs:310",
-            "crates/connect-durable/src/session_journal.rs:870"
+            "crates/connect-durable/src/session_journal.rs:885"
           ]
         },
         {
@@ -4326,7 +4326,7 @@
           ]
         }
       ],
-      "route_sha256": "e7595a83ea51e52bb772b4f58728fb3207841f8aadb0f81ccc79bfb7cfe5b6cb"
+      "route_sha256": "dcb33010526cc288f8c7465bbced4d474db282d6f2a23d263858e43028af3014"
     },
     "connection.update": {
       "stages": [
@@ -4391,7 +4391,7 @@
             "crates/connect-service/src/canonical_native_streams/control.rs:296",
             "crates/connect-service/src/canonical_native_streams/control.rs:390",
             "crates/connect-service/src/canonical_native_streams/control.rs:402",
-            "crates/connect-durable/src/operations.rs:335"
+            "crates/connect-durable/src/operations.rs:336"
           ]
         },
         {
@@ -4454,7 +4454,7 @@
           "refs": [
             "crates/connect-durable/src/movement_ledger/write.rs:337",
             "crates/connect-durable/src/movement_ledger/device/write.rs:310",
-            "crates/connect-durable/src/session_journal.rs:870"
+            "crates/connect-durable/src/session_journal.rs:885"
           ]
         },
         {
@@ -4479,7 +4479,7 @@
           ]
         }
       ],
-      "route_sha256": "20540af3ca23e37acae0d175eda42a8941022447119f08c59161137bf9b9a318"
+      "route_sha256": "b7783538a96332ec3b7e03eb05973c546817f3d0118e5c3b6af63c1ad961734c"
     },
     "connection.replace": {
       "stages": [
@@ -4538,7 +4538,7 @@
             "crates/connect-service/src/canonical_transitions.rs:225",
             "crates/connect-service/src/canonical_transitions.rs:230",
             "crates/connect-service/src/session_runtime/replace/dispatch.rs:107",
-            "crates/connect-durable/src/operations.rs:335"
+            "crates/connect-durable/src/operations.rs:336"
           ]
         },
         {
@@ -4613,7 +4613,7 @@
           "guard": "Deduplicate existing event IDs and preserve ordering. A failed append must roll back the result and effect settlement.",
           "refs": [
             "crates/connect-durable/src/movement_ledger/write.rs:337",
-            "crates/connect-durable/src/session_journal.rs:870",
+            "crates/connect-durable/src/session_journal.rs:885",
             "crates/connect-store/src/events/movement_inbox.rs:7"
           ]
         },
@@ -4640,7 +4640,7 @@
           ]
         }
       ],
-      "route_sha256": "e2bd5e16d6bc1f2f59d2395fb57c53e8487a03b7bf594a11cc013b19f8cdb969"
+      "route_sha256": "0b722fad12304cb2aeca626ede4cabd71725b4da3432250488fa2231bef57f64"
     },
     "connection.end": {
       "stages": [
@@ -4705,7 +4705,7 @@
             "crates/connect-service/src/canonical_native_streams/control.rs:296",
             "crates/connect-service/src/canonical_native_streams/control.rs:390",
             "crates/connect-service/src/canonical_native_streams/control.rs:402",
-            "crates/connect-durable/src/operations.rs:335"
+            "crates/connect-durable/src/operations.rs:336"
           ]
         },
         {
@@ -4768,7 +4768,7 @@
           "refs": [
             "crates/connect-durable/src/movement_ledger/write.rs:337",
             "crates/connect-durable/src/movement_ledger/device/write.rs:310",
-            "crates/connect-durable/src/session_journal.rs:870"
+            "crates/connect-durable/src/session_journal.rs:885"
           ]
         },
         {
@@ -4793,7 +4793,7 @@
           ]
         }
       ],
-      "route_sha256": "3738b007b95bf897e70d607ba3a798464d245233041d24703a23cf52fff0c596"
+      "route_sha256": "4c8e51aebaf9597c711a931be29b1bac2dbc9503a90d21236a70179fd0d87d42"
     },
     "stream.subscribe": {
       "stages": [
@@ -4858,7 +4858,7 @@
             "crates/connect-service/src/canonical_native_streams/control.rs:296",
             "crates/connect-service/src/canonical_native_streams/control.rs:390",
             "crates/connect-service/src/canonical_native_streams/control.rs:402",
-            "crates/connect-durable/src/operations.rs:335"
+            "crates/connect-durable/src/operations.rs:336"
           ]
         },
         {
@@ -4942,7 +4942,7 @@
           "refs": [
             "crates/connect-durable/src/movement_ledger/write.rs:337",
             "crates/connect-durable/src/movement_ledger/device/write.rs:310",
-            "crates/connect-durable/src/session_journal.rs:870"
+            "crates/connect-durable/src/session_journal.rs:885"
           ]
         },
         {
@@ -4966,7 +4966,7 @@
           ]
         }
       ],
-      "route_sha256": "a7b7364aa05de961300af5538e171cafb892cfebeeb945fda2f2521f97474065"
+      "route_sha256": "8c5cb8abaf5ba0522a63d076e87fa9ed404da6e0e0002279fc375dbc1e079924"
     },
     "stream.unsubscribe": {
       "stages": [
@@ -5031,7 +5031,7 @@
             "crates/connect-service/src/canonical_native_streams/control.rs:296",
             "crates/connect-service/src/canonical_native_streams/control.rs:390",
             "crates/connect-service/src/canonical_native_streams/control.rs:402",
-            "crates/connect-durable/src/operations.rs:335"
+            "crates/connect-durable/src/operations.rs:336"
           ]
         },
         {
@@ -5115,7 +5115,7 @@
           "refs": [
             "crates/connect-durable/src/movement_ledger/write.rs:337",
             "crates/connect-durable/src/movement_ledger/device/write.rs:310",
-            "crates/connect-durable/src/session_journal.rs:870"
+            "crates/connect-durable/src/session_journal.rs:885"
           ]
         },
         {
@@ -5139,7 +5139,7 @@
           ]
         }
       ],
-      "route_sha256": "b7ce29ad346929a931110c4c3a494ac1dae6e85d007e71405ddadd39cc68bbe3"
+      "route_sha256": "0c316590e53a696a516f5cfef381e0120e871d819871a7318d76cd2a3f4ca2b5"
     },
     "operation.status": {
       "stages": [
@@ -5425,13 +5425,13 @@
           "guard": "Keep one decision under its own ID, one original target link and no addressed delivery. A refusal cannot signal physical work.",
           "refs": [
             "crates/connect-service/src/session_runtime/replace/decisions.rs:514",
-            "crates/connect-durable/src/session_journal.rs:740",
-            "crates/connect-durable/src/session_journal.rs:791",
-            "crates/connect-durable/src/session_journal.rs:988"
+            "crates/connect-durable/src/session_journal.rs:753",
+            "crates/connect-durable/src/session_journal.rs:806",
+            "crates/connect-durable/src/session_journal.rs:1004"
           ]
         }
       ],
-      "route_sha256": "7a24b9c6f404f1861c0ac70903c95db7b3c9ffc222ca7c744d0b0225edebd001"
+      "route_sha256": "72a8fd9e9e96f1e6eba213d7d9bf1af57ccbcfe9484bfcc79afafbe38549f2ae"
     },
     "operation.reconcile": {
       "stages": [
@@ -5654,18 +5654,18 @@
           "why": "Avoid rebuilding the projection twice for event_scopes inside events_held. For catch-up, scope the exact bounded page. For initial capture or resync, validate every frozen snapshot item before passing the capture to create_captured.",
           "guard": "Include source owners, parents, attachments and identity scopes. Keep first-page publication, final scope coverage, actor and peer checks. Refuse revocation during rendering. Preserve lease, byte limits and both cursor positions.",
           "refs": [
-            "crates/connect-store/src/events/mod.rs:388",
-            "crates/connect-store/src/events/mod.rs:423",
-            "crates/connect-store/src/events/mod.rs:465",
+            "crates/connect-store/src/events/mod.rs:390",
+            "crates/connect-store/src/events/mod.rs:425",
+            "crates/connect-store/src/events/mod.rs:467",
             "crates/connect-store/src/events/admission.rs:219",
             "crates/connect-store/src/events/admission.rs:235",
             "crates/connect-store/src/events/admission.rs:221",
             "crates/connect-store/src/events/admission.rs:246",
-            "crates/connect-store/src/events/admission.rs:303",
+            "crates/connect-store/src/events/admission.rs:299",
             "crates/connect-store/src/events/snapshots.rs:57",
             "crates/connect-store/src/events/snapshots.rs:95",
-            "crates/connect-store/src/events/mod.rs:473",
-            "crates/connect-store/src/events/mod.rs:475"
+            "crates/connect-store/src/events/mod.rs:475",
+            "crates/connect-store/src/events/mod.rs:477"
           ]
         },
         {
@@ -5674,7 +5674,7 @@
           "why": "Missing or expired boundaries can return a snapshot. Otherwise steps 17 and 18 feed a two-source merge. Only addressed Session facts require steps 19–20.",
           "guard": "If the byte limit stops the page, advance neither stream beyond its last consumed event. Reject unprojected or wrong-epoch facts.",
           "refs": [
-            "crates/connect-store/src/events/mod.rs:392",
+            "crates/connect-store/src/events/mod.rs:394",
             "crates/connect-store/src/events/journal.rs:68",
             "crates/connect-store/src/events/journal.rs:106",
             "crates/connect-store/src/events/session_inbox.rs:19"
@@ -5705,7 +5705,7 @@
           ]
         }
       ],
-      "route_sha256": "5aa4605680c807528e5cc8705e249ee61d2624ebbdfdbdb63600bb056e1653bc"
+      "route_sha256": "c0bb622a37d094919c896d290cdbd28b8886f7c9f8d3c1065b8ce8ffec0eda4f"
     },
     "conversation.close": {
       "stages": [
@@ -6134,7 +6134,7 @@
             "crates/connect-store/src/conversations.rs:206",
             "crates/connect-store/src/operations/mod.rs:31",
             "crates/connect-store/src/operations/mod.rs:69",
-            "crates/connect-store/src/operations/mod.rs:334",
+            "crates/connect-store/src/operations/mod.rs:357",
             "crates/connect-store/src/operations/mutations.rs:33",
             "crates/connect-store/src/recipient_receipts.rs:60",
             "crates/connect-store/src/canonical_control.rs:50",
@@ -6173,7 +6173,7 @@
           ]
         }
       ],
-      "route_sha256": "da73366faf5e87ee8341b4c826cc179d8eae95c9c797845b4cb809107fce0fa7"
+      "route_sha256": "f6201024e02b25015f56102c9662f452893ab2c43243d938d92aa2c7704d161a"
     }
   }
 }

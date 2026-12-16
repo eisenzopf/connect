@@ -283,6 +283,24 @@ pub(crate) fn authorized_conversation(
     id: &str,
 ) -> Result<AuthorizedConversation> {
     crate::audience::member(c, &actor.identity_id, id, true)?;
+    if crate::membership::journal::index(c).is_some() {
+        let room = crate::membership::journal::room(c, id)?;
+        let mut participants = vec![];
+        for m in crate::membership::journal::roster(c, id, usize::MAX)? {
+            let person = crate::identity::directory::lookup(c, &m.identity_id)?;
+            if !person.revoked && person.tenant_id == room.tenant {
+                participants.push(m.identity_id);
+            }
+        }
+        if !participants.contains(&actor.identity_id) {
+            return Err(Error::forbidden());
+        }
+        participants.sort_unstable();
+        return Ok(AuthorizedConversation {
+            participants,
+            closed: room.closed || crate::session_media::fenced(c, id)?,
+        });
+    }
     let closed: Option<bool> = crate::authority_facts::row(
         c,
         "SELECT closed FROM conversations WHERE id=?1",

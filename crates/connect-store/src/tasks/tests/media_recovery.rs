@@ -35,13 +35,12 @@ fn failed_start_admission_write_does_not_consume_the_dispatch_fence() {
     f.store
         .execute(&f.key.id, &call_start(&f, "start"))
         .unwrap();
-    let job = f.store.claim_voice_job().unwrap().unwrap();
     f.store.connection().unwrap().execute_batch(
-        "CREATE TRIGGER fail_admission BEFORE INSERT ON media_start_admissions BEGIN SELECT RAISE(ABORT,'fixture'); END;",
+        "CREATE TRIGGER fail_admission BEFORE INSERT ON durable_journal_facts WHEN NEW.subject_kind=50 BEGIN SELECT RAISE(ABORT,'fixture'); END;",
     ).unwrap();
     let before = Store::inspect_snapshot(f.store.path()).unwrap();
     assert_eq!(
-        f.store.begin_voice_dispatch(&job).unwrap_err().code,
+        f.store.claim_voice_job().err().unwrap().code,
         "storage-unavailable"
     );
     assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
@@ -50,6 +49,7 @@ fn failed_start_admission_write_does_not_consume_the_dispatch_fence() {
         .unwrap()
         .execute_batch("DROP TRIGGER fail_admission")
         .unwrap();
+    let job = f.store.claim_voice_job().unwrap().unwrap();
     assert!(f.store.begin_voice_dispatch(&job).unwrap().is_some());
     assert!(!f.store.begin_voice_dispatch(&job).unwrap().is_some());
 }

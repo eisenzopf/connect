@@ -142,6 +142,21 @@ fn a_new_end_supersedes_a_claimed_generation_before_network_dispatch() {
     assert!(!f.store.begin_voice_dispatch(&old).unwrap().is_some());
 }
 #[test]
+fn ending_before_start_admission_retires_the_claim_without_dialing() {
+    let (f, _) = call_setup();
+    f.store.execute(&f.key.id, &call_start(&f, "dial")).unwrap();
+    let job = f.store.claim_voice_job().unwrap().unwrap();
+    f.store
+        .execute(&f.key.id, &call_end(&f, "stop", &job.call.id))
+        .unwrap();
+    assert!(f.store.begin_voice_dispatch(&job).unwrap().is_none());
+    assert!(f.store.claim_voice_job().unwrap().is_none());
+    assert_eq!(
+        f.store.voice_evidence(&job.call.id).unwrap().0.state,
+        "cancelled"
+    );
+}
+#[test]
 fn sip_end_uses_its_issuer_instead_of_the_dialer() {
     let (f, _, s) = sip_setup();
     let leg = active_sip(&f, &s);
@@ -167,19 +182,11 @@ fn expiry_and_membership_loss_deny_before_physical_voice_dispatch() {
         f.run(&invoke(&t, "start", call_start(&f, "start")))
             .unwrap();
         let job = f.store.claim_voice_job().unwrap().unwrap();
-        let c = f.change_fixture();
+        let c = f.store.connection().unwrap();
         if expiry {
-            c.execute(
-                "UPDATE tasks SET expires_at=?1 WHERE id=?2",
-                rusqlite::params![f.now, t.id],
-            )
-            .unwrap();
+            crate::tasks::journal::expire_for_test(&c, &t.id, f.now);
         } else {
-            c.execute(
-                "UPDATE participants SET active=0 WHERE conversation_id=?1",
-                [&f.cid],
-            )
-            .unwrap();
+            crate::membership::journal::withdraw_for_test(&c, &f.cid, &f.owner);
         }
         drop(c);
         assert!(!f.store.begin_voice_dispatch(&job).unwrap().is_some());
@@ -193,18 +200,13 @@ fn infrastructure_failure_is_not_recorded_as_an_authorization_denial() {
     f.store
         .connection()
         .unwrap()
-        .execute_batch("ALTER TABLE task_effects RENAME TO unavailable_effects")
+        .execute_batch("CREATE TRIGGER refuse_voice_claim BEFORE INSERT ON durable_journal_facts WHEN NEW.subject_kind=50 BEGIN SELECT RAISE(ABORT,'fixture'); END;")
         .unwrap();
     assert_eq!(
         f.store.claim_voice_job().err().unwrap().code,
         "storage-unavailable"
     );
-    let state: String = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row("SELECT state FROM voice_calls", [], |r| r.get(0))
-        .unwrap();
+    let state = f.store.voice_calls_for_test().unwrap().pop().unwrap().state;
     assert_eq!(state, "pending");
 }
 #[test]
@@ -212,11 +214,10 @@ fn missing_legacy_task_dispatch_metadata_does_not_fall_back_to_account_authority
     let (f, t) = call_setup();
     f.run(&invoke(&t, "start", call_start(&f, "start")))
         .unwrap();
-    f.store
-        .connection()
+    let id = f.store.voice_calls_for_test().unwrap().pop().unwrap().id;
+    crate::tasks::effect_journal::installed(&f.store.connection().unwrap())
         .unwrap()
-        .execute("DELETE FROM task_effect_links WHERE kind='call'", [])
-        .unwrap();
+        .forget_call_for_test(&id);
     assert!(f.store.claim_voice_job().unwrap().is_none());
 }
 #[test]
@@ -256,15 +257,10 @@ fn rejected_historical_task_end_cannot_become_success_when_another_end_finishes(
     f.store
         .finish_voice_job(&job, "ended", None, None, None)
         .unwrap();
-    let effect_id: String = f
-        .store
-        .connection()
+    let effect_id = crate::tasks::effect_journal::installed(&f.store.connection().unwrap())
         .unwrap()
-        .query_row(
-            "SELECT id FROM task_effects WHERE task_id=?1",
-            [&t.id],
-            |r| r.get(0),
-        )
+        .unique("call_end", &call)
+        .unwrap()
         .unwrap();
     let TaskOutcome::Effect(e) = f
         .store

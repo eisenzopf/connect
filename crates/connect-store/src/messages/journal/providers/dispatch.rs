@@ -38,8 +38,14 @@ pub(crate) fn claim(
     store: &Store,
     routes: Option<&[String]>,
 ) -> Result<Option<Option<ProviderJob>>> {
-    let Some(selected) = candidate(&*store.connection()?, routes)? else {
-        return Ok(None);
+    let selected = {
+        let c = store.connection()?;
+        let Some(selected) = candidate(&c, routes)? else {
+            // An installed queue can legitimately be empty after STOP.
+            // Never consult stale provider_jobs to refill it.
+            return Ok(index(&c).map(|_| None));
+        };
+        selected
     };
     let guard = store.runtime_conversation_authority(|_| Ok(vec![selected.cid.clone()]))?;
     let mut c = store.connection_with_authority(&guard)?;

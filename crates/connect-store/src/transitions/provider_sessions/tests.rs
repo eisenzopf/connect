@@ -7,7 +7,9 @@ mod incoming_custody;
 mod incoming_resolution;
 struct Fixture {
     _dir: tempfile::TempDir,
-    store: Store,
+    store: Arc<Store>,
+    _mounted: Option<Arc<connect_durable::Durable>>,
+    invitations: Option<Arc<std::sync::atomic::AtomicUsize>>,
     _ids: Vec<String>,
     keys: Vec<String>,
     parts: Vec<String>,
@@ -19,6 +21,15 @@ impl Fixture {
         Self::limits(Limits::default())
     }
     fn limits(limits: Limits) -> Self {
+        Self::setup(limits, false)
+    }
+    fn incoming() -> Self {
+        Self::incoming_limits(Limits::default())
+    }
+    fn incoming_limits(limits: Limits) -> Self {
+        Self::setup(limits, true)
+    }
+    fn setup(limits: Limits, incoming: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::initialize(&dir.path().join("initial.sqlite3"), limits).unwrap();
         let root = store.create_identity("fixture-root").unwrap().id;
@@ -101,15 +112,17 @@ impl Fixture {
                 capabilities: json!({"audio":["g.711-mu"]}),
             },
         };
-        store
-            .execute(
-                &keys[0],
-                &Operation::SessionControl {
-                    request: request.clone(),
-                },
-            )
-            .unwrap();
-        {
+        if !incoming {
+            store
+                .execute(
+                    &keys[0],
+                    &Operation::SessionControl {
+                        request: request.clone(),
+                    },
+                )
+                .unwrap();
+        }
+        if !incoming {
             // Ordinary fixture facts only. Derive the real complete parent
             // Conversation/Identity Write set, release SQL before admission,
             // then pin that same-Manager proof to this setup SQL unit.
@@ -136,7 +149,7 @@ impl Fixture {
             c.execute("INSERT INTO devices(id,identity_id,tenant_id,kind,platform) VALUES('provider-assistant-device',?1,'tnt_default','ai-provider','vapi')",[&ids[0]]).unwrap();
             c.execute("INSERT INTO endpoints(id,identity_id,tenant_id,device_id,transport,address,capabilities_json,verification_state,verification_evidence,verified_at,secret_ref,route_owner_id) VALUES('provider-assistant',?1,'tnt_default','provider-assistant-device','vapi-voice','12345678-1234-1234-1234-123456789012','[\"audio\"]','verified','fixture',?2,'initial-trunk',?1)",params![ids[0],crate::now()]).unwrap();
         }
-        let policy = ProviderSessionVoicePolicy {
+        let mut policy = ProviderSessionVoicePolicy {
             endpoint_id: "initial-phone".into(),
             endpoint_credential_id: keys[1].clone(),
             route_credential_id: keys[0].clone(),
@@ -148,7 +161,33 @@ impl Fixture {
             phone_number_id: "12345678-1234-1234-1234-123456789013".into(),
             timeout_seconds: 30,
         };
+        let store = Arc::new(store);
+        let mounted = incoming.then(|| {
+            crate::artifacts::bind_test_writer(&store, &[&root, &ids[0], &ids[1], &ids[2]])
+        });
+        let invitations = incoming.then(|| {
+            store.load_runtime_memberships().unwrap();
+            policy.endpoint_id = incoming_custody::issue_endpoint(
+                &store,
+                &keys[0],
+                &ids[1],
+                1,
+                "initial-phone",
+                "+15555550111",
+            );
+            policy.assistant_endpoint_id = incoming_custody::issue_endpoint(
+                &store,
+                &keys[0],
+                &ids[0],
+                0,
+                "provider-assistant",
+                &policy.assistant_id,
+            );
+            incoming_resolution::installed::host::install(&store)
+        });
         Self {
+            _mounted: mounted,
+            invitations,
             _dir: dir,
             store,
             _ids: ids,
@@ -158,7 +197,34 @@ impl Fixture {
             policy,
         }
     }
+    fn issued(&self) -> u64 {
+        self.invitations
+            .as_ref()
+            .unwrap()
+            .load(std::sync::atomic::Ordering::SeqCst) as u64
+    }
+    fn imported(&self) -> u64 {
+        journal::counts(&self.store.connection().unwrap())
+            .unwrap()
+            .0
+    }
+    fn resolved(&self) -> usize {
+        self.store
+            .incoming_contacts(&self.keys[0], None, 32)
+            .unwrap()
+            .contacts
+            .iter()
+            .filter(|c| {
+                c.state == connect_protocol::incoming_contacts::IncomingContactState::Resolved
+            })
+            .count()
+    }
     fn origin(&self) -> ProviderSessionVoiceOrigin {
+        if self._mounted.is_some() {
+            self.store
+                .run_routed_session_command(&self.keys[0], self.request.clone())
+                .unwrap();
+        }
         self.store
             .prepare_provider_session_voice(
                 &self.keys[0],
@@ -169,7 +235,11 @@ impl Fixture {
             .unwrap()
     }
     fn worker(&self) -> Arc<ProviderSessionVoiceWorker> {
-        self.store.acquire_provider_session_voice_worker().unwrap()
+        let worker = self.store.acquire_provider_session_voice_worker().unwrap();
+        if self._mounted.is_some() {
+            self.store.recover_provider_session_voice(&worker).unwrap();
+        }
+        worker
     }
     fn begin(
         &self,
@@ -244,6 +314,13 @@ fn receipt(
     }
 }
 fn call_revision(f: &Fixture, o: &ProviderSessionVoiceOrigin) -> u64 {
+    if f._mounted.is_some() {
+        return f
+            .store
+            .provider_session_voice_view(&f.keys[0], o.id())
+            .unwrap()
+            .revision;
+    }
     f.store
         .connection()
         .unwrap()
@@ -1270,7 +1347,7 @@ fn incoming_import(
 }
 #[test]
 fn incoming_discovery_uses_generic_invitation_and_observation_without_acceptance_or_create() {
-    let f = Fixture::new();
+    let f = Fixture::incoming();
     let w = f.worker();
     f.store.recover_provider_session_voice(&w).unwrap();
     let p = incoming_policy(&f, &w, "incoming");
@@ -1293,27 +1370,20 @@ fn incoming_discovery_uses_generic_invitation_and_observation_without_acceptance
     assert_eq!(view.direction, ProviderCallDirection::Inbound);
     assert!(!view.remote_identity_verified);
     assert!(!view.local_media);
-    assert_eq!(f.count("sessions"), 2);
-    assert_eq!(f.count("voice_calls"), 0);
-    assert_eq!(f.count("connections"), 0);
-    let c = f.store.connection().unwrap();
-    let appearance: String = c
-        .query_row(
-            "SELECT state FROM session_participants WHERE session_id=?1 AND participant_id=?2",
-            params![o.session_id(), o.participant_id()],
-            |r| r.get(0),
-        )
+    assert_eq!(f.issued(), 1);
+    assert_eq!(
+        f.store
+            .session_view(&f.keys[0], o.conversation_id(), o.session_id())
+            .unwrap()
+            .state,
+        "invited"
+    );
+    assert_eq!(f.count("provider_session_voice"), 0);
+    let call = journal::get(&f.store.connection().unwrap(), o.id())
+        .unwrap()
         .unwrap();
-    assert_eq!(appearance, "invited");
-    let effect: (String, String) = c
-        .query_row(
-            "SELECT idempotency_mode,state FROM external_operation_effects WHERE operation_record_id=?1",
-            [o.invitation_record_id()],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap();
-    assert_eq!(effect, ("status-query".into(), "confirmed".into()));
-    drop(c);
+    assert_eq!(call.started(), (true, false));
+    assert_eq!(call.source().invitation_record_id, o.invitation_record_id());
     assert_eq!(
         f.store
             .begin_provider_session_voice(&w, o, ProviderSessionVoiceAction::Start, &manifest())
@@ -1328,7 +1398,7 @@ fn incoming_discovery_uses_generic_invitation_and_observation_without_acceptance
 }
 #[test]
 fn incoming_duplicate_preserves_invitation_projection_and_private_capability() {
-    let f = Fixture::new();
+    let f = Fixture::incoming();
     let w = f.worker();
     let p = incoming_policy(&f, &w, "incoming");
     let first = incoming_import(
@@ -1363,17 +1433,13 @@ fn incoming_duplicate_preserves_invitation_projection_and_private_capability() {
 }
 #[test]
 fn incoming_batch_capacity_failure_rolls_back_invitation_effects_and_cursor_together() {
-    let f = Fixture::limits(Limits {
+    let f = Fixture::incoming_limits(Limits {
         connections: 1,
         ..Limits::default()
     });
     let w = f.worker();
     let p = incoming_policy(&f, &w, "incoming");
-    let before = (
-        f.count("operations"),
-        f.count("journal"),
-        f.count("sessions"),
-    );
+    let before = (f.count("operations"), f.count("journal"), f.issued());
     let scan = f
         .store
         .begin_provider_voice_scan(&w, &p, &manifest())
@@ -1403,13 +1469,9 @@ fn incoming_batch_capacity_failure_rolls_back_invitation_effects_and_cursor_toge
     );
     assert_eq!(
         before,
-        (
-            f.count("operations"),
-            f.count("journal"),
-            f.count("sessions")
-        )
+        (f.count("operations"), f.count("journal"), f.issued())
     );
-    assert_eq!(f.count("provider_session_voice"), 0);
+    assert_eq!(f.imported(), 0);
     assert_eq!(f.count("external_effects"), 0);
     let next = f
         .store
@@ -1419,7 +1481,7 @@ fn incoming_batch_capacity_failure_rolls_back_invitation_effects_and_cursor_toge
 }
 #[test]
 fn incoming_replay_rechecks_own_credentials_and_current_epoch_before_duplicate_detection() {
-    let f = Fixture::new();
+    let f = Fixture::incoming();
     let w = f.worker();
     let p = incoming_policy(&f, &w, "incoming");
     incoming_import(
@@ -1447,11 +1509,11 @@ fn incoming_replay_rechecks_own_credentials_and_current_epoch_before_duplicate_d
         .store
         .begin_provider_voice_scan(&w, &p, &manifest())
         .is_err());
-    assert_eq!(f.count("provider_session_voice"), 1);
+    assert_eq!(f.imported(), 1);
 }
 #[test]
 fn incoming_normalization_and_missing_discovery_refuse_before_import_or_cursor_advance() {
-    let f = Fixture::new();
+    let f = Fixture::incoming();
     let w = f.worker();
     let p = incoming_policy(&f, &w, "incoming");
     let mut m = manifest();
@@ -1473,11 +1535,11 @@ fn incoming_normalization_and_missing_discovery_refuse_before_import_or_cursor_a
         incoming_receipt(since, "12345678-1234-1234-1234-123456789015", "in-progress");
     receipt.verification = Verification::LocalAttempt;
     assert!(scan.capture(vec![receipt]).is_err());
-    assert_eq!(f.count("provider_session_voice"), 0);
+    assert_eq!(f.imported(), 0);
 }
 #[test]
 fn incoming_recovery_keeps_original_resource_and_cursor_without_creation_permission() {
-    let f = Fixture::new();
+    let f = Fixture::incoming();
     let w = f.worker();
     let p = incoming_policy(&f, &w, "incoming");
     let batch = incoming_import(
@@ -1521,7 +1583,7 @@ fn incoming_recovery_keeps_original_resource_and_cursor_without_creation_permiss
 }
 #[test]
 fn incoming_observation_cannot_rebind_an_owned_outbound_provider_resource() {
-    let f = Fixture::new();
+    let f = Fixture::incoming();
     let w = f.worker();
     let o = f.origin();
     let captured = f
@@ -1551,7 +1613,7 @@ fn incoming_observation_cannot_rebind_an_owned_outbound_provider_resource() {
         "provider-binding-conflict"
     );
     assert_eq!(before, (f.count("operations"), f.count("journal")));
-    assert_eq!(f.count("provider_session_voice"), 1);
+    assert_eq!(f.imported(), 1);
     assert_eq!(
         f.store
             .provider_session_voice_view(&f.keys[0], o.id())
@@ -1562,7 +1624,7 @@ fn incoming_observation_cannot_rebind_an_owned_outbound_provider_resource() {
 }
 #[test]
 fn incoming_terminal_observation_confirms_original_absence_without_end_submission() {
-    let f = Fixture::new();
+    let f = Fixture::incoming();
     let w = f.worker();
     let p = incoming_policy(&f, &w, "incoming");
     let batch = incoming_import(&f, &w, &p, "12345678-1234-1234-1234-123456789015", "ended");
@@ -1573,7 +1635,13 @@ fn incoming_terminal_observation_confirms_original_absence_without_end_submissio
         .unwrap();
     assert_eq!(view.state, ProviderCallState::Ended);
     assert!(view.closed_at.is_some());
-    assert_eq!(f.count("external_effects"), 2);
+    assert_eq!(
+        journal::get(&f.store.connection().unwrap(), o.id())
+            .unwrap()
+            .unwrap()
+            .started(),
+        (true, true)
+    );
     assert!(f
         .store
         .begin_provider_session_voice(&w, o, ProviderSessionVoiceAction::End, &manifest())
@@ -1584,7 +1652,7 @@ fn incoming_terminal_observation_confirms_original_absence_without_end_submissio
 #[test]
 fn incoming_private_provider_reference_or_control_uri_in_reason_never_reaches_snapshot_or_journal()
 {
-    let f = Fixture::new();
+    let f = Fixture::incoming();
     let w = f.worker();
     let p = incoming_policy(&f, &w, "incoming");
     let scan = f
@@ -1606,34 +1674,25 @@ fn incoming_private_provider_reference_or_control_uri_in_reason_never_reaches_sn
     assert!(!encoded.contains("12345678-1234-1234-1234-123456789015"));
     assert!(!encoded.contains("/control"));
     let c = f.store.connection().unwrap();
-    let saved: String = c
-        .query_row(
-            "SELECT ended_reason FROM provider_session_voice WHERE id=?1",
-            [batch.calls[0].id()],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(saved, private);
-    let journal: String = c
-        .query_row(
-            "SELECT data_json FROM journal WHERE kind='provider_voice' LIMIT 1",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert!(!journal.contains("/control"));
-    assert!(!journal.contains("12345678-1234-1234-1234-123456789015"));
+    assert_eq!(
+        journal::test_private_reason(&c, batch.calls[0].id())
+            .unwrap()
+            .as_deref(),
+        Some(private.as_str())
+    );
+    let leaked:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM durable_journal_facts WHERE instr(body,'/control')>0 OR instr(body,'12345678-1234-1234-1234-123456789015')>0)", [],|r|r.get(0)).unwrap();
+    assert!(!leaked);
 }
 
 #[test]
 fn incoming_unconfigured_caller_cannot_create_principals_membership_or_session_history() {
-    let f = Fixture::new();
+    let f = Fixture::incoming();
     let w = f.worker();
     let p = incoming_policy(&f, &w, "incoming");
     let before = (
         f.count("identities"),
         f.count("participants"),
-        f.count("sessions"),
+        f.issued(),
         f.count("journal"),
     );
     let scan = f
@@ -1656,7 +1715,7 @@ fn incoming_unconfigured_caller_cannot_create_principals_membership_or_session_h
         (
             f.count("identities"),
             f.count("participants"),
-            f.count("sessions"),
+            f.issued(),
             f.count("journal")
         )
     );
@@ -1664,7 +1723,7 @@ fn incoming_unconfigured_caller_cannot_create_principals_membership_or_session_h
 }
 #[test]
 fn incoming_readmission_cannot_reuse_a_configured_epoch_even_for_an_existing_provider_id() {
-    let f = Fixture::new();
+    let f = Fixture::incoming();
     let w = f.worker();
     let p = incoming_policy(&f, &w, "incoming");
     let batch = incoming_import(
@@ -1733,20 +1792,14 @@ fn incoming_readmission_cannot_reuse_a_configured_epoch_even_for_an_existing_pro
         .store
         .provider_session_voice_view(&f.keys[1], o.id())
         .is_err());
-    assert_eq!(f.count("provider_session_voice"), 1);
+    assert_eq!(f.imported(), 1);
     let c = f.store.connection().unwrap();
-    let cursor: i64 = c
-        .query_row(
-            "SELECT scanned_until FROM provider_voice_ingress WHERE id=?1",
-            [&p.id],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let cursor = journal::test_route_position(&c, &p.id).unwrap().1;
     assert_eq!(cursor, q.scanned_until);
 }
 #[test]
 fn incoming_already_terminal_history_does_not_require_an_active_call_slot() {
-    let f = Fixture::limits(Limits {
+    let f = Fixture::incoming_limits(Limits {
         connections: 1,
         ..Limits::default()
     });
@@ -1760,7 +1813,7 @@ fn incoming_already_terminal_history_does_not_require_an_active_call_slot() {
     let p = incoming_policy(&f, &w, "incoming");
     let batch = incoming_import(&f, &w, &p, "12345678-1234-1234-1234-123456789016", "ended");
     assert_eq!(batch.imported, 1);
-    assert_eq!(f.count("provider_session_voice"), 2);
+    assert_eq!(f.imported(), 2);
     assert!(f
         .store
         .provider_session_voice_view(&f.keys[0], batch.calls[0].id())
@@ -1768,13 +1821,7 @@ fn incoming_already_terminal_history_does_not_require_an_active_call_slot() {
         .closed_at
         .is_some());
     let c = f.store.connection().unwrap();
-    let active: u64 = c
-        .query_row(
-            "SELECT count(*) FROM provider_session_voice WHERE closed_at IS NULL",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let active = journal::counts(&c).unwrap().1;
     assert_eq!(active, 1);
 }
 
@@ -2555,9 +2602,9 @@ fn provider_historical_capture_survives_journal_capacity_rollback_once() {
     let captured = dispatch.capture(Err(Failure::Rejected));
     let before = Store::inspect_snapshot(f.store.path()).unwrap();
     let limit = f.store.limits.journal_events;
-    f.store.limits.journal_events = 0;
+    Arc::get_mut(&mut f.store).unwrap().limits.journal_events = 0;
     let result = f.store.record_provider_session_voice(&captured);
-    f.store.limits.journal_events = limit;
+    Arc::get_mut(&mut f.store).unwrap().limits.journal_events = limit;
     assert_eq!(result.unwrap_err().code, "capacity-exceeded");
     assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
     let view = f.store.record_provider_session_voice(&captured).unwrap();

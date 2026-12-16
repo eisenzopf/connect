@@ -182,7 +182,22 @@ pub(super) fn state(
         ),
         _ => return Ok(EffectState::Succeeded),
     };
-    if matches!(kind, "call_end" | "sip_end") {
+    if let Some(Outcome::Call(call)) = saved.effect.outcome.as_deref() {
+        let wire = if kind == "call_end" {
+            Some(
+                saved
+                    .wire_request_id
+                    .as_deref()
+                    .ok_or_else(Error::storage)?,
+            )
+        } else {
+            None
+        };
+        return crate::voice::journal::installed(c)
+            .ok_or_else(Error::storage)?
+            .effect(id, wire, call);
+    }
+    if kind == "sip_end" {
         if super::journal::installed(c).is_some() {
             let state:Option<String>=c.query_row("SELECT state FROM media_end_intents WHERE kind=?1 AND resource_id=?2 AND wire_request_id=?3",
                 params![kind,id,saved.wire_request_id],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
@@ -208,11 +223,7 @@ pub(super) fn state(
         } else if let Some(state) = crate::media_end::observation(c, &saved.effect.id)? {
             return Ok(state);
         }
-        let sql = if kind == "call_end" {
-            "SELECT state FROM voice_calls WHERE id=?1"
-        } else {
-            "SELECT state FROM sip_legs WHERE id=?1"
-        };
+        let sql = "SELECT state FROM sip_legs WHERE id=?1";
         let state: String = c
             .query_row(sql, [id], |r| r.get(0))
             .map_err(|_| Error::storage())?;
@@ -221,27 +232,6 @@ pub(super) fn state(
             "failed" | "forbidden" => EffectState::Failed,
             "uncertain" => EffectState::Uncertain,
             _ => EffectState::Dispatched,
-        });
-    }
-    if kind == "call" {
-        let (state, provider): (String, Option<String>) = c
-            .query_row(
-                "SELECT state,provider_id FROM voice_calls WHERE id=?1",
-                [id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .map_err(|_| Error::storage())?;
-        return Ok(if provider.is_some() {
-            EffectState::Succeeded
-        } else if matches!(
-            state.as_str(),
-            "failed" | "cancelled" | "ended" | "forbidden"
-        ) {
-            EffectState::Failed
-        } else if state == "uncertain" {
-            EffectState::Uncertain
-        } else {
-            EffectState::Dispatched
         });
     }
     let (state, connection): (String, Option<String>) = c

@@ -384,13 +384,11 @@ impl RunningCanonicalServer {
                         crate::installation::InstallationLock::acquire_ephemeral(&database)?;
                     let store =
                         Store::initialize_ephemeral(&database, limits, installation.proof())?;
-                    let bootstrap = crate::cli::canonical_init::prepare_ephemeral_operator(
-                        &store,
-                        &config,
-                        &secret,
-                        &tls.loopback_bootstrap_trust()?,
-                    )?;
-                    (installation, store, Some(bootstrap))
+                    (
+                        installation,
+                        store,
+                        Some((config, secret, tls.loopback_bootstrap_trust()?)),
+                    )
                 } else {
                     let installation = crate::installation::InstallationLock::acquire(&database)?;
                     let store =
@@ -407,25 +405,51 @@ impl RunningCanonicalServer {
                 Ok((installation, Arc::new(store), bootstrap))
             })
             .await??;
-        // Core owns disposable peer views. Negotiation still requires the
-        // current Store capability policy; accepting datagrams grants no route.
-        let prepared_assistants = match configured_assistants {
-            Some(hosting) => {
+        // Restore the single journal owner before assistant validation.
+        // No listener or provider can use a partly validated host.
+        let startup_store = store.clone();
+        let messages = config.provider_messages.clone();
+        let assurance = config.user_assurance.clone();
+        let native_owner = config.native_session_observe_owner;
+        let (service, prepared_assistants) = tokio::task::spawn_blocking(move || {
+            Service::with_canonical_discovery(
+                startup_store,
+                chart,
+                native_owner,
+                assurance,
+                |mounted| -> Result<_> {
+                    let prepared = configured_assistants
+                        .map(|hosting| hosting.prepare(mounted))
+                        .transpose()?;
+                    let mut runtime = match &prepared {
+                        Some(hosting) => hosting.runtime.clone(),
+                        None => crate::canonical_assistants::native_runtime()?,
+                    };
+                    if let Some(messages) = messages {
+                        runtime = messages.runtime(runtime)?;
+                    }
+                    Ok((runtime, prepared))
+                },
+            )
+        })
+        .await??;
+        let ephemeral_bootstrap =
+            if let Some((settings, signing_secret, certificate)) = ephemeral_bootstrap {
                 let store = store.clone();
-                Some(tokio::task::spawn_blocking(move || hosting.prepare(&store)).await??)
-            }
-            None => None,
-        };
-        let mut runtime = match &prepared_assistants {
-            Some(hosting) => hosting.runtime.clone(),
-            None => crate::canonical_assistants::native_runtime()?,
-        };
-        if let Some(messages) = &config.provider_messages {
-            runtime = messages.runtime(runtime)?;
-        }
-        let service = Service::with_runtime(store.clone(), runtime);
-        service.install_canonical_assurance(config.user_assurance.clone())?;
-        service.install_canonical_runtime_with_model(chart, config.native_session_observe_owner)?;
+                Some(
+                    tokio::task::spawn_blocking(move || {
+                        crate::cli::canonical_init::prepare_ephemeral_operator(
+                            &store,
+                            &settings,
+                            &signing_secret,
+                            &certificate,
+                        )
+                    })
+                    .await??,
+                )
+            } else {
+                None
+            };
         let media_diagnostics = service
             .canonical_runtime_media_diagnostics()
             .context("Canonical Core media diagnostics unavailable")?;

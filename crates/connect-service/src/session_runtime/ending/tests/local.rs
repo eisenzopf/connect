@@ -180,15 +180,16 @@ async fn local_and_authenticated_session_end_share_one_runtime_record_without_a_
         notices.try_recv().is_err(),
         "a replay or refusal sent another notice"
     );
-    let (legacy, mut facts) = runtime
+    let (legacy, facts) = runtime
         .durable
-        .read(move |r| Ok((r.operation(owner, b"same-end")?, r.session_recovery(0, 8)?)))
+        .read(move |r| Ok((r.operation(owner, b"same-end")?, r.session_recovery(0, 16)?)))
         .await
         .unwrap()
         .value;
     assert!(legacy.is_none(), "second receipt in durable_operations");
     // Both credential issues and the final withdrawal share the journal.
     // Pin their positions so a refusal, retry or conflict cannot hide a write.
+    let mut facts = TestStore::after_assignments(&facts).to_vec();
     assert_eq!(facts.len(), 7);
     for (index, credential, revision) in [
         (1_usize, &reader.id, 1),
@@ -255,10 +256,11 @@ async fn losing_the_admitted_caller_before_the_end_fence_keeps_the_session_usabl
         .is_none());
     let facts = runtime
         .durable
-        .read(|r| r.session_recovery(0, 8))
+        .read(|r| r.session_recovery(0, 16))
         .await
         .unwrap()
         .value;
+    let facts = TestStore::after_assignments(&facts);
     assert_eq!(facts.len(), 1, "a refused physical fence recorded an end");
     // A distinct end demonstrates that the first request did not leave a
     // confirmed teardown or an in-flight fence hidden behind the old view.
@@ -309,11 +311,15 @@ async fn end_commit_and_replay_do_not_disclose_after_the_caller_expires() {
             .is_some());
         let facts = runtime
             .durable
-            .read(|r| r.session_recovery(0, 8))
+            .read(|r| r.session_recovery(0, 16))
             .await
             .unwrap()
             .value;
-        verify_one_end(&facts, &end.operation_id, world.conversation_k);
+        verify_one_end(
+            TestStore::after_assignments(&facts),
+            &end.operation_id,
+            world.conversation_k,
+        );
     }
     let (record, _) = service
         .runtime_session_command(world.key.clone(), end.clone(), None, None, || true)

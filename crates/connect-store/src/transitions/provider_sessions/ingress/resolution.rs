@@ -113,7 +113,7 @@ struct Checked {
     chosen: Candidate,
     snapshot: Snapshot,
     contact: IncomingContact,
-    payload: Option<String>,
+    payload: String,
 }
 fn checked(
     c: &Connection,
@@ -122,21 +122,10 @@ fn checked(
     selection: &IncomingContactSelection,
 ) -> Result<Checked> {
     let (actor, tenant) = contacts::admin(c, credential)?;
-    let (original, contact, payload) =
-        if let Some(hold) = contacts::visible_voice(c, &actor, &tenant, &selection.contact_id)? {
-            let contact = hold.view()?;
-            (hold.candidates, contact, Some(hold.payload))
-        } else {
-            if journal::installed(c).is_some() {
-                // Never replay an old SQL decision into a newly mounted owner.
-                return Err(Error::forbidden());
-            }
-            (
-                contacts::visible(c, &actor, &tenant, &selection.contact_id)?,
-                contacts::view(c, &actor, &tenant, &selection.contact_id)?,
-                None,
-            )
-        };
+    let hold = contacts::visible(c, &actor, &tenant, &selection.contact_id)?;
+    let contact = hold.view()?;
+    let original = hold.candidates;
+    let payload = hold.payload;
     let chosen = original
         .into_iter()
         .find(|p| p.view.id == selection.candidate_id)
@@ -178,39 +167,26 @@ fn replay(
     selection: &IncomingContactSelection,
     contact: &IncomingContact,
 ) -> Result<bool> {
-    if let Some(replayed) = contacts::voice_replay(
+    let replayed = contacts::replay(
         c,
         actor,
         tenant,
         &selection.operation_id,
         KIND,
         &intent(selection)?,
-    )? {
-        if replayed
-            && (contact.state != IncomingContactState::Resolved
-                || contact.decision.as_ref().is_none_or(|d| {
-                    d.operation_id != selection.operation_id
-                        || d.actor_identity_id != actor.identity_id
-                        || d.candidate_id.as_deref() != Some(selection.candidate_id.as_str())
-                        || d.session_id.is_none()
-                }))
-        {
-            return Err(conflict());
-        }
-        return Ok(replayed);
+    )?;
+    if replayed
+        && (contact.state != IncomingContactState::Resolved
+            || contact.decision.as_ref().is_none_or(|d| {
+                d.operation_id != selection.operation_id
+                    || d.actor_identity_id != actor.identity_id
+                    || d.candidate_id.as_deref() != Some(selection.candidate_id.as_str())
+                    || d.session_id.is_none()
+            }))
+    {
+        return Err(conflict());
     }
-    crate::operations::reject_control_id(c, actor, &selection.operation_id)?;
-    let old: Option<(String,String,bool)>=c.query_row("SELECT digest,command_type,tombstoned FROM operations WHERE tenant_id=?1 AND owner_id=?2 AND operation_id=?3",params![tenant,actor.identity_id,selection.operation_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|Error::storage())?;
-    if let Some((digest, kind, tombstoned)) = old {
-        if digest != hex::encode(Sha256::digest(intent(selection)?.as_bytes())) || kind != KIND {
-            return Err(conflict());
-        }
-        if tombstoned {
-            return Err(Error::new("gone", "Incoming decision receipt has expired"));
-        }
-        return Ok(true);
-    }
-    Ok(false)
+    Ok(replayed)
 }
 fn scopes(
     c: &Connection,
@@ -275,19 +251,6 @@ impl Store {
         {
             return Err(conflict());
         }
-        let raw: String = if let Some(raw) = raw {
-            raw
-        } else {
-            if journal::installed(&c).is_some() {
-                return Err(Error::forbidden());
-            }
-            c.query_row(
-                "SELECT payload_json FROM incoming_contact_holds WHERE id=?1",
-                [&selection.contact_id],
-                |r| r.get(0),
-            )
-            .map_err(|_| Error::storage())?
-        };
         let payload: Value = serde_json::from_str(&raw).map_err(|_| Error::storage())?;
         if payload["created_at"]
             .as_i64()
@@ -390,21 +353,31 @@ impl Store {
         if payload(&captured.receipt) != ticket.payload {
             return Err(conflict());
         }
-        let exists: bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM provider_session_voice WHERE provider_id=?1 AND json_extract(policy_json,'$.provider')=?2 AND json_extract(policy_json,'$.route_reference')=?3 AND json_extract(source_json,'$.route_owner_id')=?4)",params![captured.receipt.call.provider_id,scan.ingress.policy.provider,scan.ingress.policy.route_reference,scan.binding.route_owner_id],|r|r.get(0)).map_err(|_|Error::storage())?;
-        if exists
-            || journal::occupied(
-                &tx,
-                &scan.ingress.policy,
-                &scan.binding.route_owner_id,
-                &captured.receipt.call.provider_id,
-            )?
-        {
+        if journal::occupied(
+            &tx,
+            &scan.ingress.policy,
+            &scan.binding.route_owner_id,
+            &captured.receipt.call.provider_id,
+        )? {
             return Err(Error::new(
                 "provider-binding-conflict",
                 "Incoming resource already has a provider binding",
             ));
         }
         if issue {
+            let _selection = journal::incoming::reserve_selection(&tx, &selection.contact_id)?;
+            let batch = journal::incoming::Batch::decisions(&tx)?;
+            let (retained, active) = batch.counts()?;
+            if retained >= self.limits.operation_receipts
+                || (active >= self.limits.connections as u64
+                    && !State::Voice(captured.receipt.state).terminal())
+            {
+                return Err(Error::new(
+                    "capacity-exceeded",
+                    "Incoming provider call budget exhausted",
+                ));
+            }
+            drop(batch);
             // Never await another owner with the contact writer or authority
             // fences held. Recheck this exact selection before the binding.
             drop(tx);
@@ -423,7 +396,7 @@ impl Store {
             candidate,
             existing: None,
         };
-        let staged = custody::bind(
+        let contact = custody::bind(
             &tx,
             self,
             &admission,
@@ -435,10 +408,6 @@ impl Store {
             &request(scan, &captured.receipt.call.provider_id).session_id,
             &mut batch,
         )?;
-        let contact = match staged {
-            Some(contact) => contact,
-            None => contacts::view(&tx, &actor, &tenant, &selection.contact_id)?,
-        };
         let origin = observed::origin(&tx, self, scan, call, &batch)?;
         if !scan.current() || actor.expires_at <= crate::now() {
             return Err(Error::forbidden());

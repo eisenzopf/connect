@@ -69,6 +69,19 @@ fn conflict() -> Error {
         "Logical task request already has different inputs",
     )
 }
+#[cfg(test)]
+pub(crate) fn expire_for_test(c: &Connection, id: &str, at: i64) {
+    installed(c)
+        .unwrap()
+        .0
+        .write()
+        .unwrap()
+        .tasks
+        .get_mut(id)
+        .unwrap()
+        .0
+        .expires_at = at;
+}
 pub(crate) fn installed(c: &Connection) -> Option<Arc<Work>> {
     let owner = crate::authority_facts::active_owner(c)?;
     Some(owner.session_writer.get()?.work.clone())

@@ -1573,3 +1573,68 @@ fn installed_rotation_uses_the_exact_bootstrap_route_and_denies_after_identity_l
         .unwrap();
     assert_eq!(physical, (false, false, false, "unverified".into()));
 }
+
+#[test]
+fn installed_enrollment_history_binds_only_the_verified_child_at_the_attempt() {
+    use crate::identity::History;
+    let f = Fixture::new(SigningAlgorithm::EdDSA, EnrollmentTransport::Webtransport);
+    let child = &f.request.identity_id;
+    let writer = crate::artifacts::bind_test_writer(&f.store, &[&f.admin.identity_id, child]);
+    crate::identity::test_installation(f.store.path());
+    let offer = f.offer();
+    let result = f.complete(&offer);
+    let id = &result.credential.credential_id;
+    let latest = |c: &Connection| {
+        c.query_row("SELECT max(seq) FROM durable_journal_facts", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap()
+    };
+    let completed = {
+        let c = f.store.connection().unwrap();
+        let seq = latest(&c);
+        // The live directory already contains the grant. It cannot be used
+        // as evidence for an earlier launch at the replay boundary.
+        assert_eq!(
+            crate::identity::grants::owner(&c, id).unwrap().as_ref(),
+            Some(child)
+        );
+        let mut history = History::default();
+        assert!(!history.matches_credential(&c, seq, id, child).unwrap());
+        assert!(history.matches_credential(&c, seq + 1, id, child).unwrap());
+        assert!(!history
+            .matches_credential(&c, seq + 1, id, &f.admin.identity_id)
+            .unwrap());
+        seq
+    };
+    assert!(Store::inspect_file_credential(f.store.path(), &result.credential.credential).is_err());
+    f.store
+        .revoke_enrollment(
+            &f.admin.credential_id,
+            &offer.enrollment_id,
+            "history-revoke",
+        )
+        .unwrap();
+    let db = f.store.path().to_owned();
+    drop(f.store);
+    drop(writer);
+    let c = Connection::open(db).unwrap();
+    let revoked = latest(&c);
+    assert!(revoked > completed);
+    let mut history = History::default();
+    assert!(history.matches_credential(&c, revoked, id, child).unwrap());
+    assert!(!history
+        .matches_credential(&c, revoked + 1, id, child)
+        .unwrap());
+
+    assert_eq!(
+        c.execute(
+            "UPDATE durable_journal_facts SET body=CAST(json_set(CAST(body AS TEXT),
+         '$.enrollment.issued.identity', ?2) AS BLOB) WHERE seq=?1",
+            params![completed, f.admin.identity_id],
+        )
+        .unwrap(),
+        1
+    );
+    assert!(History::default().before(&c, completed + 1).is_err());
+}

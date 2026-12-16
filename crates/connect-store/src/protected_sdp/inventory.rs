@@ -100,13 +100,15 @@ pub(super) fn inventory(
     if !install && c.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='durable_journal_facts')",
         [],|row|row.get::<_,bool>(0)).map_err(io)? {
         use connect_durable::session_journal::{SUBJECT_PROVIDER_EFFECT,SUBJECT_RELEASE_CUSTODY};
-        let needed:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM durable_journal_facts WHERE subject_kind IN (?1,?2,?3,?4))",
-           rusqlite::params![SUBJECT_PROVIDER_EFFECT,SUBJECT_RELEASE_CUSTODY,connect_durable::session_journal::SUBJECT_ASSISTANT_LIFECYCLE,connect_durable::session_journal::SUBJECT_INCOMING_CONTACT],|row|row.get(0)).map_err(io)?;
+        let needed:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM durable_journal_facts WHERE subject_kind IN (?1,?2,?3,?4,?5,?6))",
+           rusqlite::params![SUBJECT_PROVIDER_EFFECT,SUBJECT_RELEASE_CUSTODY,connect_durable::session_journal::SUBJECT_ASSISTANT_LIFECYCLE,connect_durable::session_journal::SUBJECT_INCOMING_CONTACT,connect_durable::session_journal::SUBJECT_ROUTING,connect_durable::session_journal::SUBJECT_TELEPHONE],|row|row.get(0)).map_err(io)?;
         if needed {
             let v=vault.ok_or_else(Error::storage)?;
             crate::transitions::provider_sessions::journal::recover(c,v)?;
             crate::runtime_membership::releases::Index::recover(c,v)?;
             crate::assistant_lifecycle::recover(c,v)?;
+            crate::voice::journal::recover(c,v,&crate::operations::application::Originals::default())?;
+            crate::participant_routes::bindings::verify_backup(c,v)?;
         }
     }
     Ok(refs)

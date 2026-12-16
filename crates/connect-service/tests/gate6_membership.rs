@@ -158,3 +158,81 @@ async fn ordinary_agent_membership_checks_principal_origin_and_current_credentia
         .await
         .is_err());
 }
+
+/// Routing an inbound leg requires both sides of the canonical Session
+/// command host. No provider or media transport runs in this fixture.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn routed_voice_accepts_enabled_vapi_connector_in_the_same_conversation() {
+    let dir = tempfile::tempdir().unwrap();
+    let store =
+        Arc::new(Store::initialize(&dir.path().join("route.sqlite3"), Limits::default()).unwrap());
+    let human = store.create_identity("human").unwrap().id;
+    let bot = store.create_identity("bot").unwrap().id;
+    let expires = chrono::Utc::now().timestamp() + 600;
+    let admin = store.issue(&human, Scope::operator(), expires).unwrap();
+    let messaging = store
+        .issue(&human, Scope::messaging(vec![bot.clone()]), expires)
+        .unwrap();
+    let caller = store
+        .issue(&human, Scope::communications(vec![bot.clone()]), expires)
+        .unwrap();
+    let assistant = store
+        .issue(&bot, Scope::communications(vec![human.clone()]), expires)
+        .unwrap();
+    let service = Service::new(store.clone());
+    service.install_canonical_runtime().unwrap();
+    service.activate_session_journal().await.unwrap();
+    let Outcome::Conversation(room) = store
+        .execute(
+            &messaging.id,
+            &Operation::Create {
+                request_id: "create".into(),
+                request: connect_protocol::conversations::CreateRequest::persistent(vec![
+                    bot.clone()
+                ]),
+            },
+        )
+        .unwrap()
+    else {
+        panic!("missing conversation")
+    };
+    let admit = || store.admit_routed_inbound_session(&caller.id, &room.id, &bot);
+    assert_eq!(admit().unwrap_err().code, "forbidden");
+    let mut route = connect_store::Route {
+        id: "vapi".into(),
+        identity_id: bot.clone(),
+        credential_id: assistant.id,
+        conversation_id: room.id.clone(),
+        connector: "vapi".into(),
+        target: "12345678-1234-1234-1234-123456789012".into(),
+        source: None,
+        enabled: true,
+        incoming_to: connect_protocol::messages::MessageAudience::all(),
+    };
+    store.configure_route(&admin.id, &route).unwrap();
+    let admitted = admit().unwrap();
+    assert_eq!(admitted.session.state, "accepted");
+    assert_eq!(admitted.session.conversation_id, room.id);
+    assert_eq!(admitted.caller_identity_id, human);
+    assert_eq!(admitted.credential_id, caller.id);
+    let resolved = store
+        .vapi_session_route(&caller.id, &admitted.session.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(resolved.assistant_id, route.target);
+    assert_eq!(resolved.assistant_identity_id, bot);
+    assert_eq!(resolved.conversation_id, room.id);
+    assert_eq!(
+        store
+            .admit_routed_inbound_session(&messaging.id, &room.id, &bot)
+            .unwrap_err()
+            .code,
+        "forbidden",
+    );
+    assert!(store
+        .admit_routed_inbound_session(&caller.id, "other-conversation", &bot)
+        .is_err());
+    route.enabled = false;
+    store.configure_route(&admin.id, &route).unwrap();
+    assert_eq!(admit().unwrap_err().code, "forbidden");
+}

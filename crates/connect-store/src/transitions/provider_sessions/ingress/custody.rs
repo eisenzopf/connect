@@ -19,38 +19,7 @@ fn select(c: &Connection, scan: &ProviderVoiceScan, r: &InboundVoiceReceipt) -> 
     // Retained withdrawn/dormant routes still make a late call ambiguous. A
     // different owner cannot turn the same actual configured account into a
     // second resource namespace.
-    let mut q = c.prepare("SELECT id,conversation_id,policy_json,source_json,since FROM provider_voice_ingress WHERE json_extract(policy_json,'$.provider')=?1 AND json_extract(policy_json,'$.route_reference')=?2 AND json_extract(policy_json,'$.assistant_id')=?3 AND json_extract(policy_json,'$.phone_number_id')=?4 AND json_extract(source_json,'$.endpoint.address')=?5 ORDER BY id LIMIT 65").map_err(|_|Error::storage())?;
-    let mut rows = q
-        .query_map(
-            params![
-                scan.ingress.policy.provider,
-                scan.ingress.policy.route_reference,
-                r.call.assistant_id,
-                r.call.phone_number_id,
-                r.call.caller
-            ],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, i64>(4)?,
-                ))
-            },
-        )
-        .map_err(|_| Error::storage())?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(|_| Error::storage())?;
-    rows.extend(journal::routes::matches(
-        c,
-        &scan.ingress.policy,
-        &r.call.caller,
-    )?);
-    rows.sort_by(|a, b| a.0.cmp(&b.0));
-    if rows.windows(2).any(|w| w[0].0 == w[1].0) {
-        return Err(Error::storage());
-    }
+    let rows = journal::routes::matches(c, &scan.ingress.policy, &r.call.caller)?;
     if rows.len() > 64 {
         return Err(Error::new(
             "capacity-exceeded",
@@ -59,13 +28,7 @@ fn select(c: &Connection, scan: &ProviderVoiceScan, r: &InboundVoiceReceipt) -> 
     }
     let historical = rows.len();
     let mut candidates = vec![];
-    for (id, conversation_id, policy, saved, since) in rows {
-        let p = ProviderVoiceIngressPolicy {
-            id,
-            conversation_id,
-            policy: serde_json::from_str(&policy).map_err(|_| Error::storage())?,
-        };
-        let b: Binding = serde_json::from_str(&saved).map_err(|_| Error::storage())?;
+    for (p, b, since) in rows {
         if b.route_owner_id != scan.binding.route_owner_id {
             return Err(Error::new(
                 "provider-binding-conflict",
@@ -182,7 +145,7 @@ pub(super) fn admit(
         store,
         batch,
     )?;
-    let (candidate, existing) = if batch.enabled() {
+    let (candidate, existing) = {
         let original = journal::incoming::with_contacts(c, |base| {
             batch.contacts.hold(base, &hold).ok_or_else(Error::storage)
         })?
@@ -204,25 +167,6 @@ pub(super) fn admit(
                 .candidates
                 .try_into()
                 .map_err(|_| Error::storage())?;
-            (candidate, None)
-        }
-    } else {
-        let (reason, raw, rejected): (String,String,bool) = c.query_row("SELECT reason,candidates_json,EXISTS(SELECT 1 FROM incoming_contact_rejections WHERE hold_id=h.id) FROM incoming_contact_holds h WHERE id=?1",[&hold],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_|Error::storage())?;
-        if rejected {
-            return Ok(None);
-        }
-        let delivered: Option<(String,String)> = c.query_row("SELECT candidate_json,provider_call_id FROM incoming_contact_deliveries WHERE hold_id=?1",[&hold],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|Error::storage())?;
-        if let Some((raw, id)) = delivered {
-            (
-                serde_json::from_str::<Candidate>(&raw).map_err(|_| Error::storage())?,
-                Some(id),
-            )
-        } else {
-            if reason != "routed" {
-                return Ok(None);
-            }
-            let [candidate]: [Candidate; 1] =
-                serde_json::from_str(&raw).map_err(|_| Error::storage())?;
             (candidate, None)
         }
     };
@@ -261,7 +205,7 @@ pub(super) fn delivered(
     let intent = contacts::encoded(
         &json!({"contact_id":a.hold,"candidate_id":a.candidate.view.id,"expected_revision":0}),
     )?;
-    if batch.enabled() {
+    {
         let tenant = journal::incoming::with_contacts(c, |base| {
             batch
                 .contacts
@@ -270,15 +214,14 @@ pub(super) fn delivered(
                 .ok_or_else(Error::storage)
         })?
         .ok_or_else(Error::storage)?;
-        if contacts::voice_replay(
+        if contacts::replay(
             c,
             &actor,
             &tenant,
             &operation,
             "incoming-contact.voice-auto",
             &intent,
-        )? != Some(false)
-        {
+        )? {
             return Err(conflict());
         }
     }
@@ -308,34 +251,19 @@ pub(super) fn bind(
     intent: &str,
     session_id: &str,
     batch: &mut journal::incoming::Batch,
-) -> Result<Option<IncomingContact>> {
-    if batch.enabled() {
-        let result = journal::incoming::with_contacts(c, |base| {
-            batch.contacts.decide(
-                base,
-                &a.hold,
-                actor,
-                operation,
-                kind,
-                intent,
-                Some((&a.candidate, call, session_id)),
-                crate::now(),
-                store.limits().operation_receipts,
-            )
-        })?
-        .ok_or_else(Error::storage)?;
-        return Ok(Some(result));
-    }
-    let resource: String = c
-        .query_row(
-            "SELECT resource_id FROM incoming_contact_holds WHERE id=?1",
-            [&a.hold],
-            |r| r.get(0),
+) -> Result<IncomingContact> {
+    journal::incoming::with_contacts(c, |base| {
+        batch.contacts.decide(
+            base,
+            &a.hold,
+            actor,
+            operation,
+            kind,
+            intent,
+            Some((&a.candidate, call, session_id)),
+            crate::now(),
+            store.limits().operation_receipts,
         )
-        .map_err(|_| Error::storage())?;
-    let outcome = json!({"kind":"session","provider_call_id":call,"conversation_id":a.candidate.view.conversation_id,"remote_identity_verified":false,"local_media":false});
-    c.execute("INSERT INTO incoming_contact_deliveries(resource_id,hold_id,candidate_id,candidate_json,provider_call_id,outcome_json,actor_identity_id,actor_credential_id,operation_id,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",params![resource,a.hold,a.candidate.view.id,contacts::encoded(&a.candidate)?,call,contacts::encoded(&outcome)?,actor.identity_id,actor.credential_id,operation,crate::now()]).map_err(|_|conflict())?;
-    c.execute("INSERT INTO incoming_contact_audit(hold_id,event_type,actor_identity_id,actor_credential_id,operation_id,created_at) VALUES(?1,'resolved',?2,?3,?4,?5)",params![a.hold,actor.identity_id,actor.credential_id,operation,crate::now()]).map_err(|_|Error::storage())?;
-    contacts::record(c, actor, operation, kind, intent, &a.hold, store)?;
-    Ok(None)
+    })?
+    .ok_or_else(Error::forbidden)
 }

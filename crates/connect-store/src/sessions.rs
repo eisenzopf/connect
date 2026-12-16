@@ -353,8 +353,8 @@ pub(crate) fn ensure_conversation_closable(c: &Connection, conversation_id: &str
 }
 
 pub(crate) fn ensure_external_releases(c: &Connection, conversation_id: &str) -> Result<()> {
-    let live:bool=c.query_row(
-            "SELECT EXISTS(SELECT 1 FROM voice_calls WHERE conversation_id=?1 AND state NOT IN ('ended','cancelled','failed','forbidden')) OR EXISTS(SELECT 1 FROM sip_legs WHERE conversation_id=?1 AND state NOT IN ('ended','cancelled','failed','forbidden')) OR EXISTS(SELECT 1 FROM operations WHERE conversation_id=?1 AND ledger_version=1 AND state NOT IN ('completed','cancelled','failed'))",
+    let live=crate::voice::journal::installed(c).map(|index|index.busy(conversation_id)).transpose()?.unwrap_or(false) || c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sip_legs WHERE conversation_id=?1 AND state NOT IN ('ended','cancelled','failed','forbidden')) OR EXISTS(SELECT 1 FROM operations WHERE conversation_id=?1 AND ledger_version=1 AND state NOT IN ('completed','cancelled','failed'))",
             [conversation_id],|r|r.get::<_,bool>(0)).map_err(|_|Error::storage())?;
     if live {
         Err(conflict(

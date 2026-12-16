@@ -130,24 +130,39 @@ fn cold_movement_history_is_scoped_ordered_bounded_and_checks_delivery() {
     movement(&c, 2, 22, "call", 4);
     movement(&c, 3, 11, "other", 3);
     movement(&c, 4, 11, "call", 5);
-    let rows = published(&c, 11, "call", 2).unwrap();
+    assert!(published(&c, crate::TenantKey::new(2), 11, "call", 2)
+        .unwrap()
+        .is_empty());
+    let rows = published(&c, crate::TenantKey::new(1), 11, "call", 2).unwrap();
     assert_eq!(rows.iter().map(|r| r.op.get()).collect::<Vec<_>>(), [4, 1]);
-    assert!(published(&c, 11, "call", 1).is_err());
-    assert!(published(&c, 22, "other", 1).unwrap().is_empty());
+    assert!(published(&c, crate::TenantKey::new(1), 11, "call", 1).is_err());
+    assert!(published(&c, crate::TenantKey::new(1), 22, "other", 1)
+        .unwrap()
+        .is_empty());
     c.execute(
         "UPDATE durable_journal_deliveries SET membership_epoch=10 WHERE seq=9",
         [],
     )
     .unwrap();
-    assert!(published(&c, 11, "call", 2).is_err());
-    assert_eq!(published(&c, 22, "call", 1).unwrap()[0].op.get(), 2);
+    assert!(published(&c, crate::TenantKey::new(1), 11, "call", 2).is_err());
+    assert_eq!(
+        published(&c, crate::TenantKey::new(1), 22, "call", 1).unwrap()[0]
+            .op
+            .get(),
+        2
+    );
     // An orphaned setup confirmation is never a publishable cut.
     c.execute("DELETE FROM durable_journal_facts WHERE seq=11", [])
         .unwrap();
-    assert!(published(&c, 22, "call", 1).is_err());
+    assert!(published(&c, crate::TenantKey::new(1), 22, "call", 1).is_err());
     // A Start, Issue or Finish can straddle the bounded fact page.
     for op in 5..=20 {
         movement(&c, op, 33, "many", op as u64);
     }
-    assert_eq!(published(&c, 33, "many", 16).unwrap().len(), 16);
+    assert_eq!(
+        published(&c, crate::TenantKey::new(1), 33, "many", 16)
+            .unwrap()
+            .len(),
+        16
+    );
 }

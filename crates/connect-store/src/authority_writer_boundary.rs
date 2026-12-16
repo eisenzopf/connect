@@ -51,6 +51,11 @@ struct BirthKey {
     id: String,
     conversation: String,
     nonce: u64,
+    sip: Option<SipAudience>,
+}
+struct SipAudience {
+    session: String,
+    epochs: Vec<(String, u64)>,
 }
 
 #[derive(Default)]
@@ -160,6 +165,36 @@ impl State {
                     };
                     Ok(i64::from(kind.is_some_and(|kind| {
                         state.birth_matches(kind, &id, &conversation)
+                    })))
+                },
+            )
+            .map_err(|_| Error::storage())?;
+        // Five arguments identify one frozen SIP audience row. The
+        // three-argument parent test alone cannot authorize a recipient.
+        let state = self.clone();
+        connection
+            .create_scalar_function(
+                PARENT_BIRTH_FUNCTION,
+                5,
+                FunctionFlags::SQLITE_UTF8,
+                move |context| {
+                    let id = context.get::<String>(0)?;
+                    let conversation = context.get::<String>(1)?;
+                    let session = context.get::<String>(2)?;
+                    let recipient = (context.get::<String>(3)?, context.get::<u64>(4)?);
+                    Ok(i64::from(state.slot.lock().is_ok_and(|slot| {
+                        slot.active
+                            && !slot.failed
+                            && slot.owner.as_ref().is_some_and(|owner| owner.current())
+                            && slot.birth.as_ref().is_some_and(|birth| {
+                                birth.kind == BirthKind::SipLeg
+                                    && birth.id == id
+                                    && birth.conversation == conversation
+                                    && birth.sip.as_ref().is_some_and(|audience| {
+                                        audience.session == session
+                                            && audience.epochs.binary_search(&recipient).is_ok()
+                                    })
+                            })
                     })))
                 },
             )
@@ -330,11 +365,12 @@ impl State {
             id: id.into(),
             conversation: conversation.into(),
             nonce,
+            sip: None,
         });
         Ok(NamespaceBirth {
             state: self.clone(),
             nonce,
-            _connection: std::marker::PhantomData,
+            connection,
         })
     }
 
@@ -400,7 +436,36 @@ impl State {
 pub(crate) struct NamespaceBirth<'a> {
     state: Arc<State>,
     nonce: u64,
-    _connection: std::marker::PhantomData<&'a Connection>,
+    connection: &'a Connection,
+}
+impl NamespaceBirth<'_> {
+    /// Capture only the original Session appearances. No SQLite callback
+    /// reads the roster or takes its locks. A rollback or stale nonce
+    /// invalidates the audience along with the parent permit.
+    pub(crate) fn sip_audience(&self, conversation: &str, session: &str) -> Result<String> {
+        let owner = crate::audience::session_runtime(self.connection)?;
+        let epochs = owner.memberships.original_epochs(conversation, session)?;
+        let encoded = serde_json::to_string(&epochs).map_err(|_| Error::storage())?;
+        let mut slot = self.state.slot.lock().map_err(|_| Error::storage())?;
+        if !slot.active || slot.failed || !owner.current() {
+            return Err(Error::forbidden());
+        }
+        let birth = slot
+            .birth
+            .as_mut()
+            .filter(|birth| {
+                birth.nonce == self.nonce
+                    && birth.kind == BirthKind::SipLeg
+                    && birth.conversation == conversation
+                    && birth.sip.is_none()
+            })
+            .ok_or_else(Error::forbidden)?;
+        birth.sip = Some(SipAudience {
+            session: session.to_owned(),
+            epochs,
+        });
+        Ok(encoded)
+    }
 }
 impl Drop for NamespaceBirth<'_> {
     fn drop(&mut self) {

@@ -112,19 +112,11 @@ async fn failed_terminal_append_rolls_back_the_actual_store_and_same_signal_can_
     f.store.limits.journal_events = used + 6;
     let store = Arc::new(f.store);
     let writer = open(&store);
-    let actor = f.ids[1].clone();
-    let tenant = store.identity_durable_keys(&actor).unwrap().tenant_id;
-    let principal = writer
-        .write(move |tx| {
-            let tenant = tx.provision_tenant(&tenant)?;
-            tx.provision_principal(tenant, &actor)
-        })
-        .await
+    assert!(store
+        .identity_durable_keys(&f.ids[1])
         .unwrap()
-        .value;
-    store
-        .record_identity_durable_keys(&f.ids[1], principal.tenant().get(), principal.get())
-        .unwrap();
+        .keys
+        .is_some());
     store.load_runtime_memberships().unwrap();
     let grant = Arc::new(
         store

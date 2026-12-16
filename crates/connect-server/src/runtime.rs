@@ -44,6 +44,10 @@ pub struct RunningServer {
     pub(crate) mcp_capacity: connect_mcp::McpCapacity,
 }
 impl RunningServer {
+    #[cfg(unix)]
+    pub(crate) fn telephone_worker(&self) -> Option<&crate::voice::Worker> {
+        self.voice.as_ref()
+    }
     pub(crate) fn media_registrar(&self) -> Result<crate::media_lifecycle::MediaRegistrar> {
         Ok(self
             .media_lifecycle
@@ -115,6 +119,7 @@ impl RunningServer {
             while store.recover_transition_work(1000)? > 0 {}
             store.integrity_check()?;
             store.reconcile_interrupted_video_connections()?;
+            Service::mount_connector_store(&store)?;
             Ok((installation, store))
         })
         .await??;

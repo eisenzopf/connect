@@ -150,10 +150,14 @@ pub(crate) fn admit(
     state: &str,
 ) -> Result<bool> {
     let i = index(c).ok_or_else(Error::storage)?;
-    let (tenant,actor,conversation)=c.query_row("SELECT i.durable_tenant_k,i.durable_principal_k,v.conversation_k
-        FROM connector_routes r JOIN identities i ON i.id=r.identity_id JOIN conversations v ON v.id=r.conversation_id
-        AND v.tenant_id=i.tenant_id WHERE r.id=?1 AND r.connector='telnyx'",[route],
-        |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(storage)?;
+    let r = crate::providers::route(c, route)?;
+    let principal = crate::identity::directory::lookup(c, &r.identity_id)?;
+    let room = crate::membership::journal::room(c, &r.conversation_id)?;
+    if r.connector != "telnyx" || principal.revoked || principal.tenant_id != room.tenant {
+        return Err(Error::forbidden());
+    }
+    let (tenant, actor) = principal.keys.ok_or_else(Error::forbidden)?;
+    let conversation = room.key;
     let v = Early {
         tenant,
         actor,

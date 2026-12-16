@@ -54,7 +54,26 @@ fn installed_snapshot_pages_follow_ready_connection_and_its_endpoint_withdrawal(
             }
         }
     };
+    thread_local! {
+        static LEGACY_DISCOVERY: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+    fn trace(sql: &str) {
+        if [
+            "SELECT created_at,record_id FROM operations",
+            "SELECT session_id FROM session_record_intents",
+            "SELECT id FROM provider_session_voice WHERE json_extract",
+        ]
+        .iter()
+        .any(|prefix| sql.trim_start().starts_with(*prefix))
+        {
+            LEGACY_DISCOVERY.set(LEGACY_DISCOVERY.get() + 1);
+        }
+    }
+    LEGACY_DISCOVERY.set(0);
+    f.store.connection().unwrap().trace(Some(trace));
     assert_eq!(read(None), (1, 1));
+    assert_eq!(LEGACY_DISCOVERY.get(), 0);
+    f.store.connection().unwrap().trace(None);
     let continuation = page(None).next.unwrap();
     f.store
         .execute_provisioning(
@@ -69,6 +88,7 @@ fn installed_snapshot_pages_follow_ready_connection_and_its_endpoint_withdrawal(
     assert_eq!(read(Some(continuation)), (0, 0));
     assert_eq!(read(None), (0, 0));
     let c = f.store.connection().unwrap();
+    assert!(crate::connection_control::preparation::endpoint(&c, "absent-in-directory").is_err());
     let verification: String = c
         .query_row(
             "SELECT verification_state FROM main.endpoints WHERE id=?1",

@@ -99,6 +99,7 @@ pub struct InstallationOwnership {
     pub(crate) session_media: OnceLock<Weak<dyn crate::RuntimeSessionMedia>>,
     pub(crate) session_offers: crate::peer_authority::SessionOffers,
     pub(crate) session_activation: Mutex<()>,
+    pub(crate) identities: OnceLock<Arc<crate::identity::directory::Directory>>,
     pub(crate) startup_record_policy: Mutex<Option<connect_protocol::record_retention::Policy>>,
     /// Open saw a physical connection before its signed appearance was restored.
     pub(crate) deferred_connection_fence: AtomicBool,
@@ -204,6 +205,7 @@ impl InstallationOwnership {
             session_media: Default::default(),
             session_offers: Default::default(),
             session_activation: Default::default(),
+            identities: Default::default(),
             startup_record_policy: Default::default(),
             deferred_connection_fence: AtomicBool::new(false),
             session_writer: Default::default(),
@@ -258,6 +260,9 @@ impl InstallationOwnership {
     pub fn retire(&self) {
         if self.retired.swap(true, Ordering::AcqRel) {
             return;
+        }
+        if let Some(writer) = self.session_writer.get() {
+            writer.telephone.retired.cancel();
         }
         if let Ok(signals) = self.retirement_signals.lock() {
             let live: Vec<_> = signals.iter().filter_map(Weak::upgrade).collect();

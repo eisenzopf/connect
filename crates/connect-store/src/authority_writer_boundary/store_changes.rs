@@ -335,8 +335,16 @@ impl State {
                 );
                 let native = action == rusqlite::hooks::Action::SQLITE_INSERT
                     && table == "native_stream_operations";
-                if records || native {
+                let historical = matches!(table, "operations" | "session_record_intents");
+                if records || native || historical {
                     if let Ok(mut slot) = state.slot.lock() {
+                        if historical {
+                            if let Some(writer) =
+                                slot.owner.as_ref().and_then(|o| o.session_writer.get())
+                            {
+                                writer.snapshot_history.ordinary_write(table);
+                            }
+                        }
                         slot.pending_changes.records |= records;
                         slot.pending_changes.native_streams |= native;
                     }

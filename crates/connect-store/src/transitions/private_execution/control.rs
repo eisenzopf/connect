@@ -154,7 +154,12 @@ impl Replay {
             self.0.sip.spent(id),
         )
     }
-    pub(crate) fn restore_parent(&mut self, c: &Connection, parent: &Parent) -> Result<()> {
+    pub(crate) fn restore_parent(
+        &mut self,
+        c: &Connection,
+        parent: &Parent,
+        seq: i64,
+    ) -> Result<()> {
         let Some(r) = &parent.admission.returning else {
             return Ok(());
         };
@@ -170,7 +175,9 @@ impl Replay {
             || o.session != parent.progress.session
             || (o.tenant, o.room) != (parent.scope.0, parent.scope.2)
             || original.runtime != parent.admission.runtime
-            || !credential(c, &r.credential, &parent.progress.issuer)?
+            || !self
+                .1
+                .matches_credential(c, seq, &r.credential, &parent.progress.issuer)?
             || parent.admission.members.get(&parent.progress.participant)
                 != Some(&(parent.progress.issuer.clone(), parent.progress.epoch))
         {
@@ -180,10 +187,6 @@ impl Replay {
         self.0.publish(Arc::new(next));
         Ok(())
     }
-}
-
-pub(super) fn credential(c: &Connection, id: &str, issuer: &str) -> Result<bool> {
-    Ok(crate::identity::grants::owner(c, id)?.as_deref() == Some(issuer))
 }
 
 fn find(c: &Connection, id: &str) -> Result<Option<Arc<Attempt>>> {

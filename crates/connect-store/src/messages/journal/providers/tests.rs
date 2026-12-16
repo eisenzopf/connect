@@ -129,3 +129,50 @@ fn only_an_unbound_failure_can_be_discarded_and_only_for_original_epochs() {
         assert_eq!(routes.jobs["bound"].receipt().state, DeliveryState::Failed);
     }
 }
+
+#[test]
+fn sms_stop_cancels_only_older_pending_jobs_on_the_selected_route() {
+    let mut routes = Routes::default();
+    for (id, route, seq) in [
+        ("first", "r", 1),
+        ("second", "r", 2),
+        ("foreign", "other", 3),
+        ("later", "r", 5),
+    ] {
+        let mut send = source();
+        send.jobs[0].connector = "telnyx".into();
+        send.jobs[0].route = route.into();
+        send.jobs[0].id = id.into();
+        routes.install(seq, &send).unwrap();
+    }
+    let mut claim = routes.jobs["first"].next("sending").unwrap();
+    claim.claim = claimed().jobs["bound"].claim.as_deref().cloned();
+    routes.progress(claim).unwrap();
+    routes
+        .stop_pending("r", |n| Ok((n < 4).then_some(42)))
+        .unwrap();
+    assert_eq!(routes.jobs["first"].state, "sending");
+    assert_eq!(routes.jobs["second"].state, "cancelled");
+    assert_eq!(routes.jobs["second"].receipt().state, DeliveryState::Failed);
+    assert_eq!(routes.jobs["second"].reported, 42);
+    assert_eq!(routes.jobs["foreign"].state, "pending");
+    assert_eq!(routes.jobs["later"].state, "pending");
+    assert_eq!(routes.pending.len(), 2);
+}
+
+#[test]
+fn provider_history_is_scoped_to_rooms_with_pre_activation_jobs() {
+    let c = Connection::open_in_memory().unwrap();
+    c.execute_batch(
+        "CREATE TABLE connector_routes(id TEXT PRIMARY KEY, conversation_id TEXT);
+         CREATE TABLE provider_jobs(route_id TEXT);
+         INSERT INTO connector_routes VALUES ('active','room-a'), ('empty','room-b');
+         INSERT INTO provider_jobs VALUES ('active'), ('active');",
+    )
+    .unwrap();
+    let mut routes = Routes::default();
+    routes.load_historical_rooms(&c).unwrap();
+    assert_eq!(routes.historical_rooms.len(), 1);
+    assert!(routes.historical_rooms.contains("room-a"));
+    assert!(!routes.historical_rooms.contains("room-b"));
+}

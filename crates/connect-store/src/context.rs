@@ -720,7 +720,7 @@ impl Store {
             }
         }
         let id = uuid::Uuid::new_v4().to_string();
-        if crate::assistant_lifecycle::installed(&c).is_some() {
+        {
             let json = serde_json::to_string(selection).map_err(|_| Error::storage())?;
             // The current issuer and roster are pinned by the write guard.
             // Recheck time at the durable boundary without reacquiring them.
@@ -738,16 +738,7 @@ impl Store {
                     peer.expires_at.min(actor.expires_at)
                 }),
             )?;
-            return Ok(id);
         }
-        let timestamp = crate::now();
-        c.execute(
-            "INSERT INTO context_deliveries(id,conversation_id,session_id,provider,watermark,selection_json,state,created_at,updated_at,sequence,owner_id) VALUES(?1,?2,?3,?4,?5,?6,'pending',?7,?7,(SELECT COALESCE(MAX(sequence),0)+1 FROM context_deliveries),?8)",
-            params![id, selection.conversation_id, session_id, provider, selection.watermark, serde_json::to_string(selection).map_err(|_| Error::storage())?, timestamp,actor.identity_id],
-        )
-        .map_err(|_| Error::storage())?;
-        crate::identity::actor_from_connection(&c, credential_id)?;
-        c.commit().map_err(|_| Error::storage())?;
         Ok(id)
     }
 
@@ -777,25 +768,10 @@ impl Store {
         )? {
             return Ok(());
         }
-        const TARGET: &str = "SELECT conversation_id FROM context_deliveries WHERE id=?1";
-        let held = self.runtime_query_authority(TARGET, &[&delivery_id])?;
-        let mut connection = self.connection_with_authority(&held)?;
-        let tx = connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
-        self.require_runtime_query(&tx, &held, TARGET, &[&delivery_id])?;
-        let changed = tx.execute(
-            "UPDATE context_deliveries SET state=?1,provider_ref=?2,updated_at=?3 WHERE id=?4 AND state='pending'",
-            params![state, provider_ref, crate::now(), delivery_id],
-        ).map_err(|_| Error::storage())?;
-        if changed != 1 {
-            return Err(Error::new(
-                "conflict",
-                "Context delivery is already terminal",
-            ));
-        }
-        tx.commit().map_err(|_| Error::storage())?;
-        Ok(())
+        Err(Error::new(
+            "authority-unavailable",
+            "Session context requires the installed journal",
+        ))
     }
 }
 
@@ -878,7 +854,15 @@ pub(crate) fn require_fresh_provider_reference(
     reference: &str,
     delivery: &str,
 ) -> Result<()> {
-    let reused:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM context_deliveries WHERE provider='vapi' AND provider_ref=?1 AND id!=?2) OR EXISTS(SELECT 1 FROM provider_jobs WHERE provider_id=?1) OR EXISTS(SELECT 1 FROM voice_calls WHERE provider_id=?1) OR EXISTS(SELECT 1 FROM issued_private_provider_contexts WHERE provider_ref=?1 AND delivery_id!=?2) OR EXISTS(SELECT 1 FROM native_assistant_providers WHERE provider_ref=?1 AND delivery_id!=?2)",params![reference,delivery],|r|r.get(0)).map_err(|_|Error::storage())?;
+    if let Some(voice) = crate::voice::journal::installed(c) {
+        if voice.provider(reference)?.is_some() {
+            return Err(Error::new(
+                "conflict",
+                "Provider reference is already in use",
+            ));
+        }
+    }
+    let reused:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM context_deliveries WHERE provider='vapi' AND provider_ref=?1 AND id!=?2) OR EXISTS(SELECT 1 FROM provider_jobs WHERE provider_id=?1) OR EXISTS(SELECT 1 FROM issued_private_provider_contexts WHERE provider_ref=?1 AND delivery_id!=?2) OR EXISTS(SELECT 1 FROM native_assistant_providers WHERE provider_ref=?1 AND delivery_id!=?2)",params![reference,delivery],|r|r.get(0)).map_err(|_|Error::storage())?;
     if reused
         || crate::assistant_lifecycle::reserved(c, reference, delivery)?
         || crate::messages::journal::providers::owns_reference(c, reference)?

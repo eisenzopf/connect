@@ -76,7 +76,7 @@ async fn acceptance_requires_history_and_both_operation_events_before_dispatch()
         f.store.limits.operation_receipts = receipts;
         let writer = super::end_projection::open(&f.store);
         let actor = f.ids[1].clone();
-        let tenant = f.store.identity_durable_keys(&actor).unwrap().tenant_id;
+        let (tenant, key) = f.store.identity_durable_keys(&actor).unwrap().keys.unwrap();
         let issuer = d::OfferAuthority {
             actor_participant_id: f.pids[1].clone(),
             actor_epoch: 1,
@@ -84,14 +84,7 @@ async fn acceptance_requires_history_and_both_operation_events_before_dispatch()
         };
         let conversation = f.cid.clone();
         let journal = f.store.conversation_key(&conversation).unwrap().unwrap();
-        let owner = writer
-            .write(move |tx| {
-                let tenant = tx.provision_tenant(&tenant)?;
-                tx.provision_principal(tenant, &actor)
-            })
-            .await
-            .unwrap()
-            .value;
+        let owner = d::PrincipalKey::new(d::TenantKey::new(tenant), key);
         let result = writer
             .write(move |tx| {
                 let input = d::AcceptIntent {

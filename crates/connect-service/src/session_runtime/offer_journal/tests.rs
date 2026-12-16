@@ -11,7 +11,6 @@ use crate::session_runtime::{
     replace_recovery::recover_unfinished,
 };
 use connect_protocol::{
-    events::{SnapshotItem, SnapshotQuery},
     session_control::{Action, Request},
     Operation,
 };
@@ -60,11 +59,6 @@ pub(in crate::session_runtime) async fn setup_with_reply(
 ) -> Admission {
     use crate::session_runtime::{durable_keys::provision, membership_journal, replace_wiring};
     let store = &world.store;
-    let keys = provision(store, db, &world.owner).await.unwrap();
-    assert_eq!(keys, TEST_KEYS);
-    for id in store.unprovisioned_session_identities().unwrap() {
-        provision(store, db, &id).await.unwrap();
-    }
     let (offer, request) = inputs(world);
     let mut commands = vec![(world.key.clone(), request)];
     if let Some(reply) = reply {
@@ -78,6 +72,13 @@ pub(in crate::session_runtime) async fn setup_with_reply(
             .issue(guest, connect_store::Scope::operator(), expires)
             .unwrap();
         commands.push((credential.id, reply));
+    }
+    // Before mounting the principal directory the fixture can issue
+    // its bootstrap credentials. Later issues require the installed writer.
+    let keys = provision(store, db, &world.owner).await.unwrap();
+    assert_eq!(keys, TEST_KEYS);
+    for id in store.unprovisioned_session_identities().unwrap() {
+        provision(store, db, &id).await.unwrap();
     }
     let source = store
         .runtime_session_directory(&world.conversation)
@@ -143,6 +144,7 @@ pub(in crate::session_runtime) async fn setup_with_reply(
 async fn restored_reader(world: TestStore, db: &Arc<durable::Durable>) -> TestStore {
     use crate::session_runtime::{membership_journal, replace_wiring};
     let world = world.reopen();
+    world.store.prepare_runtime_identities(db).unwrap();
     world.store.load_runtime_memberships().unwrap();
     let (owner, _replacer) = replace_wiring::start_owner(
         crate::RuntimeModel::compiled(),
@@ -189,27 +191,15 @@ async fn restored_reader(world: TestStore, db: &Arc<durable::Durable>) -> TestSt
 
 fn inputs(world: &TestStore) -> (Admission, Request) {
     let scope = world.replacement_authority("connection-1");
-    let page = world
+    let peer = world
         .store
-        .conversation_snapshot(
-            &world.key,
-            &world.conversation,
-            SnapshotQuery {
-                page: None,
-                limit: Some(100),
-            },
-        )
-        .unwrap();
-    let peer = page
-        .items
-        .iter()
-        .find_map(|item| match item {
-            SnapshotItem::Participant(member) if member.identity_id == scope.retained_identity => {
-                Some(member.participant_id.clone())
-            }
-            _ => None,
-        })
-        .unwrap();
+        .membership_snapshot(&world.key, &world.conversation)
+        .unwrap()
+        .participants
+        .into_iter()
+        .find(|member| member.identity_id == scope.retained_identity)
+        .unwrap()
+        .participant_id;
     let request = Request {
         operation_id: "invite".into(),
         conversation_id: world.conversation.clone(),

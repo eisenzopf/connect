@@ -1,5 +1,7 @@
 //! SQLite owns the durable journal, original operations, and recovery. An enrolled
 //! native Session owns its live handoff state in Rust.
+#[cfg(test)]
+mod append_budget;
 mod artifact_links;
 mod identity_durable_keys;
 pub use identity_durable_keys::IdentityDurableKeys;
@@ -313,6 +315,9 @@ pub struct Store {
     /// Written once when the database is created; read once per Store.
     installation_id: std::sync::OnceLock<String>,
     authority_projection: std::sync::OnceLock<()>,
+    // An offline command or standalone connector has no canonical media
+    // controller to own its writer. Keep that writer for this Store's life.
+    connector_journal: std::sync::OnceLock<std::sync::Arc<connect_durable::Durable>>,
     record_context_projector:
         std::sync::OnceLock<std::sync::Arc<dyn records::RecordContextProjector>>,
     authority_writer_boundary: std::sync::Arc<authority_writer_boundary::State>,
@@ -442,8 +447,10 @@ impl Store {
         .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/008_artifact_expiry.sql"))
             .map_err(|_| Error::storage())?;
-        tx.execute_batch(include_str!("../migrations/009_sip_legs.sql"))
-            .map_err(|_| Error::storage())?;
+        tx.execute_batch(&membership::journal::parent_schema::declarations(
+            include_str!("../migrations/009_sip_legs.sql"),
+        ))
+        .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/010_sms_eligibility.sql"))
             .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/011_tasks.sql"))
@@ -452,8 +459,10 @@ impl Store {
             .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/013_task_sms_policy.sql"))
             .map_err(|_| Error::storage())?;
-        tx.execute_batch(include_str!("../migrations/014_media_end_authority.sql"))
-            .map_err(|_| Error::storage())?;
+        tx.execute_batch(&membership::journal::parent_schema::declarations(
+            include_str!("../migrations/014_media_end_authority.sql"),
+        ))
+        .map_err(|_| Error::storage())?;
         tx.execute(
             "INSERT INTO installation VALUES(1,?1,?2)",
             rusqlite::params![uuid::Uuid::new_v4().to_string(), random_secret()],
@@ -877,8 +886,10 @@ impl Store {
             .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/153_assistant_ready_fact.sql"))
             .map_err(|_| Error::storage())?;
-        tx.execute_batch(include_str!("../migrations/154_conversation_creator.sql"))
-            .map_err(|_| Error::storage())?;
+        tx.execute_batch(&membership::journal::parent_schema::declarations(
+            include_str!("../migrations/154_conversation_creator.sql"),
+        ))
+        .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/155_runtime_session_owner.sql"))
             .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!(
@@ -1062,6 +1073,7 @@ impl Store {
             replacement_setup: Default::default(),
             installation_id: Default::default(),
             authority_projection: Default::default(),
+            connector_journal: Default::default(),
             record_context_projector: Default::default(),
             session_ready_origins: Default::default(),
             private_initial_telephone_origins: Default::default(),

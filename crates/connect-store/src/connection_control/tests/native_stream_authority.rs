@@ -252,6 +252,7 @@ fn signal_writer(store: &Store) -> std::sync::Arc<connect_durable::Durable> {
 }
 
 fn open_signal_writer(store: &Store) -> std::sync::Arc<connect_durable::Durable> {
+    crate::identity::test_installation(store.path());
     std::sync::Arc::new(
         connect_durable::Durable::open(
             store.path(),

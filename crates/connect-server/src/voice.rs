@@ -37,6 +37,9 @@ fn acquire_lease(store: &connect_store::Store) -> anyhow::Result<Arc<Lease>> {
 }
 pub struct Worker {
     _lease: Arc<Lease>,
+    store: Arc<connect_store::Store>,
+    observes: bool,
+    discovers: bool,
     stop: CancellationToken,
     tasks: Vec<tokio::task::JoinHandle<anyhow::Result<()>>>,
 }
@@ -55,18 +58,18 @@ impl Worker {
         driver: Arc<dyn VoiceConnector>,
     ) -> anyhow::Result<Self> {
         let lease = acquire_lease(&service.store)?;
+        service.install_connector_journal()?;
         let manifest = driver.voice_manifest();
         manifest.validate_configuration(&driver.voice_configuration())?;
         service.store.register_extension_manifest(&manifest)?;
         service.store.recover_voice_calls()?;
         let stop = CancellationToken::new();
         let mut tasks = Vec::new();
-        if supports(
-            &manifest,
-            connect_connector_api::manifest::ConnectorOperation::VoiceDiscover,
-        )
-        .is_ok()
-        {
+        let store = service.store.clone();
+        use connect_connector_api::manifest::ConnectorOperation;
+        let observes = supports(&manifest, ConnectorOperation::VoiceStatus).is_ok();
+        let discovers = supports(&manifest, ConnectorOperation::VoiceDiscover).is_ok();
+        if discovers {
             tasks.push(crate::worker::spawn(
                 service.readiness.clone(),
                 "voice-discovery",
@@ -84,10 +87,33 @@ impl Worker {
         ));
         Ok(Self {
             _lease: lease,
+            store,
+            observes,
+            discovers,
             stop,
             tasks,
         })
     }
+    /// Explicit host request for one bounded read of pending provider evidence.
+    /// Workers resolve current bindings and fetch authenticated responses. The
+    /// signal carries no call data, route selection or permission to dial.
+    pub fn request_reconciliation(&self) -> connect_protocol::Result<usize> {
+        if self.stop.is_cancelled() || self.tasks.iter().any(|task| task.is_finished()) {
+            return Err(connect_protocol::Error::new(
+                "authority-unavailable",
+                "Voice worker is stopping",
+            ));
+        }
+        if !self.observes && !self.discovers {
+            return Err(connect_protocol::Error::new(
+                "unsupported-connector-operation",
+                "Voice observation is unavailable",
+            ));
+        }
+        self.store
+            .request_voice_reconciliation(if self.observes { 64 } else { 0 })
+    }
+
     pub async fn shutdown(mut self) -> anyhow::Result<()> {
         self.stop.cancel();
         crate::worker::drain(std::mem::take(&mut self.tasks), Duration::from_secs(5)).await
@@ -119,7 +145,14 @@ async fn discover(
     cancelled: CancellationToken,
     lease: Arc<Lease>,
 ) -> anyhow::Result<()> {
+    // Coalesce preconfigured routes and startup into a single scan. A
+    // notification during that scan stays pending for the next pass.
+    service.store.notify_voice_ingress()?;
     loop {
+        tokio::select! {
+            _ = cancelled.cancelled() => break,
+            wake = service.store.voice_ingress_changed() => wake?,
+        }
         if cancelled.is_cancelled() {
             break;
         }
@@ -193,10 +226,6 @@ async fn discover(
                 "no-inbound-routes"
             },
         );
-        tokio::select! {
-            _ = cancelled.cancelled() => break,
-            _ = tokio::time::sleep(Duration::from_secs(5)) => {},
-        }
     }
     Ok(())
 }
@@ -223,7 +252,7 @@ async fn control(
             Ok(Ok(None)) => {
                 tokio::select! {
                     _ = cancelled.cancelled() => break,
-                    _ = tokio::time::sleep(Duration::from_millis(100)) => {},
+                    wake = service.store.voice_work_ready() => wake?,
                 }
                 continue;
             }
@@ -319,15 +348,10 @@ async fn control(
                 },
             }
         };
-        let withdrawn = async {
-            while dispatch.current() {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        };
         let result = tokio::select! {
             biased;
             _ = cancelled.cancelled() => Err(Failure::Uncertain),
-            _ = withdrawn => Err(Failure::Uncertain),
+            _ = dispatch.retired() => Err(Failure::Uncertain),
             result = tokio::time::timeout(budget, action) => result.unwrap_or(Err(Failure::Uncertain)),
         };
         // Read failures cannot invent a terminal outcome or erase accepted end intent.
@@ -356,6 +380,7 @@ async fn control(
         // is released here, before a result writer can wait behind revocation.
         let captured = Arc::new(dispatch.capture(result));
         let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+        let mut retry = Duration::from_millis(25);
         loop {
             let store = service.store.clone();
             let captured = captured.clone();
@@ -373,7 +398,11 @@ async fn control(
                         "storage-unavailable" | "authority-busy" | "authority-unavailable"
                     ) && tokio::time::Instant::now() < deadline =>
                 {
-                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    // Retry only the same immutable capture on an actual
+                    // write failure. No database probing or second provider IO.
+                    tokio::time::sleep_until((tokio::time::Instant::now() + retry).min(deadline))
+                        .await;
+                    retry = (retry * 2).min(Duration::from_secs(1));
                 }
                 _ => {
                     tracing::warn!(

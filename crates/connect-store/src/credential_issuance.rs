@@ -126,13 +126,11 @@ pub(crate) fn require(
 ) -> Result<(Actor, String, Vec<AuthorityScope>)> {
     let actor = actor_from_connection_at(c, issuer, now)?;
     actor.require("admin")?;
-    let tenant: String = c
-        .query_row(
-            "SELECT tenant_id FROM identities WHERE id=?1 AND revoked=0",
-            [&actor.identity_id],
-            |r| r.get(0),
-        )
-        .map_err(|_| Error::forbidden())?;
+    let owner = crate::identity::directory::lookup(c, &actor.identity_id)?;
+    if owner.revoked {
+        return Err(Error::forbidden());
+    }
+    let tenant = owner.tenant_id;
     let mut scopes = vec![AuthorityScope::identity(
         &actor.identity_id,
         AuthorityMode::Read,
@@ -191,20 +189,33 @@ impl Store {
             "identity_id":request.identity_id,"operations":request.operations,"recipients":request.recipients,
             "expires_at":request.expires_at,"issuer_credential_id":issuer}))?;
         let digest = hex::encode(Sha256::digest(intent.as_bytes()));
-        let installed = crate::operations::application::installed(&tx).is_some();
+        let index = crate::operations::application::installed(&tx);
+        let installed = index.is_some();
+        if !installed {
+            crate::identity::directory::require_unmounted(&tx)?;
+        }
+        let legacy = index
+            .as_ref()
+            .map(|i| {
+                i.resources
+                    .legacy_admin(&tenant, &actor.identity_id, &request.operation_id)
+            })
+            .transpose()?
+            .unwrap_or(true);
         let original = recorded(&tx, &tenant, &actor.identity_id, issuer, &request, &digest)?;
-        let saved: Option<(String, String, String, Option<String>, bool)> = if original.is_some() {
-            None
-        } else {
-            tx.query_row(
-                "SELECT digest,command_type,state,result_json,tombstoned FROM operations
+        let saved: Option<(String, String, String, Option<String>, bool)> =
+            if original.is_some() || !legacy {
+                None
+            } else {
+                tx.query_row(
+                    "SELECT digest,command_type,state,result_json,tombstoned FROM operations
                  WHERE tenant_id=?1 AND owner_id=?2 AND operation_id=?3",
-                params![tenant, actor.identity_id, request.operation_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-            )
-            .optional()
-            .map_err(|_| Error::storage())?
-        };
+                    params![tenant, actor.identity_id, request.operation_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                )
+                .optional()
+                .map_err(|_| Error::storage())?
+            };
         let created = original.is_none() && saved.is_none();
         let receipt = if let Some(original) = original {
             original
@@ -274,8 +285,10 @@ impl Store {
         } else {
             None
         };
-        if created && grant.is_none() {
-            // Bootstrap credentials can precede allocation of durable principal keys.
+        if installed && created && grant.is_none() {
+            return Err(Error::storage());
+        }
+        if created && !installed {
             insert(&tx, &receipt.credential_id, &request, &credential, now)?;
             if !installed {
                 crate::operations::namespace::insert!(

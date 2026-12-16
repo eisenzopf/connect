@@ -270,13 +270,9 @@ pub(super) fn event_projection_scopes(
                     &mut scopes,
                 )?;
                 resource(c, cid, ContentKind::Message, &value.message_id, &mut scopes)?;
-                let target: String = c
-                    .query_row(
-                        "SELECT identity_id FROM participants WHERE participant_id=?1",
-                        [&value.participant_id],
-                        |r| r.get(0),
-                    )
-                    .map_err(|_| Error::storage())?;
+                let target =
+                    crate::authority_facts::participant_identity(c, cid, &value.participant_id)?
+                        .ok_or_else(Error::storage)?;
                 identity(&mut scopes, &target)?;
             }
             JournalData::ConnectionPrepared(value) => {
@@ -314,25 +310,16 @@ pub(super) fn event_projection_scopes(
             }
             JournalData::SessionParticipantLeft(value) => {
                 resource(c, cid, ContentKind::Session, &value.session.id, &mut scopes)?;
-                let who: String = c
-                    .query_row(
-                        "SELECT identity_id FROM participants WHERE participant_id=?1",
-                        [&value.participant_id],
-                        |r| r.get(0),
-                    )
-                    .map_err(|_| Error::storage())?;
+                let who =
+                    crate::authority_facts::participant_identity(c, cid, &value.participant_id)?
+                        .ok_or_else(Error::storage)?;
                 identity(&mut scopes, &who)?;
             }
             JournalData::SessionStarted(value) => {
                 resource(c, cid, ContentKind::Session, &value.session.id, &mut scopes)?;
                 for p in &value.participants_present {
-                    let who: String = c
-                        .query_row(
-                            "SELECT identity_id FROM participants WHERE participant_id=?1",
-                            [p],
-                            |r| r.get(0),
-                        )
-                        .map_err(|_| Error::storage())?;
+                    let who = crate::authority_facts::participant_identity(c, cid, p)?
+                        .ok_or_else(Error::storage)?;
                     identity(&mut scopes, &who)?;
                 }
             }

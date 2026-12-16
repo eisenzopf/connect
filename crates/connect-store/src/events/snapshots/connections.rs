@@ -26,44 +26,7 @@ fn current(
     candidates.extend(
         crate::transitions::private_execution::sip::snapshot_connections(c, session, connection)?,
     );
-    if connection.is_none() || candidates.is_empty() {
-        candidates.extend(crate::authority_facts::all(
-            c,
-            "SELECT v.id,v.participant_id,v.membership_epoch,v.endpoint_id,
-                v.generation,v.revision,v.state,v.replaces,
-                json_set(v.readiness_json,'$.stream_revision',
-                    connect_observed_stream_v1(v.id,v.generation,v.observed_runtime_id,
-                                               json_extract(v.readiness_json,'$.stream_revision'))),
-                v.observed_runtime_id,v.identity_id,v.tenant_id
-         FROM main.connections v
-         WHERE v.session_id=?1 AND (?2 IS NULL OR v.id=?2)",
-            params![session, connection],
-            |row| {
-                let state: String = row.get(6)?;
-                Ok((
-                    ConnectionState {
-                        connection_id: row.get(0)?,
-                        session_id: session.to_owned(),
-                        participant_id: row.get(1)?,
-                        membership_epoch: row.get(2)?,
-                        endpoint_id: row.get(3)?,
-                        generation: row.get(4)?,
-                        revision: row.get(5)?,
-                        stream_revision: crate::events::stream_revision(
-                            state.clone(),
-                            row.get(8)?,
-                            row.get(9)?,
-                        )?,
-                        state,
-                        replaces: row.get(7)?,
-                        device_id: String::new(),
-                    },
-                    row.get::<_, String>(10)?,
-                    row.get::<_, String>(11)?,
-                ))
-            },
-        )?);
-    }
+    candidates.extend(index.routing.physical.connections(c, session, connection)?);
     candidates.sort_unstable_by(|a, b| a.0.connection_id.cmp(&b.0.connection_id));
     if candidates
         .windows(2)

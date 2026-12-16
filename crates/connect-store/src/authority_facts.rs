@@ -212,6 +212,9 @@ pub(crate) fn steady<T>(
 }
 
 pub(crate) fn installation(c: &Connection) -> Result<(String, String)> {
+    if let Some(index) = crate::participant_routes::bindings::installed(c) {
+        return index.routing.cursor();
+    }
     one(
         c,
         "SELECT id,cursor_key FROM installation WHERE singleton=1",
@@ -222,6 +225,13 @@ pub(crate) fn installation(c: &Connection) -> Result<(String, String)> {
 
 /// The tenant of an identity that is not revoked.
 pub(crate) fn tenant(c: &Connection, identity: &str) -> Result<Option<String>> {
+    if let Some(index) = crate::participant_routes::bindings::installed(c) {
+        return match index.identities.get(identity) {
+            Ok(p) => Ok((!p.revoked).then_some(p.tenant_id)),
+            Err(e) if e.code == "forbidden" => Ok(None),
+            Err(e) => Err(e),
+        };
+    }
     row(
         c,
         "SELECT tenant_id FROM identities WHERE id=?1 AND revoked=0",
@@ -235,6 +245,11 @@ pub(crate) fn participant_identity(
     conversation: &str,
     participant: &str,
 ) -> Result<Option<String>> {
+    if crate::membership::journal::index(c).is_some() {
+        return Ok(crate::membership::journal::appearance(c, participant)?
+            .filter(|(cid, _)| cid == conversation)
+            .map(|(_, who)| who));
+    }
     row(
         c,
         "SELECT identity_id FROM participants WHERE participant_id=?1 AND conversation_id=?2",

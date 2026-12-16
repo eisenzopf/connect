@@ -12,6 +12,40 @@ use history::History;
 use rusqlite::{DatabaseName, Transaction, TransactionState};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+/// The Store verifies the sealed body and its exact scope at restoration.
+/// Reject invalid outer facts before recording a command name or a delivery.
+pub(crate) fn sealed_application(f: &Fact) -> bool {
+    use sha2::{Digest, Sha256};
+    let Phase::Immediate {
+        mutation_id,
+        digest,
+    } = &f.phase
+    else {
+        return false;
+    };
+    f.session_k.is_none()
+        && f.revision.is_some_and(|v| v > 0)
+        && f.body.len() > 28
+        && <[u8; 32]>::from(Sha256::digest(&f.body)) == *digest
+        && match f.subject_kind {
+            crate::session_journal::SUBJECT_ROUTING => {
+                matches!(f.revision, Some(1 | 2))
+                    && f.deliveries.is_empty()
+                    && (f.actor_k > 0 || (f.actor_k == 0 && f.conversation_k.is_none()))
+            }
+            crate::session_journal::SUBJECT_TELEPHONE => {
+                f.conversation_k.is_some()
+                    && f.actor_k > 0
+                    && f.deliveries.len() <= 256
+                    && !mutation_id.is_empty()
+                    && f.deliveries
+                        .iter()
+                        .all(|d| d.projection == 1 && d.membership_epoch.is_some())
+            }
+            _ => false,
+        }
+}
+
 /// Account custody has no Conversation delivery, even when it names a call.
 /// Only an explicit decision or an automatic binding consumes a receipt.
 pub(crate) fn private_contact(f: &Fact) -> bool {
@@ -23,14 +57,17 @@ pub(crate) fn private_contact(f: &Fact) -> bool {
     else {
         return false;
     };
+    let body_digest = Sha256::digest(&f.body);
     f.subject_kind == SUBJECT_INCOMING_CONTACT
         && f.session_k.is_none()
         && f.conversation_k.is_none()
         && f.deliveries.is_empty()
         && f.body.len() > 28
-        && <[u8; 32]>::from(Sha256::digest(&f.body)) == *digest
+        && <[u8; 32]>::from(body_digest) == *digest
         && match f.revision {
-            Some(1) => mutation_id == &format!("voice_capture_{:x}", Sha256::digest(&f.body)),
+            Some(1) => ["voice_capture_", "sms_capture_"]
+                .iter()
+                .any(|prefix| *mutation_id == format!("{prefix}{body_digest:x}")),
             Some(2) => !mutation_id.is_empty(),
             _ => false,
         }
@@ -42,6 +79,7 @@ struct Head {
     ordinary: bool,
     // The ordered worker incorporates these claims before the next job.
     names: Vec<Name>,
+    bindings: Vec<crate::provisioning::Assignment>,
     fenced: bool,
 }
 
@@ -73,9 +111,13 @@ impl Sequence {
 
     // Both entry points take this short lock only inside a SQLite writer
     // transaction. No room, queue or publication callback is entered here.
-    pub(crate) fn adopt(&self, high: &mut i64, originals: &mut Originals) -> Result<()> {
+    pub(crate) fn adopt(
+        &self,
+        keys: &mut crate::keys::Keys,
+        originals: &mut Originals,
+    ) -> Result<()> {
         let mut head = self.head()?;
-        if high.checked_add(head.names.len() as i64) != Some(head.high) {
+        if keys.session_seq.checked_add(head.names.len() as i64) != Some(head.high) {
             head.fenced = true;
             return Err(Error::Storage);
         }
@@ -85,7 +127,15 @@ impl Sequence {
                 return Err(e);
             }
         }
-        *high = head.high;
+        // The store allocates keys in the same signed commit as the alias.
+        // Adopt only committed assignments, before validating the next job.
+        for assignment in std::mem::take(&mut head.bindings) {
+            if let Err(e) = crate::provisioning::adopt(keys, originals, assignment) {
+                head.fenced = true;
+                return Err(e);
+            }
+        }
+        keys.session_seq = head.high;
         Ok(())
     }
 
@@ -119,6 +169,7 @@ struct Claim {
     wake: crate::worker::MovementWake,
     sequence: Arc<Sequence>,
     seq: i64,
+    binding: Option<crate::provisioning::Assignment>,
     names: Vec<Name>,
 }
 
@@ -167,6 +218,7 @@ impl<'c> MovementTransaction<'c> {
         }
         head.high = claim.seq + (claim.names.len() - 1) as i64;
         head.names.extend(claim.names);
+        head.bindings.extend(claim.binding);
         Ok(claim.seq)
     }
 }
@@ -217,6 +269,8 @@ impl Durable {
             crate::session_journal::SUBJECT_NATIVE_CONTROL
                 | crate::session_journal::SUBJECT_NATIVE_COMMAND
                 | crate::session_journal::SUBJECT_NATIVE_DATA_WRITE
+                | crate::session_journal::SUBJECT_ROUTING
+                | crate::session_journal::SUBJECT_TELEPHONE
                 | crate::session_journal::SUBJECT_ASSISTANT_LIFECYCLE
                 | SUBJECT_INCOMING_CONTACT
                 | crate::session_journal::SUBJECT_PROVIDER_EFFECT
@@ -240,13 +294,14 @@ impl Durable {
                 | SUBJECT_ARTIFACT
                 | SUBJECT_ARTIFACT_RANGE
         ) || fact.session_k.is_some()
-            || (fact.conversation_k.is_none()
-                != (matches!(
-                    fact.subject_kind,
-                    SUBJECT_PROVISIONING
-                        | SUBJECT_INCOMING_CONTACT
-                        | crate::session_journal::SUBJECT_CREDENTIAL_GRANT
-                ) || fact.is_record_policy()))
+            || (fact.subject_kind != crate::session_journal::SUBJECT_ROUTING
+                && fact.conversation_k.is_none()
+                    != (matches!(
+                        fact.subject_kind,
+                        SUBJECT_PROVISIONING
+                            | SUBJECT_INCOMING_CONTACT
+                            | crate::session_journal::SUBJECT_CREDENTIAL_GRANT
+                    ) || fact.is_record_policy()))
             || (matches!(
                 fact.subject_kind,
                 SUBJECT_PROVISIONING
@@ -258,6 +313,10 @@ impl Durable {
                     | SUBJECT_WORK
             ) && !fact.deliveries.is_empty())
             || (fact.subject_kind == SUBJECT_INCOMING_CONTACT && !private_contact(fact))
+            || (matches!(
+                fact.subject_kind,
+                crate::session_journal::SUBJECT_ROUTING | crate::session_journal::SUBJECT_TELEPHONE
+            ) && !sealed_application(fact))
             || (fact.subject_kind == crate::session_journal::SUBJECT_NATIVE_DATA_WRITE
                 && (!matches!(&fact.phase,Phase::Immediate{mutation_id,..} if mutation_id.starts_with("native_write_"))
                     || !matches!(fact.deliveries.as_slice(), [] | [_])
@@ -439,6 +498,8 @@ impl Durable {
                 fact.subject_kind,
                 crate::session_journal::SUBJECT_ARTIFACT
                     | crate::session_journal::SUBJECT_ARTIFACT_RANGE
+                    | crate::session_journal::SUBJECT_TELEPHONE
+                    | crate::session_journal::SUBJECT_ROUTING
                     | crate::session_journal::SUBJECT_MESSAGE
             )
             && notices.len() == 1
@@ -460,7 +521,9 @@ impl Durable {
         let split = if application
             && matches!(
                 fact.subject_kind,
-                SUBJECT_PROVIDER_EFFECT | SUBJECT_INCOMING_CONTACT
+                SUBJECT_PROVIDER_EFFECT
+                    | SUBJECT_INCOMING_CONTACT
+                    | crate::session_journal::SUBJECT_MESSAGE
             ) {
             notices
                 .iter()
@@ -471,6 +534,32 @@ impl Durable {
         };
         let (notices, contacts) = notices.split_at(split);
         let prefix = &facts[..split + 1];
+        // A routed SMS publishes exactly one addressed Send, then either
+        // the private decision alone or its fresh capture and decision.
+        // The account operator can differ from the message sender.
+        if fact.subject_kind == crate::session_journal::SUBJECT_MESSAGE
+            && application
+            && !contacts.is_empty()
+        {
+            if !mutation_id.starts_with("sms_delivery_")
+                || !notices.is_empty()
+                || fact.revision != Some(1)
+                || fact.deliveries.is_empty()
+                || !matches!(contacts.len(), 1 | 2)
+                || contacts.last().is_none_or(|c| c.revision != Some(2))
+                || (contacts.len() == 2
+                    && (contacts[0].revision != Some(1)
+                        || contacts[0].actor_k != contacts[1].actor_k
+                        || contacts[0].subject_k != contacts[1].subject_k
+                        || !matches!(&contacts[0].phase, Phase::Immediate {mutation_id, ..} if mutation_id.starts_with("sms_capture_"))))
+                || serde_json::from_slice::<serde_json::Value>(&fact.body)
+                    .map_err(|_| Error::Invalid("invalid incoming SMS envelope"))?["change"]
+                    ["incoming"]["sms_contact"]
+                    != true
+            {
+                return Err(Error::Invalid("unbound incoming SMS decision"));
+            }
+        }
         if !contacts.is_empty() {
             if fact.subject_kind == SUBJECT_PROVIDER_EFFECT
                 && (!mutation_id.starts_with("voice_pvoice_")
@@ -609,6 +698,7 @@ impl Durable {
             let head = sequence.head()?;
             (head.high, head.ordinary)
         };
+        let binding = crate::provisioning::assignment(fact)?;
         // STORE_DISJOINT in the fact INSERT checks both operation owners.
         let (seq, _) = append(tx, high, facts, true, ordinary)?;
         tx.claim
@@ -616,6 +706,7 @@ impl Durable {
                 wake,
                 sequence,
                 seq: seq[0],
+                binding,
                 names,
             })
             .map_err(|_| Error::Invalid("reused movement transaction"))

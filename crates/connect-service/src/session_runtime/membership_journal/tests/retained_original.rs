@@ -165,10 +165,11 @@ async fn installed_service_retains_the_first_update_for_get_and_retry_after_a_fu
         .get()
         .unwrap()
         .durable
-        .read(|r| r.session_recovery(0, 2))
+        .read(|r| r.session_recovery(0, 4))
         .await
         .unwrap()
         .value;
+    let setup = TestStore::after_assignments(&setup);
     assert_eq!(setup.len(), 1);
     let grant = &setup[0].fact;
     assert_eq!(grant.subject_kind, SUBJECT_CREDENTIAL_GRANT);

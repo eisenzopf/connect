@@ -356,6 +356,101 @@ pub(crate) fn verify(writer: &Durable, e: &Entry) -> Result<Proof> {
     Ok(value.enrollment)
 }
 
+/// Reconstruct only the signed credential binding for private attempt
+/// history. Full enrollment activation owns reservations and device state.
+pub(crate) fn inspect(
+    c: &Connection,
+    entry: &Entry,
+    verifier: &connect_durable::InstallationVerifier,
+    index: &Originals,
+) -> Result<()> {
+    let Signed {
+        enrollment: p,
+        witness,
+    } = decode(entry)?;
+    let bytes = serde_json::to_vec(&("enrollment/v1", &p)).map_err(err)?;
+    if !verifier.verify(&bytes, &witness) {
+        return Err(Error::storage());
+    }
+    let admin = index.identities.get(&p.owner).map_err(err)?;
+    if admin.keys != Some((p.tenant_key, p.principal)) || admin.tenant_id != p.tenant {
+        return Err(Error::storage());
+    }
+    match &p.decision {
+        Decision::Completed {
+            credential,
+            device,
+            key,
+        } => {
+            let record = p.original().record()?;
+            let grant = p.issued.ok_or_else(Error::storage)?;
+            let binding = grant.enrollment.as_deref().ok_or_else(Error::storage)?;
+            let child = index.identities.get(&grant.identity).map_err(err)?;
+            if grant.id != *credential
+                || grant.tenant != p.tenant
+                || grant.issued != p.at
+                || grant.expires != p.expires
+                || grant.metadata(p.at)?.installation_id != index.identities.installation()?
+                || child.keys != Some(grant.keys)
+                || child.tenant_id != p.tenant
+                || binding.identity_id != grant.identity
+                || binding.enrollment_id != p.enrollment_id
+                || binding.endpoint_id != p.endpoint
+                || binding.device_id != *device
+                || binding.key_id != *key
+            {
+                return Err(Error::storage());
+            }
+            // A reservation adopted at activation keeps its bootstrap record.
+            if binding.completion_record_id != record
+                && !c
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM main.operations WHERE record_id=?1
+                 AND tenant_id=?2 AND owner_id=?3 AND operation_id=?4 AND digest=?5
+                 AND command_type='enrollment.complete' AND state='accepted')",
+                        params![
+                            binding.completion_record_id,
+                            p.tenant,
+                            p.owner,
+                            p.completion,
+                            p.digest
+                        ],
+                        |r| r.get::<_, bool>(0),
+                    )
+                    .map_err(err)?
+            {
+                return Err(Error::storage());
+            }
+            index.credentials.issue(*grant)
+        }
+        Decision::Revoked {
+            credential: Some(id),
+            ..
+        } => {
+            if let Some(grant) = index.credentials.get(id)? {
+                let binding = grant.enrollment.as_deref().ok_or_else(Error::storage)?;
+                if grant.tenant != p.tenant
+                    || binding.enrollment_id != p.enrollment_id
+                    || binding.endpoint_id != p.endpoint
+                {
+                    return Err(Error::storage());
+                }
+                index.credentials.withdraw(id, &grant.identity)
+            } else {
+                let child: String = c
+                    .query_row(
+                        "SELECT identity_id FROM main.credentials WHERE id=?1",
+                        [id],
+                        |r| r.get(0),
+                    )
+                    .map_err(err)?;
+                index.credentials.withdraw_bootstrap(id, &child)
+            }
+        }
+        _ => Ok(()),
+    }
+}
+
 pub(crate) fn group(proofs: &[Proof]) -> Result<()> {
     match proofs {
         [approval, reservation] if matches!(approval.decision, Decision::Approved) => {

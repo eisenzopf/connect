@@ -1,14 +1,9 @@
-//! The connect-durable keys of an identity (integrator ruling 1, replace
-//! switch; migration 146).
-//!
-//! Provisioning in connect-service assigns `tenant_k` and `principal_k` once
-//! through connect-durable and records them here; credential admission reads
-//! them in the same statement that already reads the credential's identity
-//! ([`crate::CredentialMetadata::durable_keys`]). Neither method below runs on
-//! a command's request path.
+//! Stable numeric ownership. Installed identities carry both keys from
+//! their first signed decision. Only isolated bootstrap can assign the
+//! original installation columns before the runtime is mounted.
 use crate::Store;
 use connect_protocol::{Error, Result};
-use rusqlite::{params, OptionalExtension};
+use rusqlite::params;
 
 /// What provisioning needs to know about an identity: its tenant's text ID
 /// and the keys already recorded, if any.
@@ -21,24 +16,11 @@ pub struct IdentityDurableKeys {
 impl Store {
     /// Provisioning only: the identity's tenant and recorded durable keys.
     pub fn identity_durable_keys(&self, identity_id: &str) -> Result<IdentityDurableKeys> {
-        self.connection()?
-            .query_row(
-                "SELECT tenant_id,durable_tenant_k,durable_principal_k FROM identities WHERE id=?1",
-                [identity_id],
-                |r| {
-                    let keys = match (r.get::<_, Option<i64>>(1)?, r.get::<_, Option<i64>>(2)?) {
-                        (Some(t), Some(p)) => Some((t, p)),
-                        _ => None,
-                    };
-                    Ok(IdentityDurableKeys {
-                        tenant_id: r.get(0)?,
-                        keys,
-                    })
-                },
-            )
-            .optional()
-            .map_err(|_| Error::storage())?
-            .ok_or_else(Error::forbidden)
+        let owner = crate::identity::directory::lookup(&*self.connection()?, identity_id)?;
+        Ok(IdentityDurableKeys {
+            tenant_id: owner.tenant_id,
+            keys: owner.keys,
+        })
     }
 
     /// Provisioning only: record the identity's durable keys. Recording the
@@ -55,12 +37,26 @@ impl Store {
         }
         // An existing consenting identity can already have delegated children
         // when its principal is recorded during activation.
+        if let Some(owner) = self.runtime_ownership.permit(&self.path)? {
+            if let Some(index) = owner.identities.get() {
+                if index.get(identity_id)?.keys == Some((tenant_k, principal_k)) {
+                    return Ok(());
+                }
+                return Err(Error::new("conflict", "identity has other durable keys"));
+            }
+        }
         let authority = self.stable_authority(
             &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
             || crate::user_delegation::write_scopes(&*self.connection()?, identity_id),
         )?;
         let c = self.connection()?;
         c.bind_available_mutation_authority(self, &authority)?;
+        if let Some(index) = crate::operations::application::installed(&c) {
+            if index.identities.get(identity_id)?.keys == Some((tenant_k, principal_k)) {
+                return Ok(());
+            }
+            return Err(Error::new("conflict", "identity has other durable keys"));
+        }
         let changed = c
             .execute(
                 "UPDATE main.identities SET durable_tenant_k=?2,durable_principal_k=?3 WHERE id=?1 AND (durable_principal_k IS NULL OR (durable_tenant_k=?2 AND durable_principal_k=?3))",

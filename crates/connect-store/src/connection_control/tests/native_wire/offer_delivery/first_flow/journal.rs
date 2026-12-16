@@ -55,23 +55,11 @@ async fn roster(
     Vec<(d::PrincipalKey, crate::PeerAuthorityRequest)>,
 ) {
     let db = issuer::writer(f);
-    let tenant = db
-        .write(|tx| tx.provision_tenant("tnt_default"))
-        .await
-        .unwrap()
-        .value;
     let mut signed = Vec::new();
     for i in 0..4 {
         let id = f.store.revalidate(&f.keys[i]).unwrap().identity_id;
-        let actor = id.clone();
-        let principal = db
-            .write(move |tx| tx.provision_principal(tenant, &actor))
-            .await
-            .unwrap()
-            .value;
-        f.store
-            .record_identity_durable_keys(&id, tenant.get(), principal.get())
-            .unwrap();
+        let (tenant, key) = f.store.identity_durable_keys(&id).unwrap().keys.unwrap();
+        let principal = d::PrincipalKey::new(d::TenantKey::new(tenant), key);
         signed.push((
             principal,
             f.native_request_for(i, 600, &format!("member-{i}")),

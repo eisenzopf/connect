@@ -217,6 +217,7 @@ impl Tx<'_> {
     pub fn reads(&self) -> Reads<'_> {
         Reads {
             sql: self.sql,
+            addresses: Some(&self.live.originals.addresses),
             originals: None,
             moves: Some(&self.live.moves),
             installation: self.installation,
@@ -278,6 +279,7 @@ impl Tx<'_> {
 
 /// Reads on the worker connection, ordered after every earlier write.
 pub struct Reads<'c> {
+    pub(crate) addresses: Option<&'c crate::provisioning::Addresses>,
     pub(crate) moves: Option<&'c crate::movement_ledger::Ledger>,
     // Only an ordered, committed read may rule out an absent operation.
     pub(crate) originals: Option<&'c crate::originals::Originals>,
@@ -527,8 +529,15 @@ impl Durable {
     {
         self.other(move |state| {
             let before = meter::snapshot();
+            // A Store commit can allocate an identity between worker jobs.
+            // Include those names in the next ordered read as well as writes.
+            state
+                .published
+                .sequence
+                .adopt(&mut state.keys, &mut state.live.originals)?;
             let value = body(&Reads {
                 sql: &state.connection,
+                addresses: Some(&state.live.originals.addresses),
                 moves: (!state.fenced && state.connection.is_autocommit())
                     .then_some(&state.live.moves),
                 originals: (!state.fenced && state.connection.is_autocommit())

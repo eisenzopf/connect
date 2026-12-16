@@ -210,13 +210,9 @@ impl Store {
             let c = self.connection()?;
             let actor = actor_from_connection(&c, credential)?;
             actor.require("admin")?;
-            let tenant: String = c
-                .query_row(
-                    "SELECT tenant_id FROM identities WHERE id=?1",
-                    [&actor.identity_id],
-                    |r| r.get(0),
-                )
-                .map_err(|_| Error::storage())?;
+            let issuer=crate::identity::directory::lookup(&c,&actor.identity_id)?;
+            if issuer.revoked {return Err(Error::forbidden());}
+            let tenant=issuer.tenant_id;
             let mut scopes = vec![];
             let target = match command {
                 ProvisioningCommand::Identity { .. } => None,

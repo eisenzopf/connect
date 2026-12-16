@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 
 mod evidence;
 mod fixture;
-mod host;
+pub(crate) mod host;
 mod preflight;
 
 #[test]

@@ -47,8 +47,17 @@ pub(crate) fn execute(
     Ok(())
 }
 
-// Keep the common columns and their parameter numbers fixed. Only the new
-// ID is cast. The durable (operation_id, owner_k) index remains usable.
+// The installed directory authenticates rev3 bindings, including parents
+// that still have NULL keys in main.identities. Resolve just this owner,
+// never the SQL view over every identity. Both namespaces are exact seeks
+// inside the INSERT. Preserve the original parameter numbers and cast only
+// the supplied operation ID for the older BLOB namespace.
+//
+// Before activation a physical principal is still authoritative. If it is
+// absent, allow a fresh standalone owner only when no binding awaits replay.
+// Walk tenant prefixes in journal_subject and inspect provisioning entries
+// only. An unsigned body can block that owner pending activation, never
+// supply keys or confer authority. CASE keeps this off the mounted path.
 macro_rules! insert {
     ($db:expr, $columns:literal, $values:literal, $args:expr $(,)?) => {
         $crate::operations::namespace::insert!($db, $columns, $values, $args, |_| {
@@ -71,19 +80,45 @@ macro_rules! insert {
             &$db,
             sql!(""),
             sql!(
-                " WHERE NOT EXISTS (
-                SELECT 1 FROM main.durable_operations o
-                 WHERE o.operation_id=CAST(?4 AS BLOB)
-                   AND o.owner_k=(SELECT p.principal_k FROM main.durable_principals p
-                       JOIN main.durable_tenants t ON t.tenant_k=p.tenant_k
-                       WHERE t.tenant_id=?2 AND p.principal_id=?3))
-                   AND NOT EXISTS (
-                SELECT 1 FROM main.durable_principals p
-                  JOIN main.durable_tenants t ON t.tenant_k=p.tenant_k
-                  JOIN main.durable_journal_facts f
-                    ON f.tenant_k=t.tenant_k AND f.actor_k=p.principal_k
-                   AND f.mutation_id=?4
-                 WHERE t.tenant_id=?2 AND p.principal_id=?3)"
+                " WHERE (
+                   SELECT CASE
+                     WHEN k.tenant_id<>?2 THEN 0
+                     WHEN k.principal_k IS NULL AND k.mounted=0 THEN NOT EXISTS (
+                       WITH RECURSIVE tenants(t) AS (
+                         SELECT min(tenant_k) FROM main.durable_journal_facts
+                           INDEXED BY journal_subject WHERE subject_kind<>16
+                         UNION ALL
+                         SELECT (SELECT min(tenant_k) FROM main.durable_journal_facts
+                                   INDEXED BY journal_subject
+                                 WHERE subject_kind<>16 AND tenant_k>tenants.t)
+                         FROM tenants WHERE t IS NOT NULL
+                       )
+                       SELECT 1 FROM tenants
+                       CROSS JOIN main.durable_journal_facts f INDEXED BY journal_subject
+                       WHERE f.tenant_k=tenants.t AND f.subject_kind<>16
+                         AND f.subject_kind=28 AND f.revision=3
+                         AND json_extract(CAST(f.body AS TEXT),'$.decision.tenant')=?2
+                         AND json_extract(CAST(f.body AS TEXT),'$.decision.person.id')=?3)
+                     WHEN k.tenant_k IS NULL OR k.principal_k IS NULL THEN 0
+                     ELSE NOT EXISTS (
+                       SELECT 1 FROM main.durable_operations o
+                       WHERE o.operation_id=CAST(?4 AS BLOB) AND o.owner_k=k.principal_k)
+                       AND NOT EXISTS (
+                       SELECT 1 FROM main.durable_journal_facts f INDEXED BY journal_original
+                       WHERE f.tenant_k=k.tenant_k AND f.actor_k=k.principal_k
+                         AND f.mutation_id IS NOT NULL AND f.mutation_id=?4)
+                   END FROM (
+                     SELECT 1 AS mounted, connect_identity_column_v1(?3,3) AS tenant_id,
+                            connect_identity_column_v1(?3,8) AS tenant_k,
+                            connect_identity_column_v1(?3,9) AS principal_k
+                     WHERE connect_identity_ready_v1()
+                     UNION ALL
+                     SELECT 0,?2,t.tenant_k,p.principal_k
+                     FROM (SELECT 1 WHERE NOT connect_identity_ready_v1())
+                     LEFT JOIN main.durable_tenants t ON t.tenant_id=?2
+                     LEFT JOIN main.durable_principals p
+                       ON p.tenant_k=t.tenant_k AND p.principal_id=?3
+                   ) k)"
             ),
             $args,
             $on_error,
@@ -91,3 +126,6 @@ macro_rules! insert {
     }};
 }
 pub(crate) use insert;
+
+#[cfg(test)]
+mod tests;

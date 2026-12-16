@@ -227,15 +227,12 @@ pub(crate) fn select(
         )
     } else {
         let member = crate::audience::member(&tx, identity, cid, true)?;
-        let keys = tx
-            .query_row(
-                "SELECT i.durable_tenant_k,i.durable_principal_k,v.conversation_k
-            FROM identities i JOIN conversations v ON v.tenant_id=i.tenant_id
-            WHERE i.id=?1 AND v.id=?2 AND i.revoked=0",
-                params![identity, cid],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .map_err(err)?;
+        let parent = crate::membership::journal::room(&tx, cid)?;
+        if parent.closed {
+            return Err(Error::forbidden());
+        }
+        let (tenant, principal) = crate::identity::directory::keys(&tx, identity, &parent.tenant)?;
+        let keys = (tenant, principal, parent.key);
         (keys, member.participant_id, member.membership_epoch)
     };
     let anchor = super::context_anchor(&tx)?;
@@ -332,6 +329,18 @@ pub(crate) fn is_session(c: &Connection, id: &str) -> Result<bool> {
     };
     let rows = index.0.read().map_err(err)?;
     Ok(rows.sessions.contains_key(id))
+}
+
+#[cfg(test)]
+pub(crate) fn pending_for_test(c: &Connection, id: &str) -> (String, String, u64) {
+    let index = super::installed(c).unwrap();
+    let rows = index.0.read().unwrap();
+    let r = &rows.sessions[id];
+    (
+        r.selection.as_ref().unwrap().1.to_string(),
+        r.view.state.clone(),
+        r.view.watermark,
+    )
 }
 
 #[cfg(test)]

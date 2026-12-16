@@ -47,16 +47,14 @@ impl Issued {
         expires: i64,
         digest: &str,
     ) -> Result<Option<Self>> {
-        let (tenant,installation,t,p):(String,String,Option<i64>,Option<i64>)=c.query_row(
-            "SELECT i.tenant_id,n.id,i.durable_tenant_k,i.durable_principal_k FROM identities i CROSS JOIN installation n
-             WHERE n.singleton=1 AND i.id=?1 AND i.revoked=0",[identity],
-             |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?)))
-             .optional().map_err(err)?.ok_or_else(Error::forbidden)?;
-        let keys = match (t, p) {
-            (Some(t), Some(p)) => (t, p),
-            (None, None) => return Ok(None),
-            _ => return Err(Error::storage()),
-        };
+        let index = application::installed(c).ok_or_else(Error::storage)?;
+        let owner = index.identities.get(identity)?;
+        if owner.revoked {
+            return Err(Error::forbidden());
+        }
+        let tenant = owner.tenant_id;
+        let keys = owner.keys.ok_or_else(Error::storage)?;
+        let installation = index.identities.installation()?;
         let grant = Self {
             id: id.into(),
             identity: identity.into(),
@@ -692,4 +690,21 @@ pub(crate) fn require_bootstrap_live(
     } else {
         Ok(())
     }
+}
+
+pub(super) fn inspect(
+    entry: &Entry,
+    verifier: &connect_durable::InstallationVerifier,
+    index: &application::Originals,
+) -> Result<()> {
+    let env = decode(entry)?;
+    let bytes = serde_json::to_vec(&("private-credential/v1", &env.change)).map_err(err)?;
+    if !verifier.verify(&bytes, &env.seal) {
+        return Err(Error::storage());
+    }
+    // Enrollment attempts cannot create or update a direct bearer.
+    if matches!(&env.change, Change::Attempt { .. }) {
+        return Ok(());
+    }
+    env.change.install(index)
 }

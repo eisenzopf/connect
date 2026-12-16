@@ -8,6 +8,14 @@ use std::{
 };
 
 impl EffectIndex {
+    #[cfg(test)]
+    pub(crate) fn forget_call_for_test(&self, id: &str) {
+        self.0
+            .write()
+            .unwrap()
+            .by_resource
+            .remove(&("call".into(), id.into()));
+    }
     pub(in crate::tasks::effects) fn load(
         &self,
         id: &str,

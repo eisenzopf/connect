@@ -2,7 +2,7 @@
 import hashlib
 import re
 from collections import defaultdict
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from shlex import join
 
 
@@ -75,6 +75,15 @@ def test_identity(run, key, ref):
                 f'Expected Python module and class for {key}')
         return f'{name} ({module}.{name})', None
     _, crate, area, *rest = src.parts
+    # #[path] can include a support file in a library's unit tests.
+    # Verify the owning module as well as its actual Cargo binary.
+    if path == 'crates/connect-durable/tests/support/movement_history.rs':
+        owner = Path(__file__).resolve().parents[1] / 'crates/connect-durable/src/movement_ledger/history.rs'
+        include = '#[path = "../../tests/support/movement_history.rs"]'
+        require(module == 'movement_ledger::history::tests'
+                and include + '\nmod tests;' in owner.read_text(),
+                f'Wrong cold history unit test owner for {key}')
+        area = 'src'
     if area == 'src':
         target = crate.replace('-', '_')
         header = 'unittests src/lib.rs'

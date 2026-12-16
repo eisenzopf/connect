@@ -9,7 +9,7 @@ pub(super) const DELIVERY_QUERY: &str = concat!(
     device_inbox::addressed!(),
     "AND d.seq>?4 AND d.seq<=?5
        AND ((d.projection=1 AND ((?8 AND f.subject_kind=6) OR (?6 AND f.subject_kind IN (7,8,41,42,44))
-             OR f.subject_kind IN (21,22,23,26,27,29,30,33,35,46)
+             OR f.subject_kind IN (21,22,23,26,27,29,30,33,35,46,50)
              OR (?7 AND f.subject_kind=12 AND f.actor_k=d.recipient_k)
              OR (?9 AND f.subject_kind IN (13,17,34,39,40,41,47) AND f.actor_k=d.recipient_k)))
             OR (?6 AND d.projection=2 AND f.subject_kind IN (7,13)))
@@ -149,6 +149,15 @@ fn project(
     let epoch = member.membership_epoch;
     let seq: i64 = row.get(0).map_err(|_| Error::storage())?;
     let subject: i64 = row.get(1).map_err(|_| Error::storage())?;
+    if subject == connect_durable::session_journal::SUBJECT_TELEPHONE {
+        return Ok(
+            crate::voice::journal::event(c, actor, member, seq)?.map(|event| journal::Projection {
+                event,
+                owner: None,
+                runtime_operation: false,
+            }),
+        );
+    }
     if subject == connect_durable::session_journal::SUBJECT_ASSISTANT_LIFECYCLE {
         return Ok(
             crate::assistant_lifecycle::event(c, actor, member, seq)?.map(|event| {

@@ -1,8 +1,34 @@
 use super::{fixture::Fixture, native_resource_fixture::MediaFixture};
 use connect_protocol::{tasks::*, Operation};
 
+// Establish a real accepted roster before testing the context boundary.
+// A task-origin fixture also retains the authenticated invite effect.
+fn accepted(m: &MediaFixture, id: &str, task: bool) -> connect_protocol::Session {
+    let _host = m.f.store.task_media_host_for_test();
+    if task {
+        let request = TaskRequest::new(TaskCommand::Invoke {
+            request_id: id.into(),
+            task_id: m.task.id.clone(),
+            step_id: "session".into(),
+            operation: Box::new(Operation::SessionInvite {
+                request_id: id.into(),
+                conversation_id: m.f.cid.clone(),
+                participant_id: m.peer_id.clone(),
+                media: vec!["audio".into()],
+            }),
+            reply_to: None,
+            wait_for_reply: false,
+        });
+        crate::tasks::effects::invite_for_media_test(&m.f.store, &m.f.key.id, &request).unwrap();
+    }
+    // Resolve the original under current task authority and then accept
+    // through the independently authenticated peer's command host.
+    m.accepted_outbound(id, task)
+}
+
 fn setup() -> MediaFixture {
     let mut m = MediaFixture::new();
+    m.f.store.telephone_fixture().unwrap();
     let mut create = m.f.create();
     let TaskCommand::Create {
         request_id,
@@ -42,14 +68,18 @@ fn count(m: &MediaFixture) -> u64 {
     m.f.store
         .connection()
         .unwrap()
-        .query_row("SELECT COUNT(*) FROM context_deliveries", [], |r| r.get(0))
+        .query_row(
+            "SELECT COUNT(*) FROM durable_journal_facts WHERE subject_kind=46 AND revision=1",
+            [],
+            |r| r.get(0),
+        )
         .unwrap()
 }
 
 #[test]
 fn voice_context_uses_invocation_ceiling_and_persists_exact_source_selection() {
     let m = setup();
-    let session = m.accepted_outbound("voice", true);
+    let session = accepted(&m, "voice", true);
     let narrow = m.grant(&m.task, "no-history", permissions(false));
     let selected =
         m.f.store
@@ -72,16 +102,10 @@ fn voice_context_uses_invocation_ceiling_and_persists_exact_source_selection() {
             .unwrap();
     assert!(selected.json.contains("HISTORY-CANARY"));
     assert!(selected.json.contains("conversation-journal"));
-    let (saved, state, watermark): (String, String, u64) =
-        m.f.store
-            .connection()
-            .unwrap()
-            .query_row(
-                "SELECT selection_json,state,watermark FROM context_deliveries WHERE id=?1",
-                [&selected.delivery_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .unwrap();
+    let (saved, state, watermark) = crate::assistant_lifecycle::session_context::pending_for_test(
+        &m.f.store.connection().unwrap(),
+        &selected.delivery_id,
+    );
     assert_eq!(saved, selected.json);
     assert_eq!(state, "pending");
     assert!(watermark > 0);
@@ -91,7 +115,7 @@ fn voice_context_uses_invocation_ceiling_and_persists_exact_source_selection() {
 #[test]
 fn ordinary_voice_context_is_bound_to_the_current_session_after_persistence() {
     let m = setup();
-    let session = m.accepted_outbound("ordinary-voice", false);
+    let session = accepted(&m, "ordinary-voice", false);
     let context =
         m.f.store
             .prepare_vapi_session_context(&m.f.key.id, &session.id)
@@ -116,7 +140,7 @@ fn ordinary_voice_context_is_bound_to_the_current_session_after_persistence() {
 fn current_revocation_and_terminal_task_prevent_new_voice_context_intents() {
     for cancel in [false, true] {
         let m = setup();
-        let session = m.accepted_outbound("voice", true);
+        let session = accepted(&m, "voice", true);
         let subject = m.grant(&m.task, "grant", permissions(true));
         m.f.store
             .prepare_vapi_session_context(&subject, &session.id)
@@ -147,10 +171,10 @@ fn current_revocation_and_terminal_task_prevent_new_voice_context_intents() {
 #[test]
 fn storage_failure_rolls_back_voice_intent_and_allows_definite_local_retry() {
     let m = setup();
-    let session = m.accepted_outbound("voice", true);
+    let session = accepted(&m, "voice", true);
     let subject = m.grant(&m.task, "grant", permissions(true));
     m.f.store.connection().unwrap().execute_batch(
-        "CREATE TRIGGER fail_voice_context BEFORE INSERT ON context_deliveries BEGIN SELECT RAISE(ABORT,'fixture'); END;"
+        "CREATE TRIGGER fail_voice_context BEFORE INSERT ON durable_journal_facts WHEN NEW.subject_kind=46 BEGIN SELECT RAISE(ABORT,'fixture'); END;"
     ).unwrap();
     assert!(m
         .f
@@ -214,7 +238,7 @@ fn native_voice_selection_preserves_budget_and_conversation_boundary_without_own
             },
         )
         .unwrap();
-    let session = m.accepted_outbound("voice", true);
+    let session = accepted(&m, "voice", true);
     let subject = m.grant(&m.task, "grant", permissions(true));
     let selected =
         m.f.store

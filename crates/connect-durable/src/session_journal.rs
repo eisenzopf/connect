@@ -174,6 +174,10 @@ pub const SUBJECT_ASSISTANT_LIFECYCLE: i64 = 46;
 pub const SUBJECT_NATIVE_DATA_WRITE: i64 = 47;
 /// Encrypted account-scoped capture or decision. Never has a public delivery.
 pub const SUBJECT_INCOMING_CONTACT: i64 = 48;
+/// Private, sealed address policy. A system-wide update has no room.
+pub const SUBJECT_ROUTING: i64 = 49;
+/// A telephone command, dispatch checkpoint, observation or ingress cursor.
+pub const SUBJECT_TELEPHONE: i64 = 50;
 /// Conversation participant grants, invitation and explicit history decisions.
 pub const SUBJECT_MEMBERSHIP: i64 = 26;
 pub const SUBJECT_HISTORY_SOURCE: i64 = 30;
@@ -301,7 +305,7 @@ pub(crate) fn restore_names(
            NULL AS recipient, NULL AS epoch, NULL AS projection
          FROM (
            SELECT b.*, CASE WHEN b.subject_kind IN (?1,19)
-               OR (b.subject_kind={SUBJECT_RECORD} AND b.actor_k=0)
+               OR (b.subject_kind IN ({SUBJECT_RECORD},{SUBJECT_ROUTING}) AND b.actor_k=0)
                THEN 1 ELSE {disjoint} END AS owns
            FROM ({READ}) b
          ) f
@@ -475,6 +479,14 @@ fn mutation(id: &str) -> Result<()> {
 impl Fact {
     /// Installation policy has no user principal or room. Its reserved
     /// singleton address cannot claim a user's operation or a delivery.
+    fn is_system_route(&self) -> bool {
+        self.subject_kind == SUBJECT_ROUTING
+            && self.actor_k == 0
+            && self.conversation_k.is_none()
+            && self.session_k.is_none()
+            && self.deliveries.is_empty()
+    }
+
     pub fn is_record_policy(&self) -> bool {
         self.subject_kind == SUBJECT_RECORD
             && self.tenant_k == i64::MAX
@@ -517,7 +529,8 @@ impl Fact {
         if self.tenant_k <= 0
             || (self.actor_k <= 0
                 && !(self.actor_k == 0 && self.subject_kind == SUBJECT_DIRECTORY)
-                && !self.is_record_policy())
+                && !self.is_record_policy()
+                && !self.is_system_route())
             || self.subject_k <= 0
             || self.subject_kind <= 0
             || self.conversation_k.is_some_and(|k| k <= 0)
@@ -768,6 +781,8 @@ impl Tx<'_> {
                     | SUBJECT_NATIVE_CONTROL
                     | SUBJECT_NATIVE_COMMAND
                     | SUBJECT_NATIVE_DATA_WRITE
+                    | SUBJECT_ROUTING
+                    | SUBJECT_TELEPHONE
                     | SUBJECT_ASSISTANT_LIFECYCLE
                     | SUBJECT_PROVIDER_EFFECT
                     | SUBJECT_INCOMING_CONTACT
@@ -948,6 +963,7 @@ pub(crate) fn append(
         && rows.iter().any(|row| {
             row.mutation.is_some()
                 && !row.fact.is_record_policy()
+                && !row.fact.is_system_route()
                 && !matches!(row.fact.subject_kind, SUBJECT_RETENTION | SUBJECT_DIRECTORY)
         });
     if shared_journal || linked || check_name {
@@ -1284,11 +1300,50 @@ impl Reads<'_> {
     }
 }
 
+/// Protected file inspection verifies provisioning and private grant
+/// decisions in commit order without starting the mounted service.
+pub fn credential_recovery(sql: &Connection, after: i64) -> Result<Vec<Entry>> {
+    page_in(
+        sql,
+        "WHERE f.seq>?1 AND f.subject_kind IN (?2,?3) ORDER BY f.seq LIMIT 64",
+        [after, SUBJECT_PROVISIONING, SUBJECT_CREDENTIAL_GRANT],
+        None,
+    )
+}
+
+/// The identity directory is reconstructed before dependent domains open.
+pub fn provisioning_recovery(sql: &Connection, after: i64) -> Result<Vec<Entry>> {
+    page_in(
+        sql,
+        "WHERE f.seq>?1 AND f.subject_kind=?2 ORDER BY f.seq LIMIT 64",
+        [after, SUBJECT_PROVISIONING],
+        None,
+    )
+}
+
 /// Read a bounded page during installation before the runtime accepts work.
 /// Only the typed owner verifies a sealed application payload.
 pub fn application_recovery(sql: &Connection, after: i64) -> Result<Vec<Entry>> {
     page_in(sql, "WHERE f.seq>?1 AND f.subject_kind IN (21,22,25,28,29,32,33,35,36,37,43) ORDER BY f.seq LIMIT 64",
         [after], None)
+}
+
+/// Only activation can open a private routing or telephone payload.
+pub fn routing_recovery(sql: &Connection, after: i64) -> Result<Vec<Entry>> {
+    page_in(
+        sql,
+        "WHERE f.seq>?1 AND f.subject_kind=?2 ORDER BY f.seq LIMIT 64",
+        [after, SUBJECT_ROUTING],
+        None,
+    )
+}
+pub fn telephone_recovery(sql: &Connection, after: i64) -> Result<Vec<Entry>> {
+    page_in(
+        sql,
+        "WHERE f.seq>?1 AND f.subject_kind=?2 ORDER BY f.seq LIMIT 64",
+        [after, SUBJECT_TELEPHONE],
+        None,
+    )
 }
 
 /// Private instance and update progress. Only safe lifecycle events have addresses.
@@ -1447,18 +1502,32 @@ fn page_in(
     Ok(entries)
 }
 
-pub(crate) fn published_movements() -> String {
-    format!(
-        "SELECT a.tenant_k,a.session_k,a.seq,a.subject_k
-         FROM {} t
-         CROSS JOIN durable_journal_facts a INDEXED BY journal_conversation
-         JOIN durable_journal_facts z INDEXED BY journal_terminal
-           ON z.original_seq=a.seq AND z.terminal=1
-         WHERE a.tenant_k=t.tenant_k AND a.conversation_k=?1
-           AND a.subject_kind=?2 AND a.kind=2 AND z.kind=5",
-        crate::provisioning::TENANT_KEYS
-    )
+// The shared operation guard composes the bootstrap relation with a
+// single journal address seek. Match the partial index predicate explicitly.
+macro_rules! assigned_owner {
+    ($tenant:literal,$key:literal) => {
+        concat!(
+            "SELECT json_extract(CAST(i.body AS TEXT),'$.decision.tenant'),i.tenant_k,
+                json_extract(CAST(i.body AS TEXT),'$.decision.person.id')
+                FROM durable_journal_facts i INDEXED BY journal_subject
+              WHERE i.tenant_k=",
+            $tenant,
+            " AND i.subject_kind<>16 AND i.subject_kind=28 AND i.subject_k=",
+            $key,
+            " AND i.revision=3"
+        )
+    };
 }
+pub(crate) use assigned_owner;
+
+// Seek only the tenant authenticated by the snapshot owner.
+pub(crate) const PUBLISHED_MOVEMENTS: &str =
+    "SELECT a.seq,a.subject_k FROM durable_journal_facts a INDEXED BY journal_conversation
+     JOIN durable_journal_facts z INDEXED BY journal_terminal
+       ON z.original_seq=a.seq AND z.terminal=1
+     WHERE a.tenant_k=?1 AND a.conversation_k=?2 AND a.session_k=?3
+       AND a.subject_kind=?4 AND a.kind=2 AND z.kind=5";
+
 pub(crate) fn movement_page(count: usize, limit: usize) -> String {
     format!(
         "WHERE f.seq IN (SELECT p.seq FROM durable_journal_facts p INDEXED BY journal_phases

@@ -480,30 +480,25 @@ pub(crate) fn visible(c: &Connection, actor: &Actor, connection: &str) -> Result
     if !super::handoff_preparation::visible(c, actor, connection)? {
         return Ok(false);
     }
-    let audience: Option<String> =
-        match crate::transitions::private_execution::links::audience(c, connection)? {
-            Some(original) => Some(original),
-            // Only the immutable pre-mount legs remain outside the installed
-            // directory. Restrict both historical sources to this exact name.
-            None => crate::authority_facts::row(
-                c,
-                "SELECT audience_json FROM main.native_consultation_legs WHERE connection_id=?1
-             UNION ALL
-             SELECT audience_json FROM main.sip_consultation_reservations WHERE connection_id=?1",
-                rusqlite::params![connection],
-                |r| r.get(0),
-            )?,
-        };
+    let audience: Option<Vec<(String, String, u64)>> = if let Some(value) =
+        crate::transitions::private_execution::links::audience(c, connection)?
+    {
+        Some(serde_json::from_str(&value).map_err(|_| Error::storage())?)
+    } else if let Some(index) = crate::participant_routes::bindings::installed(c) {
+        index.routing.physical.audience(connection)?
+    } else {
+        let raw:Option<String>=crate::authority_facts::row(c,"SELECT audience_json FROM main.native_consultation_legs WHERE connection_id=?1 UNION ALL SELECT audience_json FROM main.sip_consultation_reservations WHERE connection_id=?1",params![connection],|r|r.get(0))?;
+        raw.map(|raw| serde_json::from_str(&raw).map_err(|_| Error::storage()))
+            .transpose()?
+    };
     let Some(audience) = audience else {
         return Ok(true);
     };
-    let audience: Vec<(String, String, u64)> =
-        serde_json::from_str(&audience).map_err(|_| Error::storage())?;
     for (identity, pid, epoch) in audience {
         if identity != actor.identity_id {
             continue;
         }
-        let current: bool=c.query_row("SELECT EXISTS(SELECT 1 FROM connect_current_participants_v161 WHERE participant_id=?1 AND membership_epoch=?2 AND identity_id=?3 AND active=1)",params![pid,epoch,identity],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let current = crate::membership::journal::current_epoch(c, &pid, &identity, epoch)?;
         return Ok(current);
     }
     Ok(false)

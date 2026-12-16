@@ -87,6 +87,38 @@ rebridge or start another worker to guess the outcome. See
 [operation authority](../developer/operation-authority.md). This guide's rehearsal
 performs local control only; it makes no external calls.
 
+### Request a telephone status refresh on a Unix Vapi task host
+
+Use this only on an explicitly configured telephone host such as
+`connect vapi-task serve` that printed `voice_reconciliation=SIGUSR1 pid=…` at
+startup. The regular canonical `connect serve` command has separate controls.
+Confirm the PID still belongs to that exact host before using the signal.
+Sending this signal to another process can terminate it.
+
+```sh
+kill -USR1 "$CONNECT_VOICE_PID"
+```
+
+Set `CONNECT_VOICE_PID` to the reported PID. The local operator signal requests
+one catch-up scan of authorized inbound routes and status reads for up to
+64 active calls with known provider bindings. The connector uses its configured
+provider account. Repeated signals can coalesce. Subsequent requests rotate
+through the active calls. An unavailable provider leaves work for a later
+explicit request or host recovery. Check the recorded call state after the
+authenticated response arrives. A signal supplies no provider evidence and
+cannot authorize a dial, a hangup or a retry of an uncertain creation.
+
+### Snapshot history after upgrading a store
+
+At activation the server loads earlier operation IDs by owner and conversation,
+record session IDs by conversation, and provider call IDs alongside retained
+call bindings. Snapshot discovery merges these names with new journal entries.
+The originating domain rechecks current grants before rendering either source.
+Older bodies and outcomes may require reads from the original tables.
+An ordinary write to operations or record intents switches discovery for that
+domain to its original tables until the next activation, even on rollback.
+Endpoint and device authorization always uses the installed directory.
+
 ## Rotate a scoped application credential
 
 Keep the installation operator private. A client rotation means issuing a new

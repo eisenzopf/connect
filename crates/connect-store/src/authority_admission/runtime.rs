@@ -8,11 +8,7 @@ use std::{collections::BTreeSet, sync::Arc};
 
 pub(crate) const PROVIDER_JOB: &str = "SELECT r.conversation_id FROM provider_jobs j JOIN connector_routes r ON r.id=j.route_id WHERE j.id=?1";
 pub(crate) const ROUTE: &str = "SELECT conversation_id FROM connector_routes WHERE id=?1";
-pub(crate) const VOICE_CALL: &str = "SELECT conversation_id FROM voice_calls WHERE id=?1";
 pub(crate) const VOICE_ROUTE: &str = "SELECT conversation_id FROM voice_routes WHERE id=?1";
-pub(crate) const VOICE_PENDING: &str = "SELECT conversation_id FROM voice_calls WHERE state='pending' OR (provider_id IS NOT NULL AND state NOT IN ('ended','failed','cancelled','forbidden','starting','ending') AND next_poll<=?1) ORDER BY end_requested DESC,sequence LIMIT 1";
-pub(crate) const VOICE_RECOVERY: &str =
-    "SELECT DISTINCT conversation_id FROM voice_calls WHERE state IN ('starting','ending')";
 pub(crate) const SIP_LEG: &str = "SELECT conversation_id FROM sip_legs WHERE id=?1";
 pub(crate) const SIP_PENDING: &str = "SELECT conversation_id FROM sip_legs WHERE state='pending' OR (state='active' AND end_requested=1) ORDER BY sequence LIMIT 1";
 pub(crate) const SIP_RECOVERY: &str =
@@ -26,6 +22,60 @@ pub(crate) fn conversations(
     sql: &'static str,
     values: &[&dyn ToSql],
 ) -> Result<Vec<String>> {
+    if let Some(index) = crate::participant_routes::bindings::installed(c) {
+        let text = |i: usize| -> Result<String> {
+            match values
+                .get(i)
+                .ok_or_else(Error::storage)?
+                .to_sql()
+                .map_err(|_| Error::storage())?
+            {
+                rusqlite::types::ToSqlOutput::Borrowed(rusqlite::types::ValueRef::Text(v)) => {
+                    String::from_utf8(v.to_vec()).map_err(|_| Error::storage())
+                }
+                rusqlite::types::ToSqlOutput::Owned(rusqlite::types::Value::Text(v)) => Ok(v),
+                _ => Err(Error::storage()),
+            }
+        };
+        const MESSAGE_CONFIG: &str =
+            "SELECT ?2 UNION SELECT conversation_id FROM connector_routes WHERE id=?1";
+        const VOICE_CONFIG: &str =
+            "SELECT ?2 UNION SELECT conversation_id FROM voice_routes WHERE id=?1";
+        let mut ids = match sql {
+            VOICE_ROUTE | VOICE_CONFIG => index
+                .routing
+                .voice(&text(0)?)?
+                .into_iter()
+                .map(|r| r.conversation_id)
+                .collect::<Vec<_>>(),
+            ROUTE | MESSAGE_CONFIG => index
+                .routing
+                .route(&text(0)?)?
+                .into_iter()
+                .map(|r| r.conversation_id)
+                .collect::<Vec<_>>(),
+            SMS_GRANTS => index.routing.grants(None, None)?,
+            SMS_PHONE => index.routing.grants(None, Some(&text(0)?))?,
+            _ => Vec::new(),
+        };
+        if matches!(sql, MESSAGE_CONFIG | VOICE_CONFIG) {
+            ids.push(text(1)?);
+            ids.sort_unstable();
+            ids.dedup();
+        }
+        if matches!(
+            sql,
+            ROUTE | VOICE_ROUTE | MESSAGE_CONFIG | VOICE_CONFIG | SMS_GRANTS | SMS_PHONE
+        ) {
+            if ids.len() > 1024 {
+                return Err(Error::new(
+                    "capacity-exceeded",
+                    "Authority Conversation capacity exceeded",
+                ));
+            }
+            return Ok(ids);
+        }
+    }
     if sql == PROVIDER_JOB && values.len() == 1 {
         let id = match values[0].to_sql().map_err(|_| Error::storage())? {
             rusqlite::types::ToSqlOutput::Borrowed(rusqlite::types::ValueRef::Text(v)) => {
@@ -131,7 +181,9 @@ impl Store {
         actor.require("admin")?;
         let ids = conversations(c, sql, values)?;
         for cid in &ids {
-            let allowed:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM conversations v JOIN identities i ON i.tenant_id=v.tenant_id WHERE v.id=?1 AND i.id=?2 AND i.revoked=0)",rusqlite::params![cid,actor.identity_id],|r|r.get(0)).map_err(|_| Error::storage())?;
+            let owner = crate::identity::directory::lookup(c, &actor.identity_id)?;
+            let allowed = !owner.revoked
+                && owner.tenant_id == crate::membership::journal::room(c, cid)?.tenant;
             if !allowed {
                 return Err(Error::forbidden());
             }

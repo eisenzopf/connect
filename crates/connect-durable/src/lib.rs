@@ -165,7 +165,9 @@ pub use operations::{
     Accept, AcceptIntent, Accepted, Close, OperationLink, OperationRecord, Outcome, PurgeReport,
     Status,
 };
-pub use schema::{installation_fingerprint, PERIOD_TABLES, TABLES};
+pub use schema::{
+    installation_fingerprint, installation_verifier, InstallationVerifier, PERIOD_TABLES, TABLES,
+};
 pub use worker::{
     Config, Cost, Counters, Done, Durable, LiveSizes, Pending, Reads, Tx, WriteProgress,
 };

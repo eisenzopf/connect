@@ -593,11 +593,18 @@ impl State {
         }
         let p = &d.progress;
         if let Change::Admit(a) = &d.change {
-            let matches:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM identities i JOIN conversations v ON v.id=?3
-                WHERE i.id=?1 AND i.tenant_id=?2 AND i.durable_tenant_k=?4 AND i.durable_principal_k=?5
-                AND v.conversation_k=?6 AND NOT EXISTS(SELECT 1 FROM operations WHERE record_id=?7))",
-                params![p.issuer,a.tenant,p.conversation,d.tenant,d.actor,d.room,p.record],|r|r.get(0)).map_err(err)?;
-            if !matches {
+            let issuer = private.original_issuer(c, entry.seq, &p.issuer)?;
+            let matches: bool = c
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM conversations v
+                WHERE v.id=?1 AND v.tenant_id=?2 AND v.conversation_k=?3
+                AND NOT EXISTS(SELECT 1 FROM operations WHERE record_id=?4))",
+                    params![p.conversation, a.tenant, d.room, p.record],
+                    |r| r.get(0),
+                )
+                .map_err(err)?;
+            if !matches || issuer.tenant_id != a.tenant || issuer.keys != Some((d.tenant, d.actor))
+            {
                 return Err(Error::storage());
             }
         }
@@ -607,7 +614,7 @@ impl State {
             private.physical(&p.record),
         )?;
         if change.added {
-            private.restore_parent(c, &change.original.parent())?;
+            private.restore_parent(c, &change.original.parent(), entry.seq)?;
         }
         self.publish(change);
         Ok(())

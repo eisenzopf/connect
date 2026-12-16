@@ -54,6 +54,15 @@ impl VoiceDispatch {
     pub fn current(&self) -> bool {
         self.expires_at > crate::now() && self.owner.as_ref().is_none_or(|owner| owner.current())
     }
+    /// The timer in the adapter limits IO to the earlier credential or
+    /// transport deadline. Retirement interrupts it immediately.
+    pub async fn retired(&self) {
+        if let Some(index) = self.owner.as_ref().and_then(|o| o.session_writer.get()) {
+            index.telephone.retired.cancelled().await
+        } else {
+            std::future::pending::<()>().await
+        }
+    }
     pub fn expires_at(&self) -> i64 {
         self.expires_at
     }
@@ -123,7 +132,12 @@ impl VoiceDispatch {
                 let observation = Observation {
                     mutation_id: self.job.call.id.clone(),
                     external_id: None,
-                    event_id: format!("attempt:{}:{:?}:{state}", self.job.call.id, self.job.action),
+                    event_id: format!(
+                        "attempt:{}:{:?}:{}:{state}",
+                        self.job.call.id,
+                        self.job.action,
+                        self.job.end_intent_id.as_deref().unwrap_or("initial")
+                    ),
                     state: State::Voice(if failed {
                         VoiceState::Failed
                     } else {
@@ -152,9 +166,6 @@ impl Store {
     /// transport read. Withdrawal in that gap never grants physical IO.
     pub fn begin_voice_dispatch(&self, job: &VoiceJob) -> Result<Option<VoiceDispatch>> {
         let owner = self.runtime_ownership.permit(&self.path)?;
-        if !self.admit_voice_dispatch(job)? {
-            return Ok(None);
-        }
         #[cfg(test)]
         admission_boundary()?;
         let authority = self.stable_authority(
@@ -169,6 +180,11 @@ impl Store {
                 )
             },
         )?;
+        // CallEnd takes the corresponding write interval. A replacement
+        // either invalidates the old claim or sees its transport reservation.
+        if !self.admit_voice_dispatch(job)? {
+            return Ok(None);
+        }
         let admitted = {
             let c = self.connection()?;
             self.voice_transport_deadline(&c, job)
@@ -198,90 +214,9 @@ impl Store {
         }
     }
     fn voice_transport_deadline(&self, c: &rusqlite::Connection, job: &VoiceJob) -> Result<i64> {
-        use crate::{conversations::authorized_conversation, identity::actor_from_connection};
-        use connect_protocol::membership::ContentKind;
         super::dispatch::binding(c, job)?;
         let now = crate::now();
-        let expires = match job.action {
-            VoiceAction::Start => {
-                if job.call.state != "starting"
-                    || job.call.end_requested
-                    || !super::route(c, &job.call.route_id)?.enabled
-                {
-                    return Err(Error::forbidden());
-                }
-                let credential: String = c
-                    .query_row(
-                        "SELECT credential_id FROM voice_calls WHERE id=?1",
-                        [&job.call.id],
-                        |r| r.get(0),
-                    )
-                    .map_err(|_| Error::storage())?;
-                let actor = actor_from_connection(c, &credential)?;
-                actor.require("call_start")?;
-                crate::audience::require_original(
-                    c,
-                    &actor,
-                    &job.call.conversation_id,
-                    ContentKind::Call,
-                    &job.call.id,
-                )?;
-                if !crate::audience::original_to_identity(
-                    c,
-                    &job.route.identity_id,
-                    &job.call.conversation_id,
-                    ContentKind::Call,
-                    &job.call.id,
-                )? || authorized_conversation(c, &actor, &job.call.conversation_id)?.closed
-                {
-                    return Err(Error::forbidden());
-                }
-                actor.expires_at.min(crate::tasks::effect_link_deadline(
-                    c,
-                    "call",
-                    &job.call.id,
-                    now,
-                )?)
-            }
-            VoiceAction::End => {
-                if job.call.state != "ending" {
-                    return Err(Error::forbidden());
-                }
-                let (actor, expires) = crate::media_end::dispatched_authority(
-                    c,
-                    crate::media_end::Kind::Call,
-                    &job.call.id,
-                    job.end_intent_id.as_deref().ok_or_else(Error::forbidden)?,
-                    now,
-                )?;
-                crate::audience::require_original(
-                    c,
-                    &actor,
-                    &job.call.conversation_id,
-                    ContentKind::Call,
-                    &job.call.id,
-                )?;
-                authorized_conversation(c, &actor, &job.call.conversation_id)?;
-                expires
-            }
-            VoiceAction::Poll => {
-                if job.call.provider_id.is_none()
-                    || matches!(
-                        job.call.state.as_str(),
-                        "pending"
-                            | "starting"
-                            | "ending"
-                            | "ended"
-                            | "failed"
-                            | "cancelled"
-                            | "forbidden"
-                    )
-                {
-                    return Err(Error::forbidden());
-                }
-                i64::MAX
-            }
-        };
+        let expires = self.telephone()?.row(&job.call.id)?.deadline(c, job)?;
         let expires = expires.min(now.saturating_add(35));
         if expires <= now {
             return Err(Error::forbidden());

@@ -2,11 +2,13 @@
 use super::*;
 use crate::{Scope, SmsGrant, SmsGrantSnapshot};
 use connect_protocol::{
-    conversations::CreateRequest, membership::*, provisioning::*, Limits, Operation, Outcome,
+    conversations::CreateRequest, membership::*, messages::MessageAudience, provisioning::*,
+    Limits, Operation, Outcome,
 };
 struct F {
     _tmp: tempfile::TempDir,
     s: Store,
+    _writer: std::sync::Arc<connect_durable::Durable>,
     root: String,
     account: String,
     owner: String,
@@ -15,6 +17,7 @@ struct F {
     observer: String,
     rooms: Vec<String>,
     policies: Vec<ProviderMessageEndpoint>,
+    granted_at: i64,
 }
 impl F {
     fn new(n: usize, all: bool) -> Self {
@@ -41,6 +44,8 @@ impl F {
         }
         let peer = s.create_identity("peer").unwrap().id;
         let observer = s.create_identity("observer").unwrap().id;
+        let writer = crate::artifacts::bind_test_writer(&s, &[&account, &alice, &peer, &observer]);
+        s.load_runtime_memberships().unwrap();
         let root = s
             .issue(&account, Scope::operator(), crate::now() + 600)
             .unwrap()
@@ -141,6 +146,7 @@ impl F {
         let f = Self {
             _tmp: tmp,
             s,
+            _writer: writer,
             root,
             account,
             owner,
@@ -149,12 +155,16 @@ impl F {
             observer,
             rooms,
             policies,
+            granted_at: crate::now(),
         };
         f.enroll(1, true);
         f
     }
     fn enroll(&self, revision: i64, enabled: bool) {
-        self.s
+        self.enroll_on(&self.s, revision, enabled);
+    }
+    fn enroll_on(&self, store: &Store, revision: i64, enabled: bool) {
+        store
             .refresh_sms_grants(
                 "fixture",
                 &SmsGrantSnapshot {
@@ -172,9 +182,9 @@ impl F {
                                 consent_id: "reviewed-form".into(),
                                 disclosure_version: "v1".into(),
                                 disclosure_text: "Explicit isolated consent".into(),
-                                submitted_at: crate::now() - 100,
-                                approved_at: crate::now() - 90,
-                                expires_at: crate::now() + 600,
+                                submitted_at: self.granted_at - 100,
+                                approved_at: self.granted_at - 90,
+                                expires_at: self.granted_at + 600,
                             })
                             .collect()
                     } else {
@@ -213,6 +223,24 @@ impl F {
             .find(|c| c.state == IncomingContactState::Held)
             .unwrap()
     }
+    fn messages(&self) -> u64 {
+        assert_eq!(self.count("messages"), 0);
+        self.s
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM durable_journal_facts WHERE subject_kind=?1",
+                [connect_durable::session_journal::SUBJECT_MESSAGE],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+    fn contacts(&self) -> Vec<IncomingContact> {
+        self.s
+            .incoming_contacts(&self.root, None, 32)
+            .unwrap()
+            .contacts
+    }
     fn count(&self, t: &str) -> u64 {
         self.s
             .connection()
@@ -249,7 +277,7 @@ fn overlapping_verified_routes_hold_once_and_resolution_delivers_one_private_mes
         .receive("event", "resource", "private ambiguous text")
         .unwrap());
     assert_eq!(f.count("journal"), before);
-    assert_eq!(f.count("messages"), 0);
+    assert_eq!(f.messages(), 0);
     let held = f.held();
     assert_eq!(held.reason, IncomingContactReason::AmbiguousRoute);
     assert_eq!(held.candidates.len(), 2);
@@ -259,7 +287,8 @@ fn overlapping_verified_routes_hold_once_and_resolution_delivers_one_private_mes
     assert!(!f
         .receive("retry-event", "resource", "private ambiguous text")
         .unwrap());
-    assert_eq!(f.count("incoming_contact_holds"), 1);
+    assert_eq!(f.contacts().len(), 1);
+    assert_eq!(f.count("incoming_contact_holds"), 0);
     let chosen = held
         .candidates
         .iter()
@@ -278,11 +307,11 @@ fn overlapping_verified_routes_hold_once_and_resolution_delivers_one_private_mes
             .unwrap(),
         result
     );
-    assert_eq!(f.count("messages"), 1);
+    assert_eq!(f.messages(), 1);
     let c = f.s.connection().unwrap();
     assert_eq!(
         c.query_row(
-            "SELECT count(*) FROM messages WHERE conversation_id=?1",
+            "SELECT count(*) FROM durable_journal_facts WHERE subject_kind=21 AND conversation_k=(SELECT conversation_k FROM conversations WHERE id=?1)",
             [&f.rooms[0]],
             |r| r.get::<_, u64>(0)
         )
@@ -309,14 +338,18 @@ fn overlapping_verified_routes_hold_once_and_resolution_delivers_one_private_mes
     assert!(!f
         .receive("event", "resource", "private ambiguous text")
         .unwrap());
-    assert_eq!(f.count("incoming_contact_audit"), 2);
+    assert_eq!(f.count("incoming_contact_audit"), 0);
+    assert_eq!(
+        f.contacts().iter().filter(|c| c.decision.is_some()).count(),
+        1
+    );
 }
 #[test]
 fn unique_resource_retries_ignore_new_event_ids_and_conflicting_reuse_never_delivers_again() {
     let f = F::new(1, false);
     assert!(f.receive("event", "same-id", "original").unwrap());
     assert!(!f.receive("another-event", "same-id", "original").unwrap());
-    assert_eq!(f.count("messages"), 1);
+    assert_eq!(f.messages(), 1);
     assert!(!f
         .receive("reused-event", "same-id", "different content")
         .unwrap());
@@ -332,7 +365,7 @@ fn unique_resource_retries_ignore_new_event_ids_and_conflicting_reuse_never_deli
             &held.candidates[0].id
         )
         .is_err());
-    assert_eq!(f.count("messages"), 1);
+    assert_eq!(f.messages(), 1);
     assert_eq!(
         f.receive("event", "same-id", "changed immutable event")
             .unwrap_err()
@@ -358,11 +391,11 @@ fn ineligible_original_resource_cannot_be_revived_by_later_enrollment() {
     assert!(!f
         .receive("retry", "not-enrolled", "never a prompt")
         .unwrap());
-    assert_eq!(f.count("messages"), 0);
+    assert_eq!(f.messages(), 0);
     assert!(f
         .receive("fresh-event", "fresh-resource", "now enrolled")
         .unwrap());
-    assert_eq!(f.count("messages"), 1);
+    assert_eq!(f.messages(), 1);
 }
 #[test]
 fn disabled_or_unmounted_history_does_not_route_a_late_reply_to_the_remaining_room() {
@@ -386,7 +419,7 @@ fn disabled_or_unmounted_history_does_not_route_a_late_reply_to_the_remaining_ro
     let hold = f.held();
     assert_eq!(hold.reason, IncomingContactReason::HistoricalOverlap);
     assert_eq!(hold.candidates.len(), 1);
-    assert_eq!(f.count("messages"), 0);
+    assert_eq!(f.messages(), 0);
     f.s.resolve_incoming_sms_contact(
         &f.root,
         "choose-current",
@@ -395,7 +428,7 @@ fn disabled_or_unmounted_history_does_not_route_a_late_reply_to_the_remaining_ro
         &hold.candidates[0].id,
     )
     .unwrap();
-    assert_eq!(f.count("messages"), 1);
+    assert_eq!(f.messages(), 1);
 }
 #[test]
 fn original_audience_is_frozen_and_new_members_do_not_receive_a_held_all_message() {
@@ -463,7 +496,7 @@ fn removed_and_readmitted_epoch_cannot_inherit_the_old_candidate() {
         .s
         .resolve_incoming_sms_contact(&f.root, "refuse-old", &hold.id, 0, &chosen.id)
         .is_err());
-    assert_eq!(f.count("messages"), 0);
+    assert_eq!(f.messages(), 0);
     assert_eq!(f.held().state, IncomingContactState::Held);
 }
 #[test]
@@ -474,21 +507,22 @@ fn storage_failure_rolls_back_message_fanout_decision_and_replay_commits_once() 
     let hold = f.held();
     let chosen = &hold.candidates[0];
     let before = f.count("journal");
-    f.s.connection().unwrap().execute_batch("CREATE TRIGGER fail_sms_resolution BEFORE INSERT ON incoming_contact_deliveries BEGIN SELECT RAISE(ABORT,'fixture failure'); END;").unwrap();
+    f.s.connection().unwrap().execute_batch("CREATE TRIGGER fail_sms_resolution BEFORE INSERT ON durable_journal_deliveries BEGIN SELECT RAISE(ABORT,'fixture failure'); END;").unwrap();
     assert!(f
         .s
         .resolve_incoming_sms_contact(&f.root, "resolve", &hold.id, 0, &chosen.id)
         .is_err());
-    assert_eq!(f.count("messages"), 0);
+    assert_eq!(f.messages(), 0);
     assert_eq!(f.count("journal"), before);
-    assert_eq!(f.count("incoming_contact_audit"), 1);
+    assert_eq!(f.count("incoming_contact_audit"), 0);
+    assert_eq!(f.held(), hold);
     f.s.connection()
         .unwrap()
         .execute_batch("DROP TRIGGER fail_sms_resolution")
         .unwrap();
     f.s.resolve_incoming_sms_contact(&f.root, "resolve", &hold.id, 0, &chosen.id)
         .unwrap();
-    assert_eq!(f.count("messages"), 1);
+    assert_eq!(f.messages(), 1);
 }
 #[test]
 fn current_account_delegate_endpoint_and_sms_controls_fence_resolution() {
@@ -538,7 +572,7 @@ fn current_account_delegate_endpoint_and_sms_controls_fence_resolution() {
                 .is_err(),
             "{mode}"
         );
-        assert_eq!(f.count("messages"), 0);
+        assert_eq!(f.messages(), 0);
     }
 }
 
@@ -547,16 +581,14 @@ fn competing_administrative_connections_choose_one_original_candidate_once() {
     let f = F::new(2, false);
     f.receive("event", "resource", "one decision").unwrap();
     let hold = f.held();
-    let path = f.s.path().to_path_buf();
     let results = std::thread::scope(|scope| {
         let mut threads = vec![];
         for (i, candidate) in hold.candidates.iter().enumerate() {
-            let path = path.clone();
+            let s = &f.s;
             let key = f.root.clone();
             let id = hold.id.clone();
             let candidate = candidate.id.clone();
             threads.push(scope.spawn(move || {
-                let s = Store::open_administration(&path, Limits::default()).unwrap();
                 s.resolve_incoming_sms_contact(&key, &format!("compete-{i}"), &id, 0, &candidate)
             }));
         }
@@ -566,9 +598,14 @@ fn competing_administrative_connections_choose_one_original_candidate_once() {
             .collect::<Vec<_>>()
     });
     assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
-    assert_eq!(f.count("messages"), 1);
-    assert_eq!(f.count("incoming_contact_deliveries"), 1);
-    assert_eq!(f.count("incoming_contact_audit"), 2);
+    assert_eq!(f.messages(), 1);
+    assert_eq!(f.count("incoming_contact_deliveries"), 0);
+    assert_eq!(f.contacts()[0].state, IncomingContactState::Resolved);
+    assert_eq!(f.count("incoming_contact_audit"), 0);
+    assert_eq!(
+        f.contacts().iter().filter(|c| c.decision.is_some()).count(),
+        1
+    );
 }
 #[test]
 fn completed_resolution_replay_rechecks_withdrawn_endpoint_without_rewriting_fact() {
@@ -593,8 +630,12 @@ fn completed_resolution_replay_rechecks_withdrawn_endpoint_without_rewriting_fac
         .resolve_incoming_sms_contact(&f.root, "resolve", &hold.id, 0, &candidate.id)
         .is_err());
     assert_eq!(f.s.incoming_contact(&f.root, &hold.id).unwrap(), resolved);
-    assert_eq!(f.count("messages"), 1);
-    assert_eq!(f.count("incoming_contact_audit"), 2);
+    assert_eq!(f.messages(), 1);
+    assert_eq!(f.count("incoming_contact_audit"), 0);
+    assert_eq!(
+        f.contacts().iter().filter(|c| c.decision.is_some()).count(),
+        1
+    );
 }
 #[test]
 fn real_restore_keeps_original_sms_resolution_and_does_not_deliver_again() {
@@ -610,7 +651,11 @@ fn real_restore_keeps_original_sms_resolution_and_does_not_deliver_again() {
     f.s.backup(&backup).unwrap();
     let path = f._tmp.path().join("sms-restored.sqlite3");
     std::fs::copy(&backup, &path).unwrap();
+    Store::protected_sdp_snapshot(&backup, Some(f._writer.ids()), Some(&path)).unwrap();
     let restored = Store::open(&path, Limits::default()).unwrap();
+    let _writer = crate::artifacts::bind_test_writer(&restored, &[]);
+    restored.load_runtime_memberships().unwrap();
+    f.enroll_on(&restored, 1, true);
     assert_eq!(
         restored
             .resolve_incoming_sms_contact(&f.root, "resolve", &hold.id, 0, &candidate.id)
@@ -637,14 +682,35 @@ fn real_restore_keeps_original_sms_resolution_and_does_not_deliver_again() {
         .unwrap());
     let c = restored.connection().unwrap();
     assert_eq!(
-        c.query_row("SELECT count(*) FROM messages", [], |r| r.get::<_, u64>(0))
-            .unwrap(),
+        c.query_row(
+            "SELECT count(*) FROM durable_journal_facts WHERE subject_kind=21",
+            [],
+            |r| r.get::<_, u64>(0)
+        )
+        .unwrap(),
         1
     );
     assert_eq!(
         c.query_row("SELECT count(*) FROM incoming_contact_audit", [], |r| r
             .get::<_, u64>(0))
             .unwrap(),
-        2
+        0
     );
+    drop(c);
+    assert_eq!(
+        restored.incoming_contact(&f.root, &hold.id).unwrap(),
+        resolved
+    );
+    drop(_writer);
+    drop(restored);
+    let second = Store::open(&path, Limits::default()).unwrap();
+    let _writer = crate::artifacts::bind_test_writer(&second, &[]);
+    second.load_runtime_memberships().unwrap();
+    assert_eq!(
+        second.incoming_contact(&f.root, &hold.id).unwrap(),
+        resolved
+    );
+    assert!(!second.receive_sms(&input).unwrap());
 }
+
+mod journal;

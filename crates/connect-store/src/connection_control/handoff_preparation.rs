@@ -61,6 +61,16 @@ fn preparation(c: &Connection, connection: &str) -> Result<Option<Preparation>> 
                 runtime: original.runtime_connection_id.clone(),
             }));
     }
+    if let Some(index) = crate::participant_routes::bindings::installed(c) {
+        return Ok(index.routing.physical.preparation(connection)?.map(
+            |(session, participant, epoch, runtime)| Preparation {
+                session,
+                participant,
+                epoch,
+                runtime,
+            },
+        ));
+    }
     crate::authority_facts::row(
         c,
         "SELECT v.session_id,v.participant_id,v.membership_epoch,m.runtime_connection_id
@@ -116,6 +126,14 @@ fn allowed_receivers(c: &Connection, source: Preparation) -> Result<Vec<(String,
         runtime,
     } = source;
     let mut allowed = vec![(participant, epoch)];
+    if crate::operations::application::installed(c).is_some() {
+        allowed.extend(
+            crate::runtime_membership::topology::attempts::receivers::current(
+                c, &session, &runtime,
+            )?,
+        );
+        return Ok(allowed);
+    }
     let applied: Option<(String, String, String)> = c
         .query_row(
             "SELECT n.plan_json,n.selection_json,o.record_id FROM issued_native_handoffs n

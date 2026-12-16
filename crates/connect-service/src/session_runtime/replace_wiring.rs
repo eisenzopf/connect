@@ -98,14 +98,9 @@ pub(crate) fn open_and_recover(
                     .build()
                     .map_err(|_| durable::Error::Storage)?
                     .block_on(async {
-                        for id in store
-                            .unprovisioned_session_identities()
-                            .map_err(|_| durable::Error::Storage)?
-                        {
-                            super::durable_keys::provision(store, &durable, &id)
-                                .await
-                                .map_err(|_| durable::Error::Storage)?;
-                        }
+                        store
+                            .prepare_runtime_identities(&durable)
+                            .map_err(|_| durable::Error::Storage)?;
                         let membership = super::membership_journal::Catalog::load_installed(
                             &durable,
                             store.limits().operation_receipts,

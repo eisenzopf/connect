@@ -747,3 +747,43 @@ impl crate::RuntimeSessionMedia for Mutex<Owner> {
         None
     }
 }
+
+impl Store {
+    /// A Store-level media fixture uses the same Session reducer and public
+    /// command admission as the signal fixture. Hold the joined reader only
+    /// for setup so the command closure cannot retain the installation.
+    pub(crate) fn task_media_host_for_test(&self) -> Arc<Store> {
+        let reader = Arc::new(Store::open(self.path(), self.limits().clone()).unwrap());
+        let weak = Arc::downgrade(&reader);
+        let owner = Mutex::new(None::<Owner>);
+        self.install_runtime_session_commands(move |credential, mut request, implicit| {
+            let store = weak.upgrade().ok_or_else(Error::storage)?;
+            // Mirror the routed adapter. Translated replies have no wire
+            // revision, so bind them to the current roster in this owner turn.
+            let mut owner = owner.lock().map_err(|_| Error::storage())?;
+            if implicit.is_some() && !matches!(request.action, Action::Invite { .. }) {
+                request.expected_revision = Some(
+                    owner
+                        .as_ref()
+                        .ok_or_else(Error::forbidden)?
+                        .roster
+                        .revision(),
+                );
+            }
+            request.normalize()?;
+            let proof = store.admit_runtime_session(&credential, &request, None)?;
+            if implicit.as_deref() != Some(proof.member.identity_id.as_str()) {
+                return Err(Error::forbidden());
+            }
+            owner.get_or_insert_with(|| Owner::new(&request)).apply(
+                &store,
+                &proof,
+                &request,
+                format!("opr_{}", uuid::Uuid::new_v4().simple()),
+                crate::now(),
+            )
+        })
+        .unwrap();
+        reader
+    }
+}

@@ -4,6 +4,7 @@ use connect_protocol::{Limits, Operation, Outcome};
 use connect_store::{ProviderMessageEndpoint, Route, Scope, SmsObservation, Store};
 struct Fixture {
     _dir: tempfile::TempDir,
+    _writer: Option<std::sync::Arc<connect_durable::Durable>>,
     store: Store,
     human: String,
     bot: String,
@@ -13,6 +14,10 @@ struct Fixture {
     conversation: String,
 }
 fn fixture() -> Fixture {
+    setup(false)
+}
+
+fn setup(mount: bool) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
     for descriptor in [connect_connector_api::VAPI, connect_connector_api::TELNYX] {
@@ -35,6 +40,21 @@ fn fixture() -> Fixture {
     }
     let human = store.create_identity("human").unwrap().id;
     let bot = store.create_identity("bot").unwrap().id;
+    let writer = mount.then(|| {
+        let config = connect_durable::Config {
+            installation_id: [4; 16],
+            id_secret: [3; 32],
+            transition_journal: Some(connect_store::runtime_transition_journal()),
+            ..Default::default()
+        };
+        let writer =
+            std::sync::Arc::new(connect_durable::Durable::open(store.path(), config).unwrap());
+        // Activation assigns the two pre-existing identities through signed
+        // facts. Do not preseed durable_tenants or durable_principals.
+        store.bind_session_writer(&writer).unwrap();
+        store.load_runtime_memberships().unwrap();
+        writer
+    });
     let expires = chrono::Utc::now().timestamp() + 600;
     let operator = store.issue(&human, Scope::operator(), expires).unwrap().id;
     let human_key = store
@@ -62,6 +82,7 @@ fn fixture() -> Fixture {
     };
     Fixture {
         _dir: dir,
+        _writer: writer,
         store,
         human,
         bot,
@@ -103,17 +124,24 @@ impl Fixture {
         }
     }
     fn enrollment(&self, revision: i64, active: bool) {
+        self.enrollment_for(
+            revision,
+            "reviewed",
+            active.then_some(self.conversation.as_str()),
+        );
+    }
+    fn enrollment_for(&self, revision: i64, id: &str, conversation: Option<&str>) {
         self.store
             .refresh_sms_grants(
                 "fixture",
                 &connect_store::SmsGrantSnapshot {
                     revision,
-                    grants: if active {
+                    grants: if let Some(conversation) = conversation {
                         vec![connect_store::SmsGrant {
-                            id: "reviewed".into(),
+                            id: id.into(),
                             phone: self.route(true).target,
                             sender: self.route(true).source.unwrap(),
-                            conversation_id: self.conversation.clone(),
+                            conversation_id: conversation.into(),
                             purpose: "Requested offline fixture".into(),
                             consent_id: "submitted-form".into(),
                             disclosure_version: "fixture-v1".into(),
@@ -221,8 +249,8 @@ impl Fixture {
 }
 
 #[test]
-fn routed_voice_accepts_enabled_vapi_connector_in_the_same_conversation() {
-    let f = fixture();
+fn routed_voice_rejects_messaging_only_delegate_before_session_creation() {
+    let f = setup(true);
     let caller = f
         .store
         .issue(
@@ -231,40 +259,9 @@ fn routed_voice_accepts_enabled_vapi_connector_in_the_same_conversation() {
             chrono::Utc::now().timestamp() + 600,
         )
         .unwrap();
-    assert_eq!(
-        f.store
-            .admit_routed_inbound_session(&caller.id, &f.conversation, &f.bot)
-            .unwrap_err()
-            .code,
-        "forbidden"
-    );
     f.bind(false);
-    let admitted = f
-        .store
-        .admit_routed_inbound_session(&caller.id, &f.conversation, &f.bot)
-        .unwrap();
-    assert_eq!(admitted.session.state, "accepted");
-    assert_eq!(admitted.session.conversation_id, f.conversation);
-    let resolved = f
-        .store
-        .vapi_session_route(&caller.id, &admitted.session.id)
-        .unwrap()
-        .unwrap();
-    assert_eq!(resolved.assistant_id, f.route(false).target);
-    assert_eq!(
-        f.store
-            .admit_routed_inbound_session(&f.human_key, &f.conversation, &f.bot)
-            .unwrap_err()
-            .code,
-        "forbidden"
-    );
-    assert!(f
-        .store
-        .admit_routed_inbound_session(&caller.id, "other-conversation", &f.bot)
-        .is_err());
-    let mut route = f.route(false);
-    route.enabled = false;
-    f.store.configure_route(&f.operator, &route).unwrap();
+    // An enabled messaging connector cannot accept a Session on behalf
+    // of its identity. The positive case uses the Service's command host.
     assert_eq!(
         f.store
             .admit_routed_inbound_session(&caller.id, &f.conversation, &f.bot)
@@ -276,7 +273,7 @@ fn routed_voice_accepts_enabled_vapi_connector_in_the_same_conversation() {
 
 #[test]
 fn routed_voice_rejects_ambiguous_assistants_before_creating_a_session() {
-    let f = fixture();
+    let f = setup(true);
     let caller = f
         .store
         .issue(
@@ -345,7 +342,7 @@ fn replay_recovery_and_chat_context_do_not_duplicate_provider_work() {
 }
 #[test]
 fn signed_event_admission_is_atomic_deduplicated_and_scoped() {
-    let f = fixture();
+    let f = setup(true);
     f.bind(false);
     f.bind(true);
     assert!(f
@@ -638,7 +635,7 @@ fn sms_eligibility_stop_ordering_replay_restart_and_revocation() {
 
 #[test]
 fn sms_start_without_form_and_cross_task_grants_do_not_authorize_delivery() {
-    let f = fixture();
+    let f = setup(true);
     f.bind(true);
     f.enrollment(2, false);
     let at = chrono::Utc::now().timestamp() - 1;
@@ -668,9 +665,25 @@ fn sms_start_without_form_and_cross_task_grants_do_not_authorize_delivery() {
         .unwrap(),
         0
     );
-    f.enrollment(3, true);
-    db.execute("UPDATE sms_grants SET conversation_id='other-task'", [])
-        .unwrap();
+    // The first grant is immutable. Submit a new reviewed grant for the
+    // same address pair in another room, with no grant in the original.
+    let Outcome::Conversation(other) = f
+        .store
+        .execute(
+            &f.human_key,
+            &Operation::Create {
+                request_id: "other-task".into(),
+                request: connect_protocol::conversations::CreateRequest::persistent(vec![f
+                    .bot
+                    .clone()]),
+            },
+        )
+        .unwrap()
+    else {
+        panic!("missing second conversation")
+    };
+    assert_ne!(other.id, f.conversation);
+    f.enrollment_for(3, "reviewed-other", Some(&other.id));
     f.store
         .execute(
             &f.bot_key,
@@ -682,4 +695,18 @@ fn sms_start_without_form_and_cross_task_grants_do_not_authorize_delivery() {
         )
         .unwrap();
     assert!(f.store.claim_provider_job().unwrap().is_none());
+    let deliveries = f.status();
+    assert_eq!(deliveries.len(), 1);
+    assert_eq!(deliveries[0].state, "cancelled");
+    assert_eq!(
+        deliveries[0].sms_decision.as_deref(),
+        Some("enrollment-required-or-expired")
+    );
+    assert!(deliveries[0].sms_grant_id.is_none());
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM sms_grants", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
 }

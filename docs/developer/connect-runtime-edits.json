@@ -236,8 +236,8 @@
       "sources": [
         "crates/connect-server/src/canonical_provider_voice.rs:889",
         "crates/connect-server/src/canonical_provider_voice.rs:936",
-        "crates/connect-server/src/voice.rs:198",
-        "crates/connect-server/src/voice.rs:218"
+        "crates/connect-server/src/voice.rs:228",
+        "crates/connect-server/src/voice.rs:247"
       ],
       "edit": "Remove 100 ms authority and queue probes, two-second status and incoming scans, and five-second discovery. Require authenticated callbacks or a subscribed event stream, job-ready and lease signals, explicit recovery on gaps and a real expiry. Silence never proves release. Verify zero idle driver calls and no duplicate dial on reconnect."
     }

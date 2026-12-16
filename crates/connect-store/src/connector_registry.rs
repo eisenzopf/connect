@@ -18,6 +18,14 @@ impl crate::Store {
     /// Register a connector contract from trusted Rust composition, never from
     /// an application request. Re-registration must preserve its exact policy.
     pub fn register_connector(&self, descriptor: Descriptor) -> Result<()> {
+        let mut registry = self.descriptor_slot(descriptor)?;
+        registry.insert(descriptor.name, descriptor);
+        Ok(())
+    }
+    fn descriptor_slot(
+        &self,
+        descriptor: Descriptor,
+    ) -> Result<std::sync::RwLockWriteGuard<'_, BTreeMap<&'static str, Descriptor>>> {
         if descriptor.name.is_empty()
             || descriptor.name.len() > 64
             || !descriptor
@@ -31,7 +39,7 @@ impl crate::Store {
                 "Invalid connector descriptor",
             ));
         }
-        let mut registry = self.connectors.0.write().map_err(|_| Error::storage())?;
+        let registry = self.connectors.0.write().map_err(|_| Error::storage())?;
         if registry
             .get(descriptor.name)
             .is_some_and(|prior| prior != &descriptor)
@@ -41,8 +49,7 @@ impl crate::Store {
                 "Connector contract is already registered",
             ));
         }
-        registry.insert(descriptor.name, descriptor);
-        Ok(())
+        Ok(registry)
     }
     /// Persist the full extension contract before worker recovery. An identical
     /// restart is allowed; capability/configuration drift requires an explicit
@@ -72,11 +79,22 @@ impl crate::Store {
         manifest: &connect_connector_api::manifest::Manifest,
         descriptor: Option<Descriptor>,
     ) -> Result<()> {
-        let encoded = serde_json::to_string(manifest).map_err(|_| Error::storage())?;
         let mut c = self.connection()?;
         let tx = c
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
+        // Keep the descriptor invisible until the exact contract has been
+        // committed. Repeated registration only checks the resident index.
+        let slot = descriptor.map(|d| self.descriptor_slot(d)).transpose()?;
+        if crate::participant_routes::bindings::installed(&tx).is_some() {
+            use crate::participant_routes::bindings::{commit, Change};
+            commit(self, tx, None, Change::Manifest(manifest.clone()))?;
+            if let (Some(mut registry), Some(d)) = (slot, descriptor) {
+                registry.insert(d.name, d);
+            }
+            return Ok(());
+        }
+        let encoded = serde_json::to_string(manifest).map_err(|_| Error::storage())?;
         use rusqlite::OptionalExtension;
         let previous: Option<String> = tx
             .query_row(
@@ -92,15 +110,16 @@ impl crate::Store {
                 "Connector manifest differs from persisted contract",
             ));
         }
-        if let Some(descriptor) = descriptor {
-            self.register_connector(descriptor)?;
-        }
         tx.execute(
             "INSERT OR IGNORE INTO connector_manifests(name,manifest) VALUES(?1,?2)",
             rusqlite::params![manifest.name, encoded],
         )
         .map_err(|_| Error::storage())?;
-        tx.commit().map_err(|_| Error::storage())
+        tx.commit().map_err(|_| Error::storage())?;
+        if let (Some(mut registry), Some(d)) = (slot, descriptor) {
+            registry.insert(d.name, d);
+        }
+        Ok(())
     }
     pub(crate) fn connector(&self, name: &str) -> Result<Descriptor> {
         crate::authority_facts::used_process_state();
@@ -130,18 +149,24 @@ pub(crate) fn require_operation(
     name: &str,
     operation: connect_connector_api::manifest::ConnectorOperation,
 ) -> Result<()> {
-    use rusqlite::OptionalExtension;
-    let encoded: Option<String> = connection
-        .query_row(
-            "SELECT manifest FROM connector_manifests WHERE name=?1",
-            [name],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|_| Error::storage())?;
-    if let Some(encoded) = encoded {
-        let manifest: connect_connector_api::manifest::Manifest =
-            serde_json::from_str(&encoded).map_err(|_| Error::storage())?;
+    let manifest = if let Some(index) = crate::participant_routes::bindings::installed(connection) {
+        index.routing.registered(name)?
+    } else {
+        use rusqlite::OptionalExtension;
+        let encoded: Option<String> = connection
+            .query_row(
+                "SELECT manifest FROM connector_manifests WHERE name=?1",
+                [name],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|_| Error::storage())?;
+        encoded
+            .map(|raw| serde_json::from_str::<connect_connector_api::manifest::Manifest>(&raw))
+            .transpose()
+            .map_err(|_| Error::storage())?
+    };
+    if let Some(manifest) = manifest {
         manifest.validate().map_err(|_| Error::storage())?;
         if !manifest.operations.contains(&operation) {
             return Err(Error::new(

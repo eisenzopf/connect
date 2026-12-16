@@ -168,7 +168,17 @@ fn authorization(
             &job.route.conversation_id,
         )?)
         .map_err(|_| Error::forbidden())?;
-        let boundary:i64=c.query_row("SELECT MIN(MIN(g.expires_at,a.valid_until)) FROM sms_grants g JOIN sms_authorities a ON a.source=g.source WHERE g.source || ':' || g.id=?1 AND g.phone=?2 AND g.sender=?3 AND g.conversation_id=?4 AND g.active=1 AND g.expires_at>?5 AND a.valid_until>?5", params![selected,job.route.target,sender,job.route.conversation_id,crate::now()], |r|r.get(0)).map_err(|_|Error::forbidden())?;
+        let boundary = if let Some(index) = crate::participant_routes::bindings::installed(c) {
+            index.routing.dispatch_deadline(
+                &selected,
+                &job.route.target,
+                sender,
+                &job.route.conversation_id,
+            )?
+        } else {
+            let boundary:i64=c.query_row("SELECT MIN(MIN(g.expires_at,a.valid_until)) FROM sms_grants g JOIN sms_authorities a ON a.source=g.source WHERE g.source || ':' || g.id=?1 AND g.phone=?2 AND g.sender=?3 AND g.conversation_id=?4 AND g.active=1 AND g.expires_at>?5 AND a.valid_until>?5", params![selected,job.route.target,sender,job.route.conversation_id,crate::now()], |r|r.get(0)).map_err(|_|Error::forbidden())?;
+            boundary
+        };
         expires_at = expires_at.min(boundary);
     }
     if expires_at <= crate::now() {

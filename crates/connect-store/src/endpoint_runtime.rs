@@ -83,13 +83,11 @@ impl AssistantEndpointHost {
         ] {
             actor.require(scope)?;
         }
-        let tenant: String = c
-            .query_row(
-                "SELECT tenant_id FROM identities WHERE id=?1 AND kind='ai' AND revoked=0",
-                [&self.identity_id],
-                |r| r.get(0),
-            )
-            .map_err(|_| Error::forbidden())?;
+        let person = crate::identity::directory::lookup(c, &self.identity_id)?;
+        if person.revoked || person.kind != "ai" {
+            return Err(Error::forbidden());
+        }
+        let tenant = person.tenant_id;
         let key = crate::peer_credentials::peer_signing_key(
             c,
             &self.credential_id,

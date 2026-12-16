@@ -119,6 +119,7 @@ fn populate(
     algorithm: SigningAlgorithm,
 ) -> Result<()> {
     let store = Store::initialize(&directory.join("state.sqlite3"), Limits::default())?;
+    connect_service::Service::mount_connector_store(&store)?;
     let tls = crate::tls::generate_local_certificate()?;
     private_write(&directory.join("certificate.der"), tls.cert.der().as_ref())?;
     private_write(

@@ -220,7 +220,7 @@ pub(in crate::transitions::provider_sessions) fn matches(
     c: &Connection,
     p: &ProviderSessionVoicePolicy,
     caller: &str,
-) -> Result<Vec<(String, String, String, String, i64)>> {
+) -> Result<Vec<(ProviderVoiceIngressPolicy, Binding, i64)>> {
     let Some(index) = installed(c) else {
         return Ok(vec![]);
     };
@@ -235,13 +235,7 @@ pub(in crate::transitions::provider_sessions) fn matches(
         .take(65)
     {
         let route = &rows.routes.ids.get(id).ok_or_else(Error::storage)?.route;
-        out.push((
-            id.clone(),
-            route.policy.conversation_id.clone(),
-            lifecycle::encoded(&route.policy.policy)?,
-            lifecycle::encoded(&route.binding)?,
-            route.since,
-        ));
+        out.push((route.policy.clone(), route.binding.clone(), route.since));
     }
     Ok(out)
 }
@@ -265,23 +259,21 @@ pub(in crate::transitions::provider_sessions) fn configure(
         old.worker = Some(role.id.clone());
         return Ok(());
     }
-    let legacy:(u64,bool)=tx.query_row("SELECT count(*),coalesce(max(json_extract(policy_json,'$.provider')=?1 AND json_extract(policy_json,'$.route_reference')=?2 AND json_extract(source_json,'$.route_owner_id')!=?3),0) FROM provider_voice_ingress",params![p.policy.provider,p.policy.route_reference,b.route_owner_id],|r|Ok((r.get(0)?,r.get(1)?))).map_err(err)?;
-    if legacy.1
-        || state
-            .routes
-            .accounts
-            .get(&account(&p.policy))
-            .is_some_and(|old| old != &b.route_owner_id)
+    if state
+        .routes
+        .accounts
+        .get(&account(&p.policy))
+        .is_some_and(|old| old != &b.route_owner_id)
     {
         return Err(conflict());
     }
-    if legacy.0.saturating_add(state.routes.ids.len() as u64) >= store.limits().operation_receipts {
+    if state.routes.ids.len() as u64 >= store.limits().operation_receipts {
         return Err(Error::new(
             "capacity-exceeded",
             "Incoming provider configuration budget exhausted",
         ));
     }
-    let (tenant,actor,room):(i64,i64,i64)=tx.query_row("SELECT i.durable_tenant_k,i.durable_principal_k,v.conversation_k FROM identities i JOIN conversations v ON v.tenant_id=i.tenant_id WHERE i.id=?1 AND v.id=?2 AND i.revoked=0",params![b.caller.identity_id,p.conversation_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(err)?;
+    let (tenant, actor, room) = principal_room(&tx, &b.caller.identity_id, &p.conversation_id)?;
     let at = crate::now();
     let id = key(&p.id);
     let route = Route {
@@ -377,4 +369,19 @@ fn append(
     }
     tx.commit().map_err(err)?;
     Ok(digest)
+}
+
+#[cfg(test)]
+impl Routes {
+    pub(super) fn test_latest_since(&self) -> Result<i64> {
+        self.ids
+            .values()
+            .map(|entry| entry.route.since)
+            .max()
+            .ok_or_else(Error::storage)
+    }
+    pub(super) fn test_position(&self, id: &str) -> Result<(i64, i64)> {
+        let route = &self.ids.get(id).ok_or_else(Error::storage)?.route;
+        Ok((route.since, route.cursor))
+    }
 }

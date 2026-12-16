@@ -1,7 +1,7 @@
 //! Atomic, grant-bounded context selection for an admitted Vapi voice leg.
 use crate::Store;
 use connect_protocol::{tasks::TaskOutcome, tasks::TaskPermission, Error, Result};
-use rusqlite::{params, TransactionBehavior};
+use rusqlite::TransactionBehavior;
 
 /// A server-side context intent, persisted before contacting the provider.
 /// This is not a credential and must never be used to recover authority.
@@ -52,12 +52,15 @@ impl Store {
         };
         crate::sessions::require_original_epoch(&tx, peer, &session)?;
         let delegate = crate::session_routes::context_actor(&tx, &session.conversation_id, peer)?;
-        let json = match crate::assistant_lifecycle::session_context::selection(
-            &tx, delivery, &session.conversation_id, session_id, &actor.identity_id, subject
-        )? {
-            Some(value)=>value,
-            None=>tx.query_row("SELECT selection_json FROM context_deliveries WHERE id=?1 AND session_id=?2 AND conversation_id=?3 AND owner_id=?4 AND provider='vapi' AND state='pending'",params![delivery,session_id,session.conversation_id,actor.identity_id],|r|r.get(0)).map_err(|_|Error::forbidden())?,
-        };
+        let json = crate::assistant_lifecycle::session_context::selection(
+            &tx,
+            delivery,
+            &session.conversation_id,
+            session_id,
+            &actor.identity_id,
+            subject,
+        )?
+        .ok_or_else(Error::forbidden)?;
         let context = connect_connector_api::host_context::HostContext::decode(
             &json,
             connect_protocol::tasks::TASK_CONTEXT_BYTES.max(128 * 1024),
@@ -294,32 +297,18 @@ impl Store {
             std::slice::from_ref(&session.conversation_id),
         )?;
         let delivery_id = uuid::Uuid::new_v4().to_string();
-        if crate::assistant_lifecycle::installed(&tx).is_some() {
-            crate::assistant_lifecycle::session_context::select(
-                self,
-                tx,
-                &delivery_id,
-                &session.conversation_id,
-                &session.id,
-                &owner,
-                subject,
-                watermark,
-                &json,
-                expires_at,
-            )?;
-            return Ok(VapiSessionContext { delivery_id, json });
-        }
-        tx.execute(
-            "INSERT INTO context_deliveries(id,conversation_id,session_id,provider,watermark,selection_json,state,created_at,updated_at,sequence,owner_id)
-             VALUES(?1,?2,?3,'vapi',?4,?5,'pending',?6,?6,(SELECT COALESCE(MAX(sequence),0)+1 FROM context_deliveries),?7)",
-            params![delivery_id, session.conversation_id, session.id, watermark, json, crate::now(),owner],
-        ).map_err(|_| Error::storage())?;
-        if native {
-            Self::native_session_authority(&tx, subject, session_id)?;
-        } else {
-            crate::identity::actor_from_connection(&tx, subject)?;
-        }
-        tx.commit().map_err(|_| Error::storage())?;
+        crate::assistant_lifecycle::session_context::select(
+            self,
+            tx,
+            &delivery_id,
+            &session.conversation_id,
+            &session.id,
+            &owner,
+            subject,
+            watermark,
+            &json,
+            expires_at,
+        )?;
         Ok(VapiSessionContext { delivery_id, json })
     }
 }

@@ -256,6 +256,16 @@ impl Catalog {
                         .map_err(|_| Storage::Invalid("invalid release custody"))?;
                     continue;
                 }
+                if f.subject_kind == connect_durable::session_journal::SUBJECT_ROUTING {
+                    connect_store::Store::check_routing(&entry)
+                        .map_err(|_| Storage::Invalid("invalid route binding"))?;
+                    continue;
+                }
+                if f.subject_kind == connect_durable::session_journal::SUBJECT_TELEPHONE {
+                    connect_store::Store::check_telephone(&entry)
+                        .map_err(|_| Storage::Invalid("invalid telephone checkpoint"))?;
+                    continue;
+                }
                 if f.subject_kind == connect_durable::session_journal::SUBJECT_ASSISTANT_LIFECYCLE {
                     connect_store::Store::check_assistant_lifecycle(&entry)
                         .map_err(|_| Storage::Invalid("invalid assistant lifecycle"))?;

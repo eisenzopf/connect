@@ -60,14 +60,14 @@ pub(super) fn verify_bindings(c: &Connection) -> Result<()> {
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='durable_schema')",
         [], |row|row.get(0)).map_err(|_|Error::storage())?;
     let mismatch = if attached {
-        "SELECT EXISTS(SELECT 1 FROM identities AS i
+        "SELECT EXISTS(SELECT 1 FROM main.identities AS i
          LEFT JOIN durable_tenants AS t ON t.tenant_k=i.durable_tenant_k AND t.tenant_id=i.tenant_id
          LEFT JOIN durable_principals AS p ON p.principal_k=i.durable_principal_k
              AND p.tenant_k=t.tenant_k AND p.principal_id=i.id
          WHERE (i.durable_principal_k IS NOT NULL OR i.durable_tenant_k IS NOT NULL)
              AND p.principal_k IS NULL)"
     } else {
-        "SELECT EXISTS(SELECT 1 FROM identities WHERE durable_principal_k IS NOT NULL OR durable_tenant_k IS NOT NULL)"
+        "SELECT EXISTS(SELECT 1 FROM main.identities WHERE durable_principal_k IS NOT NULL OR durable_tenant_k IS NOT NULL)"
     };
     if c.query_row(mismatch, [], |row| row.get::<_, bool>(0))
         .map_err(|_| Error::storage())?
